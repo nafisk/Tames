@@ -4,12 +4,12 @@ import {clearTarget, setTarget} from '../data/library/activity.mjs'
 import {openRunner,openVerified} from './controller.mjs'
 import {resolveLaunch,launchResolved} from './launch.mjs'
 import {switchGame} from './switch.mjs'
-import {inputFocus} from '../../ui/focus.mjs'
-import {paintScreen} from '../../ui/screen.mjs'
-import {playSession} from '../../ui/play.mjs'
-import {leaveDecision} from '../../ui/pause.mjs'
-import {openMenu} from '../../ui/home.mjs'
-import {navigation} from '../../ui/navigation.mjs'
+import {inputFocus} from '../ui/controls/focus.mjs'
+import {paintScreen} from '../ui/screen.mjs'
+import {playSession} from '../ui/screens/play.mjs'
+import {leaveDecision} from '../ui/screens/pause.mjs'
+import {openMenu} from '../ui/screens/home.mjs'
+import {navigation} from '../ui/navigation.mjs'
 
 function usage(publicMessage) {
   throw Object.assign(Error('Launch failed.'),{publicMessage})

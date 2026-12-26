@@ -1,6 +1,6 @@
-import {textField} from './field.mjs'
-import {menu} from './menu.mjs'
-import {decision} from './decision.mjs'
+import {textField} from '../field.mjs'
+import {menu} from '../menu.mjs'
+import {decision} from '../decision.mjs'
 
 export function leaveDecision(accept, cancel) {
   return decision({

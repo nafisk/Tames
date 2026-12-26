@@ -1,8 +1,8 @@
-import {home} from '../src/data/session.mjs'
-import {recoveryOwner} from '../src/app/recovery.mjs'
-import {openFailure,recoveryFailure} from '../src/data/storage/recovery.mjs'
-import {menu} from './menu.mjs'
-import {decision,pathField} from './decision.mjs'
+import {home} from '../../data/session.mjs'
+import {recoveryOwner} from '../../app/recovery.mjs'
+import {openFailure,recoveryFailure} from '../../data/storage/recovery.mjs'
+import {menu} from '../menu.mjs'
+import {decision,pathField} from '../decision.mjs'
 
 const date=ms=>new Date(ms).toLocaleString()
 const labels={inspect:'Inspect saves',copy:'Save a copy',retry:'Retry',setup:'Check setup',

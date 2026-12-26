@@ -1,5 +1,5 @@
 import {bindings,chord,proposeBinding} from './bindings.mjs'
-import {menu} from './menu.mjs'
+import {menu} from '../menu.mjs'
 
 const labels={a:'A',b:'B',l:'L',r:'R',select:'Select',start:'Start',up:'Up',down:'Down',
   left:'Left',right:'Right',fastForward:'4× speed',layout:'Size',video:'Video',statusRow:'Status row',

@@ -3,10 +3,10 @@ import {gameCells, previewCells} from './cells.mjs'
 import {fitCells} from './fallback.mjs'
 import {paintCells} from './renderer.mjs'
 import {rasterPlan} from './raster.mjs'
-import {preflight} from './terminal/video.mjs'
+import {preflight} from './video.mjs'
 
-import {layouts, videoModes, viewport} from './host/geometry.mjs'
-export {layouts, videoModes, viewport, pictureSize} from './host/geometry.mjs'
+import {layouts, videoModes, viewport} from './geometry.mjs'
+export {layouts, videoModes, viewport, pictureSize} from './geometry.mjs'
 
 const W = 240, H = 160
 

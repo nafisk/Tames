@@ -1,9 +1,9 @@
 // Run only with pane-pty.py inside its disposable foreground terminal.
-import {openMenu} from '../../ui/home.mjs'
-import {inputFocus} from '../../ui/focus.mjs'
-import {paintScreen} from '../../ui/screen.mjs'
+import {openMenu} from '../../src/ui/screens/home.mjs'
+import {inputFocus} from '../../src/ui/controls/focus.mjs'
+import {paintScreen} from '../../src/ui/screen.mjs'
 import {openMeasuredTerminal} from '../../terminal.mjs'
-import {library} from '../../ui/library.mjs'
+import {library} from '../../src/ui/screens/library.mjs'
 
 const root = process.argv[2]
 if (!root || root !== process.env.TAMES_HOME || !process.stdin.isTTY) throw Error('Fixture required.')

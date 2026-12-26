@@ -10,7 +10,7 @@ export function probeForeground() {
   if (!isatty(0) || !isatty(1) || process.stdin.isRaw || process.stdin.listenerCount('data')) return {}
   const probes = terminalProbes({passive: true}), graphics = graphicsProbe()
   const command = Buffer.concat([probes.begin(0), Buffer.from('\x1b[<u'), graphics.query])
-  const helper = fileURLToPath(new URL('../.native/tty-probe', import.meta.url))
+  const helper = fileURLToPath(new URL('../../.native/tty-probe', import.meta.url))
   const result = spawnSync(helper, [command.toString()], {
     stdio: [0, 'pipe', 'ignore', 1], maxBuffer: 8192, timeout: 1200
   })

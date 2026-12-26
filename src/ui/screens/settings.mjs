@@ -1,10 +1,10 @@
-import {openSettings} from '../src/data/settings.mjs'
-import {viewport} from '../host/geometry.mjs'
-import {videoOptions} from '../src/app/launch.mjs'
-import {preflight} from '../terminal/video.mjs'
-import {bindings} from './bindings.mjs'
-import {controls, controlMap} from './controls.mjs'
-import {menu} from './menu.mjs'
+import {openSettings} from '../../data/settings.mjs'
+import {viewport} from '../../terminal/geometry.mjs'
+import {videoOptions} from '../../app/launch.mjs'
+import {preflight} from '../../terminal/video.mjs'
+import {bindings} from '../controls/bindings.mjs'
+import {controls, controlMap} from '../controls/controls.mjs'
+import {menu} from '../menu.mjs'
 
 const fields = {
   layout: 'Screen size',

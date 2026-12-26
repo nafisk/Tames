@@ -1,10 +1,10 @@
 import fs from 'node:fs'
 import {resolve} from 'node:path'
-import {home} from '../src/data/session.mjs'
-import {pastedPath, previewSelection} from '../src/data/library/import.mjs'
+import {home} from '../../data/session.mjs'
+import {pastedPath, previewSelection} from '../../data/library/import.mjs'
 import {reviewAdd} from './import.mjs'
-import {textField} from './field.mjs'
-import {menu} from './menu.mjs'
+import {textField} from '../field.mjs'
+import {menu} from '../menu.mjs'
 
 const consoleNames = {gba:'Game Boy Advance', gbc:'Game Boy Color', gb:'Game Boy'}
 const extensions = {gba:'.gba', gbc:'.gbc', gb:'.gb'}

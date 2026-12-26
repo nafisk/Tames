@@ -1,6 +1,6 @@
 import {ImageRenderable, NativeImagePool} from '@opentui/core'
 import {rasterPlan} from '../raster.mjs'
-import {imageBytes,rendererLimit} from '../terminal/video.mjs'
+import {imageBytes,rendererLimit} from '../video.mjs'
 
 // Preserve the bitmap's physical aspect, including at fractional zoom.
 // Supports optional horizontal/vertical alignment so brand lockups stay flush.
@@ -32,7 +32,7 @@ export function illustrations(renderer) {
     if (!page.art) { clear(); return true }
     const artEntries = Object.entries(page.art)
     const needsArt = artEntries.some(([id,area]) => (area.image ?? id) !== 'frame')
-    const catalog = needsArt ? (await import('./home-art.mjs')).homeArt : null
+    const catalog = needsArt ? (await import('../../ui/home-art.mjs')).homeArt : null
     for (const id of current.keys()) if (!Object.hasOwn(page.art,id)) { clear(); break }
     let bytes = 65536+64*page.columns*page.rows
     const entries = artEntries.map(([id,area]) => {

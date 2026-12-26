@@ -15,7 +15,7 @@ import {checksum} from '../../../src/data/storage/schema.mjs'
 import {gameKey, readCatalog, updateCatalog} from '../../../src/data/library/catalog.mjs'
 import {hideGame} from '../../../src/data/library/activity.mjs'
 import {browse, locate, rowAction} from '../../../src/data/library/query.mjs'
-import {repairFromMenu} from '../../../ui/home.mjs'
+import {repairFromMenu} from '../../../src/ui/screens/home.mjs'
 import {resolveLaunch} from '../../../src/app/launch.mjs'
 
 const id = f => ({system: 'gba', digest: f.id})

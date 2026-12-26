@@ -1,7 +1,7 @@
 // Pass --play for the independent two-minute runner check. The default
 // benchmark below measures preparation only and never opens an audio device.
 import {createTestRenderer} from '@opentui/core/testing'
-import {display} from '../../display.mjs'
+import {display} from '../../src/terminal/display.mjs'
 import {field} from '../../src/diagnostics/field.mjs'
 import {openGame} from '../../src/systems/mgba/mgba.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'

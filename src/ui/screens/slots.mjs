@@ -1,7 +1,7 @@
-import {capability} from '../src/systems/adapter.mjs'
-import {decision,pathField} from './decision.mjs'
-import {textField} from './field.mjs'
-import {menu} from './menu.mjs'
+import {capability} from '../../systems/adapter.mjs'
+import {decision,pathField} from '../decision.mjs'
+import {textField} from '../field.mjs'
+import {menu} from '../menu.mjs'
 import {portableMenu} from './portable.mjs'
 
 const label=slot=>'Slot '+slot.number+(slot.name?' · '+slot.name:'')

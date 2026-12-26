@@ -222,11 +222,11 @@ test('only explicit values persist, and config inspection is passive', t => {
   assert.equal(f.session.describe().source.smooth, 'built-in')
 })
 
-import {settingsMenu,previewSettings} from '../../ui/settings.mjs'
-import {padTest} from '../../ui/controls.mjs'
-import {layout} from '../../ui/layout.mjs'
-import {inputFocus} from '../../ui/focus.mjs'
-import {bindings} from '../../ui/bindings.mjs'
+import {settingsMenu,previewSettings} from '../../src/ui/screens/settings.mjs'
+import {padTest} from '../../src/ui/controls/controls.mjs'
+import {layout} from '../../src/ui/layouts/layout.mjs'
+import {inputFocus} from '../../src/ui/controls/focus.mjs'
+import {bindings} from '../../src/ui/controls/bindings.mjs'
 
 const keypress=(page,name,flags={})=>page.handle({type:'ui',key:{name,...flags}})
 function pick(page,id,name='return') {

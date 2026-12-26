@@ -54,7 +54,7 @@ def check(home,name):
         const entry=process.argv[1] ?? ''
         const role=entry.endsWith('/src/app/v1-entry.mjs') ? process.argv[2] :
           entry.endsWith('/src/app/probe.mjs') ? 'probe' :
-          entry.endsWith('/ui/view.mjs') ? 'view' : null
+          entry.endsWith('/src/terminal/view/view.mjs') ? 'view' : null
         if (role) fs.appendFileSync(join(process.env.HOME,'processes'),role+'\\n')
     """)
     env['NODE_OPTIONS']='--import='+guard.as_uri()

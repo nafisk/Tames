@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {EventEmitter} from 'node:events'
-import {measurePane} from '../../terminal/pane.mjs'
+import {measurePane} from '../../src/terminal/pane.mjs'
 
 test('resize storms cannot publish stale measurements and stale views get only one retry', async () => {
   const start = Promise.withResolvers(), busy = Promise.withResolvers()

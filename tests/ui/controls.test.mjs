@@ -7,9 +7,9 @@ import {gba} from '../../src/systems/profile.mjs'
 import {gameRunner} from '../../src/runtime/runner.mjs'
 import {keypadRom, keypadLog} from '../fixtures/keypad.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
-import {terminalInput} from '../../terminal/input.mjs'
-import {inputFocus} from '../../ui/focus.mjs'
-import {bindings} from '../../ui/bindings.mjs'
+import {terminalInput} from '../../src/terminal/input.mjs'
+import {inputFocus} from '../../src/ui/controls/focus.mjs'
+import {bindings} from '../../src/ui/controls/bindings.mjs'
 import {simulated} from '../fixtures/console.mjs'
 
 // Reuse the fixture's cartridge header. This ARM loop copies the active-low

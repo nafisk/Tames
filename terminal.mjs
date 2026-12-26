@@ -18,9 +18,9 @@ export async function openTerminal(options) {
 // Live screens share one keyboard owner. Pending probe replies are never
 // forwarded as input, even on the pause menu or during a slow repaint.
 export async function openMeasuredTerminal({onInput, pane: options = {}, ...config}) {
-  const {terminalInput} = await import('./terminal/input.mjs')
-  const {terminalProbes} = await import('./terminal/probes.mjs')
-  const {measurePane} = await import('./terminal/pane.mjs')
+  const {terminalInput} = await import('./src/terminal/input.mjs')
+  const {terminalProbes} = await import('./src/terminal/probes.mjs')
+  const {measurePane} = await import('./src/terminal/pane.mjs')
   const probes = terminalProbes()
   let pane, focused = true, canRecheck = true
   const input = terminalInput(event => {
@@ -62,7 +62,7 @@ async function main() {
   if (['list', 'doctor', 'config'].includes(request.kind)) {
     const {inspectCommand} = await import('./src/app/inspection.mjs')
     const terminal = request.kind === 'doctor' && !request.json
-      ? (await import('./terminal/inspection.mjs')).probeForeground() : undefined
+      ? (await import('./src/terminal/inspection.mjs')).probeForeground() : undefined
     const {out, error} = await inspectCommand(request, {terminal})
     if (out) console.log(out)
     if (error) {

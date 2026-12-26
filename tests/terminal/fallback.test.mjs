@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import {equal, deepEqual, ok} from 'node:assert/strict'
-import {fitCells} from '../../fallback.mjs'
+import {fitCells} from '../../src/terminal/fallback.mjs'
 
 const light = '#ffffff', dark = '#000000'
 const cell = (a,b) => ['▀',a,b]

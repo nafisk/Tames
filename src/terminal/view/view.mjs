@@ -1,10 +1,10 @@
 import {PassThrough} from 'node:stream'
 import {createCliRenderer, NativeSession, TextRenderable, resolveImageRenderProtocol} from '@opentui/core'
-import {measurements, measureWriter} from '../src/runtime/metrics.mjs'
+import {measurements, measureWriter} from '../../runtime/metrics.mjs'
 import {pictures} from './picture.mjs'
-import {layout, screenText} from './layout.mjs'
+import {layout, screenText} from '../../ui/layouts/layout.mjs'
 import {illustrations} from './illustrations.mjs'
-import {submitPicture} from '../terminal/video.mjs'
+import {submitPicture} from '../video.mjs'
 
 export async function createView({width, height, measure}) {
   const replies = new PassThrough()

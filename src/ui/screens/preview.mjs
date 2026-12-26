@@ -1,6 +1,6 @@
 import {createCliRenderer, TextRenderable} from '@opentui/core'
-import {display, layouts} from '../display.mjs'
-import {playback, normalFps} from '../src/runtime/playback.mjs'
+import {display, layouts} from '../../terminal/display.mjs'
+import {playback, normalFps} from '../../runtime/playback.mjs'
 
 const pad=v=>String(Math.floor(v)).padStart(2,'0')
 function time(frames) {

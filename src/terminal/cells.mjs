@@ -1,5 +1,5 @@
-import {field} from './src/diagnostics/field.mjs'
-import {battle} from './src/diagnostics/battle.js'
+import {field} from '../diagnostics/field.mjs'
+import {battle} from '../diagnostics/battle.js'
 
 const art = [field(),battle()]
 const two = (a,b) => a===b ? [' ',a,b] : ['▀',a,b]
