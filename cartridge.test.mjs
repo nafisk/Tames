@@ -13,6 +13,10 @@ import {cartridgeEvidence, inspectCartridge} from './storage/portable.mjs'
 import {keypadLog, keypadRom} from './fixtures/keypad.mjs'
 import {mgba, openGame, restoreCheckpoint} from './mgba.mjs'
 import {testRom} from './test-rom.mjs'
+import {openRunner} from './host/controller.mjs'
+import {presentToMemory} from './fixtures/presentation.mjs'
+import {initializeIndex} from './storage/index.mjs'
+import {readGeneration} from './storage/read.mjs'
 
 for (const {id, type, size} of cartridges) {
   test(id + ' detects the actual device and separates restart from exact resume', () => {
@@ -273,4 +277,88 @@ test('pre-boot readback failure cannot start a trial or touch a live owner', t =
     assert.equal(inspectCartridge(mgba, rom, evidence).reason, 'busy')
     assert.deepEqual(active.readMemory(), bytes)
   } finally { active.close() }
+})
+
+// Drive the shipping IPC runner, compare it with a separate uninterrupted
+// mGBA instance and check the bytes written by the checkpoint worker.
+for (const {id,type,size} of cartridges) test(id+' · detached and uninterrupted runs agree at 1× and 4×',async t=>{
+  const rom=cartridgeRom(id)
+  const {dir:root}=storageFixture(t)
+  const reference=mgba.open(rom)
+  t.after(()=>reference.close())
+  let frames=0
+  const game={system:'gba',digest:checksum(rom)}
+  async function check(client,status,buttons=[]) {
+    while (frames<status.frameNumber) {reference.step(buttons);frames++}
+    assert.equal(frames,status.frameNumber)
+    if (size) {
+      const memory=(await client.request('memory')).result
+      assert.equal(memory.length,size)
+      assert.deepEqual(memory,reference.readMemory())
+    } else {
+      assert.equal(reference.describe().memory,'none')
+      await assert.rejects(client.request('memory'),{code:'EUNSUPPORTED'})
+    }
+    const picture=(await client.request('picture',{geometry:1})).result
+    const bytes=Buffer.from(picture.pixels.buffer,picture.pixels.byteOffset,picture.pixels.byteLength)
+    for (let i=3;i<bytes.length;i+=4) bytes[i]=255
+    assert.equal(checksum(bytes),checksum(reference.capture().payloads.frame))
+  }
+  async function launch() {
+    const client=await openRunner({root,rom,scripted:true,audioSink:'silent'})
+    t.after(()=>client.disconnect())
+    assert.deepEqual(client.ready.game,game)
+    assert.equal(client.ready.resumed,frames>0)
+    const first=await presentToMemory(client)
+    if (frames) {
+      assert.equal(first.status.frameNumber,frames)
+      await check(client,first.status)
+    }
+    return client
+  }
+  async function detach(client,status) {
+    assert.equal((await client.close()).code,0)
+    assert.ok(client.receipt)
+    const lock=lockGame(game,root)
+    try {
+      const data=readGeneration(lock,initializeIndex(lock).histories[0].current)
+      assert.equal(data.manifest.frameNumber,frames)
+      assert.equal(data.manifest.activeMs,status.activeMs)
+      assert.equal(data.payloads.state.readInt8(0x2e0),type)
+      assert.deepEqual(data.payloads.battery,reference.capture().payloads.battery)
+      assert.equal(checksum(data.payloads.frame),checksum(reference.capture().payloads.frame))
+    } finally {lock.close()}
+  }
+  let client=await launch()
+  const normal=await client.request('advance',{},250)
+  assert.equal(normal.status.speed,1)
+  await check(client,normal.status)
+  await detach(client,normal.status)
+  client=await launch()
+  await client.request('key',{action:'a',down:true})
+  await client.request('key',{action:'fastForward',down:true})
+  const fast=await client.request('advance',{},80)
+  assert.equal(fast.status.speed,4)
+  assert.equal(fast.status.frameNumber-frames,Math.floor(0.32*reference.describe().fps))
+  await check(client,fast.status,['a'])
+  if (size) assert.equal(reference.readMemory()[1],0x3c)
+  const slept=await client.request('advance',{},10080)
+  assert.equal(slept.status.sleeps,1)
+  assert.equal(slept.status.speed,1)
+  assert.equal(slept.status.activeMs,fast.status.activeMs)
+  assert.equal(slept.status.frameNumber,frames)
+  await check(client,slept.status)
+  await detach(client,slept.status)
+  client=await launch()
+  await client.request('key',{action:'start',down:true})
+  const last=await client.request('advance',{},90)
+  assert.equal(last.status.speed,1)
+  await check(client,last.status,['start'])
+  if (size) assert.equal(reference.readMemory()[1],0x18)
+  if (size===131072) {
+    assert.equal(reference.readMemory()[65535],0x6d)
+    assert.equal(reference.readMemory()[65536],0xa5)
+    assert.equal(reference.readMemory()[131071],0x93)
+  }
+  await detach(client,last.status)
 })

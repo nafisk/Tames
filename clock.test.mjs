@@ -2,7 +2,13 @@ import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {deflateRawSync, inflateRawSync} from 'node:zlib'
 import {clockRom, cartridgeRom} from './fixtures/cartridges.mjs'
-import {openGame, restoreCheckpoint} from './mgba.mjs'
+import {mgba, openGame, restoreCheckpoint} from './mgba.mjs'
+import {randomUUID} from 'node:crypto'
+import {storageFixture} from './fixtures/storage.mjs'
+import {gameRunner} from './host/runner.mjs'
+import {inputTimeline} from './playback.mjs'
+import {checkpointService} from './host/checkpoints.mjs'
+import {captureMoment,sealSnapshot} from './host/snapshot.mjs'
 
 const unpack = value => inflateRawSync(Buffer.from(value, 'base64'))
 const pack = bytes => deflateRawSync(bytes).toString('base64')
@@ -124,4 +130,102 @@ test('clock write reporting success must round trip before a frame is published'
   assert.throws(() => restoreCheckpoint(core, saved, saved.fingerprint, Buffer.alloc(153600)),
     /verify restored cartridge clock/)
   assert.equal(writes, 1)
+})
+
+test('4× and sleep advance only civil RTC time through worker Load, detach and Undo',async t=>{
+  const {dir:root}=storageFixture(t)
+  const offset=3797
+  let now=start,at=0,player,worker,runner
+  const open=()=>mgba.open(rom,{civilTime:()=>now})
+  t.after(async()=>{ player?.close(); await worker?.close({abandon:true}) })
+  const timing=()=>{
+    const {frameNumber,activeMs}=runner.status()
+    return {frameNumber,activeMs,capturedAt:now}
+  }
+  const bind=position=>{
+    if (position) player.restore(position.snapshot)
+    runner=gameRunner(player,{now:()=>at,input:inputTimeline(mgba.profile),
+      frameNumber:position?.frameNumber,activeMs:position?.activeMs})
+  }
+  const check=()=>{
+    const {state,clock}=player.capture().payloads
+    registers({state:pack(state),clock:pack(clock)},now,offset)
+  }
+  const buttons=(...actions)=>{
+    for(const action of actions) runner.post({at,action,down:true})
+  }
+  const play=async ms=>runner.advance(at+=ms)
+  const slot=async action=>{
+    const time=timing(),snapshot=sealSnapshot(captureMoment(player,time))
+    const request={action,revision:worker.status().revision,number:1,snapshot,timing:time,rom,confirmed:action}
+    if (action==='save') {
+      assert.equal((await worker.slots(request)).status,'committed')
+      return
+    }
+    worker.releaseCore()
+    player.close()
+    const result=await worker.slots(request)
+    assert.equal(result.status,'completed')
+    player=open()
+    worker.attach(player)
+    bind(result.position)
+  }
+  player=open()
+  bind()
+  await play(100)
+  const initial=player.capture()
+  initial.payloads.clock.writeBigInt64LE(BigInt(offset),4)
+  player.restore(sealSnapshot(initial))
+  const opts={game:initial.game,root}
+  worker=await checkpointService(player,{...opts,session:randomUUID()})
+  buttons('a')
+  await play(650)
+  check()
+  const small=player.capture()
+  assert.equal(small.payloads.battery[1],0x3c)
+  assert.equal(small.payloads.battery.length,65536)
+  await slot('save')
+  buttons('fastForward','b')
+  now+=1000
+  assert.equal((await play(1000)).speed,4)
+  check()
+  const expanded=player.readMemory()
+  assert.equal(expanded.length,131072)
+  assert.ok(expanded.subarray(65536).every(byte=>byte===0xff))
+  const before=timing()
+  now+=13*3600000
+  const slept=await play(13*3600000)
+  assert.equal(slept.sleeps,1)
+  assert.equal(slept.speed,1)
+  assert.equal(slept.frameNumber,before.frameNumber)
+  assert.equal(slept.activeMs,before.activeMs)
+  buttons('b','select')
+  await play(90)
+  check()
+  const large=player.capture()
+  assert.equal(large.payloads.battery[65536],0xa5)
+  assert.equal(large.payloads.battery[131071],0x93)
+  await slot('load')
+  assert.deepEqual(player.capture().hashes,small.hashes)
+  assert.equal((await worker.save('detach',timing())).outcome,'committed')
+  await worker.close()
+  player.close()
+
+  now-=3609000
+  player=open()
+  worker=await checkpointService(player,{...opts,session:randomUUID()})
+  const restored=worker.takeResume()
+  assert.deepEqual(restored.snapshot.hashes,small.hashes)
+  bind(restored)
+  buttons('b')
+  await play(100)
+  check()
+  assert.deepEqual(player.readMemory(),expanded)
+  await slot('undo')
+  assert.deepEqual(player.capture().hashes,large.hashes)
+  now+=2000
+  buttons('fastForward','a')
+  await play(90)
+  check()
+  assert.deepEqual(player.readMemory(),large.payloads.battery)
 })
