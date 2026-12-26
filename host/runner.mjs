@@ -11,7 +11,7 @@ function instant(value) {
 // a fraction of a frame or accumulate a bias at non-integer rates.
 export function gameRunner(player, {now = () => performance.now(), frameNumber = 0, activeMs = 0,
   paused = false, sleepMs = 1000, onFrame = () => {}, onSpeed = () => {},
-  yieldStep = yieldTurn, canStep = () => true, input} = {}) {
+  yieldStep = yieldTurn, canStep = () => true, onSleep = () => {}, input} = {}) {
   const {fps} = timing(player.describe())
   if (![frameNumber, activeMs].every(n => Number.isSafeInteger(n) && n >= 0) ||
       !Number.isFinite(sleepMs) || sleepMs <= 0) throw RangeError('Invalid runner timing.')
@@ -47,6 +47,7 @@ export function gameRunner(player, {now = () => performance.now(), frameNumber =
     if (paused) { cursor = until; return status() }
     if (until - cursor > sleepMs) {
       ++sleeps
+      onSleep()
       return interrupt(false, until)
     }
     const branch = epoch

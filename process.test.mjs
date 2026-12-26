@@ -10,7 +10,7 @@ import {simulated} from './fixtures/console.mjs'
 import {lockGame} from './storage/lock.mjs'
 
 async function play(t, root, settings = {}) {
-  const client = await openRunner({root, rom: keypadRom(), scripted: true, ...settings})
+  const client = await openRunner({root, rom: keypadRom(), scripted: true, audioSink: 'silent', ...settings})
   t.after(() => client.disconnect())
   return client
 }
@@ -107,4 +107,35 @@ test('scripted recovery can use a test-only console without a native core', asyn
   assert.equal(step.status.frameNumber, 2)
   assert.equal(step.result.frame.buttons, 0)
   assert.equal(step.result.stats.serializationAttempts, 0)
+})
+
+test('host mute, zero-frame speed taps, focus and detach invalidate old stereo', async t => {
+  const {dir} = storageFixture(t)
+  const {request} = await play(t, dir, {audioSink: 'offline', preferences: {volume: 70, muteFastForward: true}})
+  const key = (action, at, down = true, repeated = false) => request('key', {action, down, repeated}, at)
+  await request('event', {type: 'presented'})
+  const start = await request('advance', {}, 40)
+  assert.ok(start.audio.metrics.depth > 0)
+  assert.equal(start.audio.effectiveVolume, 70)
+  await key('fastForward', 41)
+  await key('fastForward', 42, false)
+  const tap = await request('advance', {}, 42)
+  assert.equal(tap.status.frameNumber, start.status.frameNumber)
+  assert.equal(tap.audio.stream, start.audio.stream + 2)
+  assert.equal(tap.audio.metrics.depth, 0)
+  await key('fastForward', 43)
+  const fast = await request('advance', {}, 100)
+  assert.equal(fast.status.speed, 4)
+  assert.equal(fast.audio.metrics.depth, 0)
+  await key('fastForward', 101, false)
+  assert.ok((await request('advance', {}, 140)).audio.metrics.depth > 0)
+  assert.equal((await key('mute', 141)).audio.effectiveVolume, 0)
+  assert.equal((await key('mute', 142, true, true)).audio.effectiveVolume, 0)
+  assert.equal((await key('mute', 143)).audio.effectiveVolume, 70)
+  assert.equal((await key('quieter', 144)).audio.volume, 60)
+  assert.equal((await request('event', {type: 'blur'})).audio.running, false)
+  await request('event', {type: 'focus'})
+  assert.equal((await key('mute', 150)).result, 'consumed')
+  assert.equal((await request('advance', {}, 190)).audio.effectiveVolume, 60)
+  assert.equal((await key('detach', 191)).audio.metrics.depth, 0)
 })

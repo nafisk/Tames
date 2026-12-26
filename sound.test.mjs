@@ -187,3 +187,98 @@ test('a full hardware reset starts with the same stereo as cold boot', async () 
     assert.deepEqual(game.step().samples, cold)
   } finally { game.close() }
 })
+
+import {gameAudio, stereoOutput} from './host/audio.mjs'
+import {storageFixture} from './fixtures/storage.mjs'
+import {openSettings} from './settings.mjs'
+import {simulated} from './fixtures/console.mjs'
+import {readFileSync, writeFileSync} from 'node:fs'
+
+const audioPlayer = {describe: () => simulated, resetAudio() {}}
+
+test('offline host applies volume and 4× to both channels and forgets stale groups', () => {
+  const output = stereoOutput('offline')
+  const audio = gameAudio(audioPlayer, {output})
+  const pairs = new Int16Array(3000)
+  for (let i = 0; i < pairs.length; i += 2) { pairs[i] = 1000; pairs[i + 1] = -500 }
+  try {
+    assert.equal(audio.status().volume, 60)
+    audio.pause(false)
+    audio.write(pairs)
+    assert.deepEqual([...output.read(1).pcm], [600, -300])
+    assert.equal(audio.action('mute').muted, true)
+    assert.equal(audio.status().metrics.depth, 0)
+    assert.deepEqual([...output.read(1).pcm], [0, 0])
+    assert.equal(audio.action('mute').effectiveVolume, 60)
+    for (let i = 0; i < 6; ++i) audio.action('louder')
+    assert.equal(audio.status().volume, 100)
+    audio.speed(4)
+    audio.write(Int16Array.of(4, -8, 12, -16))
+    audio.write(Int16Array.of(20, -24, 28, -32))
+    for (let i = 0; i < 4; ++i) audio.write(pairs)
+    assert.deepEqual([...output.read(1).pcm], [16, -20])
+    audio.write(pairs.subarray(0, 6))
+    audio.speed(1)
+    audio.speed(4)
+    audio.speed(1)
+    assert.equal(audio.status().metrics.depth, 0)
+    audio.write(pairs)
+    assert.deepEqual([...output.read(1).pcm], [1000, -500])
+    for (let i = 0; i < 11; ++i) audio.action('quieter')
+    assert.equal(audio.status().volume, 0)
+    assert.equal(audio.action('mute').effectiveVolume, 10)
+    audio.pause(true)
+    audio.write(pairs)
+    assert.equal(audio.status().metrics.depth, 0)
+    assert.equal(audio.status().metrics.underruns, 0)
+  } finally { audio.close() }
+})
+
+test('device failure and stalled callbacks fall back to silence until a deliberate M retry', () => {
+  let time = 0, online = false, room = 1000, attempts = 0
+  const levels = []
+  const output = {start(rate, level, speed) {
+    attempts++
+    levels.push([rate, level, speed])
+    return online
+  }, stop() {}, metrics() {}, close() {}, room: () => room, write: () => online, gain: () => online}
+  const audio = gameAudio(audioPlayer, {output, now: () => time})
+  audio.pause(false)
+  assert.equal(audio.canStep(), true)
+  assert.match(audio.status().message, /Audio off .* M Retry/)
+  online = true
+  for (let i = 0; i < 100; ++i) assert.equal(audio.canStep(), true)
+  assert.equal(attempts, 1)
+  assert.equal(audio.action('mute').effectiveVolume, 60)
+  room = 0
+  assert.equal(audio.canStep(), false)
+  time = 300
+  assert.equal(audio.canStep(), true)
+  assert.equal(audio.status().failed, true)
+  room = 1000
+  assert.equal(audio.action('mute').failed, false)
+  online = false
+  audio.write(new Int16Array(2))
+  assert.equal(audio.status().failed, true)
+  online = true
+  assert.equal(audio.action('mute').effectiveVolume, 60)
+  assert.deepEqual(levels, Array(4).fill([30000, 60, 1]))
+  audio.close()
+})
+
+test('last-good recovery preserves stored gain and keeps edits temporary', t => {
+  const {dir} = storageFixture(t)
+  const saved = openSettings({root: dir})
+  saved.edit('user', 'volume', 70)
+  const path = join(dir, 'config.json')
+  writeFileSync(path, '{broken')
+  const settings = openSettings({root: dir})
+  assert.throws(() => gameAudio(audioPlayer, {settings}), /fallback/)
+  settings.choose('last-good')
+  const audio = gameAudio(audioPlayer, {settings, scope: 'user'})
+  assert.equal(audio.status().volume, 70)
+  assert.equal(audio.action('quieter').volume, 60)
+  assert.equal(audio.status().temporary, true)
+  assert.equal(readFileSync(path, 'utf8'), '{broken')
+  audio.close()
+})

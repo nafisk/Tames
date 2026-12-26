@@ -3,18 +3,21 @@ import {checksum} from '../storage/schema.mjs'
 import {inputTimeline} from '../playback.mjs'
 import {gameRunner} from './runner.mjs'
 import {lifecycle} from './lifecycle.mjs'
+import {gameAudio, stereoOutput} from './audio.mjs'
 
 const [session, branch] = process.argv.slice(2)
 if (!process.send || !session || !branch) throw Error('Private game channel required.')
 
-let player, lock, runner, life, timer, frame, fixture
+let player, lock, runner, life, timer, frame, fixture, audio
 let sequence = 0, last = 0, clock = 0, scripted = false, ended = false
 const origin = Number(process.hrtime.bigint()) / 1e6
 const now = () => scripted ? clock : Number(process.hrtime.bigint()) / 1e6 - origin
 
 function release() {
   clearTimeout(timer)
-  try { player?.close() }
+  try {
+    try { audio?.close() } finally { player?.close() }
+  }
   finally {
     player = undefined
     lock?.close()
@@ -57,9 +60,17 @@ async function open(data) {
   player = adapter.open(data.rom)
   const input = inputTimeline(adapter.profile, {controllerOrigin: data.origin,
     runnerOrigin: scripted ? 0 : origin, speedMode: data.speedMode})
-  runner = gameRunner(player, {input, now, paused: true, onFrame: value => { frame = value }})
+  const output = stereoOutput(data.audioSink ?? (scripted ? 'silent' : 'device'))
+  try {
+    audio = gameAudio(player, {output, preferences: data.preferences, now})
+  } catch (error) { output?.close(); throw error }
+  runner = gameRunner(player, {input, now, paused: true, canStep: audio.canStep,
+    onSpeed: audio.speed, onSleep: audio.reset, onFrame(value) {
+      frame = value
+      audio.write(value.samples)
+    }})
   life = lifecycle(runner, {resumePaused: data.resumePaused || data.purpose === 'recovery',
-    resetAudio: () => player.resetAudio()})
+    resetAudio: audio.pause, control: audio.control})
   if (!scripted) timer = setTimeout(tick, 0)
   return {game, info: player.describe()}
 }
@@ -67,7 +78,7 @@ async function open(data) {
 function reply(command, type, fields, done) {
   if (ended || !process.connected) return
   const {action, sequence} = command
-  process.send({session, branch, sequence, action, type, status: life?.status(), ...fields},
+  process.send({session, branch, sequence, action, type, status: life?.status(), audio: audio?.status(), ...fields},
     error => error ? stop(1) : done?.())
 }
 
