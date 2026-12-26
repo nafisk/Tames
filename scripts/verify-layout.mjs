@@ -1,0 +1,189 @@
+// Advance only in the PR that completes the corresponding move. Release
+// checks always use this revision's step, never a flag from the environment.
+import {execFileSync} from 'node:child_process'
+import {lstatSync} from 'node:fs'
+import {basename, join} from 'node:path'
+import {writerHistory} from './history.mjs'
+
+export const recordedStep = 6
+const steps = [6, 7, 8, 9, 10, 11, 12, 13, 101]
+
+// Step, destination directory, original paths. Zero keeps the entire path.
+const originals = [
+  [0, '', `
+    .gitignore .node-version BACKLOG.md build-core.sh docs/RESEARCH.md docs/TERMINAL.md
+    docs/verification/audio.md docs/verification/baseline.md docs/verification/candidate.md
+    docs/verification/display.md docs/verification/gba.md docs/verification/host.md
+    docs/verification/library.md docs/verification/release.md docs/verification/storage.md
+    docs/verification/terminals.md docs/verification/timing.md docs/verification/upgrade.md
+    package-lock.json package.json README.md ROADMAP.md scripts/verify-release.mjs terminal.mjs`],
+  [7, 'tests/systems/', 'adapter.test.mjs cartridge.test.mjs clock.test.mjs identity.test.mjs'],
+  [7, 'tests/ui/', `
+    bindings.test.mjs console-menu.test.mjs controls.test.mjs picker.test.mjs ui.test.mjs`],
+  [7, 'tests/build/', 'build.test.mjs scripts/install.test.mjs'],
+  [7, 'tests/data/', 'catalog.test.mjs library.test.mjs lock.test.mjs settings.test.mjs'],
+  [7, 'tests/app/', `
+    cli.test.mjs doctor.test.mjs host.test.mjs launch.test.mjs process.test.mjs startup.test.mjs
+    switch.test.mjs`],
+  [7, 'tests/diagnostics/', 'demo.test.mjs test.mjs'],
+  [7, 'tests/terminal/', `
+    display.test.mjs fallback.test.mjs input.test.mjs pane.test.mjs scale2x.test.mjs video.test.mjs`],
+  [7, 'tests/runtime/', `
+    frame.test.mjs frames.test.mjs lifecycle.test.mjs metrics.test.mjs runner.test.mjs
+    sound.test.mjs`],
+  [7, 'tests/data/upgrade/', 'legacy.test.mjs migration.test.mjs v1.test.mjs'],
+  [7, 'tests/data/storage/', `
+    portable.test.mjs recovery.test.mjs resume.test.mjs retention.test.mjs save-failure.test.mjs
+    schema.test.mjs slots.test.mjs storage.test.mjs transition.test.mjs writer.test.mjs`],
+  [8, 'tools/checks/', `
+    audio-check.mjs audio-fixture.mjs docs/measure.mjs docs/timing.mjs kitty-pty.py`],
+  [8, 'tools/preview/', 'build.mjs viewer.html'],
+  [8, 'tests/fixtures/', `
+    fixtures/arm.mjs fixtures/audio-endurance.mjs fixtures/candidate-pty.py fixtures/candidate.py
+    fixtures/cartridges.mjs fixtures/console.mjs fixtures/crash-checkpoint.mjs
+    fixtures/cut-detach.mjs fixtures/full-volume.mjs fixtures/home.mjs fixtures/host-pty.py
+    fixtures/inspection-pty.py fixtures/keypad.mjs fixtures/legacy-player.mjs
+    fixtures/library-pty.py fixtures/lock-holder.mjs fixtures/matrix-pty.py fixtures/pane-pty.py
+    fixtures/pane.mjs fixtures/presentation.mjs fixtures/raster.mjs fixtures/raster.py
+    fixtures/records.mjs fixtures/save-fault.mjs fixtures/shutdown-pty.py
+    fixtures/slow-checkpoint.mjs fixtures/stall-pty.py fixtures/stall.mjs
+    fixtures/storage-writer.mjs fixtures/storage.mjs fixtures/supervised.mjs fixtures/upgrade-pty.py
+    fixtures/v1.mjs`],
+  [9, 'native/audio/', 'audio-probe.c sound.c sound.h'],
+  [9, 'native/mgba/', 'bridge.c native/frame.h'],
+  [9, 'scripts/', 'native/build.mjs native/inputs.mjs'],
+  [9, 'tests/native/', 'native/frame-test.c sound-test.c'],
+  [9, 'native/macos/', 'storage/legacy-owner.c terminal/tty-probe.c'],
+  [10, 'src/diagnostics/', 'battle.js field.mjs player.mjs test-rom.mjs'],
+  [10, 'src/systems/', 'host/adapter.mjs host/profile.mjs identity.mjs'],
+  [10, 'src/systems/mgba/', 'host/mgba-input.mjs mgba.mjs native/compat.mjs native/state.mjs'],
+  [11, 'src/data/library/', `
+    library/activity.mjs library/catalog.mjs library/import.mjs library/managed.mjs
+    library/preview.mjs library/query.mjs library/repair.mjs`],
+  [11, 'src/data/', `
+    session.mjs settings.mjs storage/files.mjs storage/launch.mjs storage/lock.mjs
+    storage/preferences.mjs`],
+  [11, 'src/data/storage/', `
+    storage/generation.mjs storage/index.mjs storage/offline.mjs storage/portable.mjs
+    storage/read.mjs storage/recovery.mjs storage/retention.mjs storage/schema.mjs
+    storage/slot-service.mjs storage/slots.mjs storage/transition.mjs storage/worker.mjs
+    storage/writer.mjs`],
+  [11, 'src/data/upgrade/', 'storage/legacy.mjs storage/migrate.mjs'],
+  [12, 'src/app/', `
+    app.mjs cli.mjs doctor.mjs host/application.mjs host/controller.mjs host/launch.mjs
+    host/probe.mjs host/reconcile.mjs host/recovery.mjs host/startup.mjs host/supervisor.mjs
+    host/switch.mjs host/view-channel.mjs inspection.mjs`],
+  [12, 'src/runtime/', `
+    host/audio.mjs host/checkpoints.mjs host/child.mjs host/frame.mjs host/frames.mjs
+    host/lifecycle.mjs host/metrics.mjs host/runner.mjs host/snapshot.mjs playback.mjs`],
+  [13, 'src/terminal/', `
+    cells.mjs display.mjs fallback.mjs host/geometry.mjs raster.mjs renderer.mjs scale2x.mjs
+    terminal/input.mjs terminal/inspection.mjs terminal/pane.mjs terminal/probes.mjs
+    terminal/video.mjs`],
+  [13, 'src/ui/screens/', `
+    ui/add.mjs ui/console.mjs ui/home.mjs ui/import.mjs ui/library.mjs ui/pause.mjs ui/picker.mjs
+    ui/play.mjs ui/portable.mjs ui/preview.mjs ui/recovery.mjs ui/settings.mjs ui/setup.mjs
+    ui/slots.mjs`],
+  [13, 'src/ui/controls/', 'ui/bindings.mjs ui/controls.mjs ui/focus.mjs'],
+  [13, 'src/ui/', `
+    ui/decision.mjs ui/feedback.mjs ui/field.mjs ui/home-art.mjs ui/menu.mjs ui/navigation.mjs
+    ui/screen.mjs`],
+  [13, 'src/terminal/view/', 'ui/illustrations.mjs ui/picture.mjs ui/view.mjs'],
+  [13, 'src/ui/layouts/', 'ui/layout.mjs'],
+  [101, 'retire', `
+    starters/build.mjs starters/bundle.mjs starters/link-gba.mjs starters/night-circuit.c
+    starters/registry.mjs starters/riverbend.c`]
+]
+
+// Later files do not satisfy missing paths in the original tree.
+const additions = [
+  [0, '', `
+    docs/verification/phase-0-baseline.md scripts/history.mjs scripts/suites.mjs
+    scripts/verify-layout.mjs`],
+  [8, 'tests/fixtures/', 'fixtures/archived-v1.mjs fixtures/v1-homes.mjs']
+]
+
+export function sourcePath(file) {
+  if (!/^(?:\.node-version|\.gitignore|package(?:-lock)?\.json|.+\.(?:[ch]|m?js|md|html|py|sh))$/.test(file)
+      || /(^|\/)(?:\.env|\.native|node_modules|roms|bios|saves)(?:[./]|$)/i.test(file))
+    return false
+  return !/[\\\x00-\x1f\x7f]/.test(file) &&
+    file.split('/').every(part => part && part !== '.' && part !== '..' && part.toLowerCase() !== '.git')
+}
+
+function checkPaths(paths) {
+  const names = new Map()
+  const files = new Set()
+  for (const file of paths) {
+    if (!sourcePath(file)) throw Error('Forbidden source path')
+    if (files.has(file)) throw Error('Duplicate source path')
+    files.add(file)
+    // Compare directory spelling as well, even on case-sensitive volumes.
+    let path = ''
+    for (const part of file.split('/')) {
+      path = path ? path + '/' + part : part
+      const key = path.normalize('NFC').toLowerCase()
+      if (names.has(key) && names.get(key) !== path) throw Error('Case collision in source paths')
+      names.set(key, path)
+    }
+  }
+  return files
+}
+
+function project(rows, step) {
+  const paths = []
+  for (const [move, dir, sources] of rows) {
+    for (const source of sources.trim().split(/\s+/)) {
+      if (!move || move > step) paths.push(source)
+      else if (dir !== 'retire') paths.push(dir + basename(source))
+    }
+  }
+  return paths
+}
+
+export function layoutAt(step) {
+  if (!steps.includes(step)) throw Error('Unknown layout step')
+  const retained = project(originals, step)
+  const added = project(additions, step)
+  if (retained.length !== (step < 101 ? 233 : 227)) throw Error('Wrong original file count')
+  checkPaths([...retained, ...added])
+  return {retained, added}
+}
+
+function exact(paths, expected) {
+  const files = checkPaths(paths)
+  if (files.size !== expected.length || expected.some(path => !files.has(path)))
+    throw Error('Missing or misplaced source file')
+}
+
+export function verifyLayout(files, step = recordedStep) {
+  const {retained, added} = layoutAt(step)
+  exact(files, [...retained, ...added])
+  return {originals:retained.length, additions:added.length}
+}
+
+if (import.meta.main) {
+  const cwd = join(import.meta.dirname, '..')
+  function git(...args) {
+    return execFileSync('git', args, {cwd, encoding:'utf8', stdio:['ignore', 'pipe', 'ignore'],
+      env:{...process.env, GIT_NO_REPLACE_OBJECTS:'1', GIT_NO_LAZY_FETCH:'1', GIT_ALLOW_PROTOCOL:'file'}})
+      .split('\0').filter(Boolean)
+  }
+  try {
+    const {threeSlot} = writerHistory(cwd)
+    exact(git('ls-tree', '-rz', '--name-only', threeSlot.tree), layoutAt(6).retained)
+    for (const step of steps) layoutAt(step)
+    const files = git('ls-files', '-z', '--cached', '--others', '--exclude-standard')
+    // Include misplaced ignored saves in the audit without reading any of their contents.
+    const privatePatterns = ['**/saves/**', '**/*.sav', '**/*.srm', '**/*.rtc', '**/*.state*']
+    if (git('ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--',
+      ...privatePatterns.map(name => ':(glob,icase)' + name), ':!node_modules', ':!.native').length)
+      throw Error('Private data in the source tree')
+    const count = verifyLayout(files)
+    if (files.some(file => !lstatSync(join(cwd, file)).isFile())) throw Error('Expected regular files')
+    console.log('Layout step '+recordedStep+', '+count.originals+' original files, '+count.additions+' later files')
+  } catch {
+    console.error('Source layout mismatch. Check the full Git history and recorded moves.')
+    process.exitCode = 1
+  }
+}
