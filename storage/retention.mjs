@@ -3,7 +3,7 @@ import {join} from 'node:path'
 import {ownedGame} from './lock.mjs'
 import {checkPrivateDirectory, readPrivate, renameExclusive, syncDirectory} from './files.mjs'
 import {classifyIndexes, verifyReferences} from './index.mjs'
-import {verifyGeneration} from './read.mjs'
+import {decodePart, verifyGeneration} from './read.mjs'
 import {checkRef, checksum, decodeRecord, filenames, limits} from './schema.mjs'
 
 // Pins outliving the owner are part of both durable indexes. A live
@@ -56,8 +56,8 @@ function inspectCandidate(dir, name, game) {
       if (file === 'manifest.json') continue
       const key = Object.keys(manifest.payloads).find(part => filenames[part] === file)
       const meta = manifest.payloads[key]
-      if (!meta || checksum(readPrivate(join(dir, file), meta.stored)) !== meta.hash)
-        throw Error('Unknown retired file.')
+      if (!meta) throw Error('Unknown retired file.')
+      decodePart(readPrivate(join(dir, file), meta.stored), meta, key)
     }
   }
   return {name, id, hash, retired: !!retired}

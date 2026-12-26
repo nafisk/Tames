@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import {decodePart} from './read.mjs'
 import {randomBytes, randomUUID} from 'node:crypto'
 import {join} from 'node:path'
 import {ownedGame, protectPublication} from './lock.mjs'
@@ -58,7 +59,8 @@ function verifyPrior(lock, change) {
   for (const [name, meta] of Object.entries(manifest.payloads)) {
     if (name === 'state') continue
     const part = readGenerationPart(lock.dir, orphan.id, name)
-    if (part.length !== meta.stored || checksum(part) !== meta.hash) throw Error('Changed orphan data.')
+    try { decodePart(part, meta, name) }
+    catch { throw Error('Changed orphan data.') }
   }
   const expected = structuredClone(prior)
   expected.revision++

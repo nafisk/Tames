@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import {decodePart} from './read.mjs'
 import {randomBytes} from 'node:crypto'
 import {basename, dirname, join, resolve} from 'node:path'
 import {ownedGame} from './lock.mjs'
@@ -219,10 +220,10 @@ export function readBackup(folder) {
   const payloads = {}
   const keys = kind === 'cartridge' ? ['battery'] : Object.keys(manifest.payloads)
   for (const part of keys) {
-    const {stored, hash} = manifest.payloads[part]
+    const {stored} = manifest.payloads[part]
     const bytes = readPrivate(join(dir, filenames[part]), stored)
-    if (bytes.length !== stored || checksum(bytes) !== hash) throw Error('Changed backup payload.')
-    payloads[part] = bytes
+    try { payloads[part] = decodePart(bytes, manifest.payloads[part], part) }
+    catch { throw Error('Changed backup payload.') }
   }
   if (fs.readdirSync(dir).length !== keys.length + 2) throw Error('Unexpected backup contents.')
   if (kind === 'checkpoint') checkMemory(manifest, payloads)
@@ -239,8 +240,12 @@ function exportCopy(lock, destination, kind, ref, {manifest, payloads}) {
   const metadata = Buffer.from(JSON.stringify(header))
   function write(dir) {
     writeNew(join(dir, 'manifest.json'), encodeRecord(manifest))
-    for (const [name, bytes] of Object.entries(payloads))
-      if (kind === 'checkpoint' || name === 'battery') writeNew(join(dir, filenames[name]), bytes)
+    for (const [name, bytes] of Object.entries(payloads)) {
+      if (kind !== 'checkpoint' && name !== 'battery') continue
+      const stored = manifest.payloads[name].encoding === 'raw' ? bytes :
+        readGenerationPart(lock.dir, ref.id, name)
+      writeNew(join(dir, filenames[name]), stored)
+    }
     writeNew(join(dir, 'backup.json'), metadata)
   }
   function verify(dir) {

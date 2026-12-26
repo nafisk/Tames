@@ -161,3 +161,162 @@ test('a failed active write halts the queue and reports a pending explicit comma
   assert.deepEqual(latest().payloads, capture(1).payloads)
   assert.equal((await submit('manual', 3)).revision, 2)
 })
+
+import {Worker} from 'node:worker_threads'
+import {join} from 'node:path'
+import {checkpointService} from './host/checkpoints.mjs'
+import {gameRunner} from './host/runner.mjs'
+import {testConsole, simulated} from './fixtures/console.mjs'
+import {keypadRom} from './fixtures/keypad.mjs'
+import {mgba} from './mgba.mjs'
+import {checksum} from './storage/schema.mjs'
+import {exportSave, readBackup} from './storage/portable.mjs'
+
+async function slowStorage(t, fail = false) {
+  const f = storageFixture(t)
+  const rom = keypadRom()
+  const identity = {system: 'gba', digest: checksum(rom)}
+  const player = mgba.open(rom)
+  t.after(() => player.close())
+  const gate = new Int32Array(new SharedArrayBuffer(8)), errors = []
+  const service = await checkpointService(player, {session: 'scripted', root: f.dir, game: identity,
+    onFailure: error => errors.push(error),
+    launch: data => new Worker(new URL('./fixtures/slow-checkpoint.mjs', import.meta.url),
+      {workerData: {...data, gate: gate.buffer, fail}})})
+  function release(n) {
+    Atomics.store(gate, 1, n)
+    Atomics.notify(gate, 1)
+  }
+  async function waiting(n) {
+    const current = Atomics.load(gate, 0)
+    if (current < n) await Atomics.waitAsync(gate, 0, current, 5000).value
+    assert.equal(Atomics.load(gate, 0), n)
+  }
+  t.after(async () => { release(2); await service.close({abandon: true}) })
+  const runner = gameRunner(player, {now: () => 0})
+  runner.setSpeed(4)
+  return {f, identity, service, player, waiting, release, runner, errors}
+}
+
+test('compression and flush stalls never block 4×, explicit saves supersede the pending autosave', async t => {
+  const {f, identity, service, player, waiting, release, runner} = await slowStorage(t)
+  let last
+  async function play(from, through) {
+    for (let n = from; n <= through; ++n) {
+      const progress = await runner.advance(n * 1000)
+      assert.equal(progress.activeMs, n * 1000)
+      assert.equal(progress.frameNumber, Math.floor(n * 4 * player.describe().fps))
+      const op = service.automatic(progress)
+      assert.equal(!!op, n % 5 === 0)
+      if (op) last = op
+    }
+  }
+  await play(1, 5)
+  const first = last
+  await waiting(1)
+  assert.throws(() => lockGame(identity, f.dir), {code: 'EBUSY'})
+  await play(6, 10)
+  const second = last
+  release(1)
+  await waiting(2)
+  await play(11, 15)
+  assert.equal((await second).outcome, 'superseded')
+  assert.equal(service.status().active, 'autosave')
+  assert.equal(service.status().pending, 'autosave')
+  await play(16, 16)
+  const exact = player.capture()
+  const final = service.save('detach', runner.status())
+  assert.equal((await last).outcome, 'superseded')
+  assert.equal(service.status().pending, 'detach')
+  await assert.rejects(service.save('autosave', runner.status()), {code: 'EORDER'})
+  release(2)
+  assert.equal((await first).revision, 1)
+  assert.equal((await final).revision, 2)
+  assert.equal(await service.close(), 0)
+  const lock = lockGame(identity, f.dir)
+  t.after(() => lock.close())
+  const history = initializeIndex(lock).histories[0]
+  assert.equal(readGeneration(lock, history.previous).manifest.activeMs, 5000)
+  const {manifest, payloads} = readGeneration(lock, history.current)
+  assert.equal(manifest.activeMs, 16000)
+  assert.equal(manifest.payloads.state.encoding, 'deflate')
+  assert.equal(manifest.payloads.battery.encoding, 'raw')
+  assert.deepEqual(payloads, exact.payloads)
+  const copy = exportSave(lock, history.current, join(f.root, 'export'), 'checkpoint')
+  assert.deepEqual(readBackup(copy.destination).payloads, exact.payloads)
+  const path = join(lock.dir, 'generations', history.current.id, 'state.bin')
+  const packed = fs.readFileSync(path)
+  packed[packed.length - 1] ^= 128
+  fs.writeFileSync(path, packed)
+  assert.throws(() => readGeneration(lock, history.current), /payload/)
+})
+
+test('a worker error freezes admission until explicit retry, with a fresh branch after a barrier', async t => {
+  const {service, runner, errors, release, waiting} = await slowStorage(t, true)
+  const timing = await runner.advance(100)
+  const operation = service.automatic(timing, true)
+  await waiting(1)
+  release(2)
+  await assert.rejects(operation, {code: 'ENOSPC'})
+  for (let i = 1; i < 10; ++i) assert.equal(service.automatic({activeMs: i * 5000}), undefined)
+  assert.equal(errors.length, 1)
+  assert.equal(service.status().sequence, 1)
+  assert.equal((await service.retry()).outcome, 'committed')
+  const barrier = await service.save('barrier')
+  assert.equal(barrier.outcome, 'drained')
+  await assert.rejects(service.save('autosave', timing), {code: 'EORDER'})
+  assert.throws(() => service.resumeBranch({...barrier, branch: 10}, timing), {code: 'EORDER'})
+  assert.equal((await service.resumeBranch(barrier, timing)).branch, 1)
+  assert.throws(() => service.resumeBranch(barrier, timing), {code: 'EORDER'})
+  assert.equal((await service.save('detach', timing)).branch, 1)
+  await service.close()
+})
+
+test('the test console plays beyond five seconds and exits without a worker or serialization', async () => {
+  const {adapter, stats} = testConsole()
+  const player = adapter.open(simulated.probe('fixture.sim').rom)
+  try {
+    const service = await checkpointService(player, {launch: () => assert.fail('unexpected worker')})
+    assert.equal(service, null)
+    const runner = gameRunner(player, {now: () => 0})
+    for (let i = 1; i <= 6; ++i) {
+      const status = await runner.advance(i * 1000)
+      service?.automatic(status)
+    }
+    service?.automatic(runner.pause(6000), true)
+    await service?.save('detach', runner.status())
+    assert.equal(stats.steps, 360)
+    assert.equal(stats.serializationAttempts, 0)
+  } finally { player.close() }
+})
+
+test('compression rejects trailing bytes, truncated data, wrong decoded hashes and expansion over the declared length', async () => {
+  const {deflateRawSync} = await import('node:zlib')
+  const {decodePart} = await import('./storage/read.mjs')
+  const raw = Buffer.alloc(65536, 7)
+  const encoded = deflateRawSync(raw)
+  const decode = (stored, fields) => decodePart(stored, {hash: checksum(raw), encoding: 'deflate',
+    stored: stored.length, storedHash: checksum(stored), decoded: raw.length, ...fields}, 'state')
+  assert.deepEqual(decode(encoded), raw)
+  assert.throws(() => decode(Buffer.concat([encoded, Buffer.from([0])])))
+  assert.throws(() => decode(encoded.subarray(0, -1)))
+  assert.throws(() => decode(encoded, {hash: '0'.repeat(64)}))
+  assert.throws(() => decode(encoded, {decoded: raw.length - 1}))
+})
+
+test('resuming an older or newer timeline resets the five-second deadline only after admission', async t => {
+  const {service, runner, release} = await slowStorage(t)
+  release(2)
+  const timing = await runner.advance(100)
+  for (const activeMs of [60000, 10000, 99000]) {
+    const barrier = await service.save('barrier')
+    const previous = service.status().nextSave
+    const resume = service.resumeBranch(barrier, {activeMs})
+    assert.equal(service.status().nextSave, previous)
+    await resume
+    assert.equal(service.status().nextSave, activeMs + 5000)
+    assert.equal(service.automatic({...timing, activeMs: activeMs + 4999}), undefined)
+    assert.equal((await service.automatic({...timing, activeMs: activeMs + 5000})).outcome, 'committed')
+  }
+  await service.close()
+})

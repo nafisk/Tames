@@ -80,8 +80,13 @@ export async function openRunner({purpose = 'play', scripted = false, ...options
     if (closing) return closed
     const ack = request('close')
     closing = true
-    shutdown = setTimeout(() => child.kill('SIGKILL'), 2000).unref()
-    closingResult = ack.then(() => closed, async error => { await stop(); throw error })
+    // A clean close waits for durable publication. Only an abandoned
+    // parent channel has a forced shutdown deadline.
+    closingResult = ack.then(() => closed, error => {
+      closingResult = undefined
+      closing = !child.connected
+      throw error
+    })
     return closingResult
   }
   const deadline = setTimeout(stop, 10000).unref()
