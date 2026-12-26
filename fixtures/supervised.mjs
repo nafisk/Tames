@@ -12,12 +12,15 @@ if (!root || root !== process.env.TAMES_HOME || !process.stdin.isTTY) throw Erro
 function report(data) { process.stderr.write(JSON.stringify(data) + '\n') }
 const runner = await openRunner({root, rom: keypadRom(), scripted: true, audioSink: 'offline'})
 const probes = terminalProbes()
-const owner = await openTerminal({runner, probes, onBytes(bytes) {
+const owner = await openTerminal({runner, probes, output: {measure: process.argv[3] === 'measure'}, onBytes(bytes) {
   if (bytes.includes(100)) owner.close()
 }})
 const {view} = owner
 await view.request('control', probes.begin(0))
 await view.request('text', 'Test')
+if (process.argv[3] === 'measure') {
+  await Promise.all([view.request('text', 'First'), view.request('text', 'Second')])
+}
 await runner.request('event', {type: 'presented'})
 const sample = await runner.request('advance', {}, 75)
 if (process.argv[3] === 'interrupt')
@@ -30,5 +33,5 @@ lockGame(runner.ready.game, root).close()
 await new Promise(resolve => {
   const guard = setTimeout(resolve, 3000)
   process.once('SIGUSR2', () => { clearTimeout(guard); resolve() })
-  report({...result, raw: !!process.stdin.isRaw})
+  report({...result, raw: !!process.stdin.isRaw, video: view.measurements})
 })

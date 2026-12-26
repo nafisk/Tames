@@ -165,6 +165,7 @@ test('a failed active write halts the queue and reports a pending explicit comma
 import {Worker} from 'node:worker_threads'
 import {join} from 'node:path'
 import {checkpointService} from './host/checkpoints.mjs'
+import {measurements} from './host/metrics.mjs'
 import {gameRunner} from './host/runner.mjs'
 import {testConsole, simulated} from './fixtures/console.mjs'
 import {keypadRom} from './fixtures/keypad.mjs'
@@ -179,7 +180,8 @@ async function slowStorage(t, fail = false) {
   const player = mgba.open(rom)
   t.after(() => player.close())
   const gate = new Int32Array(new SharedArrayBuffer(8)), errors = []
-  const service = await checkpointService(player, {session: 'scripted', root: f.dir, game: identity,
+  const metrics = measurements()
+  const service = await checkpointService(player, {session: 'scripted', root: f.dir, game: identity, metrics,
     onFailure: error => errors.push(error),
     launch: data => new Worker(new URL('./fixtures/slow-checkpoint.mjs', import.meta.url),
       {workerData: {...data, gate: gate.buffer, fail}})})
@@ -195,11 +197,11 @@ async function slowStorage(t, fail = false) {
   t.after(async () => { release(2); await service.close({abandon: true}) })
   const runner = gameRunner(player, {now: () => 0})
   runner.setSpeed(4)
-  return {f, identity, service, player, waiting, release, runner, errors}
+  return {f, identity, service, player, waiting, release, runner, errors, metrics}
 }
 
 test('compression and flush stalls never block 4×, explicit saves supersede the pending autosave', async t => {
-  const {f, identity, service, player, waiting, release, runner} = await slowStorage(t)
+  const {f, identity, service, player, waiting, release, runner, metrics} = await slowStorage(t)
   let last
   async function play(from, through) {
     for (let n = from; n <= through; ++n) {
@@ -232,6 +234,9 @@ test('compression and flush stalls never block 4×, explicit saves supersede the
   release(2)
   assert.equal((await first).revision, 1)
   assert.equal((await final).revision, 2)
+  assert.equal(metrics.report().saves.peakPending, 1)
+  assert.equal(metrics.report().saves.replaced, 2)
+  assert.equal(metrics.report().saves.committed.count, 2)
   assert.equal(await service.close(), 0)
   const lock = lockGame(identity, f.dir)
   t.after(() => lock.close())
