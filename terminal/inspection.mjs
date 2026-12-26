@@ -8,7 +8,7 @@ import {terminalProbes, graphicsProbe} from './probes.mjs'
 // three handles and writes only to the controlling terminal.
 export function probeForeground() {
   if (!isatty(0) || !isatty(1) || process.stdin.isRaw || process.stdin.listenerCount('data')) return {}
-  const probes = terminalProbes(), graphics = graphicsProbe()
+  const probes = terminalProbes({passive: true}), graphics = graphicsProbe()
   const command = Buffer.concat([probes.begin(0), Buffer.from('\x1b[<u'), graphics.query])
   const helper = fileURLToPath(new URL('../.native/tty-probe', import.meta.url))
   const result = spawnSync(helper, [command.toString()], {
@@ -16,7 +16,7 @@ export function probeForeground() {
   })
   if (result.status !== 0 || result.error) return {}
   const pattern = /\x1b(?:\[[0-9?;$]{1,100}[ytcu]|_G[^\x1b]{1,256}\x1b\\)/g
-  for (const [raw] of result.stdout.toString('ascii').matchAll(pattern)) {
+  for (const [raw] of result.stdout.toString('latin1').matchAll(pattern)) {
     probes.observe(raw, 0)
     graphics.observe(raw)
   }

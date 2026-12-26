@@ -4,7 +4,7 @@ import {mkdtempSync, rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {createTestRenderer} from '@opentui/core/testing'
-import {ImageRenderable, NativeImagePool} from '@opentui/core'
+import {ImageRenderable, NativeImagePool, rgbToHex} from '@opentui/core'
 import {showPreview} from './ui/preview.mjs'
 import {playback} from './playback.mjs'
 import {attach} from './player.mjs'
@@ -120,9 +120,13 @@ test('late pixel reports, capability loss, tmux, Sixel and tiny splits recover w
   setPixels(null)
   assert.equal(screen.draw().protocol,'blocks')
   setPixels(rex)
+  assert.equal(screen.draw().protocol,'blocks')
+  assert.match(screen.draw().method, /Sixel size limit/)
+  setPixels({width:240,height:163})
   assert.equal(screen.draw().protocol,'sixel')
   await view.renderOnce()
-  assert.equal(image().height,880)
+  assert.equal(image().height,160)
+  setPixels(rex)
   view.resize(11,4)
   await view.renderOnce()
   assert.match(view.captureCharFrame(),/Paused/)
@@ -295,4 +299,23 @@ test('native Fast and Sharp use the adapter dimensions', async t => {
     verifyNearest(image.raw(),pixels,320,240)
     screen.nextMode()
   }
+})
+
+test('large Sharp falls back to native without smoothing and reduced Blocks retain the source colors', async t => {
+  const {view, player, image, start, setPixels} = await fixture(t)
+  setPixels({width: 1920, height: 1280})
+  Object.assign(player.ui, {smooth: true, layout: 'Fill', hideHud: true})
+  const screen = start()
+  assert.match(screen.draw().method, /Fast \(size limit\)/)
+  await view.renderOnce()
+  assert.deepEqual([image().width, image().height], [240,160])
+  view.mockInput.pressKey('g')
+  view.mockInput.pressKey('g')
+  view.resize(80,24)
+  screen.draw(true)
+  await view.renderOnce()
+  const lines = view.captureSpans().lines
+  assert.equal(lines.length, 24)
+  for (const line of lines) for (const span of line.spans) assert.equal(rgbToHex(span.bg), '#123456')
+  assert.equal(player.ui.smooth, true)
 })

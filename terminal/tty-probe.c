@@ -33,9 +33,12 @@ int main(int argc, char **argv) {
     if (fd < 0 || fd >= FD_SETSIZE || !foreground(fd) || tcgetattr(fd, &saved) ||
         !(saved.c_lflag & ICANON) || !(saved.c_lflag & ECHO)) return 1;
 
-    // Do not let a catchable signal leave the terminal in noncanonical mode.
+    // Defer termination until restoration, retaining TTY job control.
     sigset_t blocked;
-    sigfillset(&blocked);
+    sigemptyset(&blocked);
+    int signals[] = {SIGINT, SIGQUIT, SIGHUP, SIGTERM, SIGTSTP, SIGPIPE};
+    for (size_t i = 0; i < sizeof(signals) / sizeof(*signals); ++i)
+        sigaddset(&blocked, signals[i]);
     if (sigprocmask(SIG_BLOCK, &blocked, NULL)) return 1;
     attr = saved;
     attr.c_lflag &= ~(ICANON | ECHO);
@@ -45,8 +48,23 @@ int main(int argc, char **argv) {
     char bytes[4096];
     size_t count = 0, size = strlen(argv[1]);
     int pending;
-    if (ioctl(fd, FIONREAD, &pending) == 0 && pending == 0 && foreground(fd) &&
-        write(fd, argv[1], size) == (ssize_t)size) {
+    ssize_t written = 0;
+    if (ioctl(fd, FIONREAD, &pending) == 0 && pending == 0 && foreground(fd))
+        written = write(fd, argv[1], size);
+    if (written > 0 && written < (ssize_t)size) {
+        const char *pop = strstr(argv[1], "\033[<u");
+        // A partial write may have pushed keyboard flags. Complete the
+        // pop before returning, even if the graphics query was truncated.
+        if (pop && written >= 6 && written < pop - argv[1] + 4 && foreground(fd)) {
+            struct timeval wait = {0, 100000};
+            fd_set writable;
+            FD_ZERO(&writable);
+            FD_SET(fd, &writable);
+            if (select(fd + 1, NULL, &writable, NULL, &wait) > 0 && foreground(fd))
+                (void)write(fd, "\033[<u", 4);
+        }
+    }
+    if (written == (ssize_t)size) {
         int64_t end = millis() + 320, remaining;
         while (count < sizeof(bytes) && (remaining = end - millis()) > 0) {
             fd_set set;
@@ -59,6 +77,6 @@ int main(int argc, char **argv) {
             count += (size_t)n;
         }
     }
-    if (tcsetattr(fd, TCSANOW, &saved)) return 1;
+    if (!foreground(fd) || tcsetattr(fd, TCSANOW, &saved)) return 1;
     return fwrite(bytes, 1, count, stdout) == count ? 0 : 1;
 }

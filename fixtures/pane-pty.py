@@ -1,4 +1,5 @@
 """Exercise real stdout/controlling-terminal separation and OpenTUI sessions."""
+import base64
 import fcntl
 import json
 import os
@@ -13,6 +14,7 @@ import tempfile
 import termios
 import time
 import tty
+import zlib
 
 master, slave = pty.openpty()
 os.setsid()
@@ -34,17 +36,19 @@ def read_terminal(scale, delay=False):
         if not scale:
             continue
         if image:
-            os.write(master, b"\x1b_Gi=" + image + b";OK\x1b\\")
+            reply = b"EINVAL:refused" if scale in ("deny", "sixel") else b"OK"
+            os.write(master, b"\x1b_Gi=" + image + b";" + reply + b"\x1b\\")
         elif kind == b"14t":
             if delay:
                 time.sleep(0.05)
-            os.write(master, f"\x1b[4;{384*scale};{640*scale}t".encode())
+            h, w = (384*scale, 640*scale) if isinstance(scale, int) else (1280, 1920)
+            os.write(master, f"\x1b[4;{h};{w}t".encode())
         elif kind == b"?u":
             os.write(master, b"\x1b[?11u")
         elif kind == b"?1004$p":
             os.write(master, b"\x1b[?1004;1$y")
         else:
-            os.write(master, b"\x1b[?1;2c")
+            os.write(master, b"\x1b[?1;4c" if scale == "sixel" else b"\x1b[?1;2c")
 
 def doctor(mode):
     captured.clear()
@@ -60,7 +64,7 @@ def doctor(mode):
         end = time.monotonic() + 5
         while child.poll() is None and time.monotonic() < end:
             if select.select([master], [], [], 0.05)[0]:
-                read_terminal(2)
+                read_terminal({"deny": "deny", "silent": 0}.get(mode, 2))
         out, err = child.communicate(timeout=1)
         assert child.returncode == 0 and not err, err
         while select.select([master], [], [], 0)[0]:
@@ -71,6 +75,10 @@ def doctor(mode):
         assert captured.count(b"\x1b[>11u") == captured.count(b"\x1b[<u") == 1
         assert b"1280" in captured and b"kitty" in captured, captured
         assert b"\x1b" not in captured[captured.index(b"build"):]
+    elif mode in ("deny", "silent"):
+        text = captured[captured.index(b"build"):]
+        assert b"\x1b" not in text
+        assert (b"unsupported" if mode == "deny" else b"untested") in text
     else:
         assert b"\x1b" not in captured and b"untested" in (out or captured), captured
         if mode == "json":
@@ -87,12 +95,13 @@ def report(child, scale):
                 line = child.stderr.readline()
                 assert line.startswith(b"{"), (line, child.poll(), captured[-300:])
                 value = json.loads(line)
-                print(value['epoch'], value['protocol'], value['pixels'], value['source'])
+                assert value['output']['submitted']
+                print(value['epoch'], value['protocol'], value['pixels'], value['output']['method'])
                 assert value['frame'] == 0
                 return value
     raise AssertionError(captured[-300:])
 
-for mode in ("foreground", "claimed", "pipe", "json", "background"):
+for mode in ("foreground", "claimed", "pipe", "json", "background", "deny", "silent"):
     doctor(mode)
 if "--doctor" in sys.argv:
     sys.exit(0)
@@ -117,6 +126,40 @@ with tempfile.TemporaryDirectory() as root:
             assert report(child, 1)["source"] == "kitty"
             os.write(master, b"\x1b[I")
             assert report(child, 1)["audio"]["status"] in ("available", "no-output")
+            for mode in ("deny", "sixel", "large"):
+                mark = len(captured)
+                os.write(master, b"r")
+                result = report(child, mode)
+                while select.select([master], [], [], 0)[0]:
+                    read_terminal(mode)
+                output = result["output"]
+                if mode == "large":
+                    assert output["video"] == "Fast" and not output["smooth"], output
+                    chunks = []
+                    placed = False
+                    for body in re.findall(rb"\x1b_G([^\x1b]+)\x1b\\", captured[mark:]):
+                        header, _, data = body.partition(b";")
+                        fields = dict(kv.split("=", 1) for kv in header.decode().split(","))
+                        if fields.get("a") == "t":
+                            assert (fields["s"], fields["v"]) == ("240", "160")
+                            compressed = fields.get("o") == "z"
+                            chunks = [data]
+                        elif "a" not in fields and chunks:
+                            chunks.append(data)
+                        elif fields.get("a") == "p" and chunks:
+                            assert (fields["c"], fields["r"]) == ("80", "23"), fields
+                            assert (fields["w"], fields["h"]) == ("240", "160"), fields
+                            raw = base64.b64decode(b"".join(chunks), validate=True)
+                            rgb = zlib.decompress(raw) if compressed else raw
+                            expected = b"".join(((i*7919) & 0xffffff).to_bytes(3, "big") for i in range(38400))
+                            assert rgb == expected
+                            placed = True
+                    assert placed
+                else:
+                    assert output["video"] == "Blocks" and "retry" in output["method"], result
+                    assert b"a=t," not in captured[mark:]
+                    if mode == "sixel":
+                        assert result["graphics"] == "sixel"
             os.write(master, b"d")
             assert child.wait(timeout=5) == 0
         finally:

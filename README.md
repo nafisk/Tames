@@ -108,6 +108,7 @@ npm run build
 npm test
 npm run test:pcm
 python3 kitty-pty.py
+python3 fixtures/pane-pty.py
 ```
 
 The core build fetches [libretro/mGBA](https://github.com/libretro/mgba/tree/0756cfb071bf1031b60777cfa02efa360a015c32) into `~/Developer/termgba-mgba` if missing. It builds an isolated source copy in `.native` and enables the savedata flag during restore so the cartridge save continues to reflect writes immediately after reattaching. The source checkout stays unmodified. mGBA's license files remain in the checkout. The local build and session data stay out of Git.

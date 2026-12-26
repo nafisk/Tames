@@ -1,6 +1,7 @@
 import {PassThrough} from 'node:stream'
 import {createCliRenderer, NativeSession, TextRenderable, resolveImageRenderProtocol} from '@opentui/core'
 import {measurements, measureWriter} from '../host/metrics.mjs'
+import {pictures} from './picture.mjs'
 
 export async function createView({width, height, measure}) {
   const replies = new PassThrough()
@@ -18,6 +19,7 @@ export async function createView({width, height, measure}) {
   const body = new TextRenderable(renderer, {wrapMode: 'none'})
   let keyboard = false
   renderer.root.add(body)
+  const picture = pictures(renderer, state, metrics)
   function info() {
     return {columns: renderer.width, rows: renderer.height, pixels: renderer.resolution,
       protocol: resolveImageRenderProtocol('auto', renderer.capabilities, !!renderer.resolution),
@@ -29,8 +31,12 @@ export async function createView({width, height, measure}) {
     switch (type) {
       case 'info': return info()
       case 'clear':
+        picture.clear()
         body.content = ''
         break
+      case 'frame':
+        body.content = ''
+        return picture.show(data)
       case 'metrics': return metrics ? metrics.report().video : null
       case 'reply':
         if (!Buffer.isBuffer(data) || data.length > 8192 || data[0] !== 27)
@@ -39,6 +45,7 @@ export async function createView({width, height, measure}) {
         return info()
       case 'text':
         if (typeof data !== 'string' || data.length > 65536) throw Error('Invalid view text.')
+        picture.clear()
         body.content = data.replace(/[\p{Cc}\p{Bidi_Control}]/gu, char => char === '\n' ? char : '')
         break
       case 'resize': renderer.resize(data.width, data.height); break
@@ -69,6 +76,7 @@ export async function createView({width, height, measure}) {
     try {
       if (keyboard) await run('control', Buffer.from('\x1b[<u'))
     } finally {
+      picture.clear()
       renderer.destroy()
       try { await renderer.closed }
       finally { replies.destroy(); if (restore) restore() }

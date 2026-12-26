@@ -127,6 +127,46 @@ def check_no_personal_history(env):
     print("Verified demo-only Home and explicit resume behavior.")
 
 
+def check_forced_text(env):
+    root = Path(__file__).resolve().parent
+    path = str(Path(env["HOME"]) / "original.gba")
+    subprocess.run(["node", "--input-type=module", "-e",
+                    "import {testRom} from './test-rom.mjs';"
+                    "import {writeFileSync} from 'node:fs'; writeFileSync(process.argv[1],testRom())",
+                    path], cwd=root, env=env, check=True)
+    # The simulated terminal advertises Kitty but discards all placements.
+    for args in ([path], ["--video", "blocks", "--resume"]):
+        master, slave = pty.openpty()
+        resize(slave, 80, 24)
+        child = subprocess.Popen(["node", "--experimental-ffi", "terminal.mjs", *args],
+                                 cwd=root, env=env, stdin=slave, stdout=slave, stderr=subprocess.PIPE)
+        try:
+            captured = bytearray()
+            end = time.monotonic() + 5
+            detached = answered = False
+            while child.poll() is None and time.monotonic() < end:
+                if not select.select([master], [], [], .05)[0]:
+                    continue
+                captured.extend(os.read(master, 65536))
+                if not answered and b"\x1b[14t" in captured:
+                    os.write(master, b"\x1b_Gi=31337;OK\x1b\\\x1b[?11u\x1b[4;384;640t")
+                    answered = True
+                uploaded = re.search(rb"\x1b_G[^\x1b]*a=t,", captured)
+                if len(args) > 1:
+                    assert not uploaded
+                if not detached and answered and (uploaded if len(args) == 1 else b"Blocks" in captured):
+                    key(master, "d")
+                    detached = True
+            assert detached and child.wait(timeout=2) == 0, captured[-120:]
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+            os.close(master)
+            os.close(slave)
+    print("Verified forced Blocks resume after discarded graphics.")
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="termgba-pty-") as home:
         env = dict(PATH=os.environ["PATH"], HOME=home, TERMGBA_HOME=home,
@@ -160,6 +200,7 @@ def main():
         assert not (Path(home) / "last.json").exists()
         assert json.loads(save.read_text()) == data
         print("Verified detach, checkpoint, lock cleanup and clean exit.")
+        check_forced_text(env)
 
 
 if __name__ == "__main__":

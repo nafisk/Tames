@@ -77,6 +77,8 @@ test('OpenTUI switches Scale2x on static frames and bypasses non-Sharp modes',as
   screen.nextMode()
   assert.equal((await draw('Kitty Sharp Scale2x')).width,960)
   resolution=null
-  assert.equal((await draw('Kitty Sharp')).width,240)
+  const unmeasured=await draw('Kitty Fast (unmeasured pane)')
+  assert.deepEqual([unmeasured.width,unmeasured.height],[240,160])
+  assert.equal(ui.smooth,true)
   assert.deepEqual(pixels,before)
 })
