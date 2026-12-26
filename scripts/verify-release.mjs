@@ -106,7 +106,7 @@ try {
   check('npm run test:pcm','npm','run','test:pcm')
   for (const script of ['kitty-pty.py','fixtures/host-pty.py','fixtures/pane-pty.py',
     'fixtures/pane-pty.py --home','fixtures/pane-pty.py --library',
-    'fixtures/matrix-pty.py','fixtures/library-pty.py','fixtures/candidate-pty.py'])
+    'fixtures/matrix-pty.py','fixtures/library-pty.py','fixtures/candidate-pty.py','fixtures/upgrade-pty.py'])
     check(script,'python3',...script.split(' '))
   check('blocked terminal','node','--experimental-ffi','docs/measure.mjs','--stall')
   console.log('Automated checks passed. Verify live hardware and upgrades separately.')
