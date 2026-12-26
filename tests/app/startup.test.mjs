@@ -2,13 +2,17 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {openSync, closeSync, readFileSync} from 'node:fs'
 import {join} from 'node:path'
-import {coldPicture, presentFirst} from '../../src/app/startup.mjs'
+import {execFileSync} from 'node:child_process'
+import {presentFirst} from '../../src/app/startup.mjs'
+import {coldPicture} from '../../src/runtime/frame.mjs'
+import {inputFocus} from '../../src/ui/controls/focus.mjs'
+import {paintScreen} from '../../src/ui/screen.mjs'
 import {frameDelivery} from '../../src/runtime/frames.mjs'
 import {openRunner, openView} from '../../src/app/controller.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
 import {keypadLog, keypadRom} from '../fixtures/keypad.mjs'
 import {simulated} from '../fixtures/console.mjs'
-import {presentToMemory} from '../fixtures/presentation.mjs'
+import {memoryPaint, presentToMemory} from '../fixtures/presentation.mjs'
 
 const options = {pane: {epoch: 2}, video: 'Blocks'}
 function heldView() {
@@ -18,8 +22,7 @@ function heldView() {
     assert.equal(data.kind, 'first')
     start.resolve(data)
     const override = await wait.promise
-    const {session, branch, geometry, sequence, ticket} = data
-    return {session, branch, geometry, sequence, ticket, submitted: true, ...override}
+    return {...memoryPaint(data), ...override}
   }})
   return {delivery, sent: start.promise, finish: wait.resolve}
 }
@@ -95,16 +98,19 @@ for (const scenario of ['timeout', 'stale', 'missing', 'sequence', 'ticket', 'br
     const {dir} = storageFixture(t)
     const runner = await runnerFor(t, dir)
     const screen = heldView()
-    const launch = presentFirst(runner, screen.delivery, options, {timeout: scenario === 'timeout' ? 160 : 3000})
+    if (scenario === 'timeout') t.mock.timers.enable({apis:['setTimeout']})
+    const launch = presentFirst(runner, screen.delivery, options, {timeout: 3000})
     const failed = scenario === 'resize' ? launch : assert.rejects(launch, {code:'EPICTURE'})
     const sent = await screen.sent
     if (scenario === 'resize') {
       screen.delivery.invalidate()
       assert.deepEqual(await failed, {presented:false, stale:true})
     } else {
-      if (scenario !== 'timeout') screen.finish(scenario === 'missing' ? {submitted: false} :
+      if (scenario === 'timeout') t.mock.timers.tick(3000)
+      else screen.finish(scenario === 'missing' ? {submitted: false} :
         scenario === 'stale' ? {geometry: 1} : {[scenario]: 'wrong'})
       await failed
+      if (scenario === 'timeout') t.mock.timers.reset()
     }
     screen.finish()
     const status = await runner.request('advance', {}, 500)
@@ -125,12 +131,17 @@ test('real OpenTUI Blocks fallback presents the first valid simulated frame and 
   const runner = await runnerFor(t, dir, {system:'simulated', rom:simulated.probe('fixture.sim').rom, resumePaused:true})
   const path = join(root, 'screen')
   const fd = openSync(path, 'w')
-  const view = await openView({fd})
+  let pane = {epoch: 1}
+  const view = await openView({fd, currentPane: () => pane})
   closeSync(fd)
   t.after(() => view.disconnect())
-  const result = await presentFirst(runner, frameDelivery(view), {
+  const delivery = frameDelivery(view)
+  const result = await presentFirst(runner, delivery, {
     pane: {epoch: 1, state: view.ready, protocol: 'blocks', reason: 'Graphics unavailable'}})
   assert.equal(result.picture.video, 'Blocks')
+  assert.equal(delivery.isCurrentPicture(result.picture), true)
+  pane = {epoch: 2}
+  assert.equal(delivery.isCurrentPicture(result.picture), false)
   assert.equal(result.status.frameNumber, 2)
   assert.deepEqual(result.status.reasons, ['wake'])
   const step = await runner.request('advance', {}, 500)
@@ -148,4 +159,165 @@ test('real OpenTUI Blocks fallback presents the first valid simulated frame and 
   assert.equal((await runner.request('advance',{},550)).result.stats.serializationAttempts,0)
   assert.equal((await runner.close({leaveWithoutSaving:true})).code,0)
   assert.equal(runner.receipt,undefined)
+})
+
+test('the runtime loads the cold boot and receipt contract without app startup', t => {
+  const {root, env, snapshot} = storageFixture(t)
+  const source = new URL('../../src/', import.meta.url).href
+  execFileSync(process.execPath, ['--experimental-ffi', '--input-type=module', '-e', `
+    import assert from 'node:assert/strict'
+    import {registerHooks} from 'node:module'
+    const source = process.argv[1], seen = new Set()
+    registerHooks({resolve(specifier, context, next) {
+      const result = next(specifier, context)
+      if (context.parentURL === source + 'contracts/receipt.mjs') throw Error('Impure receipt contract')
+      seen.add(result.url)
+      return result
+    }})
+    await import(source + 'runtime/runner.mjs')
+    await assert.rejects(import(source + 'runtime/child.mjs'), /Private game channel required/)
+    assert.ok(seen.has(source + 'runtime/frame.mjs'))
+    assert.ok(seen.has(source + 'contracts/receipt.mjs'))
+    assert.ok(!seen.has(source + 'app/startup.mjs'))
+  `, source], {cwd:root, env, timeout:10000})
+  assert.deepEqual(snapshot(), [])
+})
+
+const rejected = [
+  {action:'screen'}, {kind:'ordinary'}, {epoch:2}, {paneRevision:1}, {geometry:1},
+  {session:'old'}, {branch:'old'}, {ticket:1}, {sequence:2}, {ticket:undefined},
+  {submitted:false}, {submitted:1}, {tiny:true}, {tiny:undefined}, {columns:11}, {rows:4},
+  {accepts:false}, {skipped:true}, {failed:true}
+]
+
+test('a bad view reply never reaches the presented event, including a failed or tiny write', async t => {
+  const {dir} = storageFixture(t)
+  const runner = await runnerFor(t, dir)
+  const requests = []
+  const client = {ready:runner.ready, request(action, data) {
+    requests.push(action)
+    return runner.request(action, data)
+  }}
+  for (const override of rejected) {
+    const screen = heldView()
+    const failed = assert.rejects(presentFirst(client, screen.delivery, options), {code:'EPICTURE'})
+    await screen.sent
+    screen.finish(override)
+    await failed
+  }
+  assert.deepEqual(requests, rejected.map(() => 'picture'))
+  const frozen = await runner.request('advance', {}, 500)
+  assert.deepEqual(frozen.status.reasons, ['present'])
+  assert.equal(frozen.status.activeMs, 0)
+  assert.equal(frozen.audio.running, false)
+  await runner.close()
+  assert.equal(runner.receipt, undefined)
+})
+
+test('the runner checks the reserved sequence, ticket and paint independently and consumes once', async t => {
+  const {dir} = storageFixture(t)
+  const runner = await runnerFor(t, dir)
+  const screen = heldView()
+  const launch = presentFirst(runner, screen.delivery, options)
+  const receipt = memoryPaint(await screen.sent)
+  const present = fields => runner.request('event', {type:'presented', receipt:{...receipt, ...fields}})
+  for (const fields of rejected) await assert.rejects(present(fields), {type:'failure', action:'event'})
+  const frozen = await runner.request('advance', {}, 100)
+  assert.deepEqual(frozen.status.reasons, ['present'])
+  screen.finish({redraw:false})
+  assert.equal((await launch).presented, true)
+  assert.equal(screen.delivery.isCurrentPicture(receipt), true)
+  assert.equal(screen.delivery.isCurrentPicture({...receipt, ticket:receipt.ticket + 1}), false)
+  await assert.rejects(present({}), {type:'failure', action:'event'})
+  await runner.close()
+})
+
+test('a pane change during the first write invalidates a launch before runner adoption', async t => {
+  const {dir} = storageFixture(t)
+  const runner = await runnerFor(t, dir)
+  const view = {paneRevision:2, async request(type, data) {
+    assert.equal(type, 'frame')
+    ++view.paneRevision
+    return memoryPaint(data)
+  }}
+  const delivery = frameDelivery(view)
+  assert.deepEqual(await presentFirst(runner, delivery, options), {presented:false, stale:true})
+  assert.deepEqual((await runner.request('status')).status.reasons, ['present'])
+  await runner.request('event', {type:'resize', columns:11, rows:5})
+  await assert.rejects(presentFirst(runner, delivery, {pane:{epoch:3}}), {code:'EPICTURE'})
+  assert.deepEqual((await runner.request('status')).status.reasons, ['present', 'tiny', 'wake'])
+  await runner.close()
+  assert.equal(runner.receipt, undefined)
+})
+
+function confirmation() {
+  const focus = inputFocus({owner:'confirm', source:'kitty', resolve:() => undefined})
+  const enter = () => {
+    const command = focus.route({type:'key', key:{name:'return', eventType:'press'}}, 1)
+    focus.route({type:'key', key:{name:'return', eventType:'release'}}, 2)
+    return command
+  }
+  const model = {title:'Confirm', items:[{label:'Cancel'}, {label:'Continue'}], selected:0}
+  return {focus, enter, model}
+}
+
+test('an old, incomplete or tiny screen cannot accept a confirmation', async () => {
+  const {focus, enter, model} = confirmation()
+  let override
+  const view = {paneRevision:7, paneState:{columns:80, rows:24}, async request(type, data) {
+    assert.equal(type, 'screen')
+    assert.equal(data.paneRevision, 7)
+    return {...memoryPaint(data), ...override}
+  }}
+  for (override of [{action:'frame'}, {epoch:1}, {paneRevision:6}, {sequence:0}, {submitted:false},
+    {tiny:true}, {columns:11}, {rows:4}, {actual:undefined}, {actual:{columns:79,rows:24}},
+    {columns:79,actual:{columns:79,rows:24}}, {accepts:undefined}, {failed:true}]) {
+    assert.equal((await paintScreen(view, focus, model)).visible, false)
+    assert.equal(enter(), undefined)
+  }
+  view.paneState.pixels = {width:640,height:384}
+  override = {actual:{columns:80,rows:24,pixels:{width:641,height:384}}}
+  assert.equal((await paintScreen(view, focus, model)).visible, false)
+  assert.equal(enter(), undefined)
+  override = {redraw:false, actual:view.paneState}
+  const valid = await paintScreen(view, focus, model)
+  assert.equal(valid.visible, true)
+  assert.equal(focus.presented(valid.epoch, false), false)
+  assert.equal(enter().owner, 'confirm')
+  override = valid
+  assert.equal((await paintScreen(view, focus, model)).visible, false)
+  assert.equal(enter(), undefined)
+})
+
+test('real unchanged screen receipts bind input only to the live pane and focus', async t => {
+  const {root, dir} = storageFixture(t)
+  const {focus, enter, model} = confirmation()
+  let pane = {epoch:3}
+  const fd = openSync(join(root, 'receipt'), 'wx')
+  const view = await openView({fd, currentPane:() => pane})
+  closeSync(fd)
+  t.after(() => view.disconnect())
+  const stale = paintScreen(view, focus, model)
+  pane = {epoch:4}
+  assert.equal((await stale).visible, false)
+  assert.equal(enter(), undefined)
+  const first = await paintScreen(view, focus, model)
+  const same = await paintScreen(view, focus, model)
+  assert.equal(first.visible, true)
+  assert.equal(same.visible, true)
+  assert.equal(same.paneRevision, 4)
+  assert.ok(same.sequence > first.sequence && same.epoch > first.epoch)
+  assert.equal(focus.presented(same.epoch, false), false)
+  assert.equal(enter().owner, 'confirm')
+  await view.request('resize', {width:11, height:5})
+  const tiny = await paintScreen(view, focus, model)
+  assert.equal(tiny.tiny, true)
+  assert.equal(tiny.visible, false)
+  assert.equal(enter(), undefined)
+  const runner = await runnerFor(t, dir)
+  await assert.rejects(presentFirst(runner, frameDelivery(view), {pane, video:'Blocks'}), {code:'EPICTURE'})
+  assert.deepEqual((await runner.request('status')).status.reasons, ['present'])
+  await runner.close()
+  assert.equal(runner.receipt, undefined)
+  await view.close()
 })

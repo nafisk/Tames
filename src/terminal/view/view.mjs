@@ -94,7 +94,7 @@ export async function createView({width, height, measure}) {
         break
       case 'info': return info()
       case 'screen': {
-        const {epoch,model} = data
+        const {epoch,paneRevision,sequence,model} = data
         const pane = info()
         const {columns,rows} = pane
         const color = model.color !== false && !process.env.NO_COLOR
@@ -119,7 +119,8 @@ export async function createView({width, height, measure}) {
           submitted = await draw()
         }
         const {tiny,accepts,top,count,selectedRow,wide} = page
-        return {epoch,submitted,columns,rows,tiny,accepts,top,count,selectedRow,wide,art:!!page.art}
+        return {action:type,epoch,paneRevision,sequence,submitted,columns,rows,tiny,accepts,
+          actual:{columns,rows,pixels:pane.pixels},top,count,selectedRow,wide,art:!!page.art}
       }
       case 'clear':
         art.clear()
@@ -127,10 +128,16 @@ export async function createView({width, height, measure}) {
         body.content = ''
         break
       case 'frame': {
+        const {session, branch, geometry, sequence, ticket, kind, epoch, paneRevision} = data
+        const {width: columns, height: rows} = renderer
+        const tiny = columns < 12 || rows < 5
+        if (tiny) return {action:type, submitted:false, tiny, accepts:false, columns, rows}
         art.clear()
         body.content = ''
-        const {session, branch, geometry, sequence, ticket} = data
-        return {...await picture.show(data), session, branch, geometry, sequence, ticket}
+        const output = await picture.show(data)
+        const accepts = renderer.width === columns && renderer.height === rows
+        return {...output, action:type, session, branch, geometry, sequence, ticket, kind,
+          epoch, paneRevision, columns, rows, tiny, accepts}
       }
       case 'metrics': return metrics ? metrics.report() : null
       case 'reply':
@@ -203,12 +210,12 @@ if (import.meta.main && process.send) {
       value = view.info()
     } else if (type === 'close') value = await finish()
     else value = await view.run(type, data)
-    if (process.connected) process.send({sequence, ok: true, value})
+    if (process.connected) process.send({sequence, action: type, ok: true, value})
   }
   process.on('message', message => {
     queue = queue.then(() => handle(message)).catch(() => {
       if (message.type === 'close') process.exitCode = 1
-      if (process.connected) process.send({sequence: message.sequence, ok: false})
+      if (process.connected) process.send({sequence: message.sequence, action: message.type, ok: false})
     })
   })
   process.once('disconnect', () => {

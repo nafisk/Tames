@@ -5,6 +5,26 @@ import {recoveryFailure} from '../data/storage/recovery.mjs'
 
 const switching = new WeakSet()
 
+// Keep the original lock and first-picture hold across terminal changes.
+// A new measurement can supersede a write, but a failed current write is fatal.
+async function restoreSource({runner,delivery,settings}, {pane,view,rollbackPane}) {
+  delivery.invalidate()
+  const {status,audio} = await runner.request('rollback')
+  if (!rollbackPane && status.reasons.some(reason => reason === 'blur' || reason === 'tiny'))
+    return {presented:false,deferred:true,status,audio}
+  for (;;) {
+    const current = rollbackPane ? await rollbackPane() : pane
+    if (!current) throw Error('Terminal closed during rollback.')
+    try {
+      const first = await presentFirst(runner,delivery,videoOptions(settings,current))
+      if (first.presented) return first
+      throw Error('Source presentation changed.')
+    } catch (error) {
+      if (!rollbackPane || view.paneRevision === undefined || view.paneRevision === current.epoch) throw error
+    }
+  }
+}
+
 // Keep the original process (and its writer lock) alive across the entire
 // handoff. Only its native core goes away while trying the next game.
 export async function switchGame(source, request, options) {
@@ -67,9 +87,7 @@ export async function switchGame(source, request, options) {
     const status = await runner.request('status')
     if (parked || status.parked) {
       try {
-        await runner.request('rollback')
-        const first = await presentFirst(runner,delivery,videoOptions(source.settings,options.pane))
-        if (!first.presented) throw Error('Source presentation changed.')
+        const first = await restoreSource(source,options)
         return {...source,first,switched:false,failure:result}
       } catch {
         delivery.close()

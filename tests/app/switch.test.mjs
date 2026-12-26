@@ -1,9 +1,11 @@
+import {memoryPaint} from '../fixtures/presentation.mjs'
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import {join} from 'node:path'
 import {openVerified} from '../../src/app/controller.mjs'
 import {switchGame} from '../../src/app/switch.mjs'
+import {presentFirst} from '../../src/app/startup.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
 import {keypadRom} from '../fixtures/keypad.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
@@ -24,8 +26,7 @@ function fixture(t) {
   }
   const a = game('source',keypadRom()), b = game('other',testRom())
   const frame = async (_,message) => {
-    const {session,branch,geometry,sequence,ticket} = message
-    return {session,branch,geometry,sequence,ticket,submitted:true}
+    return memoryPaint(message)
   }
   const options = {root:f.dir,pane:{epoch:1},view:{request:frame},audioSink:'silent',scripted:true}
   function simulatedOptions(fail = false) {
@@ -140,16 +141,22 @@ test('snapshot-free exit asks only after destination reservation, supports cance
   assert.deepEqual(f.target(),prior)
 })
 
-test('a lost park reply rolls back under the original lock and preserves terminal pauses',async t => {
+for (const events of [['blur','tiny'],['tiny','blur'],['blur'],['tiny']])
+test('a lost park reply keeps the lock and defers rollback for '+events.join(' then '),async t => {
   const f = fixture(t)
   const a = await f.open()
   const before = f.target()
   const original = a.runner
+  const live = await original.request('advance',{},180)
+  const memory = (await original.request('memory')).result
+  const counts = peekCatalog(f.dir)
+  let writes = 0
+  f.options.view.request = (...args) => { ++writes; return f.frame(...args) }
   const runner = {...original,async request(action,...args) {
     const result = await original.request(action,...args)
     if (action === 'park') {
-      await original.request('event',{type:'blur'})
-      await original.request('event',{type:'resize',columns:8,rows:4})
+      for (const type of events)
+        await original.request('event',type==='blur'?{type}:{type:'resize',columns:8,rows:4})
       throw Error('Lost park acknowledgment.')
     }
     return result
@@ -157,11 +164,79 @@ test('a lost park reply rolls back under the original lock and preserves termina
   const result = await switchGame({...a,runner},f.b,f.options)
   assert.equal(result.switched,false)
   assert.equal(result.screen,'game')
-  assert.deepEqual(result.first.status.reasons,['wake','blur','tiny'])
+  assert.equal(result.first.presented,false)
+  assert.equal(result.first.deferred,true)
+  assert.equal(writes,0)
+  assert.deepEqual(result.first.status.reasons,['present','wake',...['blur','tiny'].filter(e=>events.includes(e))])
   assert.equal((await original.request('key',{action:'a',down:true})).result,'paused')
   assert.deepEqual(f.target(),before)
+  f.busy(a.game)
   lockGame(f.b.identity,f.dir).close()
+  for (const type of events) {
+    await original.request('event',type==='blur'?{type:'focus'}:{type:'resize',columns:80,rows:24})
+    const still = await original.request('advance',{},700)
+    assert.equal(still.status.paused,true)
+    assert.equal(still.audio.running,false)
+    assert.equal(still.status.speed,1)
+    assert.equal(still.status.frameNumber,live.status.frameNumber)
+    assert.equal(still.status.activeMs,live.status.activeMs)
+    assert.deepEqual(still.result.frame.pixels,live.result.frame.pixels)
+  }
+  assert.deepEqual((await original.request('memory')).result,memory)
+  if (events.length>1) {
+    const first=await presentFirst(original,a.delivery,{pane:{epoch:2}})
+    assert.equal(first.presented,true)
+    assert.equal(writes,1)
+    assert.deepEqual(first.status.reasons,['wake'])
+    assert.deepEqual(peekCatalog(f.dir),counts)
+    assert.equal((await original.request('key',{action:'b',down:true})).result,'consumed')
+  }
   await original.close()
+  assert.equal(original.receipt.outcome,'committed')
+})
+
+test('rollback waits for a usable pane and retries only the superseded write',async t => {
+  const f = fixture(t)
+  const source = await f.open()
+  const target = peekCatalog(f.dir)
+  const {runner} = source
+  const {view} = f.options
+  const writes = []
+  const proxy = {...runner,async request(action,...args) {
+    const result = await runner.request(action,...args)
+    if (action === 'park') {
+      await runner.request('event',{type:'blur'})
+      view.paneRevision = null
+      throw Error('Lost park acknowledgment.')
+    }
+    return result
+  }}
+  view.request = async (type,data) => {
+    writes.push(data)
+    if (writes.length===1) {
+      ++view.paneRevision
+      await runner.request('event',{type:'resize',columns:80,rows:24})
+    }
+    return f.frame(type,data)
+  }
+  const result = await switchGame({...source,runner:proxy},f.b,{...f.options,async rollbackPane() {
+    f.busy(source.game)
+    const {status} = await runner.request('status')
+    assert.ok(status.reasons.includes('present'))
+    if (view.paneRevision===null) {
+      await runner.request('event',{type:'focus'})
+      view.paneRevision=2
+    }
+    return {epoch:view.paneRevision,state:{columns:80,rows:24}}
+  }})
+  assert.equal(result.screen,'game')
+  assert.equal(result.first.presented,true)
+  assert.deepEqual(writes.map(item=>item.geometry),[2,3])
+  assert.notEqual(writes[0].ticket,writes[1].ticket)
+  assert.equal(result.first.picture.ticket,writes[1].ticket)
+  assert.deepEqual(result.first.status.reasons,['wake'])
+  assert.deepEqual(peekCatalog(f.dir),target)
+  await runner.close()
 })
 
 test('a failed rollback picture leaves an independently resumable source',async t => {

@@ -10,7 +10,7 @@ const modifiers = new Set(['shift', 'ctrl', 'control', 'alt', 'meta', 'super', '
 export function inputFocus({owner = 'play', wake = false, source = 'legacy', resolve, profile} = {}) {
   const stack = [owner], held = new Map()
   let epoch = 1, painted = 0, focused = true, tiny = false, failed = false, accepts = true
-  let interruptedDepth
+  let interruptedDepth, acknowledged
   const current = () => failed && stack.length===interruptedDepth ? 'recovery' : stack.at(-1)
   const playing = () => stack[0] === 'play'
   const visible = () => focused && !tiny && painted === epoch
@@ -29,7 +29,8 @@ export function inputFocus({owner = 'play', wake = false, source = 'legacy', res
     return epoch
   }
   function presented(token, allow = true) {
-    if (token !== epoch || tiny || !focused) return false
+    if (token !== epoch || token === acknowledged || tiny || !focused) return false
+    acknowledged = token
     painted = token
     accepts = allow
     return true

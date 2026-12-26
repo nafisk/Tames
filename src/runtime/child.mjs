@@ -6,7 +6,7 @@ import {lifecycle} from './lifecycle.mjs'
 import {gameAudio, stereoOutput} from './audio.mjs'
 import {checkpointService} from './checkpoints.mjs'
 import {measurements} from './metrics.mjs'
-import {acceptsPresentation} from '../app/startup.mjs'
+import {acceptsPresentation} from '../contracts/receipt.mjs'
 import {requireCapability} from '../systems/adapter.mjs'
 import {sealSnapshot} from '../contracts/snapshot.mjs'
 import {captureMoment} from './snapshot.mjs'
@@ -109,6 +109,7 @@ async function open(data) {
     return start(data, adapter, game, saves?.takeResume())
   }
   reopen = (resume,menuReasons) => {
+    pendingPicture = undefined
     player = adapter.open(data.rom)
     saves.attach(player)
     rollback = !menuReasons
@@ -296,10 +297,15 @@ async function dispatch(command) {
       case 'picture': {
         if (!Number.isSafeInteger(data.geometry) || data.geometry < 0) throw Error('Invalid geometry.')
         if (data.first) {
-          if (!life.status().reasons.includes('present')) throw Error('Already presented.')
+          const {reasons} = life.status()
+          const {epoch, paneRevision, sequence} = data
+          if (!reasons.includes('present') || reasons.includes('tiny') || reasons.includes('blur') ||
+              !Number.isSafeInteger(epoch) || epoch <= 0 || paneRevision !== data.geometry ||
+              !Number.isSafeInteger(sequence) || sequence <= 0) throw Error('Invalid first presentation.')
           if (!restored && !frame) frame = await runner.boot()
           if (!frame?.pixels) throw Error('Missing picture.')
-          pendingPicture = {geometry: data.geometry, ticket: command.sequence}
+          pendingPicture = {action: 'frame', kind: 'first', session, branch, geometry: data.geometry,
+            ticket: command.sequence, epoch, paneRevision, sequence}
         }
         const result = frame?.pixels ? {width: frame.width, height: frame.height,
           aspect: frame.aspect, pixels: frame.pixels} : null
@@ -327,7 +333,8 @@ async function dispatch(command) {
         }
         result = await saves.recover(data.action, life.status(), data.destination)
         if (data.action === 'copy') break
-        if (life.status().reasons.includes('present')) {
+        // Only an initial publication retry has a previously verified paint.
+        if (!rollback && life.status().reasons.includes('present')) {
           activity = result
           life.event('presented', {at})
         }
@@ -344,19 +351,22 @@ async function dispatch(command) {
         if (data.type === 'resolved' || data.type === 'saveFailed' ||
             (saves?.status().failed && !['blur','focus','resize'].includes(data.type)))
           throw Error('Resolve the save failure first.')
-        if (data.type === 'presented' && !acceptsPresentation(pendingPicture, data.receipt, session, branch))
-          throw Error('Unverified presentation.')
+        if (data.type === 'presented') {
+          if (!acceptsPresentation(pendingPicture, data.receipt)) throw Error('Unverified presentation.')
+          // Consume before publication, even if the storage operation fails.
+          pendingPicture = undefined
+        }
         if (data.type === 'presented' && saves?.preparation && !rollback) {
           try { activity = await saves.publish(life.status()) }
           catch (error) {
             if (!saves.status().failed || error.code === 'EIDENTITY') throw error
-            pendingPicture = undefined
             break
           }
         }
-        if (['presented', 'resize', 'blur', 'switch', 'detach'].includes(data.type)) pendingPicture = undefined
+        if (['resize', 'blur', 'switch', 'detach'].includes(data.type)) pendingPicture = undefined
         const blur = data.type === 'blur' && !life.status().reasons.includes('blur')
         life.event(data.type, {...data, at})
+        if (data.type === 'presented') rollback = false
         if (blur && frame?.pixels && !life.status().reasons.includes('present'))
           saves?.automatic(life.status(), true)
         break
@@ -376,7 +386,9 @@ async function dispatch(command) {
         if (saves?.status().failed) throw Error('Resolve the save failure first.')
         life.event('detach')
         let receipt = finalReceipt
-        if (!receipt && saves && frame?.pixels && !life.status().reasons.includes('present')) {
+        // A parked source already committed play. It can detach at its
+        // frozen position while its replacement picture awaits a pane.
+        if (!receipt && saves && frame?.pixels && (rollback || !life.status().reasons.includes('present'))) {
           receipt = await saves.save('detach', life.status())
           if (receipt.outcome !== 'committed' || !saves.status().closed) throw Error('Unconfirmed detach.')
         }

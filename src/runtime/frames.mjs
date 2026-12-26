@@ -1,10 +1,12 @@
+import {acceptsPresentation} from '../contracts/receipt.mjs'
+
 const sameTarget = (a, b) => a && b && a.session === b.session && a.branch === b.branch &&
   a.geometry === b.geometry
 const bytes = pixels => Buffer.from(pixels.buffer, pixels.byteOffset, pixels.byteLength)
 function samePicture(a, b) {
   if (!a || a.kind !== 'ordinary' || b.kind !== 'ordinary' || b.force) return false
   const x = a.frame, y = b.frame
-  return a.layout === b.layout && a.hideHud === b.hideHud && a.video === b.video &&
+  return a.epoch === b.epoch && a.layout === b.layout && a.hideHud === b.hideHud && a.video === b.video &&
     a.toast === b.toast && a.retryKey === b.retryKey &&
     a.smooth === b.smooth && a.label === b.label && x.width === y.width && x.height === y.height &&
     x.aspect === y.aspect && bytes(x.pixels).equals(bytes(y.pixels))
@@ -14,6 +16,13 @@ function samePicture(a, b) {
 // also bounds the runner's outbound IPC during long pauses in the view.
 export function frameDelivery(view, metrics) {
   let target, active, pending, last, serial = 0, newest = -1, pulling, stopped = false
+  function current(token) {
+    const revision = view.paneRevision
+    return !!target && token === target && (revision === undefined || revision === token.geometry)
+  }
+  function isCurrentPicture(receipt) {
+    return current(target) && acceptsPresentation(last, receipt)
+  }
   function skip(outcome) {
     metrics?.skip()
     return {submitted: false, outcome}
@@ -39,13 +48,13 @@ export function frameDelivery(view, metrics) {
     const {data, result, token} = op
     active = op
     try {
+      if (!current(token)) return result.resolve(skip('stale'))
       if (samePicture(last, data)) return result.resolve(skip('duplicate'))
       const reply = await view.request('frame', {...data,
         force: !last || data.force || last.frameNumber === data.frameNumber})
       if (token !== target) return
-      if (!sameTarget(token, reply) || reply.sequence !== data.sequence ||
-          reply.ticket !== data.ticket || reply.submitted !== true)
-        throw Error('Incomplete terminal presentation.')
+      if (!current(token) || data.pane.epoch !== data.paneRevision) return result.resolve(skip('stale'))
+      if (!acceptsPresentation(data, reply)) throw Error('Incomplete terminal presentation.')
       last = data
       result.resolve({...reply, outcome: 'submitted'})
     } catch (error) {
@@ -65,6 +74,9 @@ export function frameDelivery(view, metrics) {
     }
   }
   function offer(token, picture, kind = 'ordinary') {
+    return enqueue(token, picture, kind, ++serial)
+  }
+  function enqueue(token, picture, kind, sequence) {
     if (!target || token !== target) return Promise.resolve(skip('stale'))
     if (!['ordinary', 'first', 'error'].includes(kind)) throw Error('Unknown presentation kind.')
     const {frame, frameNumber, pane} = picture
@@ -77,7 +89,8 @@ export function frameDelivery(view, metrics) {
       return Promise.resolve(skip('protected'))
     }
     newest = Math.max(newest, frameNumber)
-    const data = {...picture, ...token, sequence: ++serial, kind,
+    const data = {...picture, ...token, action: 'frame', sequence, kind,
+      epoch: picture.epoch ?? 1, paneRevision: pane.epoch,
       force: kind !== 'ordinary' || !!picture.force,
       frame: {width: frame.width, height: frame.height, aspect: frame.aspect, pixels: frame.pixels.slice()}}
     const op = {token, data, result: Promise.withResolvers()}
@@ -90,23 +103,28 @@ export function frameDelivery(view, metrics) {
   }
   async function pull(runner, settings, kind = 'ordinary') {
     const token = target
-    if (!token || runner.ready.session !== token.session || runner.ready.branch !== token.branch ||
+    if (!current(token) || runner.ready.session !== token.session || runner.ready.branch !== token.branch ||
         settings.pane?.epoch !== token.geometry) return skip('stale')
     if (pulling === token || (active && kind === 'ordinary')) return skip('busy')
     pulling = token
     try {
-      const response = await runner.request('picture', {geometry: token.geometry, first: kind === 'first'})
-      if (token !== target || !sameTarget(token, response)) return skip('stale')
+      // Reserve the view sequence before requesting the ticket. The child
+      // then knows both IDs independently of the eventual acknowledgment.
+      const sequence = ++serial, epoch = settings.epoch ?? 1
+      const response = await runner.request('picture', {geometry: token.geometry, first: kind === 'first',
+        epoch, paneRevision: settings.pane.epoch, sequence})
+      if (!current(token) || !sameTarget(token, response) || response.action !== 'picture' ||
+          response.type !== 'result') return skip('stale')
       if (!response.result) return skip('empty')
       const {observe,...options}=settings
       observe?.(response)
-      return offer(token, {...options, frame: response.result, ticket: response.sequence,
-        frameNumber: response.status.frameNumber}, kind)
+      return enqueue(token, {...options, epoch, frame: response.result, ticket: response.sequence,
+        frameNumber: response.status.frameNumber}, kind, sequence)
     } finally {
       if (pulling === token) pulling = undefined
     }
   }
-  return {bind, invalidate, offer, pull, current: token => !!target && target === token,
+  return {bind, invalidate, offer, pull, current, isCurrentPicture,
     close() { stopped = true; invalidate() },
     get depth() { return Number(!!active) + Number(!!pending) }}
 }

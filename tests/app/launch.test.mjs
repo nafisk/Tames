@@ -1,3 +1,4 @@
+import {memoryPaint} from '../fixtures/presentation.mjs'
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -26,8 +27,7 @@ function fixture(t, original) {
       root:f.dir, pane:{epoch:1}, view:{async request(type, request) {
         assert.equal(type, 'frame')
         pictures.push(request.frame)
-        const {session, branch, geometry, sequence, ticket} = request
-        return {session, branch, geometry, sequence, ticket, submitted:true}
+        return memoryPaint(request)
       }}, ...options})
     if (result.runner) t.after(() => result.runner.disconnect())
     return result
@@ -242,8 +242,7 @@ test('a replaced path during the first picture cannot publish a library entry or
   const f = fixture(t)
   const failed = await f.run([f.path], {view:{async request(type, message) {
     fs.writeFileSync(f.path,testRom())
-    const {session, branch, geometry, sequence, ticket} = message
-    return {session, branch, geometry, sequence, ticket, submitted:true}
+    return memoryPaint(message)
   }}})
   assert.equal(failed.screen,'recovery')
   assert.equal(f.catalog().target,null)
@@ -343,8 +342,7 @@ test('Open game launches a quoted local path through the verified runner and res
   fs.renameSync(f.path,path)
   const page = picker('open',{root:f.dir,cwd:f.root,scripted:true,audioSink:'silent',pane:{epoch:1},
     view:{async request(_,message) {
-      const {session,branch,geometry,sequence,ticket} = message
-      return {session,branch,geometry,sequence,ticket,submitted:true}
+      return memoryPaint(message)
     }}})
   page.handle({type:'paste',text:'"'+path+'"'})
   const enter = () => page.handle({type:'ui',key:{name:'return'}})
