@@ -230,6 +230,30 @@ def interruptions(home):
     print('Overlapping tiny pane, focus and Pause require a fresh wake key',flush=True)
 
 
+class Echo(Terminal):
+    echo_focus=True
+
+
+def reattach(home):
+    env,path,folder=game(home)
+    with Echo(env,[path]) as p:
+        p.wait('Detach')
+        p.settle(.45)
+        p.graphics=False
+        p.output.clear()
+        p.send(b'\x1b[I')
+        p.wait('retry G')
+        p.settle(.5)
+        p.output.clear()
+        p.send(b'\x1b[I')
+        p.settle(.45)
+        assert b'\x1b[14t' not in p.output
+        p.press('d')
+        p.exit()
+    assert record(folder)['frameNumber']>0
+    print('Focus echoes and a lone client reattach reached the installed player',flush=True)
+
+
 class Background(Terminal):
     reported=False
 
@@ -268,7 +292,7 @@ def main():
         return
     if sys.argv[1:]:
         raise SystemExit('Usage: python3 fixtures/matrix-pty.py [--live]')
-    for check in (controls,interruptions,blurred):
+    for check in (controls,interruptions,blurred,reattach):
         with tempfile.TemporaryDirectory() as tmp:
             check(Path(tmp))
     for size in SIZES:

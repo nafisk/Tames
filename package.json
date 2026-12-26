@@ -11,6 +11,7 @@
     "test": "node --experimental-ffi test.mjs && node --experimental-ffi --test --test-concurrency=1 legacy.test.mjs migration.test.mjs launch.test.mjs save-failure.test.mjs switch.test.mjs host.test.mjs && node --experimental-ffi --test '!(legacy|migration|launch|save-failure|switch|host).test.mjs'",
     "core": "sh build-core.sh",
     "test:install": "node --experimental-ffi --test scripts/install.test.mjs",
+    "verify:release": "node scripts/verify-release.mjs",
     "test:audio": "node --experimental-ffi audio-check.mjs",
     "test:pcm": "cc -std=c11 -O2 -Wall -Wextra -Werror -framework AudioToolbox -framework AudioUnit -framework CoreAudio sound-test.c -o .native/check-pcm && .native/check-pcm"
   },
