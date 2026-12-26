@@ -1,6 +1,6 @@
-import {home} from '../session.mjs'
+import {home} from '../src/data/session.mjs'
 import {recoveryOwner} from '../host/recovery.mjs'
-import {openFailure,recoveryFailure} from '../storage/recovery.mjs'
+import {openFailure,recoveryFailure} from '../src/data/storage/recovery.mjs'
 import {menu} from './menu.mjs'
 import {decision,pathField} from './decision.mjs'
 

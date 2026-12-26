@@ -1,6 +1,6 @@
 import {Worker, isMarkedAsUntransferable} from 'node:worker_threads'
 import {captureMoment, sealSnapshot} from './snapshot.mjs'
-import {recoveryFailure} from '../storage/recovery.mjs'
+import {recoveryFailure} from '../src/data/storage/recovery.mjs'
 
 function storageError(code) {
   return Object.assign(Error('Checkpoint could not be confirmed.'), {code})
@@ -9,7 +9,7 @@ function storageError(code) {
 // Coalesce on the producing side. A worker blocked in fsync cannot drain
 // messages, so posting every snapshot there would create an unbounded queue.
 export async function checkpointService(player, {root, game, session, onFailure, metrics, route, build, standby = false,
-  launch = workerData => new Worker(new URL('../storage/worker.mjs', import.meta.url), {workerData})}) {
+  launch = workerData => new Worker(new URL('../src/data/storage/worker.mjs', import.meta.url), {workerData})}) {
   if (!route && !player.describe().snapshots) return null
   const worker = launch({root, game, session, build: route ? build : player.describe().build, route, standby})
   let preparation, presented = !route, failedMoment, reserved = false

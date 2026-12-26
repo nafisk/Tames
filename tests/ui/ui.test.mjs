@@ -160,8 +160,8 @@ import {parseCommand} from '../../cli.mjs'
 import {imageBox} from '../../ui/illustrations.mjs'
 import {homeArt} from '../../ui/home-art.mjs'
 import {expectedBuild} from '../../src/systems/mgba/compat.mjs'
-import {libraryEntry,updateCatalog} from '../../library/catalog.mjs'
-import {hideGame} from '../../library/activity.mjs'
+import {libraryEntry,updateCatalog} from '../../src/data/library/catalog.mjs'
+import {hideGame} from '../../src/data/library/activity.mjs'
 import {game as identity} from '../fixtures/records.mjs'
 
 const press = (page,name) => page.handle({type:'ui',key:{name}})
@@ -247,7 +247,7 @@ test('the wide menu uses local banner, handheld and traveler artwork without a d
 import {pauseMenu} from '../../ui/pause.mjs'
 import {overlay} from '../../ui/feedback.mjs'
 import {playSession} from '../../ui/play.mjs'
-import {resolveSettings} from '../../settings.mjs'
+import {resolveSettings} from '../../src/data/settings.mjs'
 
 test('a remapped detach chord changes help and wake input, with Ctrl+D and Cmd+D still available',async()=>{
   const status={reasons:['wake'],paused:true,speed:1}

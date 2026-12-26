@@ -1,8 +1,8 @@
 import fs from 'node:fs'
 import {basename, dirname, join, resolve} from 'node:path'
-import {beginMigration, personalDigest, verifyBarrier} from './legacy.mjs'
-import {checkPrivateDirectory, readPrivate, renameExclusive, syncDirectory, writeNew} from './files.mjs'
-import {O_NOFOLLOW_ANY} from './lock.mjs'
+import {beginMigration, personalDigest, verifyBarrier} from '../upgrade/legacy.mjs'
+import {checkPrivateDirectory, readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
+import {O_NOFOLLOW_ANY} from '../lock.mjs'
 import {peekCatalog} from '../library/catalog.mjs'
 import {checksum} from './schema.mjs'
 

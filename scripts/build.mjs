@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import {execFileSync} from 'node:child_process'
 import {join} from 'node:path'
-import {checksum, fingerprintId} from '../storage/schema.mjs'
+import {checksum, fingerprintId} from '../src/data/storage/schema.mjs'
 import {bridgeFlags, bridgeFrameworks, cmakeOptions, expectedBuild, patchBattery, patchRestore} from '../src/systems/mgba/compat.mjs'
 import {stageNativeInputs, verifyNativeInputs, verifyStagedInputs} from './inputs.mjs'
 

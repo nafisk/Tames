@@ -1,8 +1,8 @@
 import fs from 'node:fs'
 import {randomUUID} from 'node:crypto'
 import {dirname, join} from 'node:path'
-import {ownedGame, protectPublication, publicationPending} from './lock.mjs'
-import {readPrivate, renameExclusive, syncDirectory, writeNew} from './files.mjs'
+import {ownedGame, protectPublication, publicationPending} from '../lock.mjs'
+import {readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
 import {decodeRecord, emptyIndex, encodeRecord, fingerprintId, limits} from './schema.mjs'
 import {readGeneration} from './read.mjs'
 

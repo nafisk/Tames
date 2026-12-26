@@ -8,12 +8,12 @@ import {storageFixture} from '../fixtures/storage.mjs'
 import {keypadRom} from '../fixtures/keypad.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
 import {simulated} from '../fixtures/console.mjs'
-import {resolveSettings} from '../../settings.mjs'
-import {gameKey,peekCatalog} from '../../library/catalog.mjs'
+import {resolveSettings} from '../../src/data/settings.mjs'
+import {gameKey,peekCatalog} from '../../src/data/library/catalog.mjs'
 import {readGba} from '../../src/systems/identity.mjs'
-import {lockGame} from '../../storage/lock.mjs'
-import {initializeIndex} from '../../storage/index.mjs'
-import {readGeneration} from '../../storage/generation.mjs'
+import {lockGame} from '../../src/data/lock.mjs'
+import {initializeIndex} from '../../src/data/storage/index.mjs'
+import {readGeneration} from '../../src/data/storage/generation.mjs'
 
 function fixture(t) {
   const f = storageFixture(t)

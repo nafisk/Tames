@@ -1,6 +1,6 @@
 import {basename, extname} from 'node:path'
-import {systems} from '../src/systems/profile.mjs'
-import {starterForGame, starters} from '../starters/registry.mjs'
+import {systems} from '../../systems/profile.mjs'
+import {starterForGame, starters} from '../../../starters/registry.mjs'
 import {checkGame} from '../storage/schema.mjs'
 import {gameKey, peekCatalog, updateCatalog} from './catalog.mjs'
 import {isManagedCopy} from './managed.mjs'

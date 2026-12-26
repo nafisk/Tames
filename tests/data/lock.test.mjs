@@ -6,8 +6,8 @@ import {homedir} from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
 import {storageFixture} from '../fixtures/storage.mjs'
-import {storageRoot} from '../../session.mjs'
-import {lockGame} from '../../storage/lock.mjs'
+import {storageRoot} from '../../src/data/session.mjs'
+import {lockGame} from '../../src/data/lock.mjs'
 
 const game = {system: 'gba', digest: 'a'.repeat(64)}
 const other = {...game, digest: 'b'.repeat(64)}

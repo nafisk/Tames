@@ -1,5 +1,5 @@
-import {lockGame} from '../storage/lock.mjs'
-import {checksum} from '../storage/schema.mjs'
+import {lockGame} from '../src/data/lock.mjs'
+import {checksum} from '../src/data/storage/schema.mjs'
 import {inputTimeline} from '../playback.mjs'
 import {gameRunner} from './runner.mjs'
 import {lifecycle} from './lifecycle.mjs'

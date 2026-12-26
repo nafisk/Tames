@@ -1,9 +1,9 @@
 import {basename, extname} from 'node:path'
 import {doctor} from './doctor.mjs'
-import {peekCatalog} from './library/catalog.mjs'
-import {browse} from './library/query.mjs'
-import {openSettings, resolveSettings} from './settings.mjs'
-import {storageRoot} from './session.mjs'
+import {peekCatalog} from './src/data/library/catalog.mjs'
+import {browse} from './src/data/library/query.mjs'
+import {openSettings, resolveSettings} from './src/data/settings.mjs'
+import {storageRoot} from './src/data/session.mjs'
 
 // Shell output may end up in a bug report. Never fall back to a filename,
 // expose a full digest or interpolate a field from an invalid config file.

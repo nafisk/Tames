@@ -35,16 +35,16 @@ if (scenario !== 'worker') fs[operation] = function (...args) {
   return result
 }
 syncBuiltinESMExports()
-const {atomic, home} = await import('../../session.mjs')
+const {atomic, home} = await import('../../src/data/session.mjs')
 try {
   const game = {system: 'gba', digest: 'a'.repeat(64)}
   if (scenario === 'worker') {
     const {runWorker} = await import('./crash-checkpoint.mjs')
     await runWorker(home,{text,occurrence,when})
   } else if (scenario === 'convert') {
-    const {lockGame} = await import('../../storage/lock.mjs')
+    const {lockGame} = await import('../../src/data/lock.mjs')
     const {readGba} = await import('../../src/systems/identity.mjs')
-    const {convertLegacy} = await import('../../storage/migrate.mjs')
+    const {convertLegacy} = await import('../../src/data/upgrade/migrate.mjs')
     const file = readGba(join(HOME, 'fixture.gba'))
     const lock = lockGame(file.identity, offline ? join(HOME, 'upgrade') : home)
     milestone = () => {
@@ -62,7 +62,7 @@ try {
     try { convertLegacy(lock, file.rom) }
     finally { lock.close({abandon: true}) }
   } else if (scenario === 'catalog') {
-    const {libraryEntry, updateCatalog} = await import('../../library/catalog.mjs')
+    const {libraryEntry, updateCatalog} = await import('../../src/data/library/catalog.mjs')
     await updateCatalog(home, catalog => {
       if (text === 'create') {
         catalog.entries.push(libraryEntry(game, '/fixtures/a.gba', 1))
@@ -75,23 +75,23 @@ try {
       } else row.favorite = true
     })
   } else if (scenario === 'transition') {
-    const {lockGame} = await import('../../storage/lock.mjs')
-    const {commitTransition} = await import('../../storage/transition.mjs')
+    const {lockGame} = await import('../../src/data/lock.mjs')
+    const {commitTransition} = await import('../../src/data/storage/transition.mjs')
     const lock = lockGame(game)
     try { commitTransition(lock, 'load', transition.base, transition.next, transition.id) }
     finally { lock.close({abandon: true}) }
   } else if (scenario === 'generation') {
-    const {lockGame} = await import('../../storage/lock.mjs')
+    const {lockGame} = await import('../../src/data/lock.mjs')
     const {capture} = await import('./records.mjs')
-    const {stageGeneration} = await import('../../storage/generation.mjs')
+    const {stageGeneration} = await import('../../src/data/storage/generation.mjs')
     const lock = lockGame(game)
     try { stageGeneration(lock, capture()) }
     finally { lock.close() }
   } else if (scenario === 'offline') {
-    const {stageOffline} = await import('../../storage/offline.mjs')
+    const {stageOffline} = await import('../../src/data/storage/offline.mjs')
     stageOffline(game, home, join(HOME, 'upgrade'))
   } else if (scenario === 'barrier') {
-    const {beginMigration} = await import('../../storage/legacy.mjs')
+    const {beginMigration} = await import('../../src/data/upgrade/legacy.mjs')
     const owner = beginMigration(home)
     try { owner.fence(game) }
     finally { owner.close() }

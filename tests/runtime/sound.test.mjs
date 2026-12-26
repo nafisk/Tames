@@ -190,7 +190,7 @@ test('a full hardware reset starts with the same stereo as cold boot', async () 
 
 import {gameAudio, stereoOutput} from '../../host/audio.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
-import {openSettings} from '../../settings.mjs'
+import {openSettings} from '../../src/data/settings.mjs'
 import {simulated} from '../fixtures/console.mjs'
 import {readFileSync, writeFileSync} from 'node:fs'
 

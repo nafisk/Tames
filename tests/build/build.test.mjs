@@ -9,7 +9,7 @@ import {storageFixture} from '../fixtures/storage.mjs'
 import {nativeBuild, openGame, restoreCheckpoint} from '../../src/systems/mgba/mgba.mjs'
 import {expectedBuild, patchBattery, patchRestore, verifyBuild} from '../../src/systems/mgba/compat.mjs'
 import {verifyCache} from '../../scripts/build.mjs'
-import {checksum, fingerprintId} from '../../storage/schema.mjs'
+import {checksum, fingerprintId} from '../../src/data/storage/schema.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
 
 function checkpoint() {

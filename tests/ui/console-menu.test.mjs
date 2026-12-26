@@ -8,17 +8,17 @@ import {mgba} from '../../src/systems/mgba/mgba.mjs'
 import {buildStarters} from '../../starters/build.mjs'
 import {starters, starterById} from '../../starters/registry.mjs'
 import {readGba} from '../../src/systems/identity.mjs'
-import {checksum} from '../../storage/schema.mjs'
-import {lockCatalog, lockGame} from '../../storage/lock.mjs'
+import {checksum} from '../../src/data/storage/schema.mjs'
+import {lockCatalog, lockGame} from '../../src/data/lock.mjs'
 import {capture} from '../fixtures/records.mjs'
 import {expectedBuild} from '../../src/systems/mgba/compat.mjs'
-import {stageGeneration} from '../../storage/generation.mjs'
-import {checkpointIndex, initializeIndex, publishIndex} from '../../storage/index.mjs'
-import {gameKey, libraryEntry, peekCatalog, updateCatalog} from '../../library/catalog.mjs'
-import {isManagedCopy, managedRomPath, removeManagedRom, verifyManagedCopy} from '../../library/managed.mjs'
-import {clearTarget, removeGame, setTarget} from '../../library/activity.mjs'
-import {pastedPath, previewAdd} from '../../library/import.mjs'
-import {browse} from '../../library/query.mjs'
+import {stageGeneration} from '../../src/data/storage/generation.mjs'
+import {checkpointIndex, initializeIndex, publishIndex} from '../../src/data/storage/index.mjs'
+import {gameKey, libraryEntry, peekCatalog, updateCatalog} from '../../src/data/library/catalog.mjs'
+import {isManagedCopy, managedRomPath, removeManagedRom, verifyManagedCopy} from '../../src/data/library/managed.mjs'
+import {clearTarget, removeGame, setTarget} from '../../src/data/library/activity.mjs'
+import {pastedPath, previewAdd} from '../../src/data/library/import.mjs'
+import {browse} from '../../src/data/library/query.mjs'
 import {resolveLaunch} from '../../host/launch.mjs'
 import {openVerified} from '../../host/controller.mjs'
 import {parseCommand} from '../../cli.mjs'
@@ -439,7 +439,7 @@ test('Library search from + Add game clamps selection and Settings resets game s
   // Settings opened during play ('game' scope) must safely reset to 'user' scope once returned Home.
   const lock = lockGame(starterById('riverbend').game, f.dir)
   t.after(() => lock.close())
-  const {openSettings} = await import('../../settings.mjs')
+  const {openSettings} = await import('../../src/data/settings.mjs')
   const prefs = openSettings({lock})
   let livePlay = {
     preferences: prefs.command,

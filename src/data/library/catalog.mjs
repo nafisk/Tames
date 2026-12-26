@@ -2,9 +2,9 @@ import fs from 'node:fs'
 import {randomUUID} from 'node:crypto'
 import {dirname, isAbsolute, join} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
-import {lockCatalog} from '../storage/lock.mjs'
+import {lockCatalog} from '../lock.mjs'
 import {home} from '../session.mjs'
-import {readPrivate, renameExclusive, syncDirectory, writeNew} from '../storage/files.mjs'
+import {readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
 import {checkGame, checksum} from '../storage/schema.mjs'
 
 const limit = 16 << 20

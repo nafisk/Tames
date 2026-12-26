@@ -4,10 +4,10 @@ import fs from 'node:fs'
 import {join} from 'node:path'
 import {storageFixture, snapshot} from '../../fixtures/storage.mjs'
 import {game, build, capture} from '../../fixtures/records.mjs'
-import {lockGame} from '../../../storage/lock.mjs'
-import {stageGeneration} from '../../../storage/generation.mjs'
-import {checkpointIndex, classifyIndexes, initializeIndex, publishIndex} from '../../../storage/index.mjs'
-import {commitTransition, resolveTransition} from '../../../storage/transition.mjs'
+import {lockGame} from '../../../src/data/lock.mjs'
+import {stageGeneration} from '../../../src/data/storage/generation.mjs'
+import {checkpointIndex, classifyIndexes, initializeIndex, publishIndex} from '../../../src/data/storage/index.mjs'
+import {commitTransition, resolveTransition} from '../../../src/data/storage/transition.mjs'
 
 function seed(t) {
   const f = storageFixture(t)
@@ -199,9 +199,9 @@ import {serialize} from 'node:v8'
 import {mgba} from '../../../src/systems/mgba/mgba.mjs'
 import {clockRom} from '../../fixtures/cartridges.mjs'
 import {generationSnapshot} from '../../../host/snapshot.mjs'
-import {inspectRecovery,readRecoveryChoice} from '../../../storage/recovery.mjs'
-import {readGeneration} from '../../../storage/read.mjs'
-import {checksum} from '../../../storage/schema.mjs'
+import {inspectRecovery,readRecoveryChoice} from '../../../src/data/storage/recovery.mjs'
+import {readGeneration} from '../../../src/data/storage/read.mjs'
+import {checksum} from '../../../src/data/storage/schema.mjs'
 
 function compareMoment(actual,expected,context) {
   assert.deepEqual(Object.keys(actual).sort(),Object.keys(expected).sort())

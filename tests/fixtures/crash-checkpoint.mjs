@@ -28,7 +28,7 @@ if (!isMainThread) {
     }
   }
   syncBuiltinESMExports()
-  await import('../../storage/worker.mjs')
+  await import('../../src/data/storage/worker.mjs')
 }
 
 export async function runWorker(root,stop) {

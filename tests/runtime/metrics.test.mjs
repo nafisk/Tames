@@ -7,9 +7,9 @@ import {measurements, measureWriter} from '../../host/metrics.mjs'
 import {openRunner} from '../../host/controller.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
 import {keypadRom, keypadLog} from '../fixtures/keypad.mjs'
-import {lockGame} from '../../storage/lock.mjs'
-import {initializeIndex} from '../../storage/index.mjs'
-import {readGeneration} from '../../storage/generation.mjs'
+import {lockGame} from '../../src/data/lock.mjs'
+import {initializeIndex} from '../../src/data/storage/index.mjs'
+import {readGeneration} from '../../src/data/storage/generation.mjs'
 
 test('the native writer agrees with all bytes read from a physical PTY including teardown', t => {
   const f = storageFixture(t)

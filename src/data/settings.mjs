@@ -1,12 +1,12 @@
-import {gba} from './src/systems/profile.mjs'
+import {gba} from '../systems/profile.mjs'
 import fs from 'node:fs'
 import {isDeepStrictEqual} from 'node:util'
 import {dirname, join, relative, resolve} from 'node:path'
 import {home} from './session.mjs'
 import {initializeIndex} from './storage/index.mjs'
-import {lockSettings, ownedGame} from './storage/lock.mjs'
+import {lockSettings, ownedGame} from './lock.mjs'
 import {checkGame} from './storage/schema.mjs'
-import {backupPreferences, decodePreferences, preferenceFiles, storePreferences} from './storage/preferences.mjs'
+import {backupPreferences, decodePreferences, preferenceFiles, storePreferences} from './preferences.mjs'
 
 const hostKeys = Object.freeze({
   fastForward: 'space', mute: 'm', quieter: '-', louder: '+', layout: 'f', video: 'g',

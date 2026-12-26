@@ -1,7 +1,7 @@
 import {openRunner} from './controller.mjs'
 import {resolveLaunch, launchResolved, videoOptions} from './launch.mjs'
 import {presentFirst} from './startup.mjs'
-import {recoveryFailure} from '../storage/recovery.mjs'
+import {recoveryFailure} from '../src/data/storage/recovery.mjs'
 
 const switching = new WeakSet()
 

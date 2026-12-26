@@ -1,6 +1,6 @@
-import {home} from '../session.mjs'
+import {home} from '../src/data/session.mjs'
 import {openMeasuredTerminal} from '../terminal.mjs'
-import {clearTarget, setTarget} from '../library/activity.mjs'
+import {clearTarget, setTarget} from '../src/data/library/activity.mjs'
 import {openRunner,openVerified} from './controller.mjs'
 import {resolveLaunch,launchResolved} from './launch.mjs'
 import {switchGame} from './switch.mjs'

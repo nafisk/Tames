@@ -2,14 +2,14 @@ import fs from 'node:fs'
 import {decodePart} from './read.mjs'
 import {randomBytes} from 'node:crypto'
 import {basename, dirname, join, resolve} from 'node:path'
-import {ownedGame} from './lock.mjs'
+import {ownedGame} from '../lock.mjs'
 import {checkGame, checkRef, checksum, decodeRecord, encodeRecord, filenames, fingerprintId,
   limits, readGenerationPart} from './schema.mjs'
-import {checkPrivateDirectory, readPrivate, renameExclusive, syncDirectory, writeNew} from './files.mjs'
+import {checkPrivateDirectory, readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
 import {describeGeneration, ownCapture, readGeneration, stageGeneration} from './generation.mjs'
 import {checkpointIndex, classifyIndexes, initializeIndex} from './index.mjs'
 import {commitTransition} from './transition.mjs'
-import {validateState} from '../src/systems/mgba/state.mjs'
+import {validateState} from '../../systems/mgba/state.mjs'
 
 const unavailable = (reason, details = {}) => ({
   verified: false, reason, actions: ['copy', 'cancel'], ...details

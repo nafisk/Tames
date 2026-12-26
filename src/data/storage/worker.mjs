@@ -4,12 +4,12 @@ import {parentPort as port, workerData} from 'node:worker_threads'
 import {lstatSync} from 'node:fs'
 import {join} from 'node:path'
 import {home} from '../session.mjs'
-import {lockGame, publicationPending} from './lock.mjs'
+import {lockGame, publicationPending} from '../lock.mjs'
 import {classifyIndexes, verifyReferences} from './index.mjs'
 import {exportFrozen} from './portable.mjs'
 import {inspectRecovery, readRecoveryChoice} from './recovery.mjs'
 import {saveWriter} from './writer.mjs'
-import {generationSnapshot} from '../host/snapshot.mjs'
+import {generationSnapshot} from '../../../host/snapshot.mjs'
 import {slotService} from './slot-service.mjs'
 
 const {game, build, root = home, session, route} = workerData
@@ -28,7 +28,7 @@ async function open() {
     lock.assertHeld()
   }
   if (route) {
-    const {prepareLaunch} = await import('./launch.mjs')
+    const {prepareLaunch} = await import('../launch.mjs')
     launch = await prepareLaunch(lock, build, route)
     preferences = launch.preferences
   }

@@ -4,9 +4,9 @@ import fs from 'node:fs'
 import {join} from 'node:path'
 import {game, build, manifest, populatedIndex} from '../../fixtures/records.mjs'
 import {storageFixture} from '../../fixtures/storage.mjs'
-import {privateDirectory} from '../../../storage/lock.mjs'
+import {privateDirectory} from '../../../src/data/lock.mjs'
 import {checksum, decodeRecord, emptyIndex, encodeRecord, fingerprintId, limits,
-  readGenerationPart} from '../../../storage/schema.mjs'
+  readGenerationPart} from '../../../src/data/storage/schema.mjs'
 
 // Give malformed records a correct checksum so validation has to reject
 // their structure independently of accidental corruption.

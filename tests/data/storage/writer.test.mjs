@@ -3,10 +3,10 @@ import fs from 'node:fs'
 import {test} from 'node:test'
 import {storageFixture} from '../../fixtures/storage.mjs'
 import {game, capture, build} from '../../fixtures/records.mjs'
-import {lockGame} from '../../../storage/lock.mjs'
-import {readGeneration, stageGeneration} from '../../../storage/generation.mjs'
-import {initializeIndex, checkpointIndex, publishIndex, classifyIndexes} from '../../../storage/index.mjs'
-import {saveWriter} from '../../../storage/writer.mjs'
+import {lockGame} from '../../../src/data/lock.mjs'
+import {readGeneration, stageGeneration} from '../../../src/data/storage/generation.mjs'
+import {initializeIndex, checkpointIndex, publishIndex, classifyIndexes} from '../../../src/data/storage/index.mjs'
+import {saveWriter} from '../../../src/data/storage/writer.mjs'
 
 function setup(t, schedule) {
   const f = storageFixture(t)
@@ -170,8 +170,8 @@ import {gameRunner} from '../../../host/runner.mjs'
 import {testConsole, simulated} from '../../fixtures/console.mjs'
 import {keypadRom} from '../../fixtures/keypad.mjs'
 import {mgba} from '../../../src/systems/mgba/mgba.mjs'
-import {checksum} from '../../../storage/schema.mjs'
-import {exportSave, readBackup} from '../../../storage/portable.mjs'
+import {checksum} from '../../../src/data/storage/schema.mjs'
+import {exportSave, readBackup} from '../../../src/data/storage/portable.mjs'
 
 async function slowStorage(t, fail = false) {
   const f = storageFixture(t)
@@ -297,7 +297,7 @@ test('the test console plays beyond five seconds and exits without a worker or s
 
 test('compression rejects trailing bytes, truncated data, wrong decoded hashes and expansion over the declared length', async () => {
   const {deflateRawSync} = await import('node:zlib')
-  const {decodePart} = await import('../../../storage/read.mjs')
+  const {decodePart} = await import('../../../src/data/storage/read.mjs')
   const raw = Buffer.alloc(65536, 7)
   const encoded = deflateRawSync(raw)
   const decode = (stored, fields) => decodePart(stored, {hash: checksum(raw), encoding: 'deflate',

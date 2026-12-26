@@ -1,7 +1,7 @@
 import {closeSync, constants, fstatSync, fsyncSync, ftruncateSync, lstatSync, mkdirSync, openSync,
   readdirSync, readSync, realpathSync, writeSync} from 'node:fs'
 import {join} from 'node:path'
-import {home} from '../session.mjs'
+import {home} from './session.mjs'
 
 // Darwin's <sys/fcntl.h>. Node forwards numeric open flags to libuv but
 // does not expose O_EXLOCK or O_NOFOLLOW_ANY in fs.constants.

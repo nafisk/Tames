@@ -1,4 +1,4 @@
-import {pastedPath} from '../library/import.mjs'
+import {pastedPath} from '../src/data/library/import.mjs'
 import {textField} from './field.mjs'
 import {menu} from './menu.mjs'
 

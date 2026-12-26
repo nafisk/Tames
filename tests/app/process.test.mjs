@@ -11,7 +11,7 @@ import {PassThrough} from 'node:stream'
 import {storageFixture} from '../fixtures/storage.mjs'
 import {keypadRom, keypadLog} from '../fixtures/keypad.mjs'
 import {simulated} from '../fixtures/console.mjs'
-import {lockGame} from '../../storage/lock.mjs'
+import {lockGame} from '../../src/data/lock.mjs'
 
 async function play(t, root, settings = {}) {
   const client = await openRunner({root, rom: keypadRom(), scripted: true, audioSink: 'silent', ...settings})

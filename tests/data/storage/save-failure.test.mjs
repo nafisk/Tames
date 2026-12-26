@@ -6,11 +6,11 @@ import {storageFixture} from '../../fixtures/storage.mjs'
 import {openVerified} from '../../../host/controller.mjs'
 import {keypadRom, keypadLog} from '../../fixtures/keypad.mjs'
 import {parseCommand} from '../../../cli.mjs'
-import {lockGame} from '../../../storage/lock.mjs'
-import {readBackup} from '../../../storage/portable.mjs'
-import {peekCatalog} from '../../../library/catalog.mjs'
-import {initializeIndex} from '../../../storage/index.mjs'
-import {readGeneration} from '../../../storage/generation.mjs'
+import {lockGame} from '../../../src/data/lock.mjs'
+import {readBackup} from '../../../src/data/storage/portable.mjs'
+import {peekCatalog} from '../../../src/data/library/catalog.mjs'
+import {initializeIndex} from '../../../src/data/storage/index.mjs'
+import {readGeneration} from '../../../src/data/storage/generation.mjs'
 
 function setup(t) {
   const f = storageFixture(t)

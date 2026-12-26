@@ -1,4 +1,4 @@
-import {lockGame} from '../../storage/lock.mjs'
+import {lockGame} from '../../src/data/lock.mjs'
 
 process.send('ready')
 process.once('message', identity => {
