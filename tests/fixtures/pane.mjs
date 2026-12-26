@@ -1,3 +1,4 @@
+import {inspectAudio} from '../../src/app/probe.mjs'
 import {presentFirst} from '../../src/app/startup.mjs'
 import {frameDelivery} from '../../src/runtime/frames.mjs'
 import {openMeasuredTerminal} from '../../src/terminal/session.mjs'
@@ -20,6 +21,7 @@ const owner = await openMeasuredTerminal({
     else throw Error('Unexpected input')
   },
   pane: {
+    audio: inspectAudio,
     invalidate(epoch, reason, {width, height}) {
       runner.request('event', {type: 'resize', columns: width, rows: height})
     },

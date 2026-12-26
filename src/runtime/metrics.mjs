@@ -1,3 +1,5 @@
+import {videoCounters} from '../contracts/metrics.mjs'
+
 // All-time totals and fixed buckets. No history of keys, paths, frames or
 // sound buffers. Materialize reports on request, never on a frame tick.
 function duration() {
@@ -26,7 +28,8 @@ export function measurements() {
   const latency = duration(), wall = duration(), saveTime = duration()
   let steps = 0, pairs = 0, late = 0, activeMs = 0, fastMs = 0, peakSaves = 0, replaced = 0
   let lastPCM, maxPCMGapMs = 0
-  let bytes = 0, submitted = 0, skipped = 0, peakPictures = 0, failed = 0
+  let failed = 0
+  const {report: videoReport, ...video} = videoCounters()
   return Object.freeze({
     interval(ms, speed) { activeMs += ms; if (speed === 4) fastMs += ms },
     step(samples) {
@@ -48,44 +51,15 @@ export function measurements() {
       else if (outcome === 'superseded') ++replaced
       else if (outcome === 'failed') ++failed
     },
-    written(n) { bytes += n },
-    pictureBacklog(depth) { peakPictures = Math.max(peakPictures, depth) },
-    submitted() { ++submitted },
-    skip(count = 1) { skipped += count },
+    ...video,
     report(audio) {
       return {
         game: {steps, activeMs, fastMs, stereoPairs: pairs, maxPCMGapMs},
         input: {sample: latency.report(), elapsed: wall.report(), late},
         saves: {committed: saveTime.report(), peakPending: peakSaves, replaced, failed},
-        video: {bytes, submitted, skipped, peakPending: peakPictures},
+        video: videoReport(),
         audio: audio ? {...audio} : null
       }
     }
-  })
-}
-
-// The pinned OpenTUI driver writes fd 1 from a native thread, bypassing
-// stdout.write. Observe completed byte counts only in the opt-in measurement
-// process. Leave the writer, its scheduling, and all return values intact.
-export function measureWriter(writer, metrics) {
-  const lib = writer.renderLib, target = writer.session
-  const names = ['sessionPostStdout', 'sessionDrainStdout', 'sessionCompleteOutput']
-  if (!names.every(name => typeof lib[name] === 'function')) throw Error('Unmeasurable terminal driver.')
-  const originals = names.map(name => Object.getOwnPropertyDescriptor(lib, name))
-  for (const name of names) {
-    const method = lib[name]
-    lib[name] = function(context, session, ...args) {
-      const result = method.call(this, context, session, ...args)
-      if (session === target) {
-        if (name === 'sessionCompleteOutput') {
-          if (args[1]) metrics.written(args[0].byteCount)
-        } else metrics.written(name === 'sessionPostStdout' ? result.written : result)
-      }
-      return result
-    }
-  }
-  return () => names.forEach((name, i) => {
-    if (originals[i]) Object.defineProperty(lib, name, originals[i])
-    else delete lib[name]
   })
 }

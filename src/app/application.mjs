@@ -1,4 +1,5 @@
 import {home} from '../data/root.mjs'
+import {inspectAudio} from './probe.mjs'
 import {openMeasuredTerminal} from '../terminal/session.mjs'
 import {clearTarget, setTarget} from '../data/library/activity.mjs'
 import {openRunner,openVerified} from './controller.mjs'
@@ -293,7 +294,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     redraw()
   }
 
-  owner=await openMeasuredTerminal({onInput:input,output:{measure},pane:{invalidate,report}})
+  owner=await openMeasuredTerminal({onInput:input,output:{measure},pane:{audio:inspectAudio,invalidate,report}})
   owner.closed.then(()=>{closing=true;question?.answer.resolve(false)})
   try {
     await owner.measured

@@ -1,6 +1,7 @@
 import {PassThrough} from 'node:stream'
 import {createCliRenderer, FrameBufferRenderable, NativeSession, TextRenderable, resolveImageRenderProtocol} from '@opentui/core'
-import {measurements, measureWriter} from '../../runtime/metrics.mjs'
+import {videoCounters} from '../../contracts/metrics.mjs'
+import {measureWriter} from './writer.mjs'
 import {pictures} from './picture.mjs'
 import {layout, screenText} from '../../ui/layouts/layout.mjs'
 import {illustrations} from './illustrations.mjs'
@@ -131,7 +132,7 @@ export async function createView({width, height, measure}) {
         const {session, branch, geometry, sequence, ticket} = data
         return {...await picture.show(data), session, branch, geometry, sequence, ticket}
       }
-      case 'metrics': return metrics ? metrics.report().video : null
+      case 'metrics': return metrics ? metrics.report() : null
       case 'reply':
         if (!Buffer.isBuffer(data) || data.length > 8192 || data[0] !== 27)
           throw Error('Invalid terminal reply.')
@@ -178,7 +179,7 @@ export async function createView({width, height, measure}) {
       try { await renderer.closed }
       finally { replies.destroy(); if (restore) restore() }
     }
-    return metrics ? metrics.report().video : null
+    return metrics ? metrics.report() : null
   }
   return {info, run, close}
 }
@@ -197,7 +198,7 @@ if (import.meta.main && process.send) {
       if (view) {
         await view.close()
         view = undefined
-      } else metrics = data.measure ? measurements() : undefined
+      } else metrics = data.measure ? videoCounters() : undefined
       view = await createView({...data, measure: metrics})
       value = view.info()
     } else if (type === 'close') value = await finish()
