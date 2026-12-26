@@ -1,10 +1,47 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {join} from 'node:path'
+import {execFileSync} from 'node:child_process'
 import {existsSync, rmSync, symlinkSync, writeFileSync} from 'node:fs'
-import {attach} from '../../src/diagnostics/player.mjs'
+import {attach} from '../fixtures/v1-attach.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
+
+test('static preview resumes v1 scene state with no native core or test imports', t => {
+  const f = storageFixture(t)
+  const old = attach('--preview', f)
+  old.ui.scene = 1
+  old.ui.layout = 'Fill'
+  old.ui.hideHud = true
+  old.save()
+  old.close()
+  const source = new URL('../../src/diagnostics/player.mjs',import.meta.url)
+  execFileSync(process.execPath, ['--input-type=module','-e',`
+    import {registerHooks} from 'node:module'
+    import assert from 'node:assert/strict'
+    registerHooks({resolve(specifier, context, next) {
+      const result = next(specifier,context)
+      if (result.url.includes('/tests/') || result.url.endsWith('/mgba.mjs') ||
+          result.url.endsWith('/mgba/load.mjs') || result.url === 'node:ffi')
+        throw Error('Unexpected preview dependency '+result.url)
+      return result
+    }})
+    const {attachPreview} = await import(process.argv[1])
+    let time = 0
+    const preview = attachPreview({now:() => time})
+    assert.deepEqual(preview.ui,{scene:1,layout:'Fill',hideHud:true})
+    time = 100
+    preview.clock.tick()
+    preview.ui.scene = 0
+    preview.save()
+    preview.close()
+  `,source.href], {env:f.env,cwd:f.root,timeout:10000})
+  const resumed = attach('--preview', f)
+  try {
+    assert.equal(resumed.ui.scene,0)
+    assert.equal(resumed.clock.frames,5)
+  } finally { resumed.close() }
+})
 
 function play(arg, dir, ms = 100) {
   let now = 0

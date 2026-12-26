@@ -12,6 +12,7 @@ import {openRunner, openView} from '../../src/app/controller.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
 import {keypadLog, keypadRom} from '../fixtures/keypad.mjs'
 import {simulated} from '../fixtures/console.mjs'
+import {testRunner} from '../fixtures/runner.mjs'
 import {memoryPaint, presentToMemory} from '../fixtures/presentation.mjs'
 
 const options = {pane: {epoch: 2}, video: 'Blocks'}
@@ -27,8 +28,8 @@ function heldView() {
   return {delivery, sent: start.promise, finish: wait.resolve}
 }
 
-async function runnerFor(t, root, rest = {}) {
-  const runner = await openRunner({root, rom: keypadRom(), scripted: true, audioSink: 'offline', measure: true, ...rest})
+async function runnerFor(t, root, rest = {}, open = openRunner) {
+  const runner = await open({root, rom: keypadRom(), scripted: true, audioSink: 'offline', measure: true, ...rest})
   t.after(() => runner.disconnect())
   return runner
 }
@@ -128,7 +129,7 @@ for (const scenario of ['timeout', 'stale', 'missing', 'sequence', 'ticket', 'br
 
 test('real OpenTUI Blocks fallback presents the first valid simulated frame and honors wake', async t => {
   const {root, dir} = storageFixture(t)
-  const runner = await runnerFor(t, dir, {system:'simulated', rom:simulated.probe('fixture.sim').rom, resumePaused:true})
+  const runner = await runnerFor(t, dir, {system:'simulated', rom:simulated.probe('fixture.sim').rom, resumePaused:true}, testRunner)
   const path = join(root, 'screen')
   const fd = openSync(path, 'w')
   let pane = {epoch: 1}

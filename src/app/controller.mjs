@@ -1,7 +1,7 @@
 import {fork} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
 import {checkBoundary, checkGame, checkRunnerFields} from '../contracts/records.mjs'
-import {prepareBoundary, verifyBoundary} from '../systems/registry.mjs'
+import {registry} from '../systems/registry.mjs'
 
 const monotonic = () => Number(process.hrtime.bigint()) / 1e6
 
@@ -13,30 +13,34 @@ export function matchesReply(request, reply) {
 
 // No emulator imports, even transitively. Opening the picker doesn't spawn
 // anything. Each play or recovery session gets one private IPC endpoint.
-export async function openRunner({purpose = 'play', scripted = false, onSaveFailure, ...options}) {
+export function runnerFactory(systems, spawn) {
+  return options => connect(systems, spawn, options)
+}
+
+export const openRunner = runnerFactory(registry, (args, options) =>
+  fork(new URL('./v1-entry.mjs', import.meta.url), args, options))
+
+async function connect(systems, spawn, {purpose = 'play', scripted = false, onSaveFailure, ...options}) {
   if (!['play', 'recovery'].includes(purpose)) throw RangeError('Invalid runner purpose.')
   checkRunnerFields(options)
   const {system = 'gba', rom} = options
-  const prepared = scripted && system === 'simulated' ? null : prepareBoundary({system, rom})
-  if (options.identity !== undefined) checkBoundary(options.identity, prepared?.identity)
-  const identity = prepared?.identity
+  const {identity, game} = systems.prepareBoundary({system, rom})
+  if (options.identity !== undefined) checkBoundary(options.identity, identity)
   function checked(reply) {
-    if (prepared) {
-      checkBoundary(reply.identity, identity)
-      checkGame(reply.game, prepared.game)
-      if (reply.type !== 'ready' || !!reply.reserved !== (reply.action === 'open' && !!options.standby))
-        throw Error('Unexpected runner readiness.')
-      if (!reply.reserved) {
-        if (reply.info?.system !== system || !reply.info.build) throw Error('Missing adapter identity.')
-        verifyBoundary(reply.identity, {build:reply.info.build})
-      }
+    checkBoundary(reply.identity, identity)
+    checkGame(reply.game, game)
+    if (reply.type !== 'ready' || !!reply.reserved !== (reply.action === 'open' && !!options.standby))
+      throw Error('Unexpected runner readiness.')
+    if (!reply.reserved) {
+      if (reply.info?.system !== system || !reply.info.build) throw Error('Missing adapter identity.')
+      systems.verifyBoundary(reply.identity, {build:reply.info.build})
     }
     return reply
   }
   const session = randomUUID(), branch = randomUUID()
   const origin = scripted ? 0 : monotonic()
   const now = () => monotonic() - origin
-  const child = fork(new URL('./v1-entry.mjs', import.meta.url), ['runner', session, branch], {
+  const child = spawn(['runner', session, branch], {
     execArgv: ['--experimental-ffi'], stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
     serialization: 'advanced'
   })
@@ -179,5 +183,5 @@ export function routeInput(focus, event, at, {runner, ui}) {
 
 export async function openVerified(request, options = {}) {
   const {launchSession} = await import('./launch.mjs')
-  return launchSession(openRunner, request, options)
+  return launchSession(options.openRunner ?? openRunner, request, options)
 }

@@ -1,4 +1,4 @@
-import {openRunner} from './controller.mjs'
+import {openRunner as productionRunner} from './controller.mjs'
 import {resolveLaunch, launchResolved, videoOptions} from './launch.mjs'
 import {presentFirst} from './startup.mjs'
 import {recoveryFailure} from '../data/storage/recovery.mjs'
@@ -31,7 +31,7 @@ export async function switchGame(source, request, options) {
   const {runner, delivery} = source
   if (switching.has(runner)) throw Error('A switch is in progress.')
   switching.add(runner)
-  const {setRunner, confirmLeave, resolve = resolveLaunch} = options
+  const {setRunner, confirmLeave, resolve = resolveLaunch, openRunner = productionRunner} = options
   const snapshots = runner.ready.info.snapshots
   let candidate, parked = false, left = false, cancelled = false
   try {

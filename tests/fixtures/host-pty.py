@@ -13,10 +13,11 @@ import {runApplication} from './src/app/application.mjs'
 import {resolveLaunch} from './src/app/launch.mjs'
 import {resolveSettings} from './src/data/settings.mjs'
 import {simulated} from './tests/fixtures/console.mjs'
+import {testRunner} from './tests/fixtures/runner.mjs'
 const resolve=(request,options)=>request.kind!=='fixture'?resolveLaunch(request,options):{
   screen:'ready',root:options.root,system:simulated.id,rom:simulated.probe('fixture.sim').rom,
   settings:resolveSettings({flags:{video:'blocks'}},{},simulated)}
-const result=await runApplication({kind:'fixture'},{resolve,scripted:true,audioSink:'silent'})
+const result=await runApplication({kind:'fixture'},{resolve,scripted:true,audioSink:'silent',openRunner:testRunner})
 if (!result.clean || result.failed) process.exitCode=1
 """
 
@@ -76,6 +77,14 @@ def check_entries(home):
 
 def check(home):
     env=environment(home)
+    # Replay the same inputs as the memory sink through a real PTY. Node
+    # asserts frame, stereo, identity, input log and save memory equality.
+    with Terminal(env,["--experimental-ffi","tests/app/host.test.mjs"],
+                  executable="node",graphics=False,size=(100,32)) as replay:
+        replay.wait("Leave without saving",timeout=20)
+        replay.wait("pictures",timeout=20)
+        replay.exit()
+    print("PTY and memory matched across GBA, test profile, cancellation and GBA resume")
     path=Path(home)/"Bridge.gba"
     subprocess.run(["node","--input-type=module","-e",
         "import {testRom} from './src/diagnostics/test-rom.mjs';import fs from 'node:fs';fs.writeFileSync(process.argv[1],testRom())",

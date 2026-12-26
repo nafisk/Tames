@@ -1,6 +1,5 @@
 import {lockGame} from '../data/lock.mjs'
-import {checkRunnerFields, checksum} from '../contracts/records.mjs'
-import {verifyBoundary} from '../systems/registry.mjs'
+import {checkRunnerFields} from '../contracts/records.mjs'
 import {inputTimeline} from './playback.mjs'
 import {gameRunner} from './runner.mjs'
 import {lifecycle} from './lifecycle.mjs'
@@ -12,11 +11,12 @@ import {requireCapability} from '../systems/adapter.mjs'
 import {sealSnapshot} from '../contracts/snapshot.mjs'
 import {captureMoment} from './snapshot.mjs'
 
-const [role, session, branch] = process.argv.slice(2)
-if (import.meta.main || role !== 'runner' || !process.send || !session || !branch)
+const [role, session, branch, extra] = process.argv.slice(2)
+if (import.meta.main || role !== 'runner' || !process.send || !session || !branch || extra !== undefined)
   throw Error('Private game channel required.')
 
-let player, lock, runner, life, timer, frame, fixture, audio, saves, input
+let systems, loadAdapter, readStats
+let player, lock, runner, life, timer, frame, audio, saves, input
 let metrics, restored = false, pendingPicture, activity, finalReceipt
 let activate, reopen, parked, rollback = false
 let slotAction,slotPending
@@ -44,15 +44,6 @@ async function stop(code = 0) {
   catch { process.exitCode = 1 }
   finally { if (process.connected) process.disconnect() }
 }
-process.once('disconnect', () => stop())
-// The foreground controller owns the final save for process-group signals.
-for (const signal of ['SIGHUP', 'SIGINT', 'SIGQUIT']) process.on(signal, () => {})
-let termination
-process.on('SIGTERM', () => {
-  // Give the controller its full save window. Repeat signals must neither
-  // reset that deadline nor restore SIG_DFL in the middle of publication.
-  termination ??= setTimeout(() => stop(1), 2500).unref()
-})
 
 async function advance(until) {
   const timing = await runner.advance(until)
@@ -75,21 +66,12 @@ async function open(data) {
     data.rom = Buffer.from(data.rom.buffer,data.rom.byteOffset,data.rom.byteLength)
   scripted = data.scripted === true
   checkRunnerFields(data)
-  let adapter, game
-  if (data.system === 'simulated' && scripted) {
-    fixture = (await import('../../tests/fixtures/console.mjs')).testConsole()
-    adapter = fixture.adapter
-    game = {system:adapter.profile.id, digest:checksum(data.rom)}
-  } else {
-    const checked = verifyBoundary(data.identity, {rom:data.rom})
-    if (checked.game.system !== data.system) throw Error('Wrong system for the selected game.')
-    game = checked.game
-    const {loadAdapter} = await import('../systems/mgba/load.mjs')
-    adapter = loadAdapter(game.system)
-  }
+  const {game, descriptor} = systems.verifyBoundary(data.identity, {rom:data.rom})
+  if (game.system !== data.system) throw Error('Wrong system for the selected game.')
+  const adapter = await loadAdapter(game.system)
+  if (adapter.profile !== descriptor.profile) throw Error('Unexpected adapter profile.')
   if (ended) return
-  const openPlayer = () => fixture ? adapter.open(data.rom) :
-    adapter.open(data.rom, {boundary:data.identity})
+  const openPlayer = () => adapter.open(data.rom, {boundary:data.identity})
   if (data.measure) metrics = measurements()
   const storage = {session, root: data.root, game, metrics, onFailure() {
     if (!life || ended) return
@@ -100,13 +82,13 @@ async function open(data) {
   if (data.route) {
     // Legacy verification may open a temporary core. It must finish and
     // close before the live core acquires the native instance.
-    if (fixture) throw Error('A test console cannot open a cartridge route.')
+    if (!adapter.probeBuild) throw Error('This system cannot open a cartridge route.')
     const {build} = adapter.probeBuild()
-    verifyBoundary(data.identity, {build})
+    systems.verifyBoundary(data.identity, {build})
     saves = await checkpointService(null, {...storage, build, route:data.route, standby:data.standby})
     if (ended) return release(true)
   } else if (data.standby) {
-    if (!fixture) throw Error('A verified route is required for a game reservation.')
+    if (adapter.probeBuild) throw Error('A verified route is required for a game reservation.')
     lock = lockGame(game,data.root)
   }
   activate = async () => {
@@ -386,7 +368,7 @@ async function dispatch(command) {
       case 'advance':
         if (!scripted) throw Error('Only scripted playback has an external clock.')
         await advance(clock)
-        result = {frame, stats: fixture?.stats}
+        result = {frame, stats: readStats?.()}
         break
       case 'memory':
         if (!scripted) throw Error('Only scripted playback exposes raw memory.')
@@ -442,7 +424,24 @@ async function shortcut(action) {
   return saves.preparation.settings
 }
 
-let ordered = Promise.resolve()
-process.on('message', command => {
-  ordered = ordered.then(() => dispatch(command)).catch(() => stop(1))
-})
+// Only the process entry point provides these bindings. No command can
+// replace them or name a file to import.
+export function startRunner(registry, load, stats) {
+  if (systems) throw Error('Runner already started.')
+  systems = registry
+  loadAdapter = load
+  readStats = stats
+  process.once('disconnect', () => stop())
+  // The foreground controller owns the final save for process-group signals.
+  for (const signal of ['SIGHUP', 'SIGINT', 'SIGQUIT']) process.on(signal, () => {})
+  let termination
+  process.on('SIGTERM', () => {
+    // Repeated signals share the original deadline for publication.
+    termination ??= setTimeout(() => stop(1), 2500).unref()
+  })
+  let ordered = Promise.resolve()
+  process.on('message', command => {
+    ordered = ordered.then(() => dispatch(command)).catch(() => stop(1))
+  })
+  if (!process.connected) void stop()
+}
