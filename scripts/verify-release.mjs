@@ -80,6 +80,7 @@ try {
   const {smoke,serial,parallel}=suiteInventory(source)
   check('source layout','node','scripts/verify-layout.mjs')
   check('npm ci offline','npm','ci','--offline','--ignore-scripts','--no-audit','--no-fund')
+  check('module and native boundaries','node','scripts/verify-boundaries.mjs')
   check('original OpenTUI scenes','node','--experimental-ffi',smoke)
   check('npm run build','npm','run','build')
   check('npm run core','npm','run','core')

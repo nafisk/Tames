@@ -4,7 +4,7 @@ import {gameRunner} from '../../src/runtime/runner.mjs'
 import {gba} from '../../src/systems/profile.mjs'
 import {simulated, testConsole} from '../fixtures/console.mjs'
 import {clockRom} from '../fixtures/cartridges.mjs'
-import {mgba} from '../../src/systems/mgba/mgba.mjs'
+import {mgba} from '../fixtures/mgba.mjs'
 
 for (const profile of [gba, simulated]) {
   test(profile.id + ' carries fractional samples over 60 scripted seconds at both speeds', async () => {

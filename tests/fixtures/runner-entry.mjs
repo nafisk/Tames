@@ -1,13 +1,11 @@
-import {startRunner} from '../../src/runtime/child.mjs'
+import {startRunner} from '../../src/runtime/runner-entry.mjs'
 import {testRegistry, simulated, testConsole} from './console.mjs'
 
 let consoleStats
-startRunner(testRegistry, async system => {
+await startRunner(testRegistry, system => {
   if (system === simulated.id) {
     const machine = testConsole()
     consoleStats = machine.stats
     return machine.adapter
   }
-  const {loadAdapter} = await import('../../src/systems/mgba/load.mjs')
-  return loadAdapter(system)
 }, () => consoleStats)

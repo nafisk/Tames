@@ -2,16 +2,90 @@ import {basename, dirname, join, resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {checkBoundary, fingerprintId} from '../../contracts/records.mjs'
 import {checkBridgeName, verifyBoundary, verifyBuildFor, verifyProbeRequest} from '../registry.mjs'
-import {mgba, nativeBuild} from './mgba.mjs'
+import {lstatSync, realpathSync} from 'node:fs'
+import {dlopen} from 'node:ffi'
+import {adapterFor} from '../adapter.mjs'
+import {gba} from '../profile.mjs'
+import {loadedBuild, openGba} from './mgba.mjs'
 
 const nativeDir = resolve(fileURLToPath(new URL('../../../.native', import.meta.url)))
+
+const bufferLen = {arguments:['buffer','uint32'],return:'int32'}
+const size = {arguments:[],return:'uint32'}
+const symbols = {
+  gba_build:bufferLen,
+  gba_get_clock:bufferLen, gba_set_clock:bufferLen,
+  gba_civil_time:{arguments:['double'],return:'void'},
+  gba_frame_status:{arguments:[],return:'int32'}, gba_seed_frame:bufferLen,
+  gba_open:bufferLen, gba_close:{arguments:[],return:'void'},
+  gba_run:{arguments:['uint32','uint32','buffer','uint32'],return:'void'},
+  gba_volume:{arguments:['uint32'],return:'int32'}, sound_played:size,
+  gba_fps:{arguments:[],return:'double'},
+  gba_sample_rate:{arguments:[],return:'double'},
+  gba_reset:{arguments:[],return:'void'}, gba_reset_audio:{arguments:[],return:'void'},
+  gba_step:{arguments:['uint32','buffer','buffer','uint32'],return:'int32'},
+  gba_state_size:size, gba_ram_size:size, gba_ram_type:{arguments:[],return:'int32'},
+  gba_save:bufferLen, gba_restore:bufferLen, gba_read_ram:bufferLen, gba_write_ram:bufferLen,
+}
+
+function nativeBuild(path) {
+  const {functions, lib} = dlopen(path, {gba_build:bufferLen, sound_device_changed:size})
+  try { return loadedBuild(functions) }
+  finally { lib.close() }
+}
+
+// Only the build probe sees a staging directory. Resolve the bridge name
+// locally and refuse path components, links and shared staging directories.
+export function probeStagedBuild(name) {
+  if (typeof name !== 'string' || !/^build\.[A-Za-z0-9]{8}$/.test(name))
+    throw Error('Invalid build stage.')
+  const stage = join(nativeDir,name)
+  const file = join(stage,basename(bridgePathFor(gba.id)))
+  const dir = lstatSync(stage), bridge = lstatSync(file)
+  if (!dir.isDirectory() || dir.uid !== process.getuid() || (dir.mode & 0o077) ||
+      !bridge.isFile() || bridge.uid !== dir.uid || bridge.nlink !== 1 ||
+      realpathSync(file) !== file) throw Error('Invalid staged bridge.')
+  return verifyBuildFor(gba.id,nativeBuild(file)).build
+}
+
+// The legacy game API is still used by the local measurement tools.
+export function openGame(rom, saved = null, options) {
+  return openGba(() => dlopen(bridgePathFor(gba.id),symbols),rom,saved,options)
+}
+
+export const mgba = adapterFor(gba, {open: (rom,options) => openGame(rom,null,options)})
+
+// ABI 3 still ships the stereo sink in the GBA bridge. Only the runner
+// supplies this binding to audio, and only for a non-silent sink.
+export function loadSound() {
+  const handle = dlopen(bridgePathFor(gba.id), {
+    gba_build: bufferLen,
+    sound_start: {arguments: ['uint32', 'double', 'uint32', 'uint32'], return: 'int32'},
+    sound_configure: {arguments: ['uint32', 'double', 'uint32'], return: 'int32'},
+    sound_close: {arguments: [], return: 'void'},
+    sound_submit: {arguments: ['buffer', 'uint32'], return: 'int32'},
+    sound_read: {arguments: ['buffer', 'uint32'], return: 'uint32'},
+    sound_depth: size, sound_room: size, sound_first: size, sound_underruns: size,
+    sound_drops: size, sound_played: size, sound_saturation: size, sound_device_changed: size,
+    sound_largest_pull: size, sound_minimum_depth: size,
+    sound_shortage_request: size, sound_shortage_available: size,
+    sound_correction: {arguments: [], return: 'int32'}
+  })
+  try {
+    verifyBuildFor(gba.id,loadedBuild(handle.functions))
+    return handle
+  } catch (error) {
+    handle.lib.close()
+    throw error
+  }
+}
 
 // Closed static map from built-in descriptor factory IDs to local bindings.
 // Untrusted input can never select a module, bridge path or factory.
 const factories = new Map([
   ['mgba-gba', Object.freeze({
     bridge: 'bridge.dylib',
-    probe: path => nativeBuild(path),
+    probe: nativeBuild,
     open: (rom, options) => mgba.open(rom, options)
   })]
 ])

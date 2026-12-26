@@ -1,26 +1,12 @@
-import {dlopen} from 'node:ffi'
-import {join} from 'node:path'
 import {resolveSettings} from '../data/settings.mjs'
 
 // Only the runner loads this module. The simulated console and the GBA
 // share the same stereo output, independent of their native sample rates.
-export function stereoOutput(kind = 'device') {
+export function stereoOutput(kind = 'device', bindSound) {
   if (kind === 'silent') return null
   if (!['device', 'offline'].includes(kind)) throw RangeError('Unknown sound output.')
   const sink = kind === 'device' ? 2 : 1
-  const size = {arguments: [], return: 'uint32'}
-  const {lib, functions: f} = dlopen(join(import.meta.dirname, '../../.native/bridge.dylib'), {
-    sound_start: {arguments: ['uint32', 'double', 'uint32', 'uint32'], return: 'int32'},
-    sound_configure: {arguments: ['uint32', 'double', 'uint32'], return: 'int32'},
-    sound_close: {arguments: [], return: 'void'},
-    sound_submit: {arguments: ['buffer', 'uint32'], return: 'int32'},
-    sound_read: {arguments: ['buffer', 'uint32'], return: 'uint32'},
-    sound_depth: size, sound_room: size, sound_first: size, sound_underruns: size,
-    sound_drops: size, sound_played: size, sound_saturation: size, sound_device_changed: size,
-    sound_largest_pull: size, sound_minimum_depth: size,
-    sound_shortage_request: size, sound_shortage_available: size,
-    sound_correction: {arguments: [], return: 'int32'}
-  })
+  const {lib, functions: f} = bindSound()
   return {
     start: (hz, volume, speed) => f.sound_start(sink, hz, volume, speed) === 0,
     gain: (hz, volume) => f.sound_configure(sink, hz, volume) === 0,

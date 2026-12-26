@@ -1,0 +1,169 @@
+// Parse source without executing it. TypeScript is already pinned in the
+// offline OpenTUI lockfile. This checker runs after npm ci, never in the app.
+import ts from 'typescript'
+import {readFileSync, readdirSync} from 'node:fs'
+import {dirname, join, resolve} from 'node:path'
+import {isBuiltin} from 'node:module'
+import {recordedStep} from './verify-layout.mjs'
+
+const root = resolve(import.meta.dirname,'..')
+const loader = 'src/systems/mgba/load.mjs'
+const callers = new Set(['src/runtime/runner-entry.mjs','src/runtime/trial.mjs','src/app/probe.mjs'])
+const runnerCallers = new Set(['src/app/v1-entry.mjs','tools/checks/audio-check.mjs','tools/checks/measure.mjs'])
+const starters = new Set(['src/app/launch.mjs','src/data/library/activity.mjs',
+  'src/data/library/import.mjs','src/data/library/query.mjs'])
+const forbidden = {
+  ui:['app','terminal','runtime','data','systems'],
+  runtime:['app','ui','terminal'],
+  data:['app','runtime','ui','terminal'],
+  systems:['app','runtime','ui','terminal','data']
+}
+const owner = file => file.startsWith('src/') ? file.split('/')[1] : ''
+const builtin = name => name.replace(/^node:/,'')
+const literal = node => node && ts.isStringLiteralLike(node) ? node.text : undefined
+const store = file => /^src\/data\/(library|storage)\//.exec(file)?.[1]
+
+function member(node) {
+  if (ts.isPropertyAccessExpression(node)) return node.name.text
+  if (ts.isElementAccessExpression(node)) return literal(node.argumentExpression)
+  return node.text
+}
+
+function dependencies(file, code, step) {
+  const tree = ts.createSourceFile(file,code,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS)
+  const edges = []
+  const fail = error => { throw Error(file + ' · ' + error) }
+  if (tree.parseDiagnostics.length) fail('Cannot parse module')
+  const roles = new Map([['Worker','worker'],['fork','fork']])
+  // Collect aliases before walking calls, including destructuring within
+  // lazy imports and local references to a namespace member.
+  function aliases(node) {
+    let source
+    if (ts.isImportSpecifier(node) || ts.isBindingElement(node)) {
+      source = node.propertyName ?? node.name
+      if (ts.isComputedPropertyName(source)) source = source.expression
+    } else if (ts.isVariableDeclaration(node)) source = node.initializer
+    if (source && roles.has(member(source))) {
+      if (!ts.isIdentifier(node.name)) fail('Unresolved process alias')
+      roles.set(node.name.text,roles.get(member(source)))
+    }
+    ts.forEachChild(node,aliases)
+  }
+  aliases(tree)
+  function add(spec,kind) {
+    if (!spec) fail('Expected a literal ' + kind + ' target')
+    if (isBuiltin(spec) || spec.startsWith('node:')) {
+      if (owner(file) === 'contracts' && builtin(spec) !== 'crypto') fail('Impure contract')
+      if (owner(file) === 'ui') fail('UI uses a process or file service')
+      if (builtin(spec) === 'ffi' && file !== loader) fail('Native binding outside loader')
+      return
+    }
+    if (['@opentui/core','@opentui/core/testing'].includes(spec)) return
+    if (!/^\.{1,2}\//.test(spec) || !/\.m?js$/.test(spec)) fail('Unresolved module ' + spec)
+    const to = join(dirname(file),spec)
+    if (to.startsWith('../')) fail('Module outside source')
+    if (to === loader && (!callers.has(file) || kind !== 'dynamic')) fail('Unauthorized loader caller')
+    if (to === 'src/runtime/runner-entry.mjs' && !runnerCallers.has(file))
+      fail('Unauthorized runner entry caller')
+    if (to.startsWith('starters/')) {
+      const existing = (starters.has(file) && to === 'starters/registry.mjs') ||
+        (file === 'starters/registry.mjs' && to === 'starters/bundle.mjs')
+      if (!existing || step >= 101) fail('Unexpected starter dependency')
+    } else if ((owner(file) || file === 'terminal.mjs' || file.startsWith('starters/')) && !owner(to)) {
+      fail('Product dependency outside src')
+    }
+    if (owner(file) === 'contracts' && owner(to) !== 'contracts') fail('Impure contract')
+    edges.push({to,kind})
+  }
+
+  function processTarget(arg,kind) {
+    if (arg?.getText() === 'fileURLToPath(import.meta.url)' || arg?.getText() === 'new URL(import.meta.url)') {
+      edges.push({to:file,kind})
+      return
+    }
+    if (arg && ts.isNewExpression(arg) && arg.expression.getText() === 'URL' &&
+        arg.arguments?.[1]?.getText() === 'import.meta.url') arg = arg.arguments[0]
+    add(literal(arg),kind)
+  }
+
+  function visit(node) {
+    if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier)
+      add(literal(node.moduleSpecifier),'static')
+    if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
+      const callee = node.expression
+      const name = member(callee)
+      const arg = node.arguments?.[0]
+      if (callee.kind === ts.SyntaxKind.ImportKeyword) add(literal(arg),'dynamic')
+      if (name === 'require' || name === 'createRequire') fail('Expected direct ESM imports')
+      if (roles.has(name)) processTarget(arg,roles.get(name))
+      if (name === 'URL' && file === 'terminal.mjs' && literal(arg)?.endsWith('.mjs'))
+        processTarget(node,'exec')
+      // The exclusive Darwin rename uses one fixed system function. Never
+      // exempt another path, an alias or a second FFI lookup in this file.
+      if (file === 'src/data/files.mjs' && name === 'dlopen' &&
+          callee.expression?.getText() === "process.getBuiltinModule('node:ffi')" &&
+          literal(arg) === '/usr/lib/libSystem.B.dylib' &&
+          node.arguments[1]?.properties?.length === 1 &&
+          node.arguments[1].properties[0].name?.text === 'renamex_np') return
+      if (name === 'getBuiltinModule' && (!literal(arg) || builtin(literal(arg)) === 'ffi'))
+        fail('Unapproved native lookup')
+    }
+    if (file !== loader && (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) &&
+        (node.text === 'dlopen' || node.text === 'node:ffi')) fail('Raw native load')
+    ts.forEachChild(node,visit)
+  }
+  visit(tree)
+  return edges
+}
+
+// These edges start a new process or worker on the same entry file. They
+// are still traversed for layer checks but cannot form an ESM import cycle.
+function reentry(from,{to,kind}) {
+  if (from === to) return (kind === 'worker' && from === 'src/data/preview.mjs') ||
+    (kind === 'fork' && from === 'src/runtime/trial.mjs')
+  return kind === 'fork' && to === 'src/app/v1-entry.mjs' &&
+    ['src/app/controller.mjs','src/app/recovery.mjs','src/app/reconcile.mjs'].includes(from)
+}
+
+export function verifyBoundaries(files,step = recordedStep) {
+  const graph = new Map()
+  for (const [file, code] of files) graph.set(file,dependencies(file,code,step))
+  const done = new Set(), stack = new Set()
+  function visit(file) {
+    if (stack.has(file)) throw Error('Dependency cycle through ' + file)
+    if (done.has(file)) return
+    if (!graph.has(file)) throw Error('Missing dependency ' + file)
+    stack.add(file)
+    for (const edge of graph.get(file)) if (!reentry(file,edge)) visit(edge.to)
+    stack.delete(file)
+    done.add(file)
+  }
+  for (const file of graph.keys()) visit(file)
+  for (const start of graph.keys()) {
+    const deny = forbidden[owner(start)]
+    if (!deny) continue
+    const seen = new Set([start])
+    for (const file of seen) for (const {to} of graph.get(file)) {
+      if (deny.includes(owner(to)) || (store(start) && store(to) && store(start) !== store(to)))
+        throw Error('Forbidden dependency from ' + start + ' through ' + file + ' to ' + to)
+      seen.add(to)
+    }
+  }
+  return graph
+}
+
+export function checkProject() {
+  const paths = ['terminal.mjs','tests/fixtures/audio-endurance.mjs','tests/fixtures/presentation.mjs']
+  for (const dir of ['src','scripts','tools']) {
+    for (const file of readdirSync(join(root,dir),{recursive:true}))
+      if (/\.m?js$/.test(file) && join(dir,file) !== 'scripts/verify-boundaries.mjs') paths.push(join(dir,file))
+  }
+  if (recordedStep < 101) paths.push('starters/registry.mjs','starters/bundle.mjs')
+  const graph = verifyBoundaries(new Map(paths.map(file => [file,readFileSync(join(root,file),'utf8')])))
+  const shell = readFileSync(join(root,'build-core.sh'),'utf8')
+  if (!shell.includes('import {inspectStage} from "./src/app/probe.mjs"') ||
+      /node:ffi|dlopen|mgba\/(?:load|mgba)\.mjs/.test(shell)) throw Error('Build must use the staged probe')
+  return graph
+}
+
+if (import.meta.main) console.log(checkProject().size,'modules checked')

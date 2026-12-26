@@ -1,7 +1,7 @@
 import {test} from 'node:test'
 import {deepEqual, equal, throws} from 'node:assert/strict'
 import {parseKeypress} from '@opentui/core'
-import {mgba, openGame} from '../../src/systems/mgba/mgba.mjs'
+import {mgba, openGame} from '../fixtures/mgba.mjs'
 import {inputTimeline, playback} from '../../src/runtime/playback.mjs'
 import {gba} from '../../src/systems/profile.mjs'
 import {gameRunner} from '../../src/runtime/runner.mjs'

@@ -16,7 +16,7 @@ const [role, session, branch, extra] = process.argv.slice(2)
 if (import.meta.main || role !== 'runner' || !process.send || !session || !branch || extra !== undefined)
   throw Error('Private game channel required.')
 
-let systems, loadAdapter, readStats
+let systems, loadAdapter, bindSound, readStats
 const trials = trialOwner()
 let player, lock, runner, life, timer, frame, audio, saves, input
 let metrics, restored = false, pendingPicture, activity, finalReceipt
@@ -190,7 +190,7 @@ function start(data, adapter, game, resume) {
   input = inputTimeline(adapter.profile, {controllerOrigin: data.origin,
     onApplied: edge => metrics?.applied(edge, now()),
     runnerOrigin: scripted ? 0 : origin, speedMode: settings?.speedMode ?? data.speedMode})
-  const output = stereoOutput(data.audioSink ?? (scripted ? 'silent' : 'device'))
+  const output = stereoOutput(data.audioSink ?? (scripted ? 'silent' : 'device'), bindSound)
   try {
     audio = gameAudio(player, {output, preferences: settings ?? data.preferences, now})
   } catch (error) { output?.close(); throw error }
@@ -429,10 +429,11 @@ async function shortcut(action) {
 
 // Only the process entry point provides these bindings. No command can
 // replace them or name a file to import.
-export function startRunner(registry, load, stats) {
+export function runChild(registry, load, sound, stats) {
   if (systems) throw Error('Runner already started.')
   systems = registry
   loadAdapter = load
+  bindSound = sound
   readStats = stats
   process.once('disconnect', () => stop())
   // The foreground controller owns the final save for process-group signals.

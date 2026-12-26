@@ -10,7 +10,8 @@ if (role === 'controller' && !process.send) {
 } else if (!process.send) {
   throw Error('Private player channel required.')
 } else if (role === 'runner' && args.length === 2) {
-  await import('../runtime/runner-entry.mjs')
+  const {startRunner} = await import('../runtime/runner-entry.mjs')
+  await startRunner()
 } else if (role === 'recovery' && !args.length) {
   const {startRecovery} = await import('./recovery.mjs')
   startRecovery()

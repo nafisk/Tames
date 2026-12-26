@@ -29,6 +29,13 @@ export function capture(command, args, timeout = 2000) {
   })
 }
 
+// Invoked by build-core.sh before promotion. Normal preflight has no
+// staging argument and never accepts a file path from its caller.
+export async function inspectStage(name) {
+  const {probeStagedBuild} = await import('../systems/mgba/load.mjs')
+  return probeStagedBuild(name)
+}
+
 export async function inspectBuild({system = 'gba', run = capture, ...extra} = {}) {
   try { verifyProbeRequest({system,...extra}) }
   catch { return {status:'incompatible'} }

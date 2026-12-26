@@ -3,7 +3,7 @@
 import {createTestRenderer} from '@opentui/core/testing'
 import {display} from '../../src/terminal/display.mjs'
 import {field} from '../../src/diagnostics/field.mjs'
-import {openGame} from '../../src/systems/mgba/mgba.mjs'
+import {openDiagnosticGame} from '../../src/runtime/runner-entry.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
 
 if (process.argv.includes('--stall')) {
@@ -32,7 +32,7 @@ async function preparation() {
     console.log(name.padEnd(25), 'median', quantile(.50), 'ms    p95', quantile(.95), 'ms')
   }
 
-  const game=openGame(testRom())
+  const game=await openDiagnosticGame(testRom())
   try {
     game.run(4,0)
     await measure('Step 1 frame',()=>game.run(1,0))

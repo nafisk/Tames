@@ -30,7 +30,7 @@ node scripts/build.mjs "$src" "$stage" "$PWD/.native"
 target="$stage/bridge.dylib"
 probe="$stage/legacy-owner"
 cc -std=c11 -O2 -Wall -Wextra -Werror native/macos/legacy-owner.c -o "$probe"
-node --experimental-ffi --input-type=module -e 'import {nativeBuild} from "./src/systems/mgba/mgba.mjs"; console.log(JSON.stringify(nativeBuild(process.argv[1])))' "$target"
+node --experimental-ffi --input-type=module -e 'import {inspectStage} from "./src/app/probe.mjs"; console.log(JSON.stringify(await inspectStage(process.argv[1])))' "${stage##*/}"
 # Both launcher names stay local to this source release. A build in a
 # second checkout never replaces a command on the current PATH.
 if [ ! -e .native/bin ] && [ ! -L .native/bin ]; then

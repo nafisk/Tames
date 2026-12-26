@@ -13,7 +13,7 @@ import {saveWriter} from '../../../src/data/storage/writer.mjs'
 import {generationSnapshot, sealSnapshot} from '../../../src/contracts/snapshot.mjs'
 import {captureMoment} from '../../../src/runtime/snapshot.mjs'
 import {clockRom} from '../../fixtures/cartridges.mjs'
-import {mgba} from '../../../src/systems/mgba/mgba.mjs'
+import {mgba} from '../../fixtures/mgba.mjs'
 import {testRom} from '../../../src/diagnostics/test-rom.mjs'
 import {checksum} from '../../../src/contracts/records.mjs'
 

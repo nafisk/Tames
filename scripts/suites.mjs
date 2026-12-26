@@ -18,6 +18,7 @@ const serial = [
   'tests/ui/console-menu.test.mjs'
 ]
 const parallel = [
+  'tests/build/boundaries.test.mjs',
   'tests/systems/adapter.test.mjs',
   'tests/ui/bindings.test.mjs',
   'tests/build/build.test.mjs',
