@@ -16,7 +16,7 @@ The candidate is [`7dfbfd491e68200ff21e2cc1ca7db67e48933fbf`](https://github.com
 | --- | --- |
 | Host | Apple M1 Pro, macOS 27.2.1, arm64 Node 26.13.0, npm 11.20.0 |
 | Terminal UI | OpenTUI 0.9.19 |
-| [mGBA bridge](../../native/compat.mjs) | libretro/mGBA `0756cfb071bf1031b60777cfa02efa360a015c32`, ABI 3, state format 11 |
+| [mGBA bridge](../../src/systems/mgba/compat.mjs) | libretro/mGBA `0756cfb071bf1031b60777cfa02efa360a015c32`, ABI 3, state format 11 |
 | Build fingerprint | `8d97d2147564111db91b53c859ad4af3b2a6c47150274da094ee7737f6a52a8d` |
 
 - `npm run verify:release` passed 501 tests across 46 files, installation and PCM checks, nine pseudo-terminal runs and a blocked-output test. The [verifier](../../scripts/verify-release.mjs) denied network access during these steps. A Git comparison against the tested tree found only a wording change in the upgrade report. The final launcher walkthrough passed again with networking denied.
@@ -25,7 +25,7 @@ The candidate is [`7dfbfd491e68200ff21e2cc1ca7db67e48933fbf`](https://github.com
 
 ## Compatibility and limits
 
-- Only GBA appears in the [public registry](../../host/profile.mjs). The demo and local uncompressed games work offline after setup. There are no bundled commercial games, palette presets, other console selectors, cheats or online features.
+- Only GBA appears in the [public registry](../../src/systems/profile.mjs). The demo and local uncompressed games work offline after setup. There are no bundled commercial games, palette presets, other console selectors, cheats or online features.
 - The picture starts at 240 × 160. Sharp enlarges those pixels. Final Fast filtering, Sixel colors and the size at which transfers fall back depend on the terminal. The [terminal matrix](terminals.md) used live Rex, Ghostty and tmux, scripted keys and local simulations for slow and release-less terminals. It did not assess physical typing, screen appearance or a remote network.
 - Three overlapping trials at the earlier 50 ms buffer target each ran dry once. The solo trial passed after increasing the steady target to 75 ms, adding about 25 ms of buffering. These runs do not establish the cause of the earlier failures or qualify simultaneous players. The [endurance test](audio.md) measured the default Core Audio callback with a short marker followed by silence. It did not measure acoustic latency or record the physical device model. A separate live check below records its own route. The device test invoked the registered listener. Physical headphone and Bluetooth handoffs remain unverified.
 - A save missing required clock evidence stays protected for recovery. Keep the original and matching player. Cartridge-only copies cannot carry the full clock state. A permanently blocked terminal may miss cleanup bytes even when the save and lock release succeed.

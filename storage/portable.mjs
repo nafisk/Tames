@@ -9,7 +9,7 @@ import {checkPrivateDirectory, readPrivate, renameExclusive, syncDirectory, writ
 import {describeGeneration, ownCapture, readGeneration, stageGeneration} from './generation.mjs'
 import {checkpointIndex, classifyIndexes, initializeIndex} from './index.mjs'
 import {commitTransition} from './transition.mjs'
-import {validateState} from '../native/state.mjs'
+import {validateState} from '../src/systems/mgba/state.mjs'
 
 const unavailable = (reason, details = {}) => ({
   verified: false, reason, actions: ['copy', 'cancel'], ...details

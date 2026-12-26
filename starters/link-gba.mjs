@@ -1,5 +1,5 @@
 import {execFileSync} from 'node:child_process'
-import {validateGba} from '../identity.mjs'
+import {validateGba} from '../src/systems/identity.mjs'
 
 // Minimal deterministic ARMv4T ELF -> GBA ROM builder using Apple Clang.
 // Places .text + .rodata in ROM (0x080000c0+) and .data/.bss in IWRAM (0x03000000+).

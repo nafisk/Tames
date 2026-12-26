@@ -1,4 +1,4 @@
-import {testRom} from '../../test-rom.mjs'
+import {testRom} from '../../src/diagnostics/test-rom.mjs'
 
 // The original moving stripe plus a sustained 512 Hz diagnostic square wave.
 // Set up channel 2 once, then jump back to the test program at ROM + 0xc0.

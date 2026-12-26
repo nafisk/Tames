@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import {join} from 'node:path'
 import {storageFixture,snapshot} from '../fixtures/storage.mjs'
-import {testRom} from '../../test-rom.mjs'
+import {testRom} from '../../src/diagnostics/test-rom.mjs'
 import {keypadRom} from '../fixtures/keypad.mjs'
 import {peekCatalog,gameKey} from '../../library/catalog.mjs'
 import {isManagedCopy} from '../../library/managed.mjs'
@@ -12,7 +12,7 @@ import {layout} from '../../ui/layout.mjs'
 import {textField} from '../../ui/field.mjs'
 import {terminalInput} from '../../terminal/input.mjs'
 import {inputFocus} from '../../ui/focus.mjs'
-import {readGba} from '../../identity.mjs'
+import {readGba} from '../../src/systems/identity.mjs'
 
 const hit = (screen,name,options={}) => screen.handle({type:'ui',key:{name,...options}})
 const paste = (screen,text) => screen.handle({type:'paste',text})

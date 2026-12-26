@@ -5,7 +5,7 @@ import {lstatSync} from 'node:fs'
 import {basename, join} from 'node:path'
 import {writerHistory} from './history.mjs'
 
-export const recordedStep = 9
+export const recordedStep = 10
 const steps = [6, 7, 8, 9, 10, 11, 12, 13, 101]
 
 // Step, destination directory, original paths. Zero keeps the entire path.

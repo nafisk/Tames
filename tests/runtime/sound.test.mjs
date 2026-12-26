@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os'
 import {mkdtempSync,rmSync} from 'node:fs'
 import {createTestRenderer} from '@opentui/core/testing'
 import {parseKeypress} from '@opentui/core'
-import {attach} from '../../player.mjs'
+import {attach} from '../../src/diagnostics/player.mjs'
 import {playback} from '../../playback.mjs'
 import {showPreview} from '../../ui/preview.mjs'
 
@@ -105,7 +105,7 @@ test('a paused restore waits through focus and resize and consumes the wake key'
 
 test('the host routes stereo exactly once and mGBA keeps stepping after output disconnects', async () => {
   const {dlopen} = await import('node:ffi')
-  const {mgba} = await import('../../mgba.mjs')
+  const {mgba} = await import('../../src/systems/mgba/mgba.mjs')
   const {audioRom} = await import('../../tools/checks/audio-fixture.mjs')
   const size = {arguments: [], return: 'uint32'}
   const {lib, functions: sink} = dlopen(join(import.meta.dirname, '../../.native/bridge.dylib'), {
@@ -137,10 +137,10 @@ test('the host routes stereo exactly once and mGBA keeps stepping after output d
 // Force one old stereo pair into the first half of a 32,768 Hz block.
 // A clean 2x converter repeats its first fresh pair before interpolating.
 test('restore suppresses only the hardware prefix and resets converter history without changing game state', async () => {
-  const {mgba} = await import('../../mgba.mjs')
+  const {mgba} = await import('../../src/systems/mgba/mgba.mjs')
   const {sealSnapshot} = await import('../../host/snapshot.mjs')
   const {audioRom} = await import('../../tools/checks/audio-fixture.mjs')
-  const {testRom} = await import('../../test-rom.mjs')
+  const {testRom} = await import('../../src/diagnostics/test-rom.mjs')
   for (const rom of [testRom(), audioRom()]) {
     const game = mgba.open(rom)
     try {
@@ -177,7 +177,7 @@ test('restore suppresses only the hardware prefix and resets converter history w
 })
 
 test('a full hardware reset starts with the same stereo as cold boot', async () => {
-  const {mgba} = await import('../../mgba.mjs')
+  const {mgba} = await import('../../src/systems/mgba/mgba.mjs')
   const {audioRom} = await import('../../tools/checks/audio-fixture.mjs')
   const game = mgba.open(audioRom())
   try {
@@ -288,8 +288,8 @@ test('last-good recovery preserves stored gain and keeps edits temporary', t => 
 // rate before the next 1024-cycle block reaches the converter.
 for (const [from, to, freshPairs] of [[0, 1, 1095], [3, 0, 1096]]) {
   test('a mid-block rate change retains only fresh stereo, resolution ' + from + ' to ' + to, async () => {
-    const {testRom} = await import('../../test-rom.mjs')
-    const {mgba} = await import('../../mgba.mjs')
+    const {testRom} = await import('../../src/diagnostics/test-rom.mjs')
+    const {mgba} = await import('../../src/systems/mgba/mgba.mjs')
     const {sealSnapshot} = await import('../../host/snapshot.mjs')
     const rom = testRom()
     const loop = [0xe3a00301, 0xe59f1004, 0xe1c018b8, 0xeafffffd, 0x200 | (from << 14)]
@@ -317,7 +317,7 @@ for (const [from, to, freshPairs] of [[0, 1, 1095], [3, 0, 1096]]) {
 }
 
 test('endurance fixture produces a short stereo marker followed by silence', async () => {
-  const {mgba} = await import('../../mgba.mjs')
+  const {mgba} = await import('../../src/systems/mgba/mgba.mjs')
   const {audioRom} = await import('../../tools/checks/audio-fixture.mjs')
   const game = mgba.open(audioRom({onsetOnly: true}))
   try {
@@ -336,7 +336,7 @@ test('endurance fixture produces a short stereo marker followed by silence', asy
 
 for (const change of ['speed', 'mute', 'pause', 'device', 'during step', 'retry', 'detach', 'restore']) {
   test(change + ' discards the queued, partial and hardware markers on both channels', async () => {
-    const {mgba} = await import('../../mgba.mjs')
+    const {mgba} = await import('../../src/systems/mgba/mgba.mjs')
     const {audioRom} = await import('../../tools/checks/audio-fixture.mjs')
     const {sealSnapshot} = await import('../../host/snapshot.mjs')
     const game = mgba.open(audioRom({onsetOnly: true}))

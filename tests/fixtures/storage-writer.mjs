@@ -43,7 +43,7 @@ try {
     await runWorker(home,{text,occurrence,when})
   } else if (scenario === 'convert') {
     const {lockGame} = await import('../../storage/lock.mjs')
-    const {readGba} = await import('../../identity.mjs')
+    const {readGba} = await import('../../src/systems/identity.mjs')
     const {convertLegacy} = await import('../../storage/migrate.mjs')
     const file = readGba(join(HOME, 'fixture.gba'))
     const lock = lockGame(file.identity, offline ? join(HOME, 'upgrade') : home)

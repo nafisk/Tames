@@ -1,4 +1,4 @@
-import {gba} from './host/profile.mjs'
+import {gba} from './src/systems/profile.mjs'
 import fs from 'node:fs'
 import {isDeepStrictEqual} from 'node:util'
 import {dirname, join, relative, resolve} from 'node:path'

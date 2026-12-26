@@ -118,7 +118,7 @@ export function slotService(lock,writer,build) {
       return edit(()=>{operation.confirm();return complete},true)
     }
     if (['load','undo','trial'].includes(action)) {
-      const {mgba}=await import('../mgba.mjs')
+      const {mgba}=await import('../src/systems/mgba/mgba.mjs')
       const rom=Buffer.from(request.rom)
       checkGame({system:mgba.profile.id,digest:checksum(rom)},ownedGame(lock))
       if (action!=='trial') return change(request,()=>mgba.open(rom))

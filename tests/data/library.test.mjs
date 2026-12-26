@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import {join} from 'node:path'
 import {test} from 'node:test'
-import {testRom} from '../../test-rom.mjs'
+import {testRom} from '../../src/diagnostics/test-rom.mjs'
 import {storageFixture, snapshot} from '../fixtures/storage.mjs'
 import {gameKey, libraryEntry, peekCatalog, readCatalog, updateCatalog} from '../../library/catalog.mjs'
 import {browse, favorite, locate, rememberView, resolveId, rowAction} from '../../library/query.mjs'
@@ -14,7 +14,7 @@ import {checksum} from '../../storage/schema.mjs'
 import {hideGame} from '../../library/activity.mjs'
 import {pastedPath, previewAdd} from '../../library/import.mjs'
 import {isManagedCopy} from '../../library/managed.mjs'
-import {readGba} from '../../identity.mjs'
+import {readGba} from '../../src/systems/identity.mjs'
 
 function collection(t) {
   const {root, dir} = storageFixture(t)

@@ -1,10 +1,10 @@
 import {existsSync,lstatSync,readFileSync} from 'node:fs'
 import {join} from 'node:path'
-import {readGba} from './identity.mjs'
-import {atomic,demoDirectory,home,openSession} from './session.mjs'
-import {openGame} from './mgba.mjs'
+import {readGba} from '../systems/identity.mjs'
+import {atomic,demoDirectory,home,openSession} from '../../session.mjs'
+import {openGame} from '../systems/mgba/mgba.mjs'
 import {testRom} from './test-rom.mjs'
-import {playback} from './playback.mjs'
+import {playback} from '../../playback.mjs'
 
 function lastPersonal(last) {
   if (!existsSync(last)) return null

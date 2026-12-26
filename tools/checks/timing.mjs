@@ -8,7 +8,7 @@ import {setTimeout as delay} from 'node:timers/promises'
 import {openRunner,openView} from '../../host/controller.mjs'
 import {frameDelivery} from '../../host/frames.mjs'
 import {presentFirst} from '../../host/startup.mjs'
-import {testRom} from '../../test-rom.mjs'
+import {testRom} from '../../src/diagnostics/test-rom.mjs'
 
 export async function measurePlay() {
   const root=fs.mkdtempSync(join(tmpdir(),'tames-timing-'))

@@ -9,7 +9,7 @@ import {stageGeneration} from '../storage/generation.mjs'
 import {checkGame, checksum} from '../storage/schema.mjs'
 import {inspectRecovery} from '../storage/recovery.mjs'
 import {verifyBarrier, checkLegacyInputs, legacyInputs} from '../storage/legacy.mjs'
-import {validateGba} from '../identity.mjs'
+import {validateGba} from '../src/systems/identity.mjs'
 
 const reservations = new WeakMap()
 const pendingLaunches = new WeakSet()

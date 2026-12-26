@@ -196,7 +196,7 @@ test('a failed rollback sync keeps the journal and retry restores the earlier un
 })
 
 import {serialize} from 'node:v8'
-import {mgba} from '../../../mgba.mjs'
+import {mgba} from '../../../src/systems/mgba/mgba.mjs'
 import {clockRom} from '../../fixtures/cartridges.mjs'
 import {generationSnapshot} from '../../../host/snapshot.mjs'
 import {inspectRecovery,readRecoveryChoice} from '../../../storage/recovery.mjs'

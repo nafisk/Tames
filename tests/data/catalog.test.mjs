@@ -10,9 +10,9 @@ import {capture} from '../fixtures/records.mjs'
 import {checkpointIndex, initializeIndex, publishIndex} from '../../storage/index.mjs'
 import {stageGeneration} from '../../storage/generation.mjs'
 import {libraryStatus, rebuildRecents, repairLibrary} from '../../library/repair.mjs'
-import {readGba} from '../../identity.mjs'
-import {testRom} from '../../test-rom.mjs'
-import {mgba, nativeBuild} from '../../mgba.mjs'
+import {readGba} from '../../src/systems/identity.mjs'
+import {testRom} from '../../src/diagnostics/test-rom.mjs'
+import {mgba, nativeBuild} from '../../src/systems/mgba/mgba.mjs'
 import {captureMoment} from '../../host/snapshot.mjs'
 
 const game = letter => ({system: 'gba', digest: letter.repeat(64)})

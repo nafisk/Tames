@@ -169,7 +169,7 @@ import {measurements} from '../../../host/metrics.mjs'
 import {gameRunner} from '../../../host/runner.mjs'
 import {testConsole, simulated} from '../../fixtures/console.mjs'
 import {keypadRom} from '../../fixtures/keypad.mjs'
-import {mgba} from '../../../mgba.mjs'
+import {mgba} from '../../../src/systems/mgba/mgba.mjs'
 import {checksum} from '../../../storage/schema.mjs'
 import {exportSave, readBackup} from '../../../storage/portable.mjs'
 

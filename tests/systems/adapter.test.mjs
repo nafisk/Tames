@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {execFileSync} from 'node:child_process'
-import {gba, systemProfile, systems} from '../../host/profile.mjs'
-import {adapterFor} from '../../host/adapter.mjs'
+import {gba, systemProfile, systems} from '../../src/systems/profile.mjs'
+import {adapterFor} from '../../src/systems/adapter.mjs'
 import {build} from '../fixtures/records.mjs'
-import {mgba, openGame} from '../../mgba.mjs'
-import {testRom} from '../../test-rom.mjs'
-import {retroPad} from '../../host/mgba-input.mjs'
+import {mgba, openGame} from '../../src/systems/mgba/mgba.mjs'
+import {testRom} from '../../src/diagnostics/test-rom.mjs'
+import {retroPad} from '../../src/systems/mgba/mgba-input.mjs'
 import {testConsole, simulated} from '../fixtures/console.mjs'
 
 const profile = systemProfile({...gba, id: 'test', extension: '.test', name: 'Test system',
@@ -33,8 +33,8 @@ test('the GBA registry and action checks load without opening the emulator or na
       if (name === 'node:ffi') throw Error('unexpected native load')
       return load(name)
     }
-    await import('../../host/profile.mjs')
-    await import('../../host/adapter.mjs')
+    await import('../../src/systems/profile.mjs')
+    await import('../../src/systems/adapter.mjs')
   `], {cwd: import.meta.dirname})
 })
 

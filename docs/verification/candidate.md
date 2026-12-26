@@ -1,6 +1,6 @@
 # Private GBA candidate
 
-The tested source tree before adding this report was `f8893323ad3802da9ed2924be7f08a58e1fb1969`. The build used an Apple M1 Pro on macOS 27.2.1, Node 26.13.0, OpenTUI 0.9.19 and the [pinned mGBA sources and patches](../../native/compat.mjs). The loaded bridge reported ABI 3 and state version 11. Both names in `.native/bin` refer to this checkout. No global command was replaced.
+The tested source tree before adding this report was `f8893323ad3802da9ed2924be7f08a58e1fb1969`. The build used an Apple M1 Pro on macOS 27.2.1, Node 26.13.0, OpenTUI 0.9.19 and the [pinned mGBA sources and patches](../../src/systems/mgba/compat.mjs). The loaded bridge reported ABI 3 and state version 11. Both names in `.native/bin` refer to this checkout. No global command was replaced.
 
 ## Run in an isolated home
 

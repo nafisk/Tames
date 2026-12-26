@@ -1,6 +1,6 @@
 import {spawn} from 'node:child_process'
 import {fileURLToPath} from 'node:url'
-import {verifyBuild} from '../native/compat.mjs'
+import {verifyBuild} from '../src/systems/mgba/compat.mjs'
 
 const local = path => fileURLToPath(new URL(path, import.meta.url))
 
@@ -51,7 +51,7 @@ if (import.meta.main) {
   if (!existsSync(path)) process.exitCode = 2
   else {
     try {
-      const {nativeBuild} = await import('../mgba.mjs')
+      const {nativeBuild} = await import('../src/systems/mgba/mgba.mjs')
       process.stdout.write(JSON.stringify(nativeBuild(path)))
     } catch { process.exitCode = 1 }
   }

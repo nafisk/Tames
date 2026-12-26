@@ -12,8 +12,8 @@ import {readGeneration} from '../../../storage/generation.mjs'
 import {saveWriter} from '../../../storage/writer.mjs'
 import {captureMoment, generationSnapshot, sealSnapshot} from '../../../host/snapshot.mjs'
 import {clockRom} from '../../fixtures/cartridges.mjs'
-import {mgba} from '../../../mgba.mjs'
-import {testRom} from '../../../test-rom.mjs'
+import {mgba} from '../../../src/systems/mgba/mgba.mjs'
+import {testRom} from '../../../src/diagnostics/test-rom.mjs'
 import {checksum} from '../../../storage/schema.mjs'
 
 function setup(t) {

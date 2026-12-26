@@ -4,7 +4,7 @@ import {join} from 'node:path'
 import {chmodSync, symlinkSync} from 'node:fs'
 import {doctor} from '../../doctor.mjs'
 import {capture} from '../../host/probe.mjs'
-import {expectedBuild} from '../../native/compat.mjs'
+import {expectedBuild} from '../../src/systems/mgba/compat.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
 
 const ok = output => ({status: 'ok', output})

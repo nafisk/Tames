@@ -17,7 +17,7 @@ mv -f "$stage/audio-probe" .native/audio-probe
 mv -f "$stage/tty-probe" .native/tty-probe
 if [ "${1-}" = --audio-probe ]; then exit 0; fi
 src="$HOME/Developer/termgba-mgba"
-rev=$(node --input-type=module -e 'import {expectedBuild} from "./native/compat.mjs"; console.log(expectedBuild.revision)')
+rev=$(node --input-type=module -e 'import {expectedBuild} from "./src/systems/mgba/compat.mjs"; console.log(expectedBuild.revision)')
 if [ ! -d "$src" ]; then
   mkdir -p "$HOME/Developer"
   git clone --depth=1 --revision="$rev" https://github.com/libretro/mgba.git "$src"
@@ -30,7 +30,7 @@ node scripts/build.mjs "$src" "$stage" "$PWD/.native"
 target="$stage/bridge.dylib"
 probe="$stage/legacy-owner"
 cc -std=c11 -O2 -Wall -Wextra -Werror native/macos/legacy-owner.c -o "$probe"
-node --experimental-ffi --input-type=module -e 'import {nativeBuild} from "./mgba.mjs"; console.log(JSON.stringify(nativeBuild(process.argv[1])))' "$target"
+node --experimental-ffi --input-type=module -e 'import {nativeBuild} from "./src/systems/mgba/mgba.mjs"; console.log(JSON.stringify(nativeBuild(process.argv[1])))' "$target"
 # Both launcher names stay local to this source release. A build in a
 # second checkout never replaces a command on the current PATH.
 if [ ! -e .native/bin ] && [ ! -L .native/bin ]; then

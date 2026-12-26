@@ -1,4 +1,4 @@
-import {gba} from '../host/profile.mjs'
+import {gba} from '../src/systems/profile.mjs'
 
 // The stack belongs to the controller, never the renderer. A paint token
 // identifies the controls that were actually visible when input arrived.
