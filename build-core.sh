@@ -1,6 +1,13 @@
 #!/bin/sh
 set -eu
 cd -P "$(dirname "$0")"
+mkdir -p .native
+stage=$(mktemp -d "$PWD/.native/build.XXXXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+# Keep audio inspection available even if the emulator build fails.
+cc -std=c11 -O2 -Wall -Wextra -Werror audio-probe.c -framework CoreAudio -o "$stage/audio-probe"
+mv -f "$stage/audio-probe" .native/audio-probe
+if [ "${1-}" = --audio-probe ]; then exit 0; fi
 src="$HOME/Developer/termgba-mgba"
 rev=$(node --input-type=module -e 'import {expectedBuild} from "./native/compat.mjs"; console.log(expectedBuild.revision)')
 if [ ! -d "$src" ]; then
@@ -10,9 +17,6 @@ if [ "$(git -C "$src" rev-parse HEAD)" != "$rev" ]; then
   echo "Expected mGBA $rev at $src. Leaving existing checkout alone." >&2
   exit 1
 fi
-mkdir -p .native
-stage=$(mktemp -d "$PWD/.native/build.XXXXXXXX")
-trap 'rm -rf -- "$stage"' EXIT
 node native/build.mjs "$src" "$stage" "$PWD/.native"
 target="$stage/bridge.dylib"
 probe="$stage/legacy-owner"

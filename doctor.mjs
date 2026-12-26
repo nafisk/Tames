@@ -1,0 +1,60 @@
+import {accessSync, constants, lstatSync} from 'node:fs'
+import {dirname, resolve} from 'node:path'
+import {storageRoot} from './session.mjs'
+import {inspectBuild, inspectAudio} from './host/probe.mjs'
+
+function storage(env) {
+  const location = env.TAMES_HOME ? 'TAMES_HOME' : env.TERMGBA_HOME ? 'TERMGBA_HOME'
+    : '~/Library/Application Support/termgba'
+  const root = resolve(storageRoot(env))
+  try {
+    let dir = root, stat
+    while (!(stat = lstatSync(dir, {throwIfNoEntry: false}))) {
+      if (dirname(dir) === dir) throw Error()
+      dir = dirname(dir)
+    }
+    if (!stat.isDirectory() || (dir === root &&
+        (stat.uid !== process.getuid() || (stat.mode & 0o022)))) throw Error()
+    accessSync(dir, constants.R_OK | constants.W_OK | constants.X_OK)
+    return {location, status: dir === root ? 'accessible' : 'new'}
+  } catch {
+    return {location, status: 'unavailable',
+      fix: 'Check save folder ownership and permissions or choose a private TAMES_HOME.'}
+  }
+}
+
+function capability(value, allowed, fix) {
+  const status = allowed.includes(value) ? value : 'untested'
+  if (status === 'untested') return {status, fix: 'Open Check setup in the game terminal.'}
+  return status === 'unsupported' ? {status, fix} : {status}
+}
+
+function terminalReport({graphics, pixels, focus, releases}) {
+  const size = [pixels?.width, pixels?.height].every(n => Number.isSafeInteger(n) && n > 0 && n <= 65535)
+  return {
+    graphics: capability(graphics, ['kitty', 'sixel', 'unsupported'], 'Use --video blocks.'),
+    pixels: size ? {status: 'measured', width: pixels.width, height: pixels.height}
+      : capability(pixels, ['unsupported'], 'Use Blocks or a terminal that reports pixel size.'),
+    focus: capability(focus, ['supported', 'unsupported'], 'Pause manually before switching panes.'),
+    releases: capability(releases, ['supported', 'unsupported'], 'Use repeat controls or toggle fast-forward.')
+  }
+}
+
+async function component(probe, fix) {
+  try {
+    const result = await probe()
+    if (['available', 'ready'].includes(result.status)) return result
+    if (result.status === 'no-output') return {status: 'no-output',
+      fix: 'Choose an output device in System Settings and retry sound.'}
+    if (['missing', 'timeout', 'incompatible'].includes(result.status)) return {status: result.status, fix}
+  } catch {}
+  return {status: 'failed', fix}
+}
+
+export async function doctor({env = process.env, terminal = {}, probes = {}} = {}) {
+  const [build, audio] = await Promise.all([
+    component(() => inspectBuild(probes), 'Run npm run core from the Tames checkout.'),
+    component(() => inspectAudio(probes), 'Run sh build-core.sh --audio-probe and check Mac sound settings.')
+  ])
+  return {build, storage: storage(env), ...terminalReport(terminal), audio}
+}
