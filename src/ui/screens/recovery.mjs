@@ -1,6 +1,3 @@
-import {home} from '../../data/root.mjs'
-import {recoveryOwner} from '../../app/recovery.mjs'
-import {openFailure,recoveryFailure} from '../../data/storage/recovery.mjs'
 import {menu} from '../menu.mjs'
 import {decision} from '../decision.mjs'
 
@@ -23,34 +20,17 @@ function details(report,info) {
   return lines.join(' ')
 }
 
-// Only a live save failure may send a recover command to the player.
-// Offline recovery holds its own lock until the page leaves the stack.
-export async function recoveryMenu({root=home,entry,report,runner,back='library',inspectOnly=false,
-  pathField,open=recoveryOwner}={}) {
-  let owner,info,message
-  if (!runner && entry?.game && !['busy','no-history','missing-game','setup'].includes(report?.reason)) {
-    try {
-      owner=open(root,entry,{inspectOnly})
-      info=await owner.ready
-      if (info.report.reason==='new') report??=recoveryFailure(entry.legacy?'conflict':'missing-checkpoint')
-      else if (info.report.reason==='lost-indexes' ||
-          !['wrong-game','memory-mismatch','conflict','unverified-cartridge'].includes(report?.reason)) report=info.report
-    } catch(error) {
-      owner=undefined
-      report=error.code==='EBUSY'?openFailure(error):recoveryFailure('uncertain')
-    }
-  }
-  report??=recoveryFailure('missing-checkpoint')
-  const close=async()=>{ await owner?.close(); owner=undefined }
+export function recoveryMenu({entry, report, info, back, inspectOnly, close, live,
+  actions:offline, pathField}) {
+  let message
   const leave=async(kind,extra)=>{ await close(); return {kind,entry,...extra} }
-  const live=!!runner
   const canRestore=entry?.path && !inspectOnly && info?.earlier && report===info.report
   const canTry=entry?.path && !inspectOnly && info?.cartridge?.eligible && report===info.report
   function page() {
     let actions=report.actions.map(action=>action==='check-setup'?'setup':action)
     if (!live) {
       actions=actions.filter(id=>!['start','resume-1x','confirm-exit','restore-earlier'].includes(id) &&
-        (id!=='copy'||owner))
+        (id!=='copy'||offline))
       if (canRestore) actions.unshift('restore-earlier')
       if (canTry) actions.push('trial')
       if (info) actions.push('inspect','copy')
@@ -59,7 +39,7 @@ export async function recoveryMenu({root=home,entry,report,runner,back='library'
     }
     const items=[...new Set(actions)].map(id=>({id,label:labels[id]}))
     const view=menu('recovery',{title:'Recovery',warning:message,description:details(report,info),requireDescription:true,
-      items,failed:live,playing:live,hint:live?'Enter Choose    Game paused':'Enter Choose    Esc Cancel'},
+      items,failed:!!live,playing:!!live,hint:live?'Enter Choose    Game paused':'Enter Choose    Esc Cancel'},
       {select:item=>act(item.id)})
     const handle=view.handle
     return Object.assign(view,{owner:'recovery',close,handle(command){
@@ -81,25 +61,25 @@ export async function recoveryMenu({root=home,entry,report,runner,back='library'
   }
   async function run(action,destination) {
     if (live) {
-      const response=await runner.request('recover',{action,destination,confirmed:action==='confirm-exit'})
+      const response=await live.recover(action,destination)
       if (action==='copy') { message='Copy verified. The current game stays paused.'; return page() }
       return {kind:action==='confirm-exit'?'discarded':response.saves.closed?'detach':'recovered',response}
     }
     if (action==='copy') {
-      await owner.request('copy',{destination})
+      await offline.copy(destination)
       message='File bytes copied and checked. Playability is unverified.'
       return page()
     }
     if (action==='trial') {
-      const trial=await owner.request('trial',{destination})
+      const trial=await offline.trial(destination)
       if (!trial.verified) { message='Cartridge could not be verified. Original progress kept.'; return page() }
       const {type,size,clock,capturedAt}=info.cartridge
       return decision({title:'Use in-game save',label:'Use in-game save',
         consequence:entry.game.system+' '+entry.game.digest.slice(0,12)+' · '+type+' · '+size+
           ' bytes · Clock '+clock+' · '+date(capturedAt)+'. '+trial.explanation,
-        accept:()=>guarded('adopt'),cancel:async()=>{await owner.request('cancel');return page()}})
+        accept:()=>guarded('adopt'),cancel:async()=>{await offline.cancel();return page()}})
     }
-    const result=await owner.request(action==='adopt'?'adopt':'restore',{destination,confirmed:action})
+    const result=await (action==='adopt'?offline.adopt():offline.restore(destination))
     if (result.outcome!=='completed') throw Error('Recovery incomplete.')
     return leave('retry',{recovered:true,ref:result.ref})
   }
@@ -108,7 +88,7 @@ export async function recoveryMenu({root=home,entry,report,runner,back='library'
     catch {
       message='Could not confirm this action. Keep all copies and inspect again.'
       if (live) {
-        const status=await runner.request('status')
+        const status=await live.status()
         report=status.saves.recovery ?? report
       }
       return page()

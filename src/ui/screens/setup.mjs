@@ -1,10 +1,6 @@
-import {doctor} from '../../app/doctor.mjs'
 import {menu} from '../menu.mjs'
 
-export async function checkSetup({root, pane, probes, env, liveBuild, back='home'} = {}) {
-  // Only the terminal controller owns the input stream. Use its latest
-  // readings, including the independent device probe from this pane.
-  const report = await doctor({root,terminal:pane,probes,env,liveBuild,liveAudio:pane?.audio})
+export function setupMenu({report, back='home'}) {
   const names = {build:'GBA emulator',storage:'Save folder',graphics:'Graphics',pixels:'Pane pixels',
     focus:'Focus tracking',releases:'Key releases',audio:'Mac audio'}
   const items = Object.entries(names).map(([id,label]) => {

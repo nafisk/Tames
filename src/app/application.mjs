@@ -7,10 +7,9 @@ import {resolveLaunch,launchResolved} from './launch.mjs'
 import {switchGame} from './switch.mjs'
 import {inputFocus} from '../ui/controls/focus.mjs'
 import {paintScreen} from '../ui/screen.mjs'
-import {playSession} from '../ui/screens/play.mjs'
 import {leaveDecision} from '../ui/screens/pause.mjs'
 import {libraryPages} from './library.mjs'
-import {navigation} from './routes.mjs'
+import {navigation, playSession} from './routes.mjs'
 
 function usage(publicMessage) {
   throw Object.assign(Error('Launch failed.'),{publicMessage})

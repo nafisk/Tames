@@ -18,7 +18,7 @@ import {library as showLibrary, differentGame} from '../ui/screens/library.mjs'
 import {addGameScreen as add} from '../ui/screens/add.mjs'
 import {reviewAdd} from '../ui/screens/import.mjs'
 import {picker as pick} from '../ui/screens/picker.mjs'
-import {checkSetup} from '../ui/screens/setup.mjs'
+import {checkSetup} from './preferences.mjs'
 
 function choices(directory,adding) {
   const items = []

@@ -361,7 +361,7 @@ test('Open game launches a quoted local path through the verified runner and res
 })
 
 import {keypadLog} from '../fixtures/keypad.mjs'
-import {playSession} from '../../src/ui/screens/play.mjs'
+import {playSession,recoveryMenu,slotsMenu} from '../../src/app/routes.mjs'
 
 function playFixture(result,source='kitty') {
   let clock=0
@@ -533,7 +533,8 @@ test('choosing Resume from search clears wake and quarantines Enter',async t=>{
   await finish(result)
 })
 
-import {settingsMenu,settingsChoice} from '../../src/ui/screens/settings.mjs'
+import {settingsMenu} from '../../src/app/preferences.mjs'
+import {settingsChoice} from '../../src/ui/screens/settings.mjs'
 function chooseItem(menu,id) {
   const index=menu.model.items.findIndex(item=>item.id===id)
   assert.ok(index>=0,id)
@@ -600,7 +601,6 @@ test('game reset before launch checks the exact reviewed settings before backing
   assert.ok(f.snapshot().some(([path,bytes])=>path.includes('backup')&&bytes?.toString()==='updated'))
 })
 
-import {recoveryMenu} from '../../src/app/routes.mjs'
 import {classifyIndexes} from '../../src/data/storage/index.mjs'
 import {readGeneration} from '../../src/data/storage/generation.mjs'
 import {cartridgeRom} from '../fixtures/cartridges.mjs'
@@ -772,7 +772,6 @@ test('slot commands under the runner lock preserve Undo through detach and exact
   await finish(resumed)
 })
 
-import {slotsMenu} from '../../src/app/routes.mjs'
 import {clockRom} from '../fixtures/cartridges.mjs'
 import {readBackup} from '../../src/data/storage/portable.mjs'
 

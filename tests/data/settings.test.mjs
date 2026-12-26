@@ -222,7 +222,7 @@ test('only explicit values persist, and config inspection is passive', t => {
   assert.equal(f.session.describe().source.smooth, 'built-in')
 })
 
-import {settingsMenu,previewSettings} from '../../src/ui/screens/settings.mjs'
+import {settingsMenu,previewSettings} from '../../src/app/preferences.mjs'
 import {padTest} from '../../src/ui/controls/controls.mjs'
 import {layout} from '../../src/ui/layouts/layout.mjs'
 import {inputFocus} from '../../src/ui/controls/focus.mjs'

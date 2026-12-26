@@ -1,3 +1,10 @@
+import {basename, extname} from 'node:path'
+import {capability} from '../systems/adapter.mjs'
+import {openFailure, recoveryFailure} from '../data/storage/recovery.mjs'
+import {recoveryOwner} from './recovery.mjs'
+import {videoOptions} from './launch.mjs'
+import {checkSetup, settingsMenu} from './preferences.mjs'
+import {playScreen} from '../ui/screens/play.mjs'
 import {systems} from '../systems/profile.mjs'
 import {home} from '../data/root.mjs'
 import {pastedPath} from '../data/library/import.mjs'
@@ -5,14 +12,77 @@ import {libraryPages} from './library.mjs'
 import {selectionMemory} from '../ui/navigation.mjs'
 import {pathField} from '../ui/decision.mjs'
 import {repairMenu} from '../ui/screens/home.mjs'
-import {checkSetup} from '../ui/screens/setup.mjs'
-import {settingsMenu, settingsChoice} from '../ui/screens/settings.mjs'
+import {settingsChoice} from '../ui/screens/settings.mjs'
 import {slotsMenu as slots} from '../ui/screens/slots.mjs'
 import {recoveryMenu as recoveryPage} from '../ui/screens/recovery.mjs'
 
 const choosePath = options => pathField({...options, parse:pastedPath})
-export const slotsMenu = (play, options) => slots(play, {...options, pathField:choosePath})
-export const recoveryMenu = options => recoveryPage({...options, pathField:choosePath})
+
+export function slotsMenu(play, options) {
+  const support = capability(play.info, 'slots')
+  return slots({title:play.title, support, slots:command => play.slots(command)},
+    {...options, pathField:choosePath})
+}
+
+export function playSession(game, {pane, now = () => performance.now(), videoFor = videoOptions} = {}) {
+  const {runner, delivery, settings, first, warning} = game
+  const {info, resumed, session, branch} = runner.ready
+  const title = game.entry?.title || (game.demo ? 'Tames demo' :
+    game.path ? basename(game.path, extname(game.path)) : 'Game')
+  return playScreen({title, info, snapshots:capability(info, 'detach').enabled,
+    resumed, first, warning, settings, pane, now, videoFor,
+    changed(next) { game.settings = next },
+    controls:{
+      now:() => runner.now(),
+      preferences:command => runner.request('settings', command),
+      slots:command => runner.request('slots', command),
+      picture:geometry => runner.request('picture', {geometry}),
+      input:(type, data, at) => runner.request(type, data, at)
+    },
+    frames:{
+      id:sequence => session + '-' + sequence,
+      bind:geometry => delivery.bind({session, branch, geometry}),
+      pull:options => delivery.pull(runner, options),
+      invalidate:() => delivery.invalidate()
+    }
+  })
+}
+
+// Only a live save failure may send a recover command to the player.
+// Offline recovery holds its own lock until the page leaves the stack.
+export async function recoveryMenu({root=home,entry,report,runner,back='library',inspectOnly=false,
+  open=recoveryOwner}={}) {
+  let owner,info
+  if (!runner && entry?.game && !['busy','no-history','missing-game','setup'].includes(report?.reason)) {
+    try {
+      owner=open(root,entry,{inspectOnly})
+      info=await owner.ready
+      if (info.report.reason==='new') report??=recoveryFailure(entry.legacy?'conflict':'missing-checkpoint')
+      else if (info.report.reason==='lost-indexes' ||
+          !['wrong-game','memory-mismatch','conflict','unverified-cartridge'].includes(report?.reason)) report=info.report
+    } catch(error) {
+      await owner?.close()
+      owner=undefined
+      info=undefined
+      report=error.code==='EBUSY'?openFailure(error):recoveryFailure('uncertain')
+    }
+  }
+  report??=recoveryFailure('missing-checkpoint')
+  const close=async()=>{ await owner?.close(); owner=undefined }
+  const actions = owner && {
+    copy:destination => owner.request('copy',{destination}),
+    trial:destination => owner.request('trial',{destination}),
+    cancel:() => owner.request('cancel'),
+    adopt:() => owner.request('adopt',{confirmed:'adopt'}),
+    restore:destination => owner.request('restore',{destination,confirmed:'restore-earlier'})
+  }
+  const live = runner && {
+    recover:(action,destination) => runner.request('recover',{action,destination,confirmed:action==='confirm-exit'}),
+    status:() => runner.request('status')
+  }
+  return recoveryPage({entry, report, info, back, inspectOnly, close, live,
+    actions, pathField:choosePath})
+}
 
 // Pages produce actions. This router keeps the return destination,
 // last selected console/game, and pending launch across decisions.

@@ -1,4 +1,3 @@
-import {capability} from '../../systems/adapter.mjs'
 import {decision} from '../decision.mjs'
 import {textField} from '../field.mjs'
 import {menu} from '../menu.mjs'
@@ -30,7 +29,7 @@ function nameField(slot,save,back) {
 }
 
 export async function slotsMenu(play,{selected,warning,pathField}={}) {
-  const support=capability(play.info,'slots')
+  const {support}=play
   if (!support.enabled) return menu('slots',{title:'Save slots',description:support.reason,
     items:[{id:'pause',label:'Back'}]},{back:'pause'})
   const state=await play.slots({action:'read'})
