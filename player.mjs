@@ -1,6 +1,7 @@
-import {existsSync,lstatSync,readFileSync,statSync} from 'node:fs'
+import {existsSync,lstatSync,readFileSync} from 'node:fs'
 import {createHash} from 'node:crypto'
-import {join,resolve} from 'node:path'
+import {join} from 'node:path'
+import {readGba} from './identity.mjs'
 import {atomic,home,openSession} from './session.mjs'
 import {openGame} from './mgba.mjs'
 import {testRom} from './test-rom.mjs'
@@ -11,16 +12,11 @@ export function attach(arg,{dir=home,now}={}) {
   const resume=!arg||arg==='--resume'
   const previous=resume && existsSync(last)?JSON.parse(readFileSync(last,'utf8')):null
   const path=resume?(previous?.path??'--preview'):arg
-  let rom,location=path
-  if(path==='--test-rom')rom=testRom()
-  else if(path!=='--preview') {
-    if(typeof path!=='string'||!path.toLowerCase().endsWith('.gba'))throw Error('Use an uncompressed .gba file, --preview, or --resume.')
-    location=resolve(path)
-    const info=statSync(location)
-    if(!info.isFile()||info.size>32*1024*1024)throw Error('Expected a .gba file up to 32 MiB.')
-    rom=readFileSync(location)
-  }
-  const id=rom?createHash('sha256').update(rom).digest('hex'):'preview'
+  const personal=path!=='--test-rom' && path!=='--preview' ? readGba(path) : null
+  const location=personal?.location ?? path
+  const rom=personal?.rom ?? (path==='--test-rom' ? testRom() : null)
+  // Preserve digest-only filenames until the versioned storage migration.
+  const id=personal?.identity.digest ?? (rom?createHash('sha256').update(rom).digest('hex'):'preview')
   if(previous && previous.id!==id)throw Error('The last ROM has changed. Pass a game path explicitly to open another session.')
   const file=openSession(id,dir)
   let game
