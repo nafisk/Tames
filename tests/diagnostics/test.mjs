@@ -1,6 +1,6 @@
 import {createTestRenderer} from '@opentui/core/testing'
-import {showPreview} from '../../src/ui/screens/preview.mjs'
-import {previewCells} from '../../src/terminal/cells.mjs'
+import {showPreview} from '../fixtures/preview.mjs'
+import {previewCells} from '../../src/diagnostics/scenes.mjs'
 import {equal,ok} from 'node:assert/strict'
 
 const test=await createTestRenderer({width:120,height:41})

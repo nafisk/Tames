@@ -1,6 +1,6 @@
 import {presentFirst} from '../../src/app/startup.mjs'
 import {frameDelivery} from '../../src/runtime/frames.mjs'
-import {openMeasuredTerminal} from '../../terminal.mjs'
+import {openMeasuredTerminal} from '../../src/terminal/session.mjs'
 import {openRunner} from '../../src/app/controller.mjs'
 import {keypadRom} from './keypad.mjs'
 

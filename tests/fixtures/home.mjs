@@ -2,7 +2,7 @@
 import {openMenu} from '../../src/ui/screens/home.mjs'
 import {inputFocus} from '../../src/ui/controls/focus.mjs'
 import {paintScreen} from '../../src/ui/screen.mjs'
-import {openMeasuredTerminal} from '../../terminal.mjs'
+import {openMeasuredTerminal} from '../../src/terminal/session.mjs'
 import {library} from '../../src/ui/screens/library.mjs'
 
 const root = process.argv[2]

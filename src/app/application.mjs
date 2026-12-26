@@ -1,5 +1,5 @@
 import {home} from '../data/root.mjs'
-import {openMeasuredTerminal} from '../../terminal.mjs'
+import {openMeasuredTerminal} from '../terminal/session.mjs'
 import {clearTarget, setTarget} from '../data/library/activity.mjs'
 import {openRunner,openVerified} from './controller.mjs'
 import {resolveLaunch,launchResolved} from './launch.mjs'

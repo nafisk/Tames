@@ -1,7 +1,7 @@
 import {presentToMemory} from './presentation.mjs'
 // Private PTY harness. Never run against the normal save location.
 import {openRunner} from '../../src/app/controller.mjs'
-import {openTerminal} from '../../terminal.mjs'
+import {openTerminal} from '../../src/terminal/session.mjs'
 import {terminalProbes} from '../../src/terminal/probes.mjs'
 import {keypadRom} from './keypad.mjs'
 import {lockGame} from '../../src/data/lock.mjs'
