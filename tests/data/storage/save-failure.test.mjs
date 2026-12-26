@@ -227,8 +227,8 @@ test('a 4× detach supersedes an older autosave, then both launcher routes resum
 
 test('a failed source sync cancels the reservation and leaves recovery with the original owner', async t => {
   const {switchGame} = await import('../../../host/switch.mjs')
-  const {testRom} = await import('../../../test-rom.mjs')
-  const {readGba} = await import('../../../identity.mjs')
+  const {testRom} = await import('../../../src/diagnostics/test-rom.mjs')
+  const {readGba} = await import('../../../src/systems/identity.mjs')
   const f = setup(t)
   const source = await f.open()
   const before = await source.runner.request('advance',{},100)

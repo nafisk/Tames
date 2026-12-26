@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import {homedir} from 'node:os'
 import {extname, isAbsolute, join, resolve} from 'node:path'
-import {systems} from '../host/profile.mjs'
+import {systems} from '../src/systems/profile.mjs'
 import {home} from '../session.mjs'
 import {starterForGame} from '../starters/registry.mjs'
 import {gameKey, libraryEntry, peekCatalog, updateCatalog} from './catalog.mjs'

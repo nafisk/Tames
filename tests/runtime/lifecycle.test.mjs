@@ -2,7 +2,7 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {lifecycle} from '../../host/lifecycle.mjs'
 import {gameRunner} from '../../host/runner.mjs'
-import {gba} from '../../host/profile.mjs'
+import {gba} from '../../src/systems/profile.mjs'
 import {inputTimeline} from '../../playback.mjs'
 
 const tiny = {columns: 11, rows: 12}, normal = {columns: 12, rows: 5}

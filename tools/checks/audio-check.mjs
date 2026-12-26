@@ -2,7 +2,7 @@
 // Counts stereo frames pulled by the Mac output callback. No recording.
 import {strict as assert} from 'node:assert'
 import {setTimeout as delay} from 'node:timers/promises'
-import {openGame} from '../../mgba.mjs'
+import {openGame} from '../../src/systems/mgba/mgba.mjs'
 import {audioRom} from './audio-fixture.mjs'
 import {playback} from '../../playback.mjs'
 

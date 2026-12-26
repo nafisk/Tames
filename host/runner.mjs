@@ -1,5 +1,5 @@
 import {setImmediate as yieldTurn} from 'node:timers/promises'
-import {timing} from './profile.mjs'
+import {timing} from '../src/systems/profile.mjs'
 import {coldPicture} from './startup.mjs'
 
 function instant(value) {

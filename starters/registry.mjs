@@ -1,6 +1,6 @@
 import {inflateRawSync} from 'node:zlib'
 import {checksum} from '../storage/schema.mjs'
-import {validateGba} from '../identity.mjs'
+import {validateGba} from '../src/systems/identity.mjs'
 import {starterData} from './bundle.mjs'
 
 const cache = new Map()

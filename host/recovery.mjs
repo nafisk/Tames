@@ -1,7 +1,7 @@
 import {fork} from 'node:child_process'
 import {dirname} from 'node:path'
-import {readGba} from '../identity.mjs'
-import {expectedBuild} from '../native/compat.mjs'
+import {readGba} from '../src/systems/identity.mjs'
+import {expectedBuild} from '../src/systems/mgba/compat.mjs'
 import {lockGame} from '../storage/lock.mjs'
 import {beginMigration,verifyBarrier,checkLegacyInputs,legacyInputs} from '../storage/legacy.mjs'
 import {classifyIndexes} from '../storage/index.mjs'
@@ -82,13 +82,13 @@ if (import.meta.main && process.send) {
     if (op==='cancel') { trial?.cancel(); trial=undefined; return }
     if (op==='restore' && details.earlier) {
       guard()
-      const {mgba,nativeBuild}=await import('../mgba.mjs')
+      const {mgba,nativeBuild}=await import('../src/systems/mgba/mgba.mjs')
       return restoreEarlier(lock,{adapter:mgba,build:nativeBuild(),rom:file(),shown:details.report,
         destination:data.destination,confirmed:data.confirmed})
     }
     if (op==='trial' && details.cartridge?.eligible && !trial) {
       guard()
-      const {mgba}=await import('../mgba.mjs')
+      const {mgba}=await import('../src/systems/mgba/mgba.mjs')
       const result=prepareAdoption(lock,{adapter:mgba,rom:file(),source:details.cartridge.ref,backup:data.destination})
       if (!result.verified) return result
       trial=result

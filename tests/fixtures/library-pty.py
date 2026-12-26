@@ -8,7 +8,7 @@ from candidate import command, environment, ROOT, Terminal
 
 SEED = """
 import {libraryEntry,updateCatalog} from './library/catalog.mjs'
-import {testRom} from './test-rom.mjs'
+import {testRom} from './src/diagnostics/test-rom.mjs'
 import {checksum} from './storage/schema.mjs'
 import {join} from 'node:path'
 import fs from 'node:fs'

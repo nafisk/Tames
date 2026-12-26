@@ -7,7 +7,7 @@ import fs from 'node:fs'
 import {homedir} from 'node:os'
 import {join} from 'node:path'
 import {storageFixture} from '../fixtures/storage.mjs'
-import {expectedBuild} from '../../native/compat.mjs'
+import {expectedBuild} from '../../src/systems/mgba/compat.mjs'
 import {fingerprintId,checksum} from '../../storage/schema.mjs'
 
 test('source install keeps both launchers usable through bad inputs and an interrupted update',t=>{
@@ -62,7 +62,7 @@ test('source install keeps both launchers usable through bad inputs and an inter
   verify()
   fs.writeFileSync(archive,good)
   const previous=bridge()
-  const compat=file('native','compat.mjs')
+  const compat=file('src','systems','mgba','compat.mjs')
   const original=fs.readFileSync(compat,'utf8')
   fs.writeFileSync(compat,original.replace('tamesPrefix -= skip;', 'tamesPrefix -= 0;'))
   const bad=build()

@@ -2,8 +2,8 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {join} from 'node:path'
 import {existsSync, rmSync, symlinkSync, writeFileSync} from 'node:fs'
-import {attach} from '../../player.mjs'
-import {testRom} from '../../test-rom.mjs'
+import {attach} from '../../src/diagnostics/player.mjs'
+import {testRom} from '../../src/diagnostics/test-rom.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
 
 function play(arg, dir, ms = 100) {

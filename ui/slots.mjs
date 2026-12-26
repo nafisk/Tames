@@ -1,4 +1,4 @@
-import {capability} from '../host/adapter.mjs'
+import {capability} from '../src/systems/adapter.mjs'
 import {decision,pathField} from './decision.mjs'
 import {textField} from './field.mjs'
 import {menu} from './menu.mjs'

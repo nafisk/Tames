@@ -12,7 +12,7 @@ This is the evidence behind the [roadmap](../ROADMAP.md). Code links in the find
 | The core is global | [Opening a second handle](https://github.com/nafisk/Tames/blob/0b107be/bridge.c#L83-L118) closes the first. [Dimensions and memory limits](https://github.com/nafisk/Tames/blob/0b107be/mgba.mjs#L20-L48) are fixed in several layers. | A library browser must read metadata without opening a second live game. Reject overlapping opens before exposing a generic adapter. |
 | A stall can exhaust the sound buffer | The [scheduler](https://github.com/nafisk/Tames/blob/0b107be/playback.mjs#L9-L29) allows up to 150 ms of catch-up. The [PCM queue](https://github.com/nafisk/Tames/blob/0b107be/sound.c#L9-L75) holds 8,192 frames at 65,536 Hz, or 125 ms. | This is a capacity mismatch. Instrument drops and starvation before tuning. It does not by itself prove an audible glitch. |
 
-**Since the review** [The guard](../player.mjs) now blocks the first failure. The [test](../tests/data/storage/resume.test.mjs) checks the save bytes, resume pointer and lock after all three launch paths. Automatic recovery remains on the roadmap.
+**Since the review** [The guard](../src/diagnostics/player.mjs) now blocks the first failure. The [test](../tests/data/storage/resume.test.mjs) checks the save bytes, resume pointer and lock after all three launch paths. Automatic recovery remains on the roadmap.
 
 Use `mkdtemp` or set `TAMES_HOME` to a fresh private directory for experiments. Never conduct missing-file or interruption tests in the normal save directory.
 

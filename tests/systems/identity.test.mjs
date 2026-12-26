@@ -5,9 +5,9 @@ import {execFileSync} from 'node:child_process'
 import fs from 'node:fs'
 import {join} from 'node:path'
 import {storageFixture} from '../fixtures/storage.mjs'
-import {readGba} from '../../identity.mjs'
-import {attach} from '../../player.mjs'
-import {testRom} from '../../test-rom.mjs'
+import {readGba} from '../../src/systems/identity.mjs'
+import {attach} from '../../src/diagnostics/player.mjs'
+import {testRom} from '../../src/diagnostics/test-rom.mjs'
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex')
 

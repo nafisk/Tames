@@ -6,7 +6,7 @@ import {reserveLaunch, reservePath, finishLaunch} from '../library/activity.mjs'
 import {classifyIndexes} from './index.mjs'
 import {resolveTransition} from './transition.mjs'
 import {inspectRecovery, recoveryFailure} from './recovery.mjs'
-import {readGba} from '../identity.mjs'
+import {readGba} from '../src/systems/identity.mjs'
 import {ownedGame} from './lock.mjs'
 import {checkGame} from './schema.mjs'
 

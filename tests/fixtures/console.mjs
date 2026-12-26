@@ -1,7 +1,7 @@
 // An in-memory test system. It is never registered as a playable console.
-import {adapterFor} from '../../host/adapter.mjs'
+import {adapterFor} from '../../src/systems/adapter.mjs'
 import {frameStream} from '../../host/frame.mjs'
-import {systemProfile} from '../../host/profile.mjs'
+import {systemProfile} from '../../src/systems/profile.mjs'
 import {checksum} from '../../storage/schema.mjs'
 
 const cartridge = Buffer.from('tames test console 1')

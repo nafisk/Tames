@@ -1,4 +1,4 @@
-import {readGba} from '../identity.mjs'
+import {readGba} from './identity.mjs'
 
 function requireValue(ok, field) {
   if (!ok) throw TypeError('Invalid system ' + field)

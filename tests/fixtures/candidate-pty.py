@@ -103,7 +103,7 @@ def failed_switch(tmp):
     env["NODE_OPTIONS"]="--import="+(ROOT/"tests"/"fixtures"/"save-fault.mjs").as_uri()
     marker=Path(env["TAMES_HOME"])/"test-save-fault"
     a=Path(tmp)/"A.gba"
-    node("""import {testRom} from './test-rom.mjs'
+    node("""import {testRom} from './src/diagnostics/test-rom.mjs'
         import {writeFileSync} from 'node:fs'
         writeFileSync(process.argv[1],testRom())""",env,a)
     digest=hashlib.sha256(a.read_bytes()).hexdigest()
@@ -146,7 +146,7 @@ def check(tmp):
     env=environment(tmp)
     root=Path(env["TAMES_HOME"])
     path=Path(tmp)/"Local demo.gba"
-    node("""import {testRom} from './test-rom.mjs'
+    node("""import {testRom} from './src/diagnostics/test-rom.mjs'
          import {writeFileSync} from 'node:fs'
          writeFileSync(process.argv[1],testRom())""",env,path)
     digest=hashlib.sha256(path.read_bytes()).hexdigest()

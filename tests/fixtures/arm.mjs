@@ -1,5 +1,5 @@
 import {execFileSync} from 'node:child_process'
-import {testRom} from '../../test-rom.mjs'
+import {testRom} from '../../src/diagnostics/test-rom.mjs'
 
 // Apple Clang's assembler writes a relocatable little-endian ARM ELF.
 // These fixtures are position-independent and have no data or link step.

@@ -22,7 +22,7 @@ def check(home):
     env=environment(home)
     path=Path(home)/"Bridge.gba"
     subprocess.run(["node","--input-type=module","-e",
-        "import {testRom} from './test-rom.mjs';import fs from 'node:fs';fs.writeFileSync(process.argv[1],testRom())",
+        "import {testRom} from './src/diagnostics/test-rom.mjs';import fs from 'node:fs';fs.writeFileSync(process.argv[1],testRom())",
         path],env=env,cwd=ROOT,check=True)
     with Terminal(env,[path]) as p:
         p.wait("Detach")

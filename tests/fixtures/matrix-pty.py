@@ -14,7 +14,7 @@ def game(home):
     path = home/'Marker.gba'
     env = environment(home)
     subprocess.run(['node','--input-type=module','-e',"""
-        import {testRom} from './test-rom.mjs'
+        import {testRom} from './src/diagnostics/test-rom.mjs'
         import {existsSync, readFileSync, writeFileSync} from 'node:fs'
         const path=process.argv[1], marker=Buffer.from(testRom())
         if (!existsSync(path)) writeFileSync(path,marker,{flag:'wx'})

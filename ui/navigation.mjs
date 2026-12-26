@@ -1,4 +1,4 @@
-import {systems} from '../host/profile.mjs'
+import {systems} from '../src/systems/profile.mjs'
 import {home} from '../session.mjs'
 import {gameKey} from '../library/catalog.mjs'
 import {displayNameForPath} from '../library/managed.mjs'

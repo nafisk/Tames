@@ -1,5 +1,5 @@
 import {basename, extname} from 'node:path'
-import {systems} from '../host/profile.mjs'
+import {systems} from '../src/systems/profile.mjs'
 import {starterForGame, starters} from '../starters/registry.mjs'
 import {checkGame} from '../storage/schema.mjs'
 import {gameKey, peekCatalog, updateCatalog} from './catalog.mjs'

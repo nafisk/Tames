@@ -22,7 +22,7 @@ Keep mGBA for GBA emulation and OpenTUI for the interface. Extract a small reusa
 
 A **checkpoint** captures an exact moment and depends on a compatible core. A **cartridge save** stores the game's own saved progress. Losing one must never silently replace the other. The [failure reproduction](docs/RESEARCH.md#findings-from-the-player) uses the original test ROM.
 
-**Shipped** [The missing-checkpoint guard](player.mjs) now stops a blank launch when a cartridge file survives. The [regression test](tests/data/storage/resume.test.mjs) covers direct launch and resume. Importing that file by itself remains future work.
+**Shipped** [The missing-checkpoint guard](src/diagnostics/player.mjs) now stops a blank launch when a cartridge file survives. The [regression test](tests/data/storage/resume.test.mjs) covers direct launch and resume. Importing that file by itself remains future work.
 
 1. **Prevent overwrite.** Before loading a state, validate its identity, sizes and compatible build. Preserve the previous resume target on failure. Keep test and art sessions out of the last real game pointer.
 2. **Make a checkpoint one transaction.** In [session.mjs](session.mjs), take an OS-held single-writer lock per game. Store immutable generations containing core state, display frame and cartridge data. Record the system, ROM digest, core revision, local patch ID, state schema, relevant options, frame count, lengths and checksums. Flush all files before publishing the manifest, then update recents. Keep the previous good generation. Protect the original version 1 files until restore, readback and a subsequent in-game write succeed.
@@ -36,8 +36,8 @@ Keep a registry of explicitly supported systems. The shared interface handles so
 
 | Owner | Contract | First extraction |
 | --- | --- | --- |
-| System profile | File types, size bounds, logical buttons, default bindings, optional firmware and memory kinds | Move GBA constants out of [player.mjs](player.mjs), [playback.mjs](playback.mjs) and [display.mjs](display.mjs). |
-| Core adapter | Open, report capabilities and build identity, step with a pad mask, copy video and PCM, read or write battery and clock data, optionally snapshot, restore, reset and close | Wrap [mgba.mjs](mgba.mjs) and [native/mgba/bridge.c](native/mgba/bridge.c). Reject a second live open. Keep the prior pixel format if negotiation fails. |
+| System profile | File types, size bounds, logical buttons, default bindings, optional firmware and memory kinds | Move GBA constants out of [src/diagnostics/player.mjs](src/diagnostics/player.mjs), [playback.mjs](playback.mjs) and [display.mjs](display.mjs). |
+| Core adapter | Open, report capabilities and build identity, step with a pad mask, copy video and PCM, read or write battery and clock data, optionally snapshot, restore, reset and close | Wrap [src/systems/mgba/mgba.mjs](src/systems/mgba/mgba.mjs) and [native/mgba/bridge.c](native/mgba/bridge.c). Reject a second live open. Keep the prior pixel format if negotiation fails. |
 | Session runner | Exclusive ownership of the core, emulation time, input events, pause reasons and checkpoint boundaries | A single owner serializes native calls. Give workers immutable copies for storage and drawing. Native globals are shared by threads. Use process isolation if simultaneous games are ever needed. |
 | Terminal and audio | Choose an output per attachment, display the latest frame, deliver PCM at the negotiated rate and route keys to one active screen | Keep OpenTUI in the frontend and Core Audio behind an output interface. A headless runner uses neither. |
 

@@ -3,7 +3,7 @@ import {videoOptions} from '../host/launch.mjs'
 import {bindings} from './bindings.mjs'
 import {inputFocus} from './focus.mjs'
 import {pauseMenu,leaveDecision} from './pause.mjs'
-import {capability} from '../host/adapter.mjs'
+import {capability} from '../src/systems/adapter.mjs'
 
 const titleOf=game=>game.entry?.title || (game.demo?'Tames demo':
   game.path?basename(game.path,extname(game.path)):'Game')

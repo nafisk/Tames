@@ -3,7 +3,7 @@ import {lstatSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {abi3Inputs, bridgeFlags, bridgeFrameworks, coreSettings, expectedBuild,
-  patchBattery, patchRestore} from '../native/compat.mjs'
+  patchBattery, patchRestore} from '../src/systems/mgba/compat.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 

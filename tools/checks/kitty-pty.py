@@ -132,7 +132,7 @@ def check_no_personal_history(env):
 def check_forced_text(env):
     path = str(Path(env["HOME"]) / "original.gba")
     subprocess.run(["node", "--input-type=module", "-e",
-                    "import {testRom} from './test-rom.mjs';"
+                    "import {testRom} from './src/diagnostics/test-rom.mjs';"
                     "import {writeFileSync} from 'node:fs'; writeFileSync(process.argv[1],testRom())",
                     path], cwd=ROOT, env=env, check=True)
     # The simulated terminal advertises Kitty but discards all placements.

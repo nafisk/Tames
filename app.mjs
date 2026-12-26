@@ -4,7 +4,7 @@ async function main() {
   const request=parseCommand(process.argv.slice(3),process.argv[2])
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw Error('Start Tames in an interactive terminal.')
   if (request.kind==='demo' && request.demo==='preview') {
-    const {attach}=await import('./player.mjs')
+    const {attach}=await import('./src/diagnostics/player.mjs')
     const {launchPreview}=await import('./ui/preview.mjs')
     return launchPreview(attach('--preview'))
   }

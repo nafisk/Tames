@@ -1,16 +1,16 @@
-import {maxStateBytes, memoryKind, stateMemory, checkClock, validateState, decodeCheckpoint} from './native/state.mjs'
+import {maxStateBytes, memoryKind, stateMemory, checkClock, validateState, decodeCheckpoint} from './state.mjs'
 import {dlopen} from 'node:ffi'
 import {fileURLToPath} from 'node:url'
 import {deflateRawSync} from 'node:zlib'
-import {verifyBuild} from './native/compat.mjs'
-import {checksum} from './storage/schema.mjs'
-import {sealSnapshot, verifySnapshot} from './host/snapshot.mjs'
-import {validateGba} from './identity.mjs'
-import {adapterFor} from './host/adapter.mjs'
-import {gba} from './host/profile.mjs'
-import {retroPad} from './host/mgba-input.mjs'
+import {verifyBuild} from './compat.mjs'
+import {checksum} from '../../../storage/schema.mjs'
+import {sealSnapshot, verifySnapshot} from '../../../host/snapshot.mjs'
+import {validateGba} from '../identity.mjs'
+import {adapterFor} from '../adapter.mjs'
+import {gba} from '../profile.mjs'
+import {retroPad} from './mgba-input.mjs'
 
-const bridge = fileURLToPath(new URL('./.native/bridge.dylib',import.meta.url))
+const bridge = fileURLToPath(new URL('../../../.native/bridge.dylib',import.meta.url))
 const bufferLen = {arguments:['buffer','uint32'],return:'int32'}
 const size = {arguments:[],return:'uint32'}
 const symbols = {
