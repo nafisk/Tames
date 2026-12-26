@@ -38,7 +38,8 @@ function loadedBuild(core) {
 }
 
 export function nativeBuild(path = bridge) {
-  const {functions, lib} = dlopen(path, {gba_build: bufferLen})
+  // The output API is required for playback but has no effect on save compatibility.
+  const {functions, lib} = dlopen(path, {gba_build: bufferLen, sound_device_changed: size})
   try { return loadedBuild(functions) }
   finally { lib.close() }
 }

@@ -16,6 +16,10 @@ unsigned sound_saturation(void);
 unsigned sound_drops(void);
 unsigned sound_underruns(void);
 unsigned sound_first(void); // One-based output frame of first nonzero PCM, zero while waiting.
+unsigned sound_largest_pull(void);
+unsigned sound_minimum_depth(void);
+unsigned sound_shortage_request(void);
+unsigned sound_shortage_available(void);
 unsigned sound_read(int16_t *stereo, unsigned frames);
 int sound_set(double sample_rate, unsigned percent);
 void sound_close(void);
@@ -23,5 +27,6 @@ void sound_speed(unsigned speed);
 void sound_write(const int16_t *stereo, size_t frames);
 int sound_submit(const int16_t *stereo, unsigned bytes);
 unsigned sound_played(void);
+unsigned sound_device_changed(void);
 
 #endif
