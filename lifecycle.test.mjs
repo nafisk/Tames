@@ -180,16 +180,17 @@ function terminalCase(f, scenario) {
   assert.equal(result.status, 0, result.stderr)
   const state = JSON.parse(result.stdout)
   assert.equal(state.closed, true)
-  if (scenario !== 'hangup') assert.equal(state.raw, false)
+  if (!scenario.endsWith('hangup')) assert.equal(state.raw, false)
   return state
 }
 
-for (const scenario of ['detach', 'signal', 'term', 'view', 'runner', 'hangup']) {
+for (const scenario of ['detach', 'signal', 'term', 'double-term', 'view', 'runner', 'hangup', 'view-hangup']) {
   test('foreground PTY leaves no orphan or duplicate mode changes on ' + scenario, async t => {
     const f = storageFixture(t)
     const state = terminalCase(f, scenario)
     assert.equal(state.saved, scenario !== 'runner')
-    if (scenario !== 'hangup') assert.equal(state.clean, !['runner', 'view'].includes(scenario))
+    if (!scenario.endsWith('hangup')) assert.equal(state.clean, !['runner', 'view'].includes(scenario))
+    if (scenario === 'double-term') assert.equal(existsSync(join(f.dir, 'interrupt-final-checkpoint')), false)
     const resumed = await openRunner({root: f.dir, rom: keypadRom(), scripted: true})
     t.after(() => resumed.disconnect())
     assert.equal(resumed.ready.resumed, state.saved)

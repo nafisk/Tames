@@ -50,7 +50,7 @@ def line():
     raise AssertionError('timeout')
 
 
-if case == 'interrupt':
+if case in ('interrupt', 'double-term'):
     os.environ['NODE_OPTIONS'] = '--import=' + Path(fixture).with_name('cut-detach.mjs').as_uri()
 with subprocess.Popen([node, fixture, root, case], stdin=slave, stdout=slave,
                       stderr=subprocess.PIPE, preexec_fn=attach, bufsize=0) as child:
@@ -59,12 +59,14 @@ with subprocess.Popen([node, fixture, root, case], stdin=slave, stdout=slave,
         assert ready['raw'] and ready['frame'] > 0
         if case in ('runner', 'view'):
             os.kill(ready[case], signal.SIGKILL)
-        elif case == 'hangup':
+        elif case in ('hangup', 'view-hangup'):
+            if case == 'view-hangup':
+                os.kill(ready['view'], signal.SIGKILL)
             os.close(master)
             master = -1
         elif case == 'signal':
             os.killpg(child.pid, signal.SIGINT)
-        elif case == 'term':
+        elif case in ('term', 'double-term'):
             os.killpg(child.pid, signal.SIGTERM)
         elif case in ('detach', 'interrupt', 'measure'):
             os.write(master, b'dd')
@@ -75,7 +77,7 @@ with subprocess.Popen([node, fixture, root, case], stdin=slave, stdout=slave,
                 raise AssertionError('orphan ' + name)
             except ProcessLookupError:
                 pass
-        if case != 'hangup':
+        if master >= 0:
             assert termios.tcgetattr(slave)[3] == before[3]
             drain()
             for seq in [b'\x1b[>11u', b'\x1b[<u', b'\x1b[?1049h', b'\x1b[?1049l']:
