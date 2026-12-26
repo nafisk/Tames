@@ -17,12 +17,13 @@ export function validateGba(rom) {
   throw Error('Expected a game cartridge, found a firmware image.')
 }
 
-export function readGba(path) {
+export function readGba(path, {noFollow = false} = {}) {
   if (typeof path !== 'string' || extname(path).toLowerCase() !== '.gba')
     throw Error('Select an uncompressed .gba file.')
   const location = resolve(path)
   // O_NONBLOCK lets us inspect a named pipe without waiting for a writer.
-  const fd = fs.openSync(location, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK)
+  const fd = fs.openSync(location, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK |
+    (noFollow ? fs.constants.O_NOFOLLOW : 0))
   try {
     const before = fs.fstatSync(fd, {bigint: true})
     if (!before.isFile() || before.size < 192 || before.size > maxBytes)
