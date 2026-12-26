@@ -1,6 +1,7 @@
 /* Single-session, software-video frontend for the mGBA libretro core. */
 #include <limits.h>
 #include <stdint.h>
+#include <stdatomic.h>
 #include <string.h>
 #include "libretro.h"
 #include "sound.h"
@@ -17,6 +18,10 @@ int gba_build(uint8_t *dst, unsigned capacity) {
 
 enum { WIDTH = 240, HEIGHT = 160 };
 static bool loaded, have_frame;
+static atomic_bool claimed;
+static int16_t *capture;
+static size_t room, written;
+static bool overflow;
 static unsigned keys;
 static double fps, sample_rate;
 static enum retro_pixel_format format;
@@ -72,14 +77,21 @@ static void video(const void *data, unsigned width, unsigned height, size_t pitc
     have_frame = true;
 }
 
-static void audio(int16_t left, int16_t right) {
-    const int16_t pair[] = {left, right};
-    sound_write(pair, 1);
-}
-
 static size_t batch(const int16_t *samples, size_t count) {
+    if (capture) {
+        if (count > room - written) overflow = true;
+        else if (count) {
+            memcpy(capture + 2 * written, samples, count * 2 * sizeof(int16_t));
+            written += count;
+        }
+    }
     sound_write(samples, count);
     return count;
+}
+
+static void audio(int16_t left, int16_t right) {
+    const int16_t pair[] = {left, right};
+    batch(pair, 1);
 }
 
 static void poll_input(void) {}
@@ -98,11 +110,14 @@ void gba_close(void) {
     loaded = have_frame = false;
     keys = 0;
     fps = sample_rate = 0;
+    atomic_store(&claimed, false);
 }
 
 int gba_open(const uint8_t *rom, unsigned len) {
     if (!rom || !len || retro_api_version() != RETRO_API_VERSION) return 0;
-    gba_close();
+    // Even a second JS module or worker can map this same library.
+    // Only a successful open owns the matching close.
+    if (atomic_exchange(&claimed, true)) return -1;
     format = RETRO_PIXEL_FORMAT_0RGB1555;
     retro_set_environment(environment);
     retro_set_video_refresh(video);
@@ -114,6 +129,7 @@ int gba_open(const uint8_t *rom, unsigned len) {
     struct retro_game_info game = { .data = rom, .size = len };
     if (!retro_load_game(&game)) {
         retro_deinit();
+        atomic_store(&claimed, false);
         return 0;
     }
     loaded = true;
@@ -129,6 +145,15 @@ int gba_open(const uint8_t *rom, unsigned len) {
 }
 
 double gba_fps(void) { return fps; }
+double gba_sample_rate(void) { return sample_rate; }
+void gba_reset_audio(void) { if (loaded) sound_close(); }
+void gba_reset(void) {
+    if (!loaded) return;
+    keys = 0;
+    have_frame = false;
+    gba_reset_audio();
+    retro_reset();
+}
 int gba_volume(unsigned percent) { return sound_set(sample_rate, percent); }
 
 void gba_run(unsigned count, unsigned buttons, uint32_t *out, unsigned speed) {
@@ -137,6 +162,17 @@ void gba_run(unsigned count, unsigned buttons, uint32_t *out, unsigned speed) {
     sound_speed(speed);
     for (unsigned i = 0; i < count; ++i) retro_run();
     if (out && have_frame) memcpy(out, frame, sizeof frame);
+}
+
+int gba_step(unsigned buttons, uint32_t *out, int16_t *samples, unsigned capacity) {
+    if (!loaded || !out || !samples || !capacity) return -1;
+    room = capacity;
+    written = 0;
+    overflow = false;
+    capture = samples;
+    gba_run(1, buttons, out, 1);
+    capture = NULL;
+    return overflow || written > INT_MAX ? -1 : (int)written;
 }
 
 unsigned gba_state_size(void) {

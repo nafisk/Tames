@@ -3,6 +3,10 @@ import {fileURLToPath} from 'node:url'
 import {deflateRawSync,inflateRawSync} from 'node:zlib'
 import {verifyBuild} from './native/compat.mjs'
 import {fingerprintId} from './storage/schema.mjs'
+import {validateGba} from './identity.mjs'
+import {adapterFor} from './host/adapter.mjs'
+import {gba} from './host/profile.mjs'
+import {retroPad} from './host/mgba-input.mjs'
 
 const bridge = fileURLToPath(new URL('./.native/bridge.dylib',import.meta.url))
 // Only this revision + tested restore patch may accept revision-only v1
@@ -16,6 +20,9 @@ const symbols = {
   gba_run:{arguments:['uint32','uint32','buffer','uint32'],return:'void'},
   gba_volume:{arguments:['uint32'],return:'int32'}, sound_played:size,
   gba_fps:{arguments:[],return:'double'},
+  gba_sample_rate:{arguments:[],return:'double'},
+  gba_reset:{arguments:[],return:'void'}, gba_reset_audio:{arguments:[],return:'void'},
+  gba_step:{arguments:['uint32','buffer','buffer','uint32'],return:'int32'},
   gba_state_size:size, gba_ram_size:size,
   gba_save:bufferLen, gba_restore:bufferLen, gba_read_ram:bufferLen, gba_write_ram:bufferLen,
 }
@@ -50,42 +57,62 @@ export function restoreCheckpoint(core, saved, build, screen) {
 }
 
 export function openGame(rom,saved=null) {
-  if(!Buffer.isBuffer(rom)||rom.length<192||rom.length>32*1024*1024)throw Error('Expected an uncompressed GBA ROM up to 32 MiB.')
+  validateGba(rom)
   const {functions:core,lib}=dlopen(bridge,symbols)
-  let build
-  try { build = loadedBuild(core) }
-  catch (error) { lib.close(); throw error }
-  if(!core.gba_open(rom,rom.length)) {
-    lib.close()
-    throw Error('mGBA could not load this ROM.')
+  let closed = false, acquired = false
+  function live() {
+    if (closed) throw Object.assign(Error('Emulator closed'), {code: 'ECLOSED'})
   }
-  const screen=Buffer.alloc(240*160*4)
-  const pixels=new Uint32Array(screen.buffer,screen.byteOffset,240*160)
-  let closed=false
   function close() {
     if (closed) return
     closed=true
-    core.gba_close()
-    lib.close()
+    try { if (acquired) core.gba_close() }
+    finally { lib.close() }
   }
   try {
+    const build = loadedBuild(core)
+    const status = core.gba_open(rom, rom.length)
+    if (status === -1) throw Object.assign(Error('An mGBA session is already open.'), {code: 'EBUSY'})
+    if (status !== 1) throw Error('mGBA could not load this ROM.')
+    acquired = true
+    const screen=Buffer.alloc(240*160*4)
+    const pixels=new Uint32Array(screen.buffer,screen.byteOffset,240*160)
     if(saved) restoreCheckpoint(core, saved, build, screen)
     const fps=core.gba_fps()
     if(!(fps>59&&fps<61)) throw Error('Unsupported GBA timing.')
     return {
       pixels, fps, close, build,
-      run(count,buttons,speed=1) { core.gba_run(count,buttons,screen,speed) },
+      run(count,buttons,speed=1) { live(); core.gba_run(count,buttons,screen,speed) },
+      describe() {
+        live()
+        return {fps, width: gba.width, height: gba.height, aspect: gba.aspect,
+          sampleRate: core.gba_sample_rate(), channels: 2, build, clock: false,
+          memory: core.gba_ram_size() ? 'undetected' : 'none', maxStateBytes: 0}
+      },
+      step(buttons) {
+        live()
+        const audio = Buffer.alloc(4096 * 4)
+        const count = core.gba_step(retroPad(buttons), screen, audio, audio.length / 4)
+        if (count < 0) throw Error('Unexpected stereo sample count')
+        return {pixels: pixels.slice(), samples: new Int16Array(audio.buffer, audio.byteOffset, count * 2)}
+      },
+      resetAudio() { live(); core.gba_reset_audio() },
+      reset() { live(); core.gba_reset(); screen.fill(0) },
       setVolume(percent) {
+        live()
         if (!Number.isInteger(percent) || percent<0 || percent>100) throw RangeError('Expected volume from 0 to 100')
         return core.gba_volume(percent)
       },
-      get audioFrames() { return core.sound_played() },
+      get audioFrames() { live(); return core.sound_played() },
+      readMemory() { return this.ram() },
       ram() {
+        live()
         const b=Buffer.alloc(core.gba_ram_size())
         if(b.length&&!core.gba_read_ram(b,b.length)) throw Error('Cannot read cartridge memory.')
         return b
       },
       checkpoint() {
+        live()
         const state=Buffer.alloc(core.gba_state_size())
         if(!state.length || !core.gba_save(state,state.length))throw Error('Cannot create a checkpoint.')
         const ram=this.ram()
@@ -97,3 +124,5 @@ export function openGame(rom,saved=null) {
     throw error
   }
 }
+
+export const mgba = adapterFor(gba, {open: rom => openGame(rom)})
