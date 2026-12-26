@@ -96,3 +96,20 @@ test('a stale receipt, changed archive or redirected cache is never a cache hit'
   fs.symlinkSync(elsewhere, file)
   assert.equal(verifyCache(dir, key), false)
 })
+
+import {verifyInputs} from './native/inputs.mjs'
+test('source and installed OpenTUI inputs agree, including the native platform package',t=>{
+  verifyInputs(process.cwd())
+  const {root}=storageFixture(t)
+  for (const name of ['package.json','package-lock.json','.node-version',
+    'node_modules/@opentui/core/package.json','node_modules/@opentui/core-darwin-arm64/package.json']) {
+    fs.mkdirSync(join(root,name,'..'),{recursive:true})
+    fs.copyFileSync(name,join(root,name))
+  }
+  verifyInputs(root)
+  const binary=join(root,'node_modules/@opentui/core-darwin-arm64/package.json')
+  fs.writeFileSync(binary,JSON.stringify({name:'@opentui/core-darwin-arm64',version:'0.0.0'}))
+  assert.throws(()=>verifyInputs(root),/npm ci/)
+  fs.writeFileSync(join(root,'.node-version'),'0.0.0')
+  assert.throws(()=>verifyInputs(root),/pinned Node/)
+})
