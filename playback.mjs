@@ -144,5 +144,10 @@ export function inputTimeline(profile, {controllerOrigin = 0, runnerOrigin = 0,
   function current(at) {
     return Number.isFinite(at) && at + offset >= cutoff
   }
-  return {post, sample, clear, drain, nextChange, current, status: () => ({pending, late})}
+  function setSpeedMode(mode) {
+    if (!['hold','toggle'].includes(mode) || fast || spaceDown || speeds.length)
+      throw Error('Clear speed input before changing mode.')
+    speedMode=mode
+  }
+  return {post, sample, clear, drain, nextChange, current, setSpeedMode, status: () => ({pending, late})}
 }

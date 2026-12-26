@@ -90,7 +90,7 @@ export function inputFocus({owner = 'play', wake = false, source = 'legacy', res
     if (!accepts && (id !== 'escape' || owner === 'play')) return
     if (owner !== 'play') {
       if (owner === 'pad' && id !== 'escape') {
-        if (!repeated) return {type: 'pad', owner, key, down, action}
+        if (!repeated || entry.source==='legacy') return {type: 'pad', owner, key, down, action}
         return
       }
       // Without release reporting, two fast letters and a held letter

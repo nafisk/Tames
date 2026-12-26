@@ -44,6 +44,7 @@ export function playSession(game,{pane,now=()=>performance.now()}={}) {
     audio=reply.audio
     if (reply.settings) {
       settings=reply.settings
+      game.settings=settings
       keys=bindings(settings)
     }
   }
@@ -57,6 +58,11 @@ export function playSession(game,{pane,now=()=>performance.now()}={}) {
       focus.presented(epoch)
     }
     return result
+  }
+  async function preferences(command) {
+    const reply=await runner.request('settings',command)
+    update(reply)
+    return settings
   }
   function resize(next) {
     pane=next
@@ -101,7 +107,7 @@ export function playSession(game,{pane,now=()=>performance.now()}={}) {
   function input(event,at=runner.now()) {
     return dispatch(focus.route(event,at),at)
   }
-  return {input,dispatch,focus,draw,picture,resize,update,
+  return {input,dispatch,focus,draw,picture,resize,update,preferences,
     resume:()=>dispatch(focus.resume()),get output(){return output},get settings(){return settings},
     get status(){return status},get audio(){return audio},get title(){return title}}
 }

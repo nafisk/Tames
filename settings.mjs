@@ -298,6 +298,37 @@ export function openSettings({root, lock, game, flags = {}, capabilities = {}, p
     const backup = write(scope, {}, true)
     return {status: 'reset', backup, settings: load()}
   }
+  function review() {
+    const report=describe()
+    const choices={}
+    for (const scope of scopes) {
+      const selected=Object.fromEntries(scopes.slice(0,scopes.indexOf(scope)+1).map(key=>[key,layers[key]]))
+      choices[scope]={stamp:loaded[scope].files.stamp,
+        values:errors.length?report.requested:resolveSettings(selected,{},profile).requested,
+        overrides:structuredClone(layers[scope] ?? {})}
+    }
+    return {...report,choices,defaults:resolveSettings({flags},{},profile).actual.bindings}
+  }
+  function command({op,scope,field,value,expected,entries,confirmed,stamp}) {
+    switch (op) {
+      case 'read': break
+      case 'reload': load(); break
+      case 'choose': choose(value); break
+      case 'edit': edit(scope,field,value); break
+      case 'bindings':
+        if (!isDeepStrictEqual(bindingsFor(scope),expected)) throw Error('Bindings changed.')
+        editBindings(scope,entries)
+        break
+      case 'reset':
+        if (!errors.some(item=>item.scope===scope) || !scopes.includes(scope) ||
+            stamp!==loaded[scope].files.stamp || confirmed!==true) throw Error('Review settings first.')
+        reset(scope,{confirmed:true})
+        break
+      default: throw Error('Unknown settings command.')
+    }
+    return review()
+  }
   load()
-  return Object.freeze({describe, choose, edit, editBindings, bindingsFor, reset, importLegacy, reload: load})
+  return Object.freeze({describe, choose, edit, editBindings, bindingsFor, reset, importLegacy, reload: load,
+    review,command})
 }

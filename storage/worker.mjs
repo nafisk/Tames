@@ -66,10 +66,7 @@ try {
       } else if (op === 'preference' && preferences && !launch) {
         // Invalid input is a settings error, never a failed checkpoint.
         try {
-          const {field,value}=request
-          if (!['video','layout','smooth','statusRow','volume','muted'].includes(field))
-            throw Error('Unknown shortcut.')
-          result = preferences.edit('game',field,value)
+          result = preferences.command(request)
         } catch { result = {rejected:true} }
       } else if (op === 'copy') {
         result = exportFrozen(lock, request.snapshot, request.destination)

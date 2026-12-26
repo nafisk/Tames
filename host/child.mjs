@@ -12,7 +12,7 @@ import {requireCapability} from './adapter.mjs'
 const [session, branch] = process.argv.slice(2)
 if (!process.send || !session || !branch) throw Error('Private game channel required.')
 
-let player, lock, runner, life, timer, frame, fixture, audio, saves
+let player, lock, runner, life, timer, frame, fixture, audio, saves, input
 let metrics, restored = false, pendingPicture, activity, finalReceipt
 let activate, reopen, parked, rollback = false
 let sequence = 0, last = 0, clock = 0, scripted = false, ended = false
@@ -119,7 +119,7 @@ function start(data, adapter, game, resume) {
     frame = player.restore(resume.snapshot)
   }
   const settings = saves?.preparation?.settings.actual
-  const input = inputTimeline(adapter.profile, {controllerOrigin: data.origin,
+  input = inputTimeline(adapter.profile, {controllerOrigin: data.origin,
     onApplied: edge => metrics?.applied(edge, now()),
     runnerOrigin: scripted ? 0 : origin, speedMode: settings?.speedMode ?? data.speedMode})
   const output = stereoOutput(data.audioSink ?? (scripted ? 'silent' : 'device'))
@@ -199,6 +199,16 @@ async function dispatch(command) {
         break
       }
       case 'status': break
+      case 'settings': {
+        if (!saves?.preparation || !life.status().reasons.includes('menu') || saves.status().failed)
+          throw Error('Pause before editing settings.')
+        const settings=await saves.preference(data)
+        if (!settings.needsChoice) {
+          audio.configure(settings.requested)
+          input.setSpeedMode(settings.requested.speedMode)
+        }
+        return reply(command,'result',{settings})
+      }
       case 'picture': {
         if (!Number.isSafeInteger(data.geometry) || data.geometry < 0) throw Error('Invalid geometry.')
         if (data.first) {
@@ -243,6 +253,8 @@ async function dispatch(command) {
         break
       }
       case 'event': {
+        if (['resume','back'].includes(data.type) && saves?.preparation?.settings.needsChoice)
+          throw Object.assign(Error('Choose settings first.'),{code:'ESETTINGS',settings:saves.preparation.settings})
         if (data.type === 'detach') requireCapability(player.describe(), 'detach')
         if (data.type === 'resolved' || data.type === 'saveFailed' ||
             (saves?.status().failed && !['blur','focus','resize'].includes(data.type)))
@@ -315,7 +327,8 @@ async function shortcut(action) {
     if (muted!==values.muted) changes.muted=muted
   }
   for (const [field,value] of Object.entries(changes)) {
-    if (saves.preparation.settings.source[field]!=='flags') await saves.preference(field,value)
+    if (saves.preparation.settings.source[field]!=='flags')
+      await saves.preference({op:'edit',scope:'game',field,value})
   }
   return saves.preparation.settings
 }
