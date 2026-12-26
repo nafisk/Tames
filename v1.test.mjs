@@ -1,10 +1,12 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {join} from 'node:path'
-import {readFileSync} from 'node:fs'
+import {existsSync, readFileSync} from 'node:fs'
 import {attach} from './player.mjs'
 import {gba} from './host/profile.mjs'
 import {createV1, frameClock, inputs, sample} from './fixtures/v1.mjs'
+import {archivedPlayer} from './fixtures/archived-v1.mjs'
+import {createV1Homes, reopenV1} from './fixtures/v1-homes.mjs'
 
 for (const style of [0, 1, 2, 3]) {
   test(`v1 style ${style} resumes and persists subsequent cartridge writes`, async t => {
@@ -45,3 +47,95 @@ for (const style of [0, 1, 2, 3]) {
     finally { reopened.close() }
   })
 }
+
+function samePayloads(actual, expected, parts) {
+  assert.deepEqual(Object.keys(actual).sort(), Object.keys(expected).sort())
+  for (const part of parts) {
+    if (expected[part]) assert.ok(Buffer.from(actual[part]).equals(expected[part]), part + ' changed')
+  }
+}
+
+function verifyReopen(archive, home, slot) {
+  const expected = slot ? home.slots[slot - 1] : home.automatic
+  const {generation, restored, next, index} = reopenV1(archive, home, slot)
+  assert.equal(index.histories.length, 1)
+  assert.equal(generation.manifest.frameNumber, expected.saved.frameNumber)
+  assert.deepEqual(generation.manifest.game, home.game)
+  assert.deepEqual(generation.manifest.build, archive.build)
+  // On disk even the serialized state must be byte exact. A new native
+  // capture after restore can have different internal scheduling data.
+  samePayloads(generation.payloads, expected.saved.payloads, ['state', 'frame', 'battery', 'clock'])
+  samePayloads(restored.payloads, expected.saved.payloads, ['frame', 'battery', 'clock'])
+  samePayloads(next.payloads, expected.next.payloads, ['frame', 'battery', 'clock'])
+  return index
+}
+
+test('the archived three-slot writer creates independent upgrade sources', async t => {
+  const archive = await archivedPlayer(t)
+  const {flat, mixed, manual, clock, starter, hidden, damaged, preferences} = await createV1Homes(t, archive)
+
+  await t.test('three named positions and a newer automatic picture survive the next A press', () => {
+    const index = verifyReopen(archive, manual)
+    assert.deepEqual(index.slots.map(slot => [slot.name, slot.locked]),
+      [['Stage 1', false], ['Stage 2', true], ['Stage 3', false]])
+    for (const number of [1, 2, 3]) verifyReopen(archive, manual, number)
+    const frames = [...manual.slots, manual.automatic].map(point => point.saved.frameNumber)
+    assert.deepEqual(frames, [40, 45, 51, 59])
+    assert.ok(!manual.automatic.saved.payloads.frame.equals(manual.automatic.next.payloads.frame))
+  })
+
+  await t.test('a clock cartridge and a retired starter use their actual archived data', () => {
+    const index = verifyReopen(archive, clock)
+    assert.equal(index.slots[1].locked, true)
+    assert.deepEqual(index.histories[0].current, index.slots[1].ref)
+    const lock = archive.locks.lockGame(clock.game, clock.dir)
+    try {
+      const undo = archive.generations.readGeneration(lock, index.undo)
+      assert.equal(undo.manifest.frameNumber, clock.before.frameNumber)
+      samePayloads(undo.payloads, clock.before.payloads, ['state', 'frame', 'battery', 'clock'])
+    } finally { lock.close() }
+    assert.equal(clock.automatic.saved.payloads.clock.subarray(0, 4).toString(), 'RTC1')
+    assert.equal(starter.game.digest, archive.starters.starterById('riverbend').digest)
+    verifyReopen(archive, starter)
+  })
+
+  await t.test('hiding or truncating one slot on a duplicate leaves its source untouched', () => {
+    const original = archive.catalog.peekCatalog(manual.dir)
+    const removed = archive.catalog.peekCatalog(hidden.dir)
+    assert.equal(original.entries[0].hidden, false)
+    assert.equal(removed.entries[0].hidden, true)
+    assert.equal(removed.target, null)
+    verifyReopen(archive, hidden, 1)
+    assert.throws(() => reopenV1(archive, damaged, 1), /Invalid generation payload: frame/)
+    verifyReopen(archive, damaged)
+    verifyReopen(archive, damaged, 2)
+    verifyReopen(archive, manual, 1)
+  })
+
+  await t.test('later progress, the migration pin and a pending flat game coexist', () => {
+    const index = verifyReopen(archive, mixed)
+    assert.equal(index.migration.phase, 'converted')
+    const [history] = index.histories
+    assert.deepEqual(index.migration.ref, history.previous)
+    assert.notEqual(index.migration.ref.id, history.current.id)
+    assert.ok(mixed.automatic.saved.frameNumber > flat.saved.frames)
+    for (const ext of ['.srm', '.json']) {
+      const file = flat.id + ext
+      const original = readFileSync(join(flat.dir, file))
+      assert.ok(readFileSync(join(mixed.dir, file)).equals(original))
+      assert.ok(readFileSync(join(mixed.dir, 'games', 'gba', flat.id, 'v1', file)).equals(original))
+      assert.ok(readFileSync(join(mixed.dir, mixed.pending + ext)).length)
+    }
+    assert.equal(existsSync(join(mixed.dir, 'games', 'gba', mixed.pending)), false)
+    assert.deepEqual(flat.reopen(flat.dir), flat.saved)
+  })
+
+  await t.test('preferences alone create neither a game nor a library', () => {
+    const current = archive.settings.openSettings({root:preferences}).describe()
+    assert.deepEqual(current.errors, [])
+    assert.equal(current.requested.volume, 37)
+    assert.equal(existsSync(join(preferences, 'games')), false)
+    assert.equal(existsSync(join(preferences, 'library.json')), false)
+  })
+  assert.equal(existsSync(archive.env.TAMES_HOME), false)
+})
