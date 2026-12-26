@@ -6,14 +6,31 @@ export const cmakeOptions = Object.freeze([
   '-DENABLE_GDB_STUB=OFF', '-DBUILD_LIBRETRO=ON', '-DLIBRETRO_STATIC=ON'
 ])
 
-// The patched translation unit, not just the upstream Git revision, affects
-// how an emulator seeds cartridge memory during checkpoint restore.
+const batteryPatch = '1380565eb817d387e52eeb5c0b304536817a6779d8e8913330a0b45d6ff28c43'
+
+// Fingerprint both translation units and the cartridge clock wire format.
 export const expectedBuild = Object.freeze({
   adapter: 'mgba', revision: '0756cfb071bf1031b60777cfa02efa360a015c32',
-  patch: '3b92b3f4465c3f196783bb91224bb31be7f18b48b5b6fa2e16c3cff19943bc59',
-  abi: 1, serialization: 11,
-  options: checksum(JSON.stringify({cmakeOptions, bios: 'internal', coreOptions: 'defaults'}))
+  patch: '5bed1136cf041ce9fb1b0c05528518634f9cef44c92225e0ca89776977d6027b',
+  abi: 2, serialization: 11,
+  options: checksum(JSON.stringify({cmakeOptions, bios: 'internal', coreOptions: 'defaults',
+    batteryPatch, clock: 'RTC1:offset-i64le:last-latch-i64le'}))
 })
+
+// Only in the private adapter build. Native file trailers would write
+// directly into the next bank of our fixed-capacity libretro mapping.
+export function patchBattery(original) {
+  const start = original.indexOf('void GBASavedataRTCWrite(')
+  const end = original.indexOf('void GBASavedataSerialize(')
+  if (start < 0 || end <= start || !original.slice(start, end).includes('void GBASavedataRTCRead('))
+    throw Error('Unexpected mGBA clock source')
+  const patched = original.slice(0, start) +
+    'void GBASavedataRTCWrite(struct GBASavedata* savedata) { UNUSED(savedata); }\n' +
+    'void GBASavedataRTCRead(struct GBASavedata* savedata) { UNUSED(savedata); }\n\n' +
+    original.slice(end)
+  if (checksum(patched) !== batteryPatch) throw Error('Unexpected battery patch fingerprint')
+  return patched
+}
 
 export function patchRestore(original) {
   const before = 'mCoreLoadStateNamed(core, vfm, SAVESTATE_RTC)'
@@ -25,6 +42,26 @@ export function patchRestore(original) {
 int tames_ram_type(void) {
     if (!core || core->platform(core) != mPLATFORM_GBA) return -2;
     return ((struct GBA*) core->board)->memory.savedata.type;
+}
+
+int tames_clock(int64_t pair[2], int restore) {
+    if (!core || core->platform(core) != mPLATFORM_GBA) return -1;
+    if (deferredSetup) _doDeferredSetup();
+    struct GBACartridgeHardware* hw = &((struct GBA*) core->board)->memory.hw;
+    if (!(hw->devices & HW_RTC)) return 0;
+    if (restore) {
+        hw->rtc.offset = pair[0];
+        hw->rtc.lastLatch = pair[1];
+    } else {
+        pair[0] = hw->rtc.offset;
+        pair[1] = hw->rtc.lastLatch;
+    }
+    return 1;
+}
+
+void tames_civil_time(int64_t milliseconds) {
+    core->rtc.override = milliseconds < 0 ? RTC_NO_OVERRIDE : RTC_FIXED;
+    core->rtc.value = milliseconds < 0 ? 0 : milliseconds;
 }
 `
   if (checksum(patched) !== expectedBuild.patch) throw Error('Unexpected restore patch fingerprint')

@@ -7,7 +7,7 @@ import {inflateRawSync} from 'node:zlib'
 import {test} from 'node:test'
 import {storageFixture} from './fixtures/storage.mjs'
 import {nativeBuild, openGame, restoreCheckpoint} from './mgba.mjs'
-import {expectedBuild, patchRestore, verifyBuild} from './native/compat.mjs'
+import {expectedBuild, patchBattery, patchRestore, verifyBuild} from './native/compat.mjs'
 import {verifyCache} from './native/build.mjs'
 import {checksum, fingerprintId} from './storage/schema.mjs'
 import {testRom} from './test-rom.mjs'
@@ -37,6 +37,7 @@ test('every incompatible field blocks restore before any native write or deseria
   const saved = checkpoint()
   const ram = inflateRawSync(Buffer.from(saved.ram, 'base64'))
   const core = {gba_write_ram: t.mock.fn(() => 1), gba_restore: t.mock.fn(() => 1),
+    gba_get_clock: () => 0,
     gba_ram_type: () => 1, gba_ram_size: () => ram.length, gba_read_ram: dst => ram.copy(dst),
     gba_seed_frame: t.mock.fn(() => 1)}
   const screen = Buffer.alloc(240 * 160 * 4)
@@ -71,6 +72,10 @@ test('apply the approved patch exactly once to the pinned source, including a ca
   assert.equal(checksum(patched), expectedBuild.patch)
   assert.throws(() => patchRestore(patched), /restore source/)
   assert.throws(() => patchRestore(code + '\n'), /patch fingerprint/)
+  const battery = execFileSync('git', ['-C', src, 'show', expectedBuild.revision +
+    ':src/gba/savedata.c'], {encoding: 'utf8'})
+  assert.doesNotMatch(patchBattery(battery), /struct GBASavedataRTCBuffer buffer;/)
+  assert.throws(() => patchBattery(battery + '\n'), /patch fingerprint/)
 })
 
 test('a stale receipt, changed archive or redirected cache is never a cache hit', t => {

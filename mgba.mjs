@@ -9,13 +9,16 @@ import {gba} from './host/profile.mjs'
 import {retroPad} from './host/mgba-input.mjs'
 
 const bridge = fileURLToPath(new URL('./.native/bridge.dylib',import.meta.url))
-// Only this revision + tested restore patch may accept revision-only v1
-// files. New saves retain the v1 revision and include the entire fingerprint.
+// Both pre-clock builds share this serializer. Their RTC games lack the
+// adapter extension, so compatibility is limited to games without an RTC.
 const legacyBuild = '12bbcd2dfb2880f4c3c2a15668448636048c6186d7c9af482dab324971e07f58'
+const typedBuild = 'd4b716c01abbd033bb0a80f20f7237b203d8c5fda923c2c082634bafadda0d2d'
 const bufferLen = {arguments:['buffer','uint32'],return:'int32'}
 const size = {arguments:[],return:'uint32'}
 const symbols = {
   gba_build:bufferLen,
+  gba_get_clock:bufferLen, gba_set_clock:bufferLen,
+  gba_civil_time:{arguments:['double'],return:'void'},
   gba_frame_status:{arguments:[],return:'int32'}, gba_seed_frame:bufferLen,
   gba_open:bufferLen, gba_close:{arguments:[],return:'void'},
   gba_run:{arguments:['uint32','uint32','buffer','uint32'],return:'void'},
@@ -80,35 +83,74 @@ function stateMemory(state, ram) {
   return type
 }
 
-function restoreMemory(core, state, ram) {
+function checkClock(bytes) {
+  if (bytes.length !== 20 || bytes.readUInt32LE(0) !== 0x31435452)
+    throw Error('Unknown cartridge clock format.')
+  for (const at of [4, 12]) {
+    const seconds = bytes.readBigInt64LE(at)
+    if (seconds < -8640000000000n || seconds > 8640000000000n)
+      throw Error('Invalid cartridge clock value.')
+  }
+  return bytes
+}
+
+function readClock(core) {
+  const bytes = Buffer.alloc(20)
+  const status = core.gba_get_clock(bytes, bytes.length)
+  if (status === 0) return null
+  if (status !== 1) throw Error('Cannot read cartridge clock.')
+  return checkClock(bytes)
+}
+
+function restoreMemory(core, state, ram, clock) {
   const type = stateMemory(state, ram)
-  if (!core.gba_write_ram(ram, ram.length) || !core.gba_restore(state, state.length) ||
+  // The generic RTC at the end of v11 must use the civil clock. A fixed
+  // or frame-based override would silently freeze or accelerate play.
+  if (!!(state[0x2b7] & 1) !== !!clock || !state.subarray(-16).every(byte => byte === 0))
+    throw Error('Missing or incompatible cartridge clock. Keep a backup for the original build.')
+  if (clock) checkClock(clock)
+  if (!core.gba_write_ram(ram, ram.length)) throw Error('Cannot seed cartridge memory.')
+  if (!!readClock(core) !== !!clock) throw Error('Cartridge clock does not match this game.')
+  if (!core.gba_restore(state, state.length) ||
       core.gba_ram_type() !== type || !readRam(core).equals(ram))
     throw Error('Could not verify restored cartridge memory. The previous checkpoint was kept.')
+  if (clock && (core.gba_set_clock(clock, clock.length) !== 1 || !readClock(core)?.equals(clock)))
+    throw Error('Could not verify restored cartridge clock.')
 }
 
 export function restoreCheckpoint(core, saved, build, screen) {
   const actual = fingerprintId(build)
   const required = Object.hasOwn(saved, 'fingerprint') ? fingerprintId(saved.fingerprint) : legacyBuild
   if (actual !== fingerprintId(expectedBuild) || saved.build !== build.revision ||
-      (required !== actual && required !== legacyBuild))
+      (required !== actual && (![legacyBuild, typedBuild].includes(required) || saved.clock != null)))
     throw Error('The checkpoint requires a different mGBA build.')
   const ram=unpack(saved.ram,131072)
   const state=unpack(saved.state,4*1024*1024)
   const picture=unpack(saved.picture,screen.length)
   if (picture.length !== screen.length) throw Error('Invalid checkpoint picture.')
-  restoreMemory(core, state, ram)
+  const clock = saved.clock == null ? null : unpack(saved.clock, 20)
+  restoreMemory(core, state, ram, clock)
   if (!core.gba_seed_frame(picture, picture.length))
     throw Error('mGBA could not restore the session. The previous checkpoint was kept.')
   picture.copy(screen)
 }
 
-export function openGame(rom,saved=null) {
+export function openGame(rom,saved=null,{civilTime} = {}) {
   validateGba(rom)
   const {functions:core,lib}=dlopen(bridge,symbols)
   let closed = false, acquired = false
   function live() {
     if (closed) throw Object.assign(Error('Emulator closed'), {code: 'ECLOSED'})
+  }
+  function advance(action) {
+    live()
+    if (!civilTime) return action()
+    const ms = civilTime()
+    if (!Number.isSafeInteger(ms) || ms < 0 || ms > 8640000000000000)
+      throw RangeError('Invalid civil time')
+    core.gba_civil_time(ms)
+    try { return action() }
+    finally { core.gba_civil_time(-1) }
   }
   function close() {
     if (closed) return
@@ -129,17 +171,17 @@ export function openGame(rom,saved=null) {
     if(!(fps>59&&fps<61)) throw Error('Unsupported GBA timing.')
     return {
       pixels, fps, close, build,
-      run(count,buttons,speed=1) { live(); core.gba_run(count,buttons,screen,speed) },
+      run(count,buttons,speed=1) { advance(() => core.gba_run(count,buttons,screen,speed)) },
       describe() {
         live()
         return {fps, width: gba.width, height: gba.height, aspect: gba.aspect,
-          sampleRate: core.gba_sample_rate(), channels: 2, build, clock: false,
+          sampleRate: core.gba_sample_rate(), channels: 2, build, clock: !!readClock(core),
           memory: memoryKind(core.gba_ram_type(), core.gba_ram_size()), maxStateBytes: 0}
       },
       step(buttons) {
         live()
         const audio = Buffer.alloc(4096 * 4)
-        const count = core.gba_step(retroPad(buttons), screen, audio, audio.length / 4)
+        const count = advance(() => core.gba_step(retroPad(buttons), screen, audio, audio.length / 4))
         if (count < 0) throw Error('Unexpected stereo sample count')
         const status = core.gba_frame_status()
         if (status < 0) throw Error('Invalid software video frame')
@@ -166,7 +208,9 @@ export function openGame(rom,saved=null) {
         if(!state.length || !core.gba_save(state,state.length))throw Error('Cannot create a checkpoint.')
         const ram=this.ram()
         if (stateMemory(state, ram) !== core.gba_ram_type()) throw Error('Cartridge changed during capture.')
-        return {build:build.revision,fingerprint:build,state:pack(state),ram:pack(ram),picture:pack(screen)}
+        const clock = readClock(core)
+        return {build:build.revision,fingerprint:build,state:pack(state),ram:pack(ram),picture:pack(screen),
+          ...(clock && {clock: pack(clock)})}
       }
     }
   } catch (error) {

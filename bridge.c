@@ -14,6 +14,8 @@ _Static_assert(RGB1555 == (int)RETRO_PIXEL_FORMAT_0RGB1555 &&
 
 extern const uint32_t GBASavestateVersion;
 extern int tames_ram_type(void);
+extern int tames_clock(int64_t pair[2], int restore);
+extern void tames_civil_time(int64_t milliseconds);
 
 int gba_build(uint8_t *dst, unsigned capacity) {
     static const char info[] = TAMES_BUILD_JSON;
@@ -24,7 +26,7 @@ int gba_build(uint8_t *dst, unsigned capacity) {
 
 enum { WIDTH = 240, HEIGHT = 160 };
 static bool loaded, have_frame;
-static bool may_seed, may_restore;
+static bool may_seed, may_restore, may_set_clock;
 static atomic_bool claimed;
 static int16_t *capture;
 static size_t room, written;
@@ -133,6 +135,7 @@ int gba_open(const uint8_t *rom, unsigned len) {
     }
     loaded = true;
     may_seed = may_restore = true;
+    may_set_clock = false;
     struct retro_system_av_info av = {0};
     retro_get_system_av_info(&av);
     if (av.geometry.base_width != WIDTH || av.geometry.base_height != HEIGHT) {
@@ -149,17 +152,20 @@ double gba_sample_rate(void) { return sample_rate; }
 void gba_reset_audio(void) { if (loaded) sound_close(); }
 void gba_reset(void) {
     if (!loaded) return;
-    may_seed = may_restore = false;
+    may_seed = may_restore = may_set_clock = false;
+    int64_t clock[2];
+    int rtc = tames_clock(clock, 0);
     keys = 0;
     have_frame = false;
     gba_reset_audio();
     retro_reset();
+    if (rtc == 1) tames_clock(clock, 1);
 }
 int gba_volume(unsigned percent) { return sound_set(sample_rate, percent); }
 
 void gba_run(unsigned count, unsigned buttons, uint32_t *out, unsigned speed) {
     if (!loaded) return;
-    may_seed = may_restore = false;
+    may_seed = may_restore = may_set_clock = false;
     keys = buttons;
     sound_speed(speed);
     invalid_frame = false;
@@ -197,8 +203,36 @@ int gba_restore(const uint8_t *src, unsigned len) {
     if (!loaded || !may_restore || may_seed || !src || !len) return 0;
     may_restore = false;
     if (!retro_unserialize(src, len)) return 0;
+    may_set_clock = true;
     have_frame = false;
     return 1;
+}
+
+// RTC1 contains two signed little-endian seconds fields. The first is
+// subtracted by mGBA at its next hardware latch, never on our restore path.
+_Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "RTC1 requires a little-endian bridge");
+int gba_get_clock(uint8_t *dst, unsigned length) {
+    if (!loaded || !dst || length != 20) return -1;
+    int64_t pair[2];
+    int status = tames_clock(pair, 0);
+    if (status == 1) {
+        memcpy(dst, "RTC1", 4);
+        memcpy(dst + 4, pair, sizeof pair);
+    }
+    return status;
+}
+
+int gba_set_clock(const uint8_t *src, unsigned length) {
+    if (!loaded || !may_set_clock || !src || length != 20 || memcmp(src, "RTC1", 4)) return 0;
+    may_set_clock = false;
+    int64_t pair[2];
+    memcpy(pair, src + 4, sizeof pair);
+    return tames_clock(pair, 1) == 1;
+}
+
+void gba_civil_time(double ms) {
+    if (loaded && (ms == -1 || (ms >= 0 && ms <= 8640000000000000.0)))
+        tames_civil_time((int64_t)ms);
 }
 
 int gba_ram_type(void) {
