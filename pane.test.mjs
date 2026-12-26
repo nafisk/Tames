@@ -44,3 +44,26 @@ test('resize storms cannot publish stale measurements and stale views get only o
   pane.stop()
   assert.equal(events.listenerCount('SIGCONT') + events.listenerCount('SIGWINCH'), 0)
 })
+
+test('resize invalidates at once and only probes the latest size after a stalled ordinary frame',async()=>{
+  const events=new EventEmitter(),writer=Promise.withResolvers()
+  const invalidated=[],probes=[]
+  let width=80
+  const view={waitForFrame:()=>writer.promise,async request(kind,args) {
+    if (kind==='resize') probes.push(args.width)
+    if (kind==='info') return {columns:width,rows:24}
+  }}
+  const pane=measurePane({view,events,waitMs:1,size:()=>({width,height:24}),
+    audio:()=>({status:'untested'}),invalidate:n=>invalidated.push(n)})
+  try {
+    const done=pane.refresh('resize')
+    await Promise.resolve()
+    width=100
+    events.emit('SIGWINCH')
+    assert.deepEqual(invalidated,[1,2])
+    assert.deepEqual(probes,[])
+    writer.resolve()
+    assert.equal((await done).epoch,2)
+    assert.deepEqual(probes,[100])
+  } finally {pane.stop()}
+})

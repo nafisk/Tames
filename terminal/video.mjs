@@ -66,6 +66,9 @@ export async function submitPicture({renderer, state, before, failed, timeout = 
     }
     return false
   }
+  // An ordinary redraw owns its one delivery slot until the native writer
+  // finishes. The supervisor can still retire the view during shutdown.
+  if (timeout === null) return submit()
   try {
     return await Promise.race([submit(), new Promise(resolve => {
       deadline = setTimeout(() => resolve(false), timeout)

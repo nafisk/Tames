@@ -6,7 +6,13 @@ import {field} from '../field.mjs'
 import {openGame} from '../mgba.mjs'
 import {testRom} from '../test-rom.mjs'
 
-if (process.argv.includes('--play')) {
+if (process.argv.includes('--stall')) {
+  const {execFileSync}=await import('node:child_process')
+  const {fileURLToPath}=await import('node:url')
+  const args=[fileURLToPath(new URL('../fixtures/stall-pty.py',import.meta.url))]
+  if (process.argv.includes('--device')) args.push('--device')
+  execFileSync('python3',args,{stdio:'inherit'})
+} else if (process.argv.includes('--play')) {
   const {measurePlay}=await import('./timing.mjs')
   await measurePlay()
 } else await preparation()

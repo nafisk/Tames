@@ -1,11 +1,15 @@
 import {terminalProbes, graphicsProbe} from './probes.mjs'
 import {inspectAudio} from '../host/probe.mjs'
 
+// Accessing stdout installs Node's SIGWINCH size refresh. Do this before
+// our listener so even the first resize sees the new dimensions.
+const terminalSize = output => () => ({width: output.columns, height: output.rows})
+
 // The controller owns deadlines and reads replies even when play is paused.
 // Only the view writes. A new signal invalidates the report immediately and
 // schedules at most one follow-up check against the newest geometry.
 export function measurePane({view, probes = terminalProbes(), events = process,
-  size = () => ({width: process.stdout.columns, height: process.stdout.rows}),
+  size = terminalSize(process.stdout),
   audio = inspectAudio, invalidate = () => {}, report = () => {}, failure = () => {},
   startup, waitMs = 310}) {
   let epoch = 0, checking, pending, stopped = false, recreate = false, latest
@@ -85,6 +89,12 @@ export function measurePane({view, probes = terminalProbes(), events = process,
     try {
       while (!stopped) {
         const token = epoch
+        // Resize has already invalidated input and geometry. A query
+        // queued behind a full terminal cannot receive a reply yet.
+        if (!startup && view.waitForFrame) {
+          await view.waitForFrame()
+          if (stopped || epoch !== token) continue
+        }
         let deadline
         try {
           await Promise.race([check(token), new Promise((_, reject) => {

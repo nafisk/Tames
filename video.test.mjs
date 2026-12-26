@@ -56,9 +56,11 @@ test('presentation waits for uploads and fails closed on drops, errors, no progr
   assert.equal(await submit(() => complete, {failed: () => true}), false)
   const block = Promise.withResolvers()
   renderer.idle = () => block.promise
+  const live = submit(() => complete, {timeout: null})
   assert.equal(await submit(() => complete, {timeout: 20}), false)
   const calls = attempts
   block.resolve()
+  assert.equal(await live, true)
   await Promise.resolve()
   assert.equal(attempts, calls)
 })

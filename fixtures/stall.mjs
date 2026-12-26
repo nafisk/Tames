@@ -1,0 +1,87 @@
+// Test-only side channel. Neither the view's fd 1 nor the physical input
+// passes through the observer. Never preload this in a normal session.
+import fs from 'node:fs'
+import {join} from 'node:path'
+import {checksum} from '../storage/schema.mjs'
+import {keypadLog,keypadRom} from './keypad.mjs'
+
+const root=process.env.TAMES_HOME
+const dir=process.env.TAMES_TRACE
+const now=()=>Number(process.hrtime.bigint())/1e6
+const log=(type,fields)=>fs.appendFileSync(join(dir,'trace'),JSON.stringify({type,t:now(),...fields})+'\n')
+const pixels=frame=>checksum(Buffer.from(frame.pixels.buffer,frame.pixels.byteOffset,frame.pixels.byteLength))
+
+function observeIPC(view) {
+  let offset
+  const track=new Map(),send=process.send
+  const wait=new Int32Array(new SharedArrayBuffer(4))
+  if (view) log('fd',{device:fs.fstatSync(1).rdev,tty:process.stdout.isTTY})
+  process.on('message',m=>{
+    const {sequence:id,data}=m
+    if (view && m.type==='frame') {
+      track.set(id,true)
+      log('draw',{id,frame:data.frameNumber,geometry:data.geometry,hash:pixels(data.frame)})
+      if (process.env.TAMES_DELAY && data.kind==='ordinary') Atomics.wait(wait,0,0,25)
+    } else if (!view && m.action==='key') track.set(id,{action:data.action,down:data.down,at:m.at})
+  })
+  process.send=function(m,...args) {
+    if (m.type==='ready') offset=m.clockOffset
+    const id=m.sequence,edge=track.get(id)
+    if (edge) {
+      track.delete(id)
+      if (view) log('paint',{id,ok:m.ok})
+      else log('key',{...edge,frame:m.status.frameNumber,next:m.status.nextSample+offset,posted:m.result})
+    }
+    return send.call(this,m,...args)
+  }
+}
+
+async function run() {
+  const {runApplication}=await import('../host/application.mjs')
+  const {readGeneration}=await import('../storage/generation.mjs')
+  const {initializeIndex}=await import('../storage/index.mjs')
+  const {lockGame}=await import('../storage/lock.mjs')
+  const path=join(dir,'Motion.gba')
+  const reopen=process.argv.includes('--reopen')
+  if (!reopen) fs.writeFileSync(path,keypadRom({animate:true}),{flag:'wx'})
+  process.env.NODE_OPTIONS='--import='+import.meta.url
+  let view,runner,delivery,timer,reading=false
+  const result=await runApplication({kind:'open',path,paused:reopen,flags:{video:'blocks',volume:1}},
+    {root,measure:true,audioSink:process.env.TAMES_DEVICE?'device':'silent',
+      observe({owner,game,play}) {
+        view=owner.view
+        runner=game.runner
+        delivery=game.delivery
+        const draw=play.draw
+        play.draw=async()=>{
+          const value=await draw()
+          if (value?.outcome==='busy') log('busy',{depth:delivery.depth})
+          return value
+        }
+        log('start',{frame:game.first.status.frameNumber,resumed:runner.ready.resumed})
+        timer=setInterval(async()=>{
+          if (reading) return
+          reading=true
+          try {
+            const {status:s,audio,result:r}=await runner.request('metrics')
+            log('sample',{frame:s.frameNumber,paused:s.paused,speed:s.speed,active:r.game.activeMs,
+              fast:r.game.fastMs,pairs:r.game.stereoPairs,played:audio.metrics?.played,
+              saves:r.saves.committed.count,depth:delivery.depth,failed:audio.failed})
+          } catch { clearInterval(timer) }
+          finally { reading=false }
+        },20)
+        runner.closed.then(()=>clearInterval(timer))
+      }})
+  if (!result.saved || !result.clean || !runner.receipt) throw Error('Unclean terminal shutdown')
+  const lock=lockGame(runner.ready.game,root)
+  try {
+    const ref=initializeIndex(lock).histories[0].current
+    const {manifest,payloads}=readGeneration(lock,ref)
+    log('saved',{frame:manifest.frameNumber,hash:checksum(payloads.frame),
+      keys:keypadLog(payloads.battery).samples,video:view.measurements,metrics:runner.measurements})
+  } finally { lock.close() }
+}
+
+if (import.meta.main) await run()
+else if (process.send && process.argv[1]?.endsWith('/ui/view.mjs')) observeIPC(true)
+else if (process.send && process.argv[1]?.endsWith('/host/child.mjs')) observeIPC(false)

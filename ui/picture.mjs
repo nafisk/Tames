@@ -15,7 +15,7 @@ export function pictures(renderer, state, metrics) {
     game = screen = undefined
     footer.visible = blocked = false
   }
-  async function show({frame, pane, video = 'Sharp', layout = 'Fit', hideHud, smooth,
+  async function show({frame, kind, pane, video = 'Sharp', layout = 'Fit', hideHud, smooth,
     label = '', shortLabel, force, frameNumber, toast, retryKey='G'}) {
     const {width, height, pixels, aspect} = frame
     if (!(pixels instanceof Uint32Array) || width * height !== pixels.length ||
@@ -45,6 +45,7 @@ export function pictures(renderer, state, metrics) {
         text.replace(/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/gu,''),renderer.width)
       footer.top = renderer.height - 1
       const success = !info.skipped && await submitPicture({renderer, state, before,
+        timeout: kind === 'ordinary' ? null : undefined,
         failed: () => info.protocol !== 'blocks' && screen.failed})
       if (success) {
         metrics?.submitted()

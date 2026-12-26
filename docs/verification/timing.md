@@ -24,3 +24,35 @@ Use a built [candidate](candidate.md) on the reference Mac. The live measurement
 node --experimental-ffi --test controls.test.mjs input.test.mjs bindings.test.mjs runner.test.mjs lifecycle.test.mjs metrics.test.mjs
 node --experimental-ffi docs/measure.mjs --play
 ```
+
+## Blocked terminal and delayed redraws
+
+On the same Mac, an ordinary Blocks redraw failed after 900 ms without a reader. A resize could also observe the old pane dimensions on the first signal or spend its measurement timeout waiting behind that write. The view now keeps the ordinary frame in flight until its writer finishes. Protected pictures still have deadlines. Input invalidates on the first resize signal and measurement waits for the old write. Shutdown retains its own time limit.
+
+The test starts the application with an original moving GBA cartridge. The cartridge writes a keypad sample to SRAM every VBlank. An independent PTY driver times each key edge. A private file captures the view's requests and acknowledgments and the runner's counters without reading from the terminal. The driver checks the view's actual fd 1 device number, confirms that the slave is unwritable with an outstanding draw, then continues sampling before any output can drain.
+
+| Observation | Stopped PTY reads | 25 ms delay inside each ordinary view draw |
+| --- | ---: | ---: |
+| Elapsed through resize pause | 10.832 s | 5.751 s |
+| Game frames before pause | 425 | 689 |
+| Fresh stereo pairs before pause | 466,328 | 756,004 |
+| Holds | 1 | 100 |
+| Independent hold time | 533.50 ms | 2,025.23 ms |
+| Runner accelerated time | 533.49 ms | 2,018.81 ms |
+| Skipped busy redraw attempts | 170 | 89 |
+| Submitted pictures | 16 | 92 |
+| Bytes verified against PTY | 80,507 | 407,629 |
+| Longest measured input delay | 54.04 ms | 19.56 ms |
+| Longest save | 89.35 ms | 82.26 ms |
+| Reopened frame | 472 | 724 |
+
+Core Audio consumed 355,816 silent stereo pairs during the first stall. The second trial used a silent sink. Both reached 4× and returned to 1× before resize. The live timing difference includes input delivery and timer scheduling. The scripted test above checks exact totals. All eight 5 ms taps matched the next eligible hardware sample and had a neutral release sample. A save completed before the resize. Neither run queued an extra picture or save.
+
+The first trial kept the terminal blocked for another 5.3 seconds after shrinking it to 10 × 4. Both runs checked the first acknowledged game picture after recovery, a consumed wake key, and no replay of paused time. The first run blocked output again for detach. Both reopened paused with the saved frame number, exact picture hash and entire keypad log. The shell settings matched and no game child remained.
+
+```sh
+node --experimental-ffi docs/measure.mjs --stall
+node --experimental-ffi docs/measure.mjs --stall --device
+```
+
+The first command uses silent sinks throughout. The second opens the Mac's current audio device for the blocked run. Keep these checks separate from other launch tests because the migration safety check looks for older players across processes.
