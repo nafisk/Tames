@@ -1,0 +1,95 @@
+import {fork} from 'node:child_process'
+import {randomUUID} from 'node:crypto'
+
+const monotonic = () => Number(process.hrtime.bigint()) / 1e6
+
+export function matchesReply(request, reply) {
+  return request.session === reply?.session && request.branch === reply.branch &&
+    request.sequence === reply.sequence && request.action === reply.action &&
+    ['ready', 'result', 'failure'].includes(reply.type)
+}
+
+// No emulator imports, even transitively. Opening the picker doesn't spawn
+// anything. Each play or recovery session gets one private IPC endpoint.
+export async function openRunner({purpose = 'play', scripted = false, ...options}) {
+  if (!['play', 'recovery'].includes(purpose)) throw RangeError('Invalid runner purpose.')
+  const session = randomUUID(), branch = randomUUID()
+  const origin = scripted ? 0 : monotonic()
+  const now = () => monotonic() - origin
+  const child = fork(new URL('./child.mjs', import.meta.url), [session, branch], {
+    execArgv: ['--experimental-ffi'], stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    serialization: 'advanced'
+  })
+  const pending = new Map()
+  let sequence = 0, last = 0, closing = false, shutdown
+  // An IPC-only fork may exit without emitting close after both ends
+  // disconnect together. The exit event proves the game lock was released.
+  const exited = Promise.withResolvers()
+  const closed = exited.promise
+  function ended(code, signal) {
+    closing = true
+    clearTimeout(shutdown)
+    for (const op of pending.values()) op.reject(Error('Game process ended before replying.'))
+    pending.clear()
+    exited.resolve({code, signal})
+  }
+  child.once('exit', ended)
+
+  function stop() {
+    closing = true
+    if (child.connected) child.disconnect()
+    if (!shutdown && child.exitCode === null && !child.signalCode)
+      shutdown = setTimeout(() => child.kill('SIGKILL'), 2000).unref()
+    return closed
+  }
+  child.on('error', () => child.pid ? stop() : ended(null, null))
+  child.on('message', reply => {
+    const op = pending.get(reply?.sequence)
+    if (!op || !matchesReply(op.request, reply)) return
+    pending.delete(reply.sequence)
+    if (reply.type === 'failure') op.reject(Object.assign(Error(reply.message), reply))
+    else op.resolve(reply)
+  })
+
+  async function request(action, data = {}, at = scripted ? last : now()) {
+    if (closing || !child.connected) throw Error('Game process closed.')
+    if (!Number.isFinite(at) || at < last) throw RangeError('Non-monotonic command.')
+    if (pending.size >= 1024) {
+      stop()
+      throw Error('Game process did not keep up with input.')
+    }
+    last = at
+    const seq = ++sequence
+    const request = {session, branch, sequence: seq, action, at}
+    const op = Promise.withResolvers()
+    pending.set(seq, {...op, request})
+    const failed = error => {
+      if (!error) return
+      pending.delete(seq)
+      op.reject(error)
+      stop()
+    }
+    try { child.send({...request, data}, failed) }
+    catch (error) { failed(error) }
+    return op.promise
+  }
+
+  let closingResult
+  function close() {
+    if (closingResult) return closingResult
+    if (closing) return closed
+    const ack = request('close')
+    closing = true
+    shutdown = setTimeout(() => child.kill('SIGKILL'), 2000).unref()
+    closingResult = ack.then(() => closed, async error => { await stop(); throw error })
+    return closingResult
+  }
+  const deadline = setTimeout(stop, 10000).unref()
+  try {
+    const ready = await request('open', {...options, purpose, scripted, origin})
+    return Object.freeze({ready, request, close, closed, disconnect: stop, now, pid: child.pid})
+  } catch (error) {
+    await stop()
+    throw error
+  } finally { clearTimeout(deadline) }
+}

@@ -22,10 +22,10 @@ export function gameRunner(player, {now = () => performance.now(), frameNumber =
   const status = () => ({frameNumber, activeMs: Math.round(active), gameMs, speed, paused, sleeps,
     time: cursor, nextSample: paused ? null : cursor + (boundary() - gameMs) / speed})
 
-  function interrupt(frozen, time = now()) {
+  function interrupt(frozen, time = now(), controllerAt) {
     cursor = Math.max(cursor, instant(time))
     ++epoch
-    input?.clear(cursor)
+    input?.clear(cursor, controllerAt)
     paused = frozen
     if (speed !== 1) {
       speed = 1
@@ -76,6 +76,6 @@ export function gameRunner(player, {now = () => performance.now(), frameNumber =
     } finally { advancing = false }
   }
   return Object.freeze({advance, status, setSpeed, post: event => !paused && !!input?.post(event),
-    pause: time => interrupt(true, time),
-    resume: time => interrupt(false, time)})
+    pause: (time, at) => interrupt(true, time, at),
+    resume: (time, at) => interrupt(false, time, at)})
 }

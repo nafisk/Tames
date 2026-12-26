@@ -1,0 +1,110 @@
+import {test} from 'node:test'
+import assert from 'node:assert/strict'
+import {fork, spawnSync} from 'node:child_process'
+import {once} from 'node:events'
+import {setTimeout as delay} from 'node:timers/promises'
+import {openRunner, matchesReply} from './host/controller.mjs'
+import {storageFixture} from './fixtures/storage.mjs'
+import {keypadRom, keypadLog} from './fixtures/keypad.mjs'
+import {simulated} from './fixtures/console.mjs'
+import {lockGame} from './storage/lock.mjs'
+
+async function play(t, root, settings = {}) {
+  const client = await openRunner({root, rom: keypadRom(), scripted: true, ...settings})
+  t.after(() => client.disconnect())
+  return client
+}
+
+test('the controller loads without FFI and never imports the native adapter', () => {
+  const check = spawnSync(process.execPath, ['--input-type=module', '-e',
+    "import './host/controller.mjs'"], {encoding: 'utf8', cwd: new URL('.', import.meta.url)})
+  assert.equal(check.status, 0, check.stderr)
+})
+
+test('private game process owns the lock and samples real game inputs while running', {timeout: 8000}, async t => {
+  const {dir} = storageFixture(t)
+  const {ready, pid, request, close} = await play(t, dir)
+  assert.notEqual(pid, process.pid)
+  assert.deepEqual(ready.status.reasons, ['present'])
+  assert.equal(ready.info.system, 'gba')
+  assert.throws(() => lockGame(ready.game, dir), {code: 'EBUSY'})
+  await assert.rejects(openRunner({root: dir, rom: keypadRom()}), {code: 'EBUSY', type: 'failure'})
+  await request('event', {type: 'presented'})
+  const start = await request('advance', {}, 40)
+  assert.equal(start.status.frameNumber, 2)
+  const i = keypadLog((await request('memory')).result).count
+  await Promise.all([request('key', {action: 'l', down: true}, 41),
+    request('key', {action: 'l', down: false}, 46)])
+  const stepped = await request('advance', {}, 80)
+  assert.equal(stepped.result.frame.pixels.length, 240 * 160)
+  assert.deepEqual(keypadLog((await request('memory')).result).samples.slice(i), [512, 0])
+  const menu = await request('event', {type: 'menu'})
+  assert.equal((await request('advance', {}, 700)).status.frameNumber, menu.status.frameNumber)
+  await assert.rejects(request('key', {}, 100), /monotonic/)
+  await assert.rejects(request('unknown'), {type: 'failure', action: 'unknown'})
+  assert.equal((await close()).code, 0)
+  await close()
+  await assert.rejects(request('status'), /closed/)
+  const second = await play(t, dir)
+  assert.equal(matchesReply(second.ready, ready), false)
+  assert.equal(matchesReply(second.ready, {...second.ready, branch: ready.branch}), false)
+  assert.equal(matchesReply(second.ready, {...second.ready, sequence: 10}), false)
+  assert.equal(matchesReply(second.ready, second.ready), true)
+})
+
+test('a duplicate operation and stale session or branch never mutate game state', async t => {
+  const {dir} = storageFixture(t)
+  const child = fork(new URL('./host/child.mjs', import.meta.url), ['session', 'branch'],
+    {serialization: 'advanced', stdio: ['ignore', 'ignore', 'ignore', 'ipc']})
+  const watchdog = setTimeout(() => child.kill('SIGKILL'), 5000).unref()
+  child.once('exit', () => clearTimeout(watchdog))
+  const exit = once(child, 'exit')
+  t.after(async () => { if (child.connected) child.disconnect(); await exit })
+  const send = (sequence, action, data, fields) =>
+    child.send({session: 'session', branch: 'branch', at: 0, sequence, action, data, ...fields})
+  const replies = []
+  child.on('message', msg => replies.push(msg))
+  const result = once(child, 'message')
+  send(1, 'open', {origin: 0, purpose: 'play', rom: keypadRom(), root: dir, scripted: true})
+  assert.equal((await result)[0].type, 'ready')
+  const done = once(child, 'message')
+  send(1, 'event', {type: 'presented'})
+  send(2, 'event', {type: 'menu'}, {session: 'previous'})
+  send(2, 'event', {type: 'blur'}, {branch: 'previous'})
+  send(3, 'event', {type: 'presented'})
+  send(2, 'status', {})
+  assert.deepEqual((await done)[0].status.reasons, ['present'])
+  assert.deepEqual(replies.map(r => r.action), ['open', 'status'])
+  child.disconnect()
+  assert.deepEqual(await exit, [0, null])
+})
+
+test('a lost parent channel stops the real-time runner and releases ownership', {timeout: 5000}, async t => {
+  const {dir} = storageFixture(t)
+  const client = await play(t, dir, {scripted: false})
+  await client.request('event', {type: 'presented'})
+  await assert.rejects(client.request('advance'), {type: 'failure'})
+  await delay(150)
+  const paused = await client.request('event', {type: 'menu'})
+  assert.ok(paused.status.frameNumber > 0)
+  await delay(50)
+  assert.equal((await client.request('status')).status.frameNumber, paused.status.frameNumber)
+  const then = performance.now()
+  assert.deepEqual(await client.disconnect(), {code: 0, signal: null})
+  assert.ok(performance.now() - then < 2000)
+  lockGame(client.ready.game, dir).close()
+})
+
+test('scripted recovery can use a test-only console without a native core', async t => {
+  const {dir} = storageFixture(t)
+  const {request, ready} = await play(t, dir, {system: 'simulated', purpose: 'recovery',
+    rom: simulated.probe('fixture.sim').rom})
+  assert.equal(ready.info.snapshots, false)
+  await request('event', {type: 'presented'})
+  assert.equal((await request('advance', {}, 30)).status.frameNumber, 0)
+  assert.equal((await request('key', {action: 'jump', down: true})).result, 'consumed')
+  const step = await request('advance', {}, 70)
+  assert.equal(step.status.frameNumber, 2)
+  assert.equal(step.result.frame.buttons, 0)
+  assert.equal(step.result.stats.serializationAttempts, 0)
+})

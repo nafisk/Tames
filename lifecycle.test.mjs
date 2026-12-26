@@ -118,3 +118,20 @@ test('detach during wake does not advance even when a different operation comple
   assert.equal(frames.length, 0)
   assert.deepEqual(status().reasons, ['wake', 'shutdown'])
 })
+
+test('a fresh tap after wake survives one delayed IPC batch with different clock origins', async () => {
+  const frames = []
+  let now = 90
+  const input = inputTimeline(gba, {controllerOrigin: 0, runnerOrigin: 1000})
+  const runner = gameRunner({describe: () => gba, step: held => frames.push(held)},
+    {input, now: () => now})
+  const session = lifecycle(runner, {resumePaused: true})
+  session.event('presented')
+  now = 110
+  assert.equal(session.key({at: 1100, action: 'a', down: true}), 'consumed')
+  assert.equal(session.key({at: 1099, action: 'l', down: true}), 'ignored')
+  session.key({at: 1101, action: 'b', down: true})
+  session.key({at: 1106, action: 'b', down: false})
+  await runner.advance(150)
+  assert.deepEqual(frames, [['b'], []])
+})

@@ -59,7 +59,7 @@ export function inputTimeline(profile, {controllerOrigin = 0, runnerOrigin = 0,
   let spaceDown = false, fast = false
   let pending = 0, last = -Infinity, sampled = -Infinity, cutoff = -Infinity, late = 0
 
-  function clear(at) {
+  function clear(at, controllerAt) {
     for (const key of buttons.values()) {
       key.held = false
       key.queue.length = 0
@@ -68,7 +68,9 @@ export function inputTimeline(profile, {controllerOrigin = 0, runnerOrigin = 0,
     expires.clear()
     speeds.length = 0
     spaceDown = fast = false
-    cutoff = last = at
+    // IPC can deliver a wake key and the subsequent tap together. Drop
+    // only input that predates the controller's interruption boundary.
+    cutoff = last = Number.isFinite(controllerAt) ? controllerAt + offset : at
     sampled = -Infinity
   }
 
