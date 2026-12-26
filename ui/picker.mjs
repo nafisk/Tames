@@ -29,7 +29,11 @@ export function picker(mode,options={}) {
   function browse(path) {
     let items
     try { items=choices(path,adding); directory=path }
-    catch { warning='Cannot list this folder. Enter a readable path.'; items=[] }
+    catch {
+      warning='Cannot list this folder. Enter a readable path.'
+      if (listing) return
+      items=directory===dirname(directory)?[]:[{id:'folder',label:'..',path:dirname(directory)}]
+    }
     listing=menu(mode,{title:adding?'Add games':mode==='locate'?'Locate game':'Open game',
       items,subtitle:directory,hint:'↑ ↓ Browse    Enter '+(adding?'Preview':'Choose')+'    Ctrl+U Clear    Esc Back',
       shortHint:'Enter Choose   Esc Back'},{select:item=>item})

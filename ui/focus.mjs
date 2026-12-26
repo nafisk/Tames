@@ -93,7 +93,11 @@ export function inputFocus({owner = 'play', wake = false, source = 'legacy', res
         if (!repeated) return {type: 'pad', owner, key, down, action}
         return
       }
-      if (!down || (repeated && (!scroll.has(id) || !['pause', 'menu', 'recovery'].includes(owner)))) return
+      // Without release reporting, two fast letters and a held letter
+      // look identical. Both are edits. Never repeat a dialog action.
+      const edit = owner==='field' && !key.ctrl && !key.meta &&
+        !['return','enter','escape','tab'].includes(id)
+      if (!down || (repeated && !edit && (!scroll.has(id) || !['pause', 'menu', 'recovery'].includes(owner)))) return
       if (id === 'escape' && !key.ctrl && !key.shift && !key.meta) {
         if (failed) return {type: 'cancel', owner}
         const nested = stack.length > 1
