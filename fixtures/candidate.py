@@ -13,7 +13,7 @@ import termios
 import time
 
 ROOT = Path(__file__).resolve().parent.parent
-QUERY = re.compile(rb"\x1b_G(?=[^\x1b]*a=q)[^\x1b]*?i=(\d+)[^\x1b]*\x1b\\|\x1b\[(14t|\?u|\?1004\$p|c)")
+QUERY = re.compile(rb"\x1b_G(?=[^\x1b]*a=q)[^\x1b]*?i=(\d+)[^\x1b]*\x1b\\|\x1b\[(14t|\?u|\?1004\$p|\?1004h|c)")
 CONTROL = re.compile(rb"\x1b[_P\]][^\x1b]*\x1b\\|\x1b\[[0-?]*[ -/]*[@-~]")
 
 def environment(home):
@@ -36,6 +36,8 @@ def record(folder):
     return manifest
 
 class Terminal:
+    echo_focus = False
+
     def __init__(self, env, args=(), name="tames", size=(80,24), graphics=True, releases=True, checkout=ROOT,
                  executable=None,cell=(8,16)):
         self.master,self.slave = pty.openpty()
@@ -78,6 +80,9 @@ class Terminal:
                 if self.graphics=='sixel':
                     continue  # A Sixel-only terminal ignores Kitty APCs.
                 self.send(b"\x1b_Gi="+image+(b";OK\x1b\\" if self.graphics is True else b";EINVAL\x1b\\"))
+            elif kind==b"?1004h":
+                if self.echo_focus:
+                    self.send(b"\x1b[I")
             elif kind==b"14t":
                 self.send(f"\x1b[4;{self.rows*self.ch};{self.cols*self.cw}t".encode())
             elif kind==b"?u":
