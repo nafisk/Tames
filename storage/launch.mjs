@@ -1,6 +1,7 @@
 import {openSettings} from '../settings.mjs'
-import {dirname} from 'node:path'
-import {gameKey, readCatalog} from '../library/catalog.mjs'
+import {dirname, join} from 'node:path'
+import {gameKey, peekCatalog, readCatalog} from '../library/catalog.mjs'
+import {verifyUnmigratedFence} from './legacy.mjs'
 import {reserveLaunch, reservePath, finishLaunch} from '../library/activity.mjs'
 import {classifyIndexes} from './index.mjs'
 import {resolveTransition} from './transition.mjs'
@@ -11,6 +12,18 @@ import {checkGame} from './schema.mjs'
 
 function refuse(report) {
   throw Object.assign(Error('Check saved progress before opening.'), {code:'ERECOVERY', report})
+}
+
+function verifiedReopen(lock, root, game, build, error) {
+  if (!['EACCES','EROFS','EPERM'].includes(error.code) || error.syscall !== 'open' ||
+      error.path !== join(root,'migration.lock')) return false
+  const state = classifyIndexes(lock)
+  if (!state.writable || state.current.index.migration || state.previous.index?.migration ||
+      inspectRecovery(lock,build).reason !== 'ready') return false
+  const entry = peekCatalog(root).entries.find(row => gameKey(row.game) === gameKey(game))
+  if (entry?.legacy) return false
+  verifyUnmigratedFence(lock,root,game)
+  return true
 }
 
 // The worker already holds the game lock. Re-read identity here so a
@@ -30,9 +43,10 @@ export async function prepareLaunch(lock, build, route) {
   }
   if (file) {
     const {convertLegacy} = await import('./migrate.mjs')
+    const root = dirname(dirname(dirname(lock.dir)))
     let known
     try {
-      const catalog = await readCatalog(dirname(dirname(dirname(lock.dir))))
+      const catalog = await readCatalog(root)
       known = catalog.entries.find(row => gameKey(row.game) === gameKey(game))?.legacy
     } catch (error) {
       if (!route.direct || !['ECATALOG','EACCES','EPERM','EROFS','EIO','ENOSPC','EBUSY'].includes(error.code))
@@ -41,7 +55,8 @@ export async function prepareLaunch(lock, build, route) {
     try { convertLegacy(lock, file.rom, known) }
     catch (error) {
       if (error.code === 'EBUSY') throw error
-      refuse(recoveryFailure(error.code === 'EUNCERTAIN' ? 'uncertain' : 'conflict'))
+      if (!route.direct || known || !verifiedReopen(lock,root,game,build,error))
+        refuse(recoveryFailure(error.code === 'EUNCERTAIN' ? 'uncertain' : 'conflict'))
     }
   }
   const report = inspectRecovery(lock, build)

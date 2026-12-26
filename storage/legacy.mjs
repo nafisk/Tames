@@ -105,6 +105,26 @@ export function beginMigration(root = home) {
   }
 }
 
+// A read-only library cannot create a missing migration lock. This path
+// only verifies an existing fence while the caller holds game ownership.
+// It cannot create the marker, change the catalog or migrate a game.
+export function verifyUnmigratedFence(lock, root, game) {
+  function verify() {
+    lock.assertHeld()
+    requireStopped()
+    if (fs.lstatSync(join(root,'migration.lock'), {throwIfNoEntry:false}) ||
+        fs.lstatSync(join(lock.dir,'v1'), {throwIfNoEntry:false}))
+      throw Error('Check migration ownership and originals.')
+    const inputs = legacyInputs(root, game)
+    if (inputs.checkpoint || inputs.battery) throw Error('Legacy progress requires migration.')
+    lock.assertHeld()
+  }
+  verify()
+  syncDirectory(join(root,personalDigest(game)+'.json.pid'))
+  syncDirectory(root)
+  verify()
+}
+
 const checkpointLimit = 8 << 20
 function v1JSON(bytes, limit) {
   if (!Buffer.isBuffer(bytes) || !bytes.length || bytes.length > limit) throw Error('Invalid v1 record size.')
