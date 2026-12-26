@@ -49,10 +49,14 @@ export function playback({fps=normalFps, start=0, now=performance.now.bind(perfo
 // Controller and runner performance clocks can have different origins.
 // Translate once at receipt, retaining the order of equal timestamps.
 export function inputTimeline(profile, {controllerOrigin = 0, runnerOrigin = 0,
-  onApplied = () => {}} = {}) {
+  onApplied = () => {}, speedMode = 'hold'} = {}) {
   const offset = controllerOrigin - runnerOrigin
-  if (!Number.isFinite(offset)) throw RangeError('Invalid input clock offset.')
+  if (!Number.isFinite(offset) || !['hold', 'toggle'].includes(speedMode))
+    throw RangeError('Invalid input clock or speed mode.')
   const buttons = new Map(profile.buttons.map(name => [name, {held: false, queue: []}]))
+  const expires = new Map()
+  const speeds = []
+  let spaceDown = false, fast = false
   let pending = 0, last = -Infinity, sampled = -Infinity, cutoff = -Infinity, late = 0
 
   function clear(at) {
@@ -61,28 +65,62 @@ export function inputTimeline(profile, {controllerOrigin = 0, runnerOrigin = 0,
       key.queue.length = 0
     }
     pending = 0
+    expires.clear()
+    speeds.length = 0
+    spaceDown = fast = false
     cutoff = last = at
     sampled = -Infinity
   }
 
-  function post({action, at, down, repeated = false}) {
+  function transition(action, time, down, repeated, legacy) {
     const key = buttons.get(action)
-    const time = at + offset
-    if (!key || !Number.isFinite(time) || typeof down !== 'boolean')
-      throw TypeError('Invalid button event.')
-    if (time < cutoff) return false
-    if (time < last) throw RangeError('Input arrived out of order.')
-    last = time
-    if (repeated || (key.queue.at(-1)?.down ?? key.held) === down) return false
-    if (pending >= 4096) {
+    const wasDown = key ? key.queue.at(-1)?.down ?? key.held : spaceDown
+    if (repeated && (!wasDown || !down)) return false
+    if (legacy && down) expires.set(action, time + 150)
+    else expires.delete(action)
+    if (wasDown === down) return false
+    if (pending + speeds.length >= 4096) {
       clear(time)
       throw Error('Too many pending button edges. Controls released.')
+    }
+    if (!key) {
+      spaceDown = down
+      if (speedMode === 'toggle' && !down) return false
+      fast = speedMode === 'toggle' ? !fast : down
+      speeds.push({at: time, rate: fast ? 4 : 1})
+      return true
     }
     const edge = {action, at: time, down, late: time <= sampled}
     if (edge.late) ++late
     key.queue.push(edge)
     ++pending
     return true
+  }
+
+  function expire(time) {
+    for (const [action, end] of expires)
+      if (end <= time) transition(action, end, false, false, false)
+  }
+
+  function post({action, at, down, repeated = false, source = 'kitty'}) {
+    const time = at + offset
+    if ((!buttons.has(action) && action !== 'fastForward') || !Number.isFinite(time) ||
+        typeof down !== 'boolean' || typeof repeated !== 'boolean') throw TypeError('Invalid button event.')
+    if (time < cutoff) return false
+    if (time < last) throw RangeError('Input arrived out of order.')
+    last = time
+    expire(time)
+    return transition(action, time, down, repeated, source !== 'kitty')
+  }
+
+  // Button edges wait for hardware samples. Speed edges are wall-time
+  // boundaries, even if a whole press and release fit inside one frame.
+  function drain(time, setSpeed) {
+    expire(time)
+    while (speeds.length && speeds[0].at <= time) setSpeed(speeds.shift().rate)
+  }
+  function nextChange() {
+    return Math.min(speeds[0]?.at ?? Infinity, ...expires.values())
   }
 
   function sample(time, frameNumber) {
@@ -101,5 +139,5 @@ export function inputTimeline(profile, {controllerOrigin = 0, runnerOrigin = 0,
     return held
   }
 
-  return {post, sample, clear, status: () => ({pending, late})}
+  return {post, sample, clear, drain, nextChange, status: () => ({pending, late})}
 }
