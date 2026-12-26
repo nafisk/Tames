@@ -5,7 +5,7 @@ import {inspectBuild, inspectAudio} from './host/probe.mjs'
 
 function storage(env) {
   const location = env.TAMES_HOME ? 'TAMES_HOME' : env.TERMGBA_HOME ? 'TERMGBA_HOME'
-    : '~/Library/Application Support/termgba'
+    : 'Application Support (termgba)'
   const root = resolve(storageRoot(env))
   try {
     let dir = root, stat

@@ -4,6 +4,16 @@ import {parseCommand, help} from './cli.mjs'
 async function main() {
   const request = parseCommand(process.argv.slice(2), process.argv[1])
   if (request.kind === 'help') return console.log(help)
+  if (['list', 'doctor', 'config'].includes(request.kind)) {
+    const {inspectCommand} = await import('./inspection.mjs')
+    const {out, error} = await inspectCommand(request)
+    if (out) console.log(out)
+    if (error) {
+      console.error('tames: ' + error)
+      process.exitCode = 1
+    }
+    return
+  }
   if (!process.stdin.isTTY || !process.stdout.isTTY)
     throw Error('Start Tames in an interactive terminal such as Rex or Ghostty.')
 
@@ -24,7 +34,7 @@ async function main() {
       }
       arg = '--resume'
       break
-    default: throw Error('This command requires the inspection tools.')
+    default: throw Error('Unknown command. Run tames --help.')
   }
   const {attach} = await import('./player.mjs')
   const {launchPreview} = await import('./ui/preview.mjs')
