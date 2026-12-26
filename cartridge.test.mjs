@@ -1,7 +1,15 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
+import {unlinkSync} from 'node:fs'
+import {join} from 'node:path'
 import {deflateRawSync, inflateRawSync} from 'node:zlib'
-import {cartridges, cartridgeRom} from './fixtures/cartridges.mjs'
+import {cartridges, cartridgeRom, clockRom} from './fixtures/cartridges.mjs'
+import {storageFixture} from './fixtures/storage.mjs'
+import {captureMoment} from './host/snapshot.mjs'
+import {lockGame} from './storage/lock.mjs'
+import {stageGeneration} from './storage/generation.mjs'
+import {checksum, encodeRecord} from './storage/schema.mjs'
+import {cartridgeEvidence, inspectCartridge} from './storage/portable.mjs'
 import {keypadLog, keypadRom} from './fixtures/keypad.mjs'
 import {mgba, openGame, restoreCheckpoint} from './mgba.mjs'
 import {testRom} from './test-rom.mjs'
@@ -161,4 +169,108 @@ test('apparent native success with wrong bytes, type or length never permits pla
   assert.throws(() => openGame(rom, changed), /disagree/)
   const clean = openGame(rom, saved)
   try { assert.deepEqual(clean.ram(), ram) } finally { clean.close() }
+})
+
+function orphan(t, rom, later) {
+  const {dir, snapshot} = storageFixture(t)
+  const lock = lockGame({system: 'gba', digest: checksum(rom)}, dir)
+  let player
+  try {
+    player = mgba.open(rom)
+    if (later) player.restore(later)
+    else {
+      for (let i = 0; i < 15; ++i) player.step()
+      player.step(['a'])
+    }
+    if (later) player.step(['start'])
+    for (let i = 0; i < 4; ++i) player.step()
+    const moment = captureMoment(player, {frameNumber: 20, activeMs: 335, capturedAt: 1800000000000})
+    const ref = stageGeneration(lock, moment)
+    unlinkSync(join(lock.dir, 'generations', ref.id, 'state.bin'))
+    return {evidence: cartridgeEvidence(lock, ref), snapshot}
+  } finally { player?.close(); lock.close() }
+}
+
+for (const {id, size} of cartridges.filter(device => device.size)) {
+  test(id + ' verifies an isolated cartridge boot, then writes and reopens without the checkpoint', t => {
+    const rom = cartridgeRom(id)
+    const {evidence, snapshot} = orphan(t, rom)
+    const before = snapshot()
+    const flash = id.startsWith('flash')
+    assert.equal(evidence.battery[0], flash ? 0xfe : 1)
+    assert.equal(evidence.battery[1], 0x3c)
+    const trial = inspectCartridge(mgba, rom, evidence)
+    assert.equal(trial.verified, true, trial.reason)
+    assert.match(trial.explanation, /last in-game save/)
+    assert.ok(trial.actions.includes('confirm-adoption'))
+    assert.equal(trial.size, size)
+    assert.equal(trial.snapshot.payloads.battery[0], flash ? 0xfc : 2)
+    assert.equal(trial.snapshot.payloads.battery[1], 0x3c)
+    assert.deepEqual(snapshot(), before)
+    const changed = orphan(t, rom, trial.snapshot)
+    const reopened = inspectCartridge(mgba, rom, changed.evidence)
+    assert.equal(reopened.verified, true)
+    assert.equal(reopened.snapshot.payloads.battery[0], flash ? 0xf8 : 3)
+    assert.equal(reopened.snapshot.payloads.battery[1], 0x18)
+    assert.deepEqual(snapshot(), before)
+  })
+}
+
+test('unknown, ambiguous, mismatched or clock-incomplete saves allow backup or cancel only', t => {
+  const rom = cartridgeRom('flash128')
+  const {evidence, snapshot} = orphan(t, rom)
+  const before = snapshot()
+  function reject(input, game = rom, reason = 'unverified-cartridge') {
+    const result = inspectCartridge(mgba, game, input)
+    assert.equal(result.verified, false)
+    assert.equal(result.reason, reason)
+    assert.deepEqual(result.actions, ['copy', 'cancel'])
+    assert.equal(result.snapshot, undefined)
+  }
+  reject(evidence.battery)
+  reject({battery: evidence.battery})
+  reject({...evidence, battery: evidence.battery.subarray(0, 65536)})
+  reject({...evidence, battery: Buffer.alloc(131072)})
+  const other = Buffer.from(rom)
+  other[30000] ^= 1
+  reject(evidence, other, 'wrong-game')
+  const unknown = structuredClone(evidence)
+  unknown.manifest.cartridge = 'undetected'
+  unknown.ref.hash = checksum(encodeRecord(unknown.manifest))
+  reject(unknown)
+  const rtc = clockRom()
+  const withClock = orphan(t, rtc)
+  reject(withClock.evidence, rtc, 'clock-required')
+  // Even a self-consistent but incorrect non-RTC claim cannot override
+  // the hardware actually detected by the new cold boot.
+  const falseClaim = structuredClone(withClock.evidence)
+  falseClaim.manifest.clock = 'none'
+  delete falseClaim.manifest.payloads.clock
+  falseClaim.ref.hash = checksum(encodeRecord(falseClaim.manifest))
+  reject(falseClaim, rtc, 'clock-required')
+  assert.deepEqual(snapshot(), before)
+})
+
+test('pre-boot readback failure cannot start a trial or touch a live owner', t => {
+  const rom = cartridgeRom('sram')
+  const {evidence} = orphan(t, rom)
+  const step = t.mock.fn()
+  const close = t.mock.fn()
+  const adapter = {profile: mgba.profile, open: () => ({
+    describe: () => ({snapshots: true, readMemory: true, seedMemory: true}),
+    seedMemory: () => {}, readMemory: () => Buffer.alloc(32768), step, close
+  })}
+  assert.equal(inspectCartridge(adapter, rom, evidence).reason, 'memory-mismatch')
+  assert.equal(step.mock.callCount(), 0)
+  assert.equal(close.mock.callCount(), 1)
+  const active = mgba.open(rom)
+  try {
+    assert.equal(active.capability('export-memory').enabled, false)
+    for (let i = 0; i < 8; ++i) active.step()
+    assert.equal(active.capability('export-memory').enabled, true)
+    const bytes = active.readMemory()
+    assert.throws(() => active.seedMemory(bytes), /initialize/)
+    assert.equal(inspectCartridge(mgba, rom, evidence).reason, 'busy')
+    assert.deepEqual(active.readMemory(), bytes)
+  } finally { active.close() }
 })

@@ -56,7 +56,7 @@ function parallel(size) {
   `
   return {
     boot,
-    update: isFlash ? program(1, '#0x3c') : 'mov r0, #0x3c\nstrb r0, [r9, #1]',
+    update: isFlash ? program(1, 'r5') : 'strb r5, [r9, #1]',
     // B expands a small flash device without writing to its second bank.
     expand: size === 65536 ? bank(1) + `
       tst r6, #4
@@ -136,7 +136,7 @@ function eeprom(size) {
       ${dma(rom('last'), chip, count)}
       ${wait}
     `,
-    update: 'mov r5, #0x3c\n' + writeFirst(),
+    update: writeFirst(),
     data: `
       .balign 4
     .Lread: .hword ${packet('11', 0)}
@@ -171,8 +171,11 @@ export function cartridgeRom(id) {
     strh r12, [r10, #2]
     strh r6, [r10, #4]
     strh r7, [r10, #6]
-    tst r6, #1
+    tst r6, #9
     beq 3f
+    tst r6, #8
+    moveq r5, #0x3c
+    movne r5, #0x18
     ${code.update}
   3: tst r6, #2
     beq .Lframe

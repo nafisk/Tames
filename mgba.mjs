@@ -195,9 +195,11 @@ export function openGame(rom,saved=null,{civilTime} = {}) {
       run(count,buttons,speed=1) { advance(() => core.gba_run(count,buttons,screen,speed)) },
       describe() {
         live()
+        const clock = !!readClock(core)
+        const memory = memoryKind(core.gba_ram_type(), core.gba_ram_size())
         return {fps, width: gba.width, height: gba.height, aspect: gba.aspect,
-          sampleRate: core.gba_sample_rate(), channels: 2, build, clock: !!readClock(core),
-          memory: memoryKind(core.gba_ram_type(), core.gba_ram_size()), maxStateBytes}
+          sampleRate: core.gba_sample_rate(), channels: 2, build, clock, memory, maxStateBytes,
+          portableMemory: !clock && ['sram', 'eeprom', 'flash'].includes(memory)}
       },
       capture() {
         live()
@@ -254,6 +256,21 @@ export function openGame(rom,saved=null,{civilTime} = {}) {
       },
       get audioFrames() { live(); return core.sound_played() },
       readMemory() { return this.ram() },
+      seedMemory(bytes) {
+        live()
+        // Called on a disposable cold boot only. The core enforces a
+        // single seed before any step, reset or restore.
+        if (!(bytes instanceof Uint8Array) || bytes.buffer instanceof SharedArrayBuffer ||
+            ![512, 8192, 32768, 65536, 131072].includes(bytes.length) || readClock(core) ||
+            !core.gba_write_ram(bytes, bytes.length))
+          throw Error('Cannot initialize cartridge memory.')
+        const readback = readRam(core)
+        if (!readback.subarray(0, bytes.length).equals(bytes) ||
+            !readback.subarray(bytes.length).every(byte => byte === 0xff)) {
+          close()
+          throw Object.assign(Error('Cartridge memory verification failed.'), {code: 'EMEMORY'})
+        }
+      },
       ram() {
         live()
         return readRam(core)

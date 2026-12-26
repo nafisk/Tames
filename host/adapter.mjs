@@ -62,9 +62,13 @@ export function adapterFor(profile, driver) {
       for (const method of ['describe', 'step', 'resetAudio', 'reset', 'close'])
         if (typeof core[method] !== 'function') throw TypeError('Missing adapter method ' + method)
       let info = describe(profile, core)
-      function perform(action, fn) {
+      function current(action) {
         live()
-        requireCapability(info, action)
+        if (action === 'import-memory' || action === 'export-memory') info = describe(profile, core)
+        return info
+      }
+      function perform(action, fn) {
+        requireCapability(current(action), action)
         return fn()
       }
       return Object.freeze({
@@ -74,7 +78,7 @@ export function adapterFor(profile, driver) {
           info = describe(profile, core)
           return info
         },
-        capability(action) { live(); return capability(info, action) },
+        capability(action) { return capability(current(action), action) },
         perform,
         step(held = []) {
           live()
