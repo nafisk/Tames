@@ -4,6 +4,8 @@
 
 Play a Game Boy Advance game in a terminal on an Apple silicon Mac. Tames runs [mGBA](https://github.com/libretro/mgba) locally, draws the game through [OpenTUI](https://opentui.com/) and plays stereo audio through Core Audio. Detach with **D** and reopen the same game from another terminal.
 
+**Source preview.** The offline player passed the automated checks on Apple silicon. A first install on a clean Mac is still unverified. See the [release decision and test results](docs/verification/release.md).
+
 [Roadmap](ROADMAP.md) · [Research and benchmarks](docs/RESEARCH.md) · [Proposed terminal experience](docs/TERMINAL.md)
 
 ## Quick start
