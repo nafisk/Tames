@@ -1,0 +1,127 @@
+import {gba} from '../host/profile.mjs'
+
+// The stack belongs to the controller, never the renderer. A paint token
+// identifies the controls that were actually visible when input arrived.
+const scroll = new Set(['up', 'down', 'pageup', 'pagedown'])
+const modifiers = new Set(['shift', 'ctrl', 'control', 'alt', 'meta', 'super', 'hyper'])
+
+export function inputFocus({owner = 'play', wake = false, source = 'legacy', resolve, profile = gba} = {}) {
+  const stack = [owner], held = new Map()
+  let epoch = 1, painted = 0, focused = true, tiny = false, failed = false
+  const current = () => failed ? 'recovery' : stack.at(-1)
+  const playing = () => stack[0] === 'play'
+  const visible = () => focused && !tiny && painted === epoch
+  const status = () => ({epoch, owner: current(), visible: visible(), wake, focused, tiny, failed})
+  function interrupt() {
+    ++epoch
+    for (const entry of held.values()) entry.blocked = true
+    return epoch
+  }
+  function presented(token) {
+    if (token !== epoch || tiny || !focused) return false
+    painted = token
+    return true
+  }
+  function push(name) { stack.push(name); return interrupt() }
+  function back() {
+    if (stack.length > 1) stack.pop()
+    return interrupt()
+  }
+  function failure(value) {
+    if (failed !== value) { failed = value; interrupt() }
+    return epoch
+  }
+  function keyboard(next, at) {
+    if (source === next) return
+    source = next
+    if (next === 'legacy') for (const entry of held.values()) {
+      entry.source = 'legacy'
+      entry.until = at + 150
+    }
+    interrupt()
+  }
+  function terminal(event) {
+    if (event.type === 'focus') {
+      if (focused === event.focused) return
+      focused = event.focused
+      if (!focused && playing()) wake = true
+      interrupt()
+      return {type: 'event', data: {type: focused ? 'focus' : 'blur'}}
+    }
+    const {columns, rows} = event
+    tiny = columns < 12 || rows < 5
+    if (tiny && playing()) wake = true
+    interrupt()
+    return {type: 'event', data: {type: 'resize', columns, rows}}
+  }
+  function route(event, at) {
+    if (event.type === 'focus' || event.type === 'resize') return terminal(event)
+    const owner = current()
+    if (event.type === 'paste') {
+      if (visible() && owner === 'field') return {type: 'paste', owner, text: event.text}
+      return
+    }
+    if (event.type !== 'key') return
+    const {key} = event
+    const id = key.name
+    if (!id || modifiers.has(id)) return
+    for (const [name, entry] of held) if (entry.until <= at) held.delete(name)
+    const previous = held.get(id), down = key.eventType !== 'release'
+    const repeated = down && (!!previous || !!key.repeated || key.eventType === 'repeat')
+    const entry = previous ?? {action: resolve(key), source}
+    // Legacy repeats can extend an existing hold. A repeat by itself can
+    // never be the first key seen by a newly focused control.
+    if (!previous && (!down || repeated)) return
+    if (down) {
+      entry.until = entry.source === 'legacy' ? at + 150 : Infinity
+      held.set(id, entry)
+    } else held.delete(id)
+    if (entry.blocked) return
+    const {action} = entry
+    const send = action => ({type: 'key', data: {action, down, repeated, source: entry.source}})
+    if (!visible()) {
+      entry.blocked = true
+      if (focused && tiny && playing() && !failed && down && !repeated && action === 'detach')
+        return send(action)
+      return
+    }
+    if (owner !== 'play') {
+      if (owner === 'pad' && id !== 'escape') {
+        if (!repeated) return {type: 'pad', owner, key, down, action}
+        return
+      }
+      if (!down || (repeated && (!scroll.has(id) || !['pause', 'menu', 'recovery'].includes(owner)))) return
+      if (id === 'escape' && !key.ctrl && !key.shift && !key.meta) {
+        if (failed) return {type: 'cancel', owner}
+        const nested = stack.length > 1
+        if (nested) back()
+        if (owner === 'pause' && current() === 'play') return {type: 'event', data: {type: 'back'}}
+        return {type: 'cancel', owner}
+      }
+      return {type: 'ui', owner, key, repeated}
+    }
+    if (action === 'menu' || action === 'detach') {
+      if (!down || repeated) return
+      if (action === 'menu') push('pause')
+      else interrupt()
+      return send(action)
+    }
+    if (wake) {
+      if (!down || repeated) return
+      wake = false
+      entry.blocked = true
+      return send('wake')
+    }
+    if (!action) return
+    if (repeated && (entry.source !== 'legacy' || !entry.hold)) return
+    entry.hold = action === 'fastForward' || profile.buttons.includes(action)
+    return send(action)
+  }
+  function resume() {
+    if (!visible() || current() !== 'pause' || !playing()) return
+    wake = false
+    back()
+    return {type: 'event', data: {type: 'resume'}}
+  }
+  return Object.freeze({status, presented, interrupt, push, back, failure, keyboard, route, resume})
+}

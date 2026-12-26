@@ -2,6 +2,10 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {terminalInput} from './terminal/input.mjs'
 import {terminalProbes} from './terminal/probes.mjs'
+import {inputFocus} from './ui/focus.mjs'
+import {openRunner, routeInput} from './host/controller.mjs'
+import {storageFixture} from './fixtures/storage.mjs'
+import {keypadRom} from './fixtures/keypad.mjs'
 
 function decode(chunks, options) {
   const events = []
@@ -123,4 +127,153 @@ test('truncated replies expire after inactivity without replay or swallowing det
   input.push(Buffer.from('D Q\x1b[201~'))
   assert.deepEqual(events, [{type: 'reply', raw: '\x1b]11;rgb:a/b/c\x07'}, {type: 'paste', text: 'abcD Q'}])
   input.reset()
+})
+
+const commands = {d: 'detach', escape: 'detach', q: 'detach', f1: 'menu', '?': 'menu',
+  space: 'fastForward', x: 'a', return: 'start', m: 'mute', up: 'up'}
+const key = (name, eventType = 'press') => ({type: 'key', key: {name, eventType}})
+const size = (columns = 80, rows = 24) => ({type: 'resize', columns, rows})
+function screen(options = {}) {
+  const f = inputFocus({resolve: k => commands[k.name], source: 'kitty', ...options})
+  const paint = () => f.presented(f.status().epoch)
+  paint()
+  let time = 0
+  const send = (name, type, delay = 1) => f.route(key(name, type), time += delay)
+  function tap(name) {
+    const result = send(name)
+    send(name, 'release')
+    return result
+  }
+  return {...f, send, tap, paint}
+}
+
+test('paste never invokes shortcuts and Esc restores one visible owner at a time', () => {
+  const f = screen({wake: true})
+  const paste = {type: 'paste', text: 'D \r?'}
+  assert.equal(f.route(paste, 0), undefined)
+  assert.equal(f.tap('?').data.action, 'menu')
+  f.paint()
+  for (const owner of ['menu', 'field']) { f.push(owner); f.paint() }
+  assert.deepEqual(f.route(paste, 10), {type: 'paste', owner: 'field', text: paste.text})
+  for (const name of ['?', 'd', 'space']) assert.equal(f.tap(name).owner, 'field')
+  assert.deepEqual(f.tap('escape'), {type: 'cancel', owner: 'field'})
+  assert.equal(f.tap('return'), undefined)
+  f.paint()
+  for (const owner of ['confirm', 'capture', 'pad']) {
+    f.push(owner)
+    f.paint()
+    assert.equal(f.route(paste, 15), undefined)
+    assert.equal(f.tap('d').owner, owner)
+    assert.equal(f.tap('escape').owner, owner)
+    assert.equal(f.status().owner, 'menu')
+    f.paint()
+  }
+  assert.equal(f.tap('escape').owner, 'menu')
+  f.paint()
+  assert.deepEqual(f.tap('escape').data, {type: 'back'})
+  assert.equal(f.status().wake, true)
+  f.paint()
+  assert.equal(f.tap('escape').data.action, 'detach')
+})
+
+for (const source of ['kitty', 'legacy']) {
+  test(source + ' holds cannot accept newly painted confirmations or leak into gameplay', () => {
+    const f = screen({source})
+    f.tap('f1')
+    f.paint()
+    assert.equal(f.send('return').owner, 'pause')
+    f.push('confirm')
+    f.paint()
+    for (const type of ['press', 'repeat', 'press'])
+      assert.equal(f.send('return', type, 100), undefined)
+    if (source === 'kitty') f.send('return', 'release')
+    assert.equal(f.send('return', 'press', 151).owner, 'confirm')
+    assert.equal(f.send('return', 'repeat'), undefined)
+    f.back()
+    f.paint()
+    assert.equal(f.send('up').repeated, false)
+    assert.equal(f.send('up', 'repeat').repeated, true)
+    assert.equal(f.resume().data.type, 'resume')
+    f.paint()
+    assert.equal(f.send('up', 'repeat'), undefined)
+    assert.equal(f.send('return', 'repeat'), undefined)
+    assert.equal(f.send('m').data.action, 'mute')
+    assert.equal(f.send('m', 'repeat'), undefined)
+    assert.equal(f.send('space').data.action, 'fastForward')
+    assert.equal(f.send('space', 'repeat')?.data.repeated, source === 'kitty' ? undefined : true)
+  })
+}
+
+test('hidden controls cannot accept Enter through overlapping resizes, blur and a save failure', () => {
+  const f = screen()
+  f.push('confirm')
+  f.paint()
+  f.route(size(11), 1)
+  assert.equal(f.paint(), false)
+  assert.equal(f.tap('return'), undefined)
+  f.route({type: 'focus', focused: false}, 2)
+  const stale = f.failure(true)
+  f.route(size(), 3)
+  f.route({type: 'focus', focused: true}, 4)
+  assert.equal(f.presented(stale), false)
+  assert.equal(f.tap('return'), undefined)
+  f.paint()
+  assert.equal(f.tap('return').owner, 'recovery')
+  assert.equal(f.tap('escape').owner, 'recovery')
+  f.failure(false)
+  assert.equal(f.send('return'), undefined)
+  f.paint()
+  assert.equal(f.send('return', 'repeat'), undefined)
+  f.send('return', 'release')
+  assert.equal(f.tap('return').owner, 'confirm')
+  f.back()
+  f.paint()
+  assert.equal(f.send('space').data.action, 'wake')
+  assert.equal(f.send('space', 'repeat'), undefined)
+  f.send('space', 'release')
+  assert.equal(f.tap('space').data.action, 'fastForward')
+  f.route(size(80, 4), 20)
+  assert.equal(f.tap('d').data.action, 'detach')
+})
+
+test('paused resume routes Menu and Back before consuming a single wake tap in the runner', async t => {
+  const {dir} = storageFixture(t)
+  const runner = await openRunner({root: dir, rom: keypadRom(), scripted: true, resumePaused: true})
+  t.after(() => runner.disconnect())
+  await runner.request('event', {type: 'presented'})
+  const f = screen({wake: true})
+  const deliver = (name, at, type) =>
+    routeInput(f, key(name, type), at, {runner, ui: () => assert.fail('Leaked UI command')})
+  assert.equal((await deliver('?', 1)).result, 'menu')
+  f.paint()
+  assert.deepEqual((await deliver('escape', 2)).status.reasons, ['wake'])
+  f.paint()
+  assert.equal((await deliver('x', 3)).result, 'consumed')
+  assert.equal(deliver('x', 4, 'repeat'), undefined)
+  assert.equal(deliver('x', 5, 'release'), undefined)
+  assert.equal((await deliver('x', 6)).result, 'posted')
+  assert.equal((await deliver('x', 7, 'release')).result, 'posted')
+  assert.equal((await deliver('d', 8)).result, 'detach')
+  await runner.close()
+})
+
+test('normal resize never adds wake and loss of keyboard support expires quarantined presses', () => {
+  const f = screen()
+  assert.equal(f.send('return').data.action, 'start')
+  f.route(size(), 2)
+  assert.equal(f.status().wake, false)
+  f.keyboard('legacy', 5)
+  f.paint()
+  assert.equal(f.route(key('return'), 100), undefined)
+  assert.equal(f.route(key('return'), 200), undefined)
+  assert.equal(f.route(key('return'), 350).data.source, 'legacy')
+  f.route({type: 'focus', focused: false}, 355)
+  f.route({type: 'focus', focused: true}, 360)
+  assert.equal(f.status().wake, true)
+  f.paint()
+  assert.equal(f.route(key('f1'), 361).data.action, 'menu')
+  assert.equal(f.resume(), undefined)
+  f.paint()
+  assert.equal(f.resume().data.type, 'resume')
+  assert.equal(f.status().wake, false)
 })

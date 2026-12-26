@@ -123,3 +123,13 @@ export function claimKeyboard(input, onBytes) {
     throw error
   }
 }
+
+// Route synchronously in receipt order. A view update never stands between
+// the keyboard and the runner's ordered input queue.
+export function routeInput(focus, event, at, {runner, ui}) {
+  const command = focus.route(event, at)
+  if (!command) return
+  if (runner && (command.type === 'key' || command.type === 'event'))
+    return runner.request(command.type, command.data, at)
+  return ui(command)
+}
