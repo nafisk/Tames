@@ -3,7 +3,8 @@ import {randomBytes, randomUUID} from 'node:crypto'
 import {join} from 'node:path'
 import {ownedGame, protectPublication} from './lock.mjs'
 import {readPrivate, renameExclusive, syncDirectory, writeNew} from './files.mjs'
-import {checkId, checksum, decodeRecord, encodeRecord, limits} from './schema.mjs'
+import {checkId, checkRef, checksum, decodeRecord, encodeRecord, fingerprintId, limits,
+  readGenerationPart} from './schema.mjs'
 import {classifyIndexes, replaceIndex, verifyReferences} from './index.mjs'
 
 const journal = 'transition.json'
@@ -12,12 +13,14 @@ const active = new WeakMap()
 
 // Both complete indexes remain pinned while the journal exists. The game
 // index itself is the commit point, not the presence of the candidate here.
-function pack(id, operation, before, after, previous) {
+function pack(id, operation, before, after, previous, orphan) {
   checkId(id)
-  if (!['load', 'undo', 'import'].includes(operation) ||
+  if (operation === 'adopt') checkRef(orphan)
+  else if (orphan !== undefined) throw Error('Unexpected orphan reference')
+  if (!['load', 'undo', 'import', 'adopt'].includes(operation) ||
       (previous !== null && (typeof previous !== 'string' || !/^[0-9a-f]{64}$/.test(previous))))
     throw Error('Invalid transition metadata')
-  const record = {version: 1, id, operation, previous,
+  const record = {version: 1, id, operation, previous, orphan,
     before: before.toString('base64'), after: after.toString('base64')}
   return Buffer.from(JSON.stringify({record, checksum: checksum(JSON.stringify(record))}))
 }
@@ -26,14 +29,45 @@ function unpack(bytes, game) {
   const {record} = JSON.parse(bytes.toString())
   if (typeof record?.before !== 'string' || typeof record.after !== 'string')
     throw Error('Invalid transition index encoding')
-  const {id, operation, previous} = record
+  const {id, operation, previous, orphan} = record
   const before = Buffer.from(record.before, 'base64')
   const after = Buffer.from(record.after, 'base64')
   const prior = decodeRecord(before, 'index', game)
   const candidate = decodeRecord(after, 'index', game)
-  if (!prior.revision || candidate.revision !== prior.revision + 1 ||
-      !pack(id, operation, before, after, previous).equals(bytes)) throw Error('Invalid transition record')
-  return {id, operation, previous, before, after, prior, candidate}
+  if ((!prior.revision && operation !== 'import') || candidate.revision !== prior.revision + 1 ||
+      !pack(id, operation, before, after, previous, orphan).equals(bytes)) throw Error('Invalid transition record')
+  return {id, operation, previous, before, after, prior, candidate, orphan}
+}
+
+// Only adoption can start from a missing state file. Reverify every
+// surviving byte on replay. An alias from a slot, undo, migration or pin
+// still has to pass normal verification. No other damage is excused.
+function verifyPrior(lock, change) {
+  const {prior, candidate, orphan} = change
+  if (!orphan) return verifyReferences(lock, prior)
+  const bytes = readGenerationPart(lock.dir, orphan.id, 'manifest')
+  if (checksum(bytes) !== orphan.hash) throw Error('Changed orphan manifest.')
+  const manifest = decodeRecord(bytes, 'manifest', ownedGame(lock), orphan.id)
+  const key = fingerprintId(manifest.build)
+  const index = prior.histories.findIndex(row => row.fingerprint === key)
+  const history = prior.histories[index]
+  if (history?.current.id !== orphan.id || history.current.hash !== orphan.hash ||
+      manifest.clock !== 'none' || !manifest.payloads.battery ||
+      fs.lstatSync(join(lock.dir, 'generations', orphan.id, 'state.bin'), {throwIfNoEntry: false}))
+    throw Error('Expected one orphaned cartridge.')
+  for (const [name, meta] of Object.entries(manifest.payloads)) {
+    if (name === 'state') continue
+    const part = readGenerationPart(lock.dir, orphan.id, name)
+    if (part.length !== meta.stored || checksum(part) !== meta.hash) throw Error('Changed orphan data.')
+  }
+  const expected = structuredClone(prior)
+  expected.revision++
+  expected.histories[index].current = candidate.histories[index]?.current
+  if (!encodeRecord(expected).equals(change.after)) throw Error('Adoption changed other references.')
+  const rest = structuredClone(prior)
+  if (history.previous) rest.histories[index] = {...history, current: history.previous, previous: null}
+  else rest.histories.splice(index, 1)
+  verifyReferences(lock, rest)
 }
 
 function hold(lock, bytes) {
@@ -56,7 +90,8 @@ function finish(lock, entry, outcome, change) {
     const state = classifyIndexes(lock)
     if (!state.current.bytes?.equals(expected) ||
         (completed && !state.previous.bytes?.equals(change.before))) throw Error('Transition not confirmed')
-    verifyReferences(lock, index)
+    if (completed) verifyReferences(lock, index)
+    else verifyPrior(lock, change)
   }
   syncDirectory(lock.dir)
   verify()
@@ -74,15 +109,15 @@ function finish(lock, entry, outcome, change) {
   return {outcome, operation: change.operation, id: change.id, index}
 }
 
-export function commitTransition(lock, operation, base, candidate, id = randomBytes(16).toString('hex')) {
+export function commitTransition(lock, operation, base, candidate, id = randomBytes(16).toString('hex'), orphan) {
   const state = classifyIndexes(lock)
   if (!state.writable || !state.current.bytes.equals(encodeRecord(base)))
     throw Error('Resolve earlier changes before changing position')
   const before = state.current.bytes
   const after = encodeRecord(candidate)
-  const bytes = pack(id, operation, before, after, state.previous.bytes ? checksum(state.previous.bytes) : null)
+  const bytes = pack(id, operation, before, after, state.previous.bytes ? checksum(state.previous.bytes) : null, orphan)
   const change = unpack(bytes, ownedGame(lock))
-  verifyReferences(lock, change.prior)
+  verifyPrior(lock, change)
   verifyReferences(lock, change.candidate)
   const file = join(lock.dir, journal)
   const temp = join(lock.dir, '.transition-' + randomUUID())
@@ -136,7 +171,7 @@ export function resolveTransition(lock) {
 
   if (!entry) entry = hold(lock, bytes)
   if (state.journal) requireJournal(lock, bytes)
-  verifyReferences(lock, change.prior)
+  verifyPrior(lock, change)
   let complete = false
   if (candidateVisible) {
     try {
@@ -146,7 +181,7 @@ export function resolveTransition(lock) {
       if (error.code && error.code !== 'ENOENT') throw error
       // Recheck the protected position before falling back. Nothing from
       // the damaged candidate is mixed into the previous index.
-      verifyReferences(lock, change.prior)
+      verifyPrior(lock, change)
     }
   }
   if (complete && !backed) {

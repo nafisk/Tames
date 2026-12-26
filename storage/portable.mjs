@@ -2,10 +2,12 @@ import fs from 'node:fs'
 import {randomBytes} from 'node:crypto'
 import {basename, dirname, join, resolve} from 'node:path'
 import {ownedGame} from './lock.mjs'
-import {checkGame, checkRef, checksum, decodeRecord, encodeRecord, filenames, limits, readGenerationPart} from './schema.mjs'
+import {checkGame, checkRef, checksum, decodeRecord, encodeRecord, filenames, fingerprintId,
+  limits, readGenerationPart} from './schema.mjs'
 import {checkPrivateDirectory, readPrivate, renameExclusive, syncDirectory, writeNew} from './files.mjs'
-import {describeGeneration, ownCapture, readGeneration} from './generation.mjs'
-import {classifyIndexes} from './index.mjs'
+import {describeGeneration, ownCapture, readGeneration, stageGeneration} from './generation.mjs'
+import {checkpointIndex, classifyIndexes, initializeIndex} from './index.mjs'
+import {commitTransition} from './transition.mjs'
 import {validateState} from '../native/state.mjs'
 
 const unavailable = (reason, details = {}) => ({
@@ -138,7 +140,7 @@ function recoveryFiles(lock, visit) {
 
 // Never decode a damaged index to decide what survives. The list comes
 // from directory entries and never from paths supplied by a backup file.
-function copyRaw(destination, excluded, collect) {
+function copyRaw(destination, excluded, collect, onVerified) {
   const records = []
   let header
   function write(dir) {
@@ -171,6 +173,7 @@ function copyRaw(destination, excluded, collect) {
     if (n !== records.length) throw Error('Source files changed during backup.')
   }
   const path = publishCopy(destination, excluded, write, verify)
+  onVerified?.(() => verify(path))
   return {status: 'copied', destination: path, verified: false, files: records,
     explanation: 'File bytes verified. Game identity and playability are unverified.'}
 }
@@ -272,4 +275,90 @@ export function exportFrozen(lock, snapshot, destination) {
   const manifest = decodeRecord(record, 'manifest', game, id)
   return exportCopy(lock, destination, 'checkpoint', {id, hash: checksum(record)},
     {manifest, payloads: capture.payloads})
+}
+
+// Called by the frozen owner with the live core closed. The trial opens
+// a disposable instance and cannot autosave. A running session supplies
+// its last frozen moment too, even if it has never saved successfully.
+export function prepareAdoption(lock, {adapter, rom, source, backup, frozen}) {
+  const game = ownedGame(lock)
+  checkGame(game, {system: adapter.profile.id, digest: checksum(rom)})
+  const initial = classifyIndexes(lock)
+  if ((!initial.empty && !initial.writable) || initial.current.index?.migration?.phase === 'staged')
+    return unavailable('save-recovery')
+  const external = typeof source === 'string'
+  const file = external ? resolve(source) : {...source}
+  const read = () => external ? readBackup(file) : cartridgeEvidence(lock, file)
+  let evidence
+  try { evidence = read() }
+  catch { return unavailable('unverified-cartridge') }
+  if (external && evidence.header.kind !== 'cartridge') return unavailable('expected-cartridge')
+  if (!external && !initial.current.index?.histories.some(row =>
+    row.current.id === file.id && row.current.hash === file.hash)) return unavailable('unverified-cartridge')
+  if (evidence.manifest.game.system !== game.system || evidence.manifest.game.digest !== game.digest)
+    return unavailable('wrong-game')
+  if (!canTravel(evidence.manifest)) return unavailable(
+    evidence.manifest.clock !== 'none' ? 'clock-required' : 'unverified-cartridge')
+  const capture = frozen && ownCapture(frozen)
+  if (capture) {
+    checkGame(capture.game, game)
+    checkMemory(capture, capture.payloads)
+  }
+  const captureId = randomBytes(16).toString('hex')
+  function collect(visit) {
+    recoveryFiles(lock, visit)
+    const current = read()
+    if (current.ref.hash !== evidence.ref.hash || !current.battery.equals(evidence.battery))
+      throw Error('The imported save changed. Review the source again.')
+    visit('incoming/manifest.json', encodeRecord(current.manifest))
+    visit('incoming/battery.srm', current.battery)
+    if (capture) {
+      visit('frozen/manifest.json', describeGeneration(game, captureId, null, capture))
+      for (const [name, bytes] of Object.entries(capture.payloads)) visit('frozen/' + filenames[name], bytes)
+    }
+  }
+  let recheck
+  const saved = copyRaw(backup, rootOf(lock), collect, verify => { recheck = verify })
+  const trial = inspectCartridge(adapter, rom, evidence)
+  if (!trial.verified) return {...trial, backup: saved.destination}
+
+  const {snapshot, frames, ...details} = trial
+  const {hashes: _, ...moment} = snapshot
+  const key = fingerprintId(moment.build)
+  const prior = initial.current.index?.histories.find(row => row.fingerprint === key)
+  const orphan = !external && prior?.current.id === file.id &&
+    !exists(join(lock.dir, 'generations', file.id, 'state.bin')) ? file : undefined
+  const location = external ? file : join(lock.dir, 'generations', file.id, filenames.battery)
+  const currentTime = capture?.capturedAt ?? (prior && !orphan ?
+    readGeneration(lock, prior.current).manifest.capturedAt : null)
+  const ageMs = currentTime === null ? null : Math.max(0, currentTime - trial.capturedAt)
+  // File timestamps only date the copies. Games can write memory at any
+  // point, so the time of the last in-game save is generally unknowable.
+  const estimate = ageMs === null ? 'The age of the last in-game save is unknown.' :
+    'The imported copy is ' + Math.ceil(ageMs / 60000) + ' minutes older than the current position. ' +
+    'The exact amount of lost play is unknown.'
+  let decided = false
+  function cancel() {
+    if (decided) throw Error('This preview has expired.')
+    decided = true
+    return {status: 'cancelled'}
+  }
+  function confirm() {
+    if (decided) throw Error('This preview has expired.')
+    decided = true
+    const state = classifyIndexes(lock)
+    if (state.empty !== initial.empty || (!state.empty && (!state.writable ||
+        !state.current.bytes.equals(initial.current.bytes))))
+      throw Object.assign(Error('The current position changed. Review the import again.'), {code: 'ESTALE'})
+    recheck()
+    const base = initializeIndex(lock)
+    const ref = stageGeneration(lock, {...moment, frameNumber: frames, activeMs: 0, capturedAt: Date.now()})
+    const next = checkpointIndex(base, moment.build, ref)
+    if (orphan) next.histories.find(h => h.fingerprint === key).previous = prior.previous
+    const result = commitTransition(lock, orphan ? 'adopt' : 'import', base, next, undefined, orphan)
+    return {...result, ref, backup: saved.destination}
+  }
+  return {...details, source: location, destination: lock.dir, backup: saved.destination,
+    ageMs, lossMs: null, explanation: details.explanation + ' ' + estimate,
+    frame: Buffer.from(moment.payloads.frame), cancel, confirm}
 }
