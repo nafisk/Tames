@@ -6,7 +6,7 @@ const pasteEnd = esc + '[201~'
 
 // Frame controls before asking OpenTUI to decode one complete keystroke.
 // The renderer must never see a user's key or a pasted string as a reply.
-export function terminalInput(emit, {escapeMs = 35, maxPaste = 65536} = {}) {
+export function terminalInput(emit, {escapeMs = 35, partialMs = 350, maxPaste = 65536} = {}) {
   let decoder = new StringDecoder('utf8')
   let mode = '', sequence = '', overflow = false, timer, end = '', mouse = 0
   function reset() {
@@ -87,7 +87,15 @@ export function terminalInput(emit, {escapeMs = 35, maxPaste = 65536} = {}) {
     } else key(char)
   }
   return {
-    push(bytes) { for (const char of decoder.write(bytes)) take(char) },
+    push(bytes) {
+      for (const char of decoder.write(bytes)) take(char)
+      // A dropped string terminator must not eat every future key. Never
+      // treat the tail of a slow paste as a fresh set of commands.
+      if (mode !== 'esc') {
+        clearTimeout(timer)
+        if (mouse || (mode && mode !== 'paste')) timer = setTimeout(reset, partialMs)
+      }
+    },
     flushEscape() { if (mode === 'esc') finish() },
     reset() { reset(); decoder = new StringDecoder('utf8') }
   }
