@@ -2,6 +2,8 @@
 
 Play a Game Boy Advance game in a terminal on an Apple silicon Mac. TermGBA runs [mGBA](https://github.com/libretro/mgba) locally, draws the game through [OpenTUI](https://opentui.com/) and plays stereo audio through Core Audio. Detach with **D** and reopen the same game from another terminal.
 
+[Roadmap](ROADMAP.md) · [Research and benchmarks](docs/RESEARCH.md) · [Proposed terminal experience](docs/TERMINAL.md)
+
 ## Quick start
 
 Use Node.js 26.4 or later in the 26.x line with npm, CMake, Apple Clang and Git with support for `clone --revision`. Rex and Ghostty support graphics and key releases. Use a local, uncompressed game file you have permission to play. No commercial games, BIOS files or saves are included.
@@ -75,6 +77,8 @@ The player uses [OpenTUI image negotiation](https://opentui.com/docs/components/
 Daylight, Sunset and Pocket can use Kitty or Sixel. Midnight and the original preview scenes intentionally use terminal glyphs. If a terminal accepts the protocol probe but displays a blank image, press **G** twice from Sharp to force Blocks. Video transport is chosen again each time you attach. Use a larger pane if a small font loses detail.
 
 ## Try it without a game file
+
+The two built-in demos currently become the most recent session when saved. Pass your game's path again to reopen its own checkpoint.
 
 - `termgba --preview` opens the original village and battle studies. V changes scenes. The clock and water animation demonstrate the controls.
 - `termgba --test-rom` runs a small original GBA program on mGBA. Hold Space to accelerate the moving stripe. Hold X to turn the stripe amber. Try detaching mid-screen and reopening with `termgba`.
