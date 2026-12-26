@@ -12,7 +12,8 @@ import {stageGeneration} from '../../src/data/storage/generation.mjs'
 import {initializeIndex, publishIndex, checkpointIndex} from '../../src/data/storage/index.mjs'
 import {checksum} from '../../src/contracts/records.mjs'
 import {hideGame} from '../../src/data/library/activity.mjs'
-import {pastedPath, previewAdd} from '../../src/data/library/import.mjs'
+import {pastedPath} from '../../src/data/library/import.mjs'
+import {previewAdd, readPreview} from '../../src/data/preview.mjs'
 import {isManagedCopy} from '../../src/data/library/managed.mjs'
 import {readGba} from '../../src/systems/identity.mjs'
 
@@ -258,7 +259,6 @@ test('a passive browse or cancelled add never creates the library or replays a p
 
 import {library} from '../../src/ui/screens/library.mjs'
 import {layout} from '../../src/ui/layouts/layout.mjs'
-import {readPreview} from '../../src/data/library/preview.mjs'
 import {build} from '../fixtures/records.mjs'
 const press=(page,name)=>page.handle({type:'ui',key:{name}})
 const cancel=page=>page.handle({type:'cancel'})

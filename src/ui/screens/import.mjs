@@ -1,5 +1,5 @@
 import {basename} from 'node:path'
-import {previewSelection} from '../../data/library/import.mjs'
+import {previewSelection} from '../../data/preview.mjs'
 import {menu} from '../menu.mjs'
 
 export function reviewAdd(path, input, root, {system} = {}) {

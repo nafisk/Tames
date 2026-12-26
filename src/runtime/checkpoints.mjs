@@ -10,7 +10,7 @@ function storageError(code) {
 // Coalesce on the producing side. A worker blocked in fsync cannot drain
 // messages, so posting every snapshot there would create an unbounded queue.
 export async function checkpointService(player, {root, game, session, onFailure, metrics, route, build, standby = false,
-  launch = workerData => new Worker(new URL('../data/storage/worker.mjs', import.meta.url), {workerData})}) {
+  launch = workerData => new Worker(new URL('../data/worker-entry.mjs', import.meta.url), {workerData})}) {
   if (!route && !player.describe().snapshots) return null
   const worker = launch({root, game, session, build: route ? build : player.describe().build, route, standby})
   let preparation, presented = !route, failedMoment, reserved = false
