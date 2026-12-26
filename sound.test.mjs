@@ -66,7 +66,7 @@ test('game volume, focus, mute and Scale2x survive resize and resume without cha
   assert.match(v.captureCharFrame(),/Muted/)
   press('d')
   await renderer.closed
-  const restored=attach('--resume',{dir})
+  const restored=attach('--test-rom',{dir})
   try{
     assert.equal(restored.ui.volume,50)
     assert.equal(restored.ui.muted,true)

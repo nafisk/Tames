@@ -1,28 +1,42 @@
 import {existsSync,lstatSync,readFileSync} from 'node:fs'
-import {createHash} from 'node:crypto'
 import {join} from 'node:path'
 import {readGba} from './identity.mjs'
-import {atomic,home,openSession} from './session.mjs'
+import {atomic,demoDirectory,home,openSession} from './session.mjs'
 import {openGame} from './mgba.mjs'
 import {testRom} from './test-rom.mjs'
 import {playback} from './playback.mjs'
 
+function lastPersonal(last) {
+  if (!existsSync(last)) return null
+  const entry = JSON.parse(readFileSync(last, 'utf8'))
+  // A v1 demo might share a digest with a personal cartridge. Leave both
+  // the old pointer and the original files alone until a personal save.
+  if (entry?.path === '--test-rom' || entry?.path === '--preview') return null
+  if (typeof entry?.path !== 'string' || typeof entry.id !== 'string')
+    throw Error('Invalid last game record. Open a game by path.')
+  return entry
+}
+
 export function attach(arg,{dir=home,now}={}) {
   const last=join(dir,'last.json')
-  const resume=!arg||arg==='--resume'
-  const previous=resume && existsSync(last)?JSON.parse(readFileSync(last,'utf8')):null
-  const path=resume?(previous?.path??'--preview'):arg
-  const personal=path!=='--test-rom' && path!=='--preview' ? readGba(path) : null
-  const location=personal?.location ?? path
-  const rom=personal?.rom ?? (path==='--test-rom' ? testRom() : null)
+  const resume=arg===undefined || arg==='--resume'
+  const previous=resume ? lastPersonal(last) : null
+  if (resume && !previous) {
+    if (arg===undefined) return null
+    throw Error('No personal game to resume. Open a .gba file first.')
+  }
+  const demo=arg==='--test-rom' ? 'stripe-v1' : arg==='--preview' ? 'preview' : null
+  const personal=demo ? null : readGba(previous?.path ?? arg)
+  const rom=personal?.rom ?? (demo==='stripe-v1' ? testRom() : null)
   // Preserve digest-only filenames until the versioned storage migration.
-  const id=personal?.identity.digest ?? (rom?createHash('sha256').update(rom).digest('hex'):'preview')
+  const id=demo ?? personal.identity.digest
   if(previous && previous.id!==id)throw Error('The last ROM has changed. Pass a game path explicitly to open another session.')
-  const file=openSession(id,dir)
+  const storage=demo ? demoDirectory(dir,demo) : dir
+  const file=openSession(id,storage)
   let game
   try {
     const saved=file.read()
-    const ramPath=join(dir,id+'.srm')
+    const ramPath=join(storage,id+'.srm')
     if(rom) {
       // A cold boot would replace the only surviving cartridge save on autosave.
       if(!saved && lstatSync(ramPath,{throwIfNoEntry:false}))
@@ -47,7 +61,7 @@ export function attach(arg,{dir=home,now}={}) {
         lastRam=snapshot.ram
       }
       // A failed load never takes over the last good resume target.
-      atomic(last,JSON.stringify({id,path:location}))
+      if (personal) atomic(last,JSON.stringify({id,path:personal.location}))
     }
     function close(){
       try{game?.close()}finally{file.close()}
