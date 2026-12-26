@@ -4,6 +4,16 @@
 #include <string.h>
 #include "libretro.h"
 #include "sound.h"
+#include "build-info.h"
+
+extern const uint32_t GBASavestateVersion;
+
+int gba_build(uint8_t *dst, unsigned capacity) {
+    static const char info[] = TAMES_BUILD_JSON;
+    if (GBASavestateVersion != TAMES_STATE_VERSION || !dst || capacity < sizeof(info)) return 0;
+    memcpy(dst, info, sizeof(info));
+    return (int)sizeof(info) - 1;
+}
 
 enum { WIDTH = 240, HEIGHT = 160 };
 static bool loaded, have_frame;
