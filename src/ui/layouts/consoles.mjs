@@ -1,0 +1,64 @@
+import {clean} from './width.mjs'
+import {renderFooter} from './footer.mjs'
+import {menuLayout} from './menu.mjs'
+
+export function consoleLayout(model, surface) {
+  const {columns, rows, width, put, finish, selected} = surface
+  const {items} = model
+  const hasArt = !!model.aside && model.aside.art === 'deck' && columns >= 94 && rows >= 22
+  if (!hasArt || !items.length) {
+    const footer = [{key:'↑ ↓', label:'Move'}, {key:'Enter', label:'Choose'}, {key:'Esc', label:'Back'}]
+    return menuLayout(model, surface, footer)
+  }
+  const count = items.length
+  const gutter = 2
+  const colW = Math.min(30, Math.floor((columns - 4 - gutter * (count - 1)) / count))
+  const stageW = colW * count + gutter * (count - 1)
+  const left = Math.floor((columns - stageW) / 2)
+  const artH = Math.min(11, Math.max(8, rows - 12))
+  const noticeH = (model.notice || model.warning) ? 2 : 0
+  const totalH = 2 + artH + 1 + 2 + noticeH + 3 + 1
+  const topY = Math.max(1, Math.floor((rows - totalH) / 2))
+  const title = clean(model.title)
+  put(left + Math.floor((stageW - width(title)) / 2), topY, title, 'title', stageW)
+
+  const artTop = topY + 2
+  const nameRow = artTop + artH + 1
+  const subRow = nameRow + 1
+  const art = {}
+  const selectedRow = nameRow
+
+  for (let i = 0; i < count; i++) {
+    const item = items[i]
+    const cx = left + i * (colW + gutter)
+    const current = i === selected
+    if (item.art) {
+      art['console-' + i] = {image:item.art, x:cx, y:artTop, width:colW, height:artH, align:'center'}
+    }
+    // Center the console name independently, then place ▸ 2 cells left so label never shifts!
+    const rawName = clean(item.label)
+    const nameW = Math.min(colW - 4, width(rawName))
+    const nx = cx + Math.floor((colW - nameW) / 2)
+    const tone = current ? 'selected' : item.disabled ? 'muted' : 'text'
+    if (current && nx >= cx + 2) put(nx - 2, nameRow, '▸', 'selected', 2)
+    put(nx, nameRow, rawName, tone, colW - (nx - cx))
+    if (item.action) {
+      const act = clean(item.action)
+      const ax = cx + Math.max(0, Math.floor((colW - Math.min(colW, width(act))) / 2))
+      put(ax, subRow, act, current ? (item.disabled ? 'quiet' : 'detail') : 'muted', colW)
+    }
+  }
+  if (model.notice || model.warning) {
+    const msg = clean(model.warning || model.notice)
+    const mx = left + Math.max(0, Math.floor((stageW - Math.min(stageW, width(msg))) / 2))
+    put(mx, subRow + 2, msg, model.warning ? 'error' : 'detail', stageW)
+  }
+  const bottom = Math.min(rows - 2, subRow + noticeH + 3)
+  const deckFooter = [
+    {key:'← →', label:'Move'},
+    {key:'Enter', label:'Choose'},
+    {key:'Esc', label:'Back'}
+  ]
+  renderFooter(put, width, left, bottom, stageW, model, deckFooter)
+  return finish({wide:true, accepts:true, top:0, count, selected, selectedRow, left, first:nameRow, stride:1, art})
+}
