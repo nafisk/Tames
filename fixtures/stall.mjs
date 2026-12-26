@@ -70,14 +70,18 @@ async function run() {
           } catch { clearInterval(timer) }
           finally { reading=false }
         },20)
-        runner.closed.then(()=>clearInterval(timer))
+        runner.closed.then(exit=>{
+          clearInterval(timer)
+          log('released',{code:exit.code,committed:!!runner.receipt})
+        })
       }})
-  if (!result.saved || !result.clean || !runner.receipt) throw Error('Unclean terminal shutdown')
+  if (!result.saved || !runner.receipt) throw Error('Unconfirmed detach')
+  if (!result.clean && !process.argv.includes('--no-reader')) throw Error('Unclean terminal shutdown')
   const lock=lockGame(runner.ready.game,root)
   try {
     const ref=initializeIndex(lock).histories[0].current
     const {manifest,payloads}=readGeneration(lock,ref)
-    log('saved',{frame:manifest.frameNumber,hash:checksum(payloads.frame),
+    log('saved',{clean:result.clean,frame:manifest.frameNumber,hash:checksum(payloads.frame),
       keys:keypadLog(payloads.battery).samples,video:view.measurements,metrics:runner.measurements})
   } finally { lock.close() }
 }
