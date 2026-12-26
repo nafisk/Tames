@@ -134,3 +134,36 @@ test('edit by grapheme and keep the insertion point visible on a long path',()=>
   const page=layout({title:'Path',field:field.cursor,items:[{label:'Open'}]},{columns:24,rows:10})
   assert.match(page.plain.join('\n'),/….*東京x\|/)
 })
+
+test('a listed path is still literal after failure, editing and returning from preview',async t=>{
+  const f=folder(t)
+  const path=f.write('A\\ B.gba')
+  const attempts=[]
+  const page=picker('open',{...f.options,launch:({path})=>{
+    attempts.push(path)
+    return {screen:'open',message:'retry'}
+  }})
+  hit(page,'down')
+  await hit(page,'return')
+  await hit(page,'return')
+  assert.deepEqual(attempts,[path,path])
+  const add=picker('add',f.options)
+  hit(add,'down')
+  hit(add,'down')
+  const review=await hit(add,'return')
+  const back=await review.handle({type:'cancel'})
+  const retry=picker('add',{...f.options,value:back.value})
+  assert.equal((await hit(retry,'return')).counts.new,1)
+})
+
+test('a compact review either shows the full selected reason or blocks confirmation',async t=>{
+  const f=folder(t)
+  f.write('Invalid.gba',Buffer.from('bad'))
+  const page=await hit(picker('add',f.options),'return')
+  hit(page,'down')
+  const reason=page.model.items[1].reason
+  for (const columns of [28,80]) {
+    const result=layout(page.model,{columns,rows:7})
+    if (result.accepts) assert.ok(result.plain.join(' ').replace(/\s+/g,' ').includes(reason))
+  }
+})
