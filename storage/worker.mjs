@@ -9,10 +9,14 @@ import {inspectRecovery, readRecoveryChoice} from './recovery.mjs'
 import {saveWriter} from './writer.mjs'
 import {generationSnapshot} from '../host/snapshot.mjs'
 
-const {game, build, root = home, session} = workerData
-let lock, writer
-function open() {
+const {game, build, root = home, session, route} = workerData
+let lock, writer, launch
+async function open() {
   lock = lockGame(game, root)
+  if (route) {
+    const {prepareLaunch} = await import('./launch.mjs')
+    launch = await prepareLaunch(lock, build, route)
+  }
   const report = inspectRecovery(lock, build)
   if (!['new', 'ready'].includes(report.reason)) throw Object.assign(Error('Recovery required.'), {code: 'ERECOVERY'})
   if (report.reason === 'new' && ['.json', '.srm'].some(ext =>
@@ -25,11 +29,11 @@ function open() {
     resume = {frameNumber, activeMs, snapshot: generationSnapshot(current, report.checkpoint.ref)}
   }
   writer = saveWriter(lock, {session, compress: true})
-  port.postMessage({ready: true, status: writer.status(), resume})
+  port.postMessage({ready: true, status: writer.status(), resume, launch: launch?.details})
 }
 
 try {
-  open()
+  await open()
   port.on('message', async ({id, op, request}) => {
     try {
       let result
@@ -37,6 +41,11 @@ try {
         lock.close({abandon: request.abandon})
         port.close()
         return
+      } else if (op === 'present' && launch) {
+        result = await launch.publish(request)
+        // Launch publication can create the first generation or advance
+        // the activity revision. Seed the writer from the new authority.
+        writer = saveWriter(lock, {session, compress:true})
       } else if (op === 'retry') result = await writer.retry()
       else if (op === 'resume') result = writer.resumeBranch(request)
       else if (op === 'submit') result = await writer.submit(request)
@@ -47,7 +56,7 @@ try {
     }
   })
 } catch (error) {
-  lock?.close()
-  port.postMessage({error: error.code ?? 'ESTORAGE'})
+  lock?.close({abandon:true})
+  port.postMessage({error: error.code ?? 'ESTORAGE', owner:error.owner, report:error.report, settings:error.settings})
   port.close()
 }

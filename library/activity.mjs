@@ -15,13 +15,15 @@ const lookup = (catalog, key) => catalog.entries.find(entry => gameKey(entry.gam
 
 // The owner that requested a launch keeps the ticket. The persisted order
 // is never reused, even if the renderer or the player crashes before use.
-export async function reserveLaunch(lock, {direct = false, demo = false} = {}) {
+export async function reserveLaunch(lock, {direct = false, demo = false, fresh = false} = {}) {
   if (demo) return null
   const key = gameKey(ownedGame(lock))
   let ticket
   await updateCatalog(rootOf(lock), catalog => {
     lock.assertHeld()
     const entry = lookup(catalog, key)
+    if (fresh && (entry?.activity || entry?.legacy))
+      throw Object.assign(Error('Played game has no checkpoint.'), {code:'EMISSINGCHECKPOINT'})
     if (!direct && (!entry || entry.hidden))
       throw Object.assign(Error('Game is no longer visible.'), {code: 'EHIDDEN'})
     ticket = Object.freeze({key, order: catalog.nextOrder++, visibility: entry?.visibility ?? 0, direct})
@@ -44,11 +46,12 @@ export async function reservePath(lock, file, build) {
   if (index?.migration) checkLegacyInputs(legacyInputs(root, game), index.migration)
   const legacy = ['.json', '.srm'].some(ext =>
     fs.lstatSync(join(root, game.digest + ext), {throwIfNoEntry: false}))
+  const report = inspectRecovery(lock, build)
   if ((legacy && !index?.migration) || index?.migration?.phase === 'staged' ||
-      !['new', 'ready'].includes(inspectRecovery(lock, build).reason))
+      !['new', 'ready'].includes(report.reason))
     throw Object.assign(Error('Resolve migration or save recovery before opening.'), {code: 'ERECOVERY'})
   fs.accessSync(lock.dir, fs.constants.W_OK)
-  try { return await reserveLaunch(lock, {direct: true}) }
+  try { return await reserveLaunch(lock, {direct: true, fresh: report.reason === 'new'}) }
   catch (cause) {
     lock.assertHeld()
     if (!['EACCES', 'EPERM', 'EROFS', 'ECATALOG', 'ENOSPC', 'EIO', 'EBUSY'].includes(cause.code))

@@ -51,5 +51,5 @@ export async function presentFirst(runner, delivery, settings, {timeout = 4500} 
   const {ticket, sequence, submitted} = ack
   const receipt = {session, branch, geometry, ticket, sequence, submitted}
   const result = await runner.request('event', {type: 'presented', receipt})
-  return {presented: true, picture: ack, status: result.status, audio: result.audio}
+  return {presented: true, picture: ack, status: result.status, audio: result.audio, activity: result.activity}
 }

@@ -63,7 +63,7 @@ function changed(initial, current) {
 
 // Caller retains game ownership. No legacy progress is ever written over
 // an existing history. Only the first publication creates a checkpoint.
-export function convertLegacy(lock, rom) {
+export function convertLegacy(lock, rom, registered) {
   const game = ownedGame(lock)
   validateGba(rom)
   if (checksum(rom) !== game.digest) throw Object.assign(Error('Wrong game.'), {code: 'EIDENTITY'})
@@ -73,6 +73,11 @@ export function convertLegacy(lock, rom) {
     source.fence(game)
     const inputs = legacyInputs(root, game)
     const prior = classifyIndexes(lock).current.index?.migration
+    // Locate can have evidence before there is any game index. A direct
+    // open must not silently accept a missing or substituted original.
+    if (registered) checkLegacyInputs(inputs, registered)
+    if (registered?.status === 'registered' && (!prior || prior.phase === 'staged' ||
+        prior.revision < registered.revision)) conflict()
     if (prior) checkLegacyInputs(inputs, prior)
     if (!inputs.checkpoint && !inputs.battery) {
       if (exists(join(lock.dir, 'v1'))) conflict()
@@ -254,12 +259,13 @@ export async function migrateLibrary(root, paths = []) {
   for (const row of catalog.entries) if (row.legacy && !row.hidden) titles.add(row.game.digest)
   for (const digest of titles) {
     const game = {system: 'gba', digest}
+    const last = pointer?.target?.game.digest === digest && !catalog.legacyPointer
     try {
       const status = await register(root, game, pointer, provided.get(digest))
-      results.push({game, status})
+      results.push({game, status, last})
     } catch (error) {
       // Damage or a busy owner for one title cannot suppress another.
-      results.push({game, status: 'recover', code: error.code ?? 'ERECOVERY'})
+      results.push({game, status: 'recover', last, code: error.code ?? 'ERECOVERY'})
     }
   }
   return results

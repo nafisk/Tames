@@ -139,3 +139,8 @@ export function routeInput(focus, event, at, {runner, ui}) {
     return runner.request(command.type, command.data, at)
   return ui(command)
 }
+
+export async function openVerified(request, options = {}) {
+  const {launchSession} = await import('./launch.mjs')
+  return launchSession(openRunner, request, options)
+}
