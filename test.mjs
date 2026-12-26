@@ -1,5 +1,5 @@
 import {createTestRenderer} from '@opentui/core/testing'
-import {showPreview} from './terminal.mjs'
+import {showPreview} from './ui/preview.mjs'
 import {previewCells,styles} from './cells.mjs'
 import {equal,ok} from 'node:assert/strict'
 
