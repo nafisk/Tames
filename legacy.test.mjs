@@ -5,7 +5,11 @@ import {once} from 'node:events'
 import fs, {existsSync, readFileSync, symlinkSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {storageFixture} from './fixtures/storage.mjs'
-import {beginMigration} from './storage/legacy.mjs'
+import {beginMigration, decodeLegacy, decodeLegacyPointer, readLegacy} from './storage/legacy.mjs'
+import {createV1, inputs} from './fixtures/v1.mjs'
+import {mgba, nativeBuild} from './mgba.mjs'
+import {checksum} from './storage/schema.mjs'
+import {deflateRawSync, inflateRawSync} from 'node:zlib'
 import {stageOffline} from './storage/offline.mjs'
 import {openSession} from './session.mjs'
 
@@ -287,4 +291,87 @@ test('a published offline copy must repeat a failed parent sync and verify all o
   writeFileSync(path, 'unexpected')
   assert.throws(f.run, /Unrecognized/)
   assert.equal(readFileSync(path, 'utf8'), 'unexpected')
+})
+
+function originals(f) {
+  const read = name => readFileSync(join(f.dir, name))
+  return {checkpoint: read(f.id + '.json'), battery: read(f.id + '.srm'), pointer: read('last.json')}
+}
+
+for (const style of [0, 1, 2, 3]) {
+  test('guarded original v1 style ' + style + ' maps to the tested build without changing source bytes', async t => {
+    const f = await createV1(t, style)
+    const original = originals(f)
+    const identity = {system: 'gba', digest: f.id}
+    const source = beginMigration(f.dir)
+    let decoded
+    try {
+      assert.throws(() => readLegacy(source, identity))
+      source.fence(identity)
+      decoded = readLegacy(source, identity, nativeBuild())
+      assert.deepEqual(decodeLegacyPointer(original.pointer), {game: identity, path: f.path})
+      assert.deepEqual(decoded.preferences, {layout: 'integer', smooth: true, statusRow: false,
+        muted: true, volume: 70})
+      assert.equal(decoded.frameNumber, f.saved.frames)
+      assert.deepEqual(decoded.snapshot.build, nativeBuild())
+      assert.deepEqual(decoded.source, {digest: f.id, checkpoint: checksum(original.checkpoint),
+        battery: checksum(original.battery)})
+      assert.ok(decoded.capturedAt > 0)
+    } finally { source.close() }
+    const game = mgba.open(readFileSync(f.path))
+    try {
+      const {pixels} = game.restore(decoded.snapshot)
+      assert.deepEqual(pixels, f.saved.pixels.map(value => value | 0xff000000))
+      for (const [i, pressed] of inputs.entries()) {
+        const frame = game.step(pressed ? ['a'] : [])
+        assert.deepEqual(frame.pixels, f.trace[i].pixels.map(value => value | 0xff000000))
+        assert.deepEqual(game.readMemory(), f.trace[i].ram)
+      }
+    } finally { game.close() }
+    assert.deepEqual(originals(f), original)
+  })
+}
+
+test('the v1 decoder rejects incompatible, conflicting, overlong and clock-incomplete data offline', async t => {
+  const f = await createV1(t, 0)
+  const identity = {system: 'gba', digest: f.id}
+  const before = originals(f)
+  const decode = (mutate, destination) => {
+    const record = JSON.parse(before.checkpoint)
+    mutate(record)
+    return decodeLegacy(identity, Buffer.from(JSON.stringify(record)), before.battery, destination)
+  }
+  assert.throws(() => decodeLegacy(identity, null, before.battery), {code: 'EORPHAN'})
+  assert.throws(() => decodeLegacy(identity, before.checkpoint, Buffer.alloc(before.battery.length)),
+    {code: 'ECONFLICT'})
+  assert.throws(() => decodeLegacy(game, before.checkpoint, before.battery), {code: 'EIDENTITY'})
+  assert.throws(() => decodeLegacy(identity, Buffer.alloc((8 << 20) + 1), null), /size/)
+  assert.throws(() => decode(record => { record.style = 4 }), /fields/)
+  assert.throws(() => decode(record => { record.frames = Number.MAX_SAFE_INTEGER }), /duration/)
+  assert.throws(() => decode(record => { record.game.build = 'unrecognized' }), /different/)
+  assert.throws(() => decode(() => {}, {...nativeBuild(), abi: 999}), /different/)
+  assert.throws(() => decode(record => { record.game.ram += '!' }), /base64/)
+  assert.throws(() => decode(record => { record.game.state = 'x'.repeat(1 << 20) }), /length/)
+  assert.throws(() => decode(record => {
+    record.game.picture = deflateRawSync(Buffer.alloc(153601)).toString('base64')
+  }))
+  assert.throws(() => decode(record => {
+    const state = inflateRawSync(Buffer.from(record.game.state, 'base64'))
+    state[0x2b7] |= 1
+    record.game.state = deflateRawSync(state).toString('base64')
+  }), /clock/)
+  assert.throws(() => decode(record => {
+    const changed = Buffer.from(before.battery)
+    changed[0] ^= 1
+    record.game.ram = deflateRawSync(changed).toString('base64')
+  }), /disagree/)
+  assert.deepEqual(originals(f), before)
+})
+
+test('legacy pointers are bounded and demo paths never become a personal target', () => {
+  const pointer = path => Buffer.from(JSON.stringify({path, id: game.digest}))
+  for (const path of ['--test-rom', '--preview']) assert.equal(decodeLegacyPointer(pointer(path)), null)
+  for (const path of ['relative.gba', '/a\0.gba', '/' + 'x'.repeat(4096)])
+    assert.throws(() => decodeLegacyPointer(pointer(path)), /location/)
+  assert.throws(() => decodeLegacyPointer(Buffer.alloc(65537)), /size/)
 })
