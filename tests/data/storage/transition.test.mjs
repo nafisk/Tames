@@ -127,9 +127,14 @@ test('visible journal removal without directory sync keeps ownership and blocks 
     assert.equal(classifyIndexes(lock).journal, false)
     assert.equal(classifyIndexes(lock).cleanable, false)
     assert.throws(() => lock.close(), /pending/)
+    for (const expected of [{id,operation:'undo'},{id:'e'.repeat(32),operation:'load'}]) {
+      assert.throws(() => resolveTransition(lock,expected), /Another transition/)
+      assert.equal(classifyIndexes(lock).cleanable,false)
+    }
     assert.throws(() => resolveTransition(lock), /sync failed/)
     fault.mock.restore()
-    assert.deepEqual(resolveTransition(lock), {id, operation: 'load', outcome: 'completed', index: next})
+    assert.deepEqual(resolveTransition(lock,{id,operation:'load'}),
+      {id, operation:'load', outcome:'completed', index:next})
     assert.equal(classifyIndexes(lock).cleanable, true)
     assert.equal(resolveTransition(lock).outcome, 'none')
   })

@@ -192,7 +192,7 @@ function preserveDamaged(lock, name) {
   syncDirectory(lock.dir)
 }
 
-export function resolveTransition(lock) {
+export function resolveTransition(lock, expected) {
   const state = classifyIndexes(lock)
   // Neither the journal nor loose generations authorize a write on their own.
   if (state.readOnly) return {outcome: 'read-only'}
@@ -200,6 +200,8 @@ export function resolveTransition(lock) {
   if (!state.journal && !entry) return {outcome: 'none'}
   const bytes = entry?.bytes ?? readPrivate(join(lock.dir, journal), limit)
   const change = unpack(bytes, ownedGame(lock))
+  if (expected && (expected.id !== change.id || expected.operation !== change.operation))
+    throw Error('Another transition needs recovery.')
   const {current, previous} = state
   const candidateVisible = current.bytes?.equals(change.after)
   const priorVisible = current.bytes?.equals(change.before)

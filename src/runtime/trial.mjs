@@ -1,0 +1,113 @@
+import {fork} from 'node:child_process'
+import {fileURLToPath} from 'node:url'
+import {boundaryIdentity, checkBoundary, checksum, fields, number, text} from '../contracts/records.mjs'
+import {resolveSystem, verifyBoundary} from '../systems/registry.mjs'
+import {inspectCartridge} from '../systems/cartridge.mjs'
+
+const local = path => fileURLToPath(new URL(path,import.meta.url))
+
+// A single request per child. The caller must not resume on receipt of a
+// message alone. Both successful exit and a single complete reply are required.
+export function runTrial(request, signal) {
+  signal?.throwIfAborted()
+  const {bridge} = resolveSystem(request?.ticket?.identity?.system)
+  const child = fork(fileURLToPath(import.meta.url), [], {
+    env:{}, cwd:local('../systems/'), serialization:'advanced', stdio:['ignore','ignore','ignore','ipc'],
+    execArgv:['--permission','--experimental-ffi','--allow-ffi',
+      '--allow-fs-read='+local('./trial.mjs'), '--allow-fs-read='+local('../contracts/'),
+      '--allow-fs-read='+local('../systems/'), '--allow-fs-read='+local('../../.native/'+bridge)]
+  })
+  return new Promise((resolve,reject) => {
+    const failure = () => Object.assign(Error('Could not verify this save.'),{code:'ETRIAL'})
+    let answer, failed = false
+    function abort() {
+      failed = true
+      if (child.pid && child.exitCode === null && !child.signalCode) child.kill('SIGKILL')
+    }
+    const timer = setTimeout(abort,15000)
+    signal?.addEventListener('abort',abort,{once:true})
+    child.on('error',() => {
+      if (child.pid) return abort()
+      clearTimeout(timer)
+      signal?.removeEventListener('abort',abort)
+      reject(failure())
+    })
+    child.on('message',reply => {
+      if (answer || !reply) abort()
+      else answer = reply
+    })
+    child.once('close',code => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort',abort)
+      if (failed || code !== 0 || !answer) reject(failure())
+      else resolve(answer)
+    })
+    try { child.send(request,error => { if (error) abort() }) }
+    catch { abort() }
+  })
+}
+
+// The runner can lose its controller while the storage worker is still
+// starting. Own the trial before waiting for that worker's ready message.
+export function trialOwner() {
+  const stop = new AbortController()
+  let active
+  async function run(request) {
+    if (active) throw Error('Trial already running.')
+    active = runTrial(request,stop.signal)
+    try { return await active }
+    finally { active = undefined }
+  }
+  async function close() {
+    stop.abort()
+    // Failure is delivered to the pending command. Shutdown still waits
+    // for the child to exit before the game lock can be released.
+    await active?.catch(() => {})
+  }
+  return {run,close}
+}
+
+async function check(request) {
+  fields(request,['ticket','rom','input'])
+  const {ticket,rom,input} = request
+  fields(ticket,['session','branch','revision','operation','kind','identity'])
+  text(ticket.session,128)
+  text(ticket.operation,64)
+  number(ticket.branch)
+  number(ticket.revision)
+  const {kind,identity} = ticket
+  const {profile} = verifyBoundary(identity,{rom})
+  if (!['migrate','recover','source','load','undo','adopt'].includes(kind))
+    throw Error('Unknown trial operation.')
+  const {loadAdapter} = await import('../systems/mgba/load.mjs')
+  const adapter = loadAdapter(identity.system)
+  const open = () => adapter.open(rom,{boundary:identity})
+  if (kind === 'adopt') return {ticket,result:inspectCartridge({profile,open},rom,input)}
+  checkBoundary(boundaryIdentity(input.game,input.build),identity)
+  const player = open()
+  try {
+    const frame = player.restore(input)
+    const snapshot = player.capture()
+    if (!frame?.pixels || !Buffer.from(frame.pixels.buffer,frame.pixels.byteOffset,frame.pixels.byteLength)
+        .equals(snapshot.payloads.frame)) throw Error('Trial frame differs.')
+    return {ticket,result:{verified:true,restored:checksum(input.payloads.state),snapshot}}
+  } finally { player.close() }
+}
+
+if (import.meta.main) {
+  if (!process.send || process.argv.length !== 2 || !process.permission ||
+      ['fs.read','fs.write','child','worker','net'].some(scope => process.permission.has(scope)))
+    throw Error('Private read-only trial required.')
+  process.once('message',async request => {
+    try {
+      const reply = await check(request)
+      if (process.connected) process.send(reply,error => {
+        if (error) process.exitCode = 1
+        if (process.connected) process.disconnect()
+      })
+    } catch {
+      process.exitCode = 1
+      if (process.connected) process.disconnect()
+    }
+  })
+}

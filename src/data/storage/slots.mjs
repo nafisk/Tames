@@ -1,4 +1,6 @@
-import {checkpointIndex, classifyIndexes, initializeIndex, publishIndex, retryPublication} from './index.mjs'
+import {randomBytes} from 'node:crypto'
+import {checkpointIndex, classifyIndexes, initializeIndex, publishIndex, retryPublication, verifyReferences} from './index.mjs'
+import {encodeRecord} from './schema.mjs'
 import {readGeneration, stageGeneration} from './generation.mjs'
 import {fingerprintId} from '../../contracts/records.mjs'
 import {commitTransition, resolveTransition} from './transition.mjs'
@@ -88,17 +90,25 @@ function reference(index, build) {
   return index.histories.find(row => row.fingerprint === key)?.current
 }
 
-// The host freezes the runner before entering and adopts only the returned
-// player. The newly committed current is the source pin. The old undo and
-// slot are still pinned by that same complete index during native restore.
-async function changePosition({lock, writer, player, open, timing}, operation, target) {
+// Freeze the source before attempting a transition. The original, undo and
+// requested slot stay pinned together while a separate owner verifies it.
+async function changePosition({lock, writer, timing, frozen, verify, restoreSource}, operation, target) {
   const request = writer.status()
   const barrier = await writer.submit({...request, kind: 'barrier', sequence: request.sequence + 1})
+  const id = randomBytes(16).toString('hex')
+  let expected
+  function requireCurrent() {
+    const state = classifyIndexes(lock)
+    if (!expected || !state.writable || !state.current.bytes.equals(encodeRecord(expected)))
+      throw Object.assign(Error('The protected save changed.'), {code:'ESTALE'})
+    verifyReferences(lock,expected)
+  }
   // Once a publication or rollback is durable, a failed directory flush
   // during writer restart must retry only the restart. Never replay the
   // load, replace undo a second time or restore the opposite position.
   function release(result) {
     function resume() {
+      requireCurrent()
       writer.resumeBranch(barrier)
       return result
     }
@@ -108,32 +118,34 @@ async function changePosition({lock, writer, player, open, timing}, operation, t
   let source, protectedIndex, build
   try {
     const base = initializeIndex(lock)
-    const frozen = timedCapture(player.capture(), timing)
-    build = frozen.build
-    source = stageGeneration(lock, frozen, reference(base, build)?.id)
+    expected = base
+    const moment = timedCapture(frozen, timing)
+    build = moment.build
+    source = stageGeneration(lock, moment, reference(base, build)?.id)
     protectedIndex = publishIndex(lock, base, checkpointIndex(base, build, source))
+    expected = protectedIndex
   } catch (error) {
     // Storage itself may be offline. Keep the barrier and defer all
     // further disk access until a retry can handle another failure.
     if (publicationPending(lock)) return suspended(error, () => {
-      retryPublication(lock)
-      return release({status: 'cancelled', player, error})
+      expected = retryPublication(lock)
+      return release({status: 'cancelled', error})
     })
-    const result = release({status: 'cancelled', player, error})
+    const result = release({status: 'cancelled', error})
     if (result.status === 'uncertain') return result
     throw error
   }
 
   function finish(status, data, frame, error) {
     const {frameNumber, activeMs, capturedAt} = data.manifest
-    return release({status, player, frame, frameNumber, activeMs, capturedAt, error})
+    return release({status, frame, frameNumber, activeMs, capturedAt, error})
   }
   function rollback(error) {
-    player.close()
+    requireCurrent()
     const data = readGeneration(lock, source)
-    const snapshot = generationSnapshot(data, source)
-    player = open()
-    const frame = player.restore(snapshot)
+    // The parked runner already holds the source. An inline owner may
+    // instead need the protected snapshot to restore its own position.
+    const frame = restoreSource?.(generationSnapshot(data, source))
     return finish('rolled-back', data, frame, error)
   }
 
@@ -143,10 +155,10 @@ async function changePosition({lock, writer, player, open, timing}, operation, t
     const snapshot = generationSnapshot(data, target)
     if (fingerprintId(build) !== fingerprintId(snapshot.build))
       throw Object.assign(Error('Slot requires another emulator build.'), {code: 'EINCOMPATIBLE'})
-    frame = player.restore(snapshot)
+    frame = await verify(snapshot)
     const next = checkpointIndex(protectedIndex, build, target)
     next.undo = operation === 'load' ? source : null
-    commitTransition(lock, operation, protectedIndex, next)
+    expected = commitTransition(lock, operation, protectedIndex, next, id).index
   } catch (error) {
     // A failed sync may mean either position is current. Until resolution
     // the caller has no playable session and the writer admits no saves.
@@ -155,8 +167,9 @@ async function changePosition({lock, writer, player, open, timing}, operation, t
       if (!decision) {
         const state = classifyIndexes(lock)
         if (state.uncertain || state.journal) {
-          const {outcome} = resolveTransition(lock)
+          const {outcome,index} = resolveTransition(lock,{operation,id})
           if (!['completed', 'rolled-back'].includes(outcome)) throw Error('Unresolved slot change.')
+          expected = index
           decision = outcome
         } else decision = 'rolled-back'
       }

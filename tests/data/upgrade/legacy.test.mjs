@@ -1,3 +1,5 @@
+import {trialService} from '../../../src/data/storage/trial.mjs'
+import {runTrial} from '../../../src/runtime/trial.mjs'
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import childProcess, {fork} from 'node:child_process'
@@ -413,7 +415,11 @@ function upgrade(f, root = f.dir) {
     try { return fn(lock) }
     finally { lock.close({abandon: true}) }
   }
-  const run = () => using(lock => convertLegacy(lock, rom))
+  async function run() {
+    const lock = lockGame(game, root)
+    try { return await convertLegacy(lock,rom,undefined,trialService(runTrial)) }
+    finally { lock.close({abandon:true}) }
+  }
   function play(steps) {
     return using(lock => {
       const base = initializeIndex(lock)
@@ -437,7 +443,7 @@ for (const battery of [true, false]) {
   test('conversion waits for a fresh write or changed batteryless picture, battery=' + battery, async t => {
     const f = await createV1(t, 3, battery ? undefined : cartridgeRom('none'))
     const {run, play, using} = upgrade(f)
-    const first = run()
+    const first = await run()
     assert.equal(first.index.migration.phase, 'converted')
     assert.equal(first.index.revision, 2)
     assert.deepEqual(f.reopen(first.rollback), f.saved)
@@ -453,19 +459,19 @@ for (const battery of [true, false]) {
       assert.equal(settings.edit('game', 'volume', 11).temporaryOnly, false)
     })
     const same = play(0)
-    assert.deepEqual(run().index, same)
+    assert.deepEqual((await run()).index, same)
     const later = play(8)
-    const verified = run()
+    const verified = await run()
     assert.equal(verified.index.migration.phase, 'verified')
     assert.equal(verified.index.migration.revision, later.revision + 1)
     assert.deepEqual(verified.current, later.histories[0].current)
     assert.deepEqual(verified.index.migration.ref, first.current)
-    assert.deepEqual(run(), verified)
+    assert.deepEqual(await run(), verified)
     assert.equal(using(lock => openSettings({lock}).describe().requested.volume), 11)
     assert.deepEqual(f.reopen(first.rollback), f.saved)
     const path = join(f.dir, f.id + '.json')
     writeFileSync(path, JSON.stringify({...JSON.parse(readFileSync(path)), frames: 9}))
-    for (let i = 0; i < 2; i++) assert.throws(run, {code: 'ECONFLICT'})
+    for (let i = 0; i < 2; i++) await assert.rejects(run, {code: 'ECONFLICT'})
     assert.deepEqual(using(initializeIndex), verified.index)
   })
 }
@@ -473,10 +479,10 @@ for (const battery of [true, false]) {
 test('removing a matching legacy sidecar after conversion leaves later play intact', async t => {
   const f = await createV1(t, 2)
   const {run, play, using} = upgrade(f)
-  const first = run()
+  const first = await run()
   const later = play(4)
   fs.unlinkSync(join(f.dir, f.id + '.srm'))
-  for (let i = 0; i < 2; i++) assert.throws(run, {code: 'ECONFLICT'})
+  for (let i = 0; i < 2; i++) await assert.rejects(run, {code: 'ECONFLICT'})
   assert.deepEqual(using(initializeIndex), later)
   assert.deepEqual(f.reopen(first.rollback), f.saved)
 })
@@ -498,20 +504,20 @@ for (const offline of [false, true]) {
       const {run, using, play} = upgrade(f, root)
       let newer
       if (text === 'verified') {
-        run()
+        await run()
         newer = play(5).histories[0].current
       }
       const child = io.writer({scenario: 'convert', operation: 'fsyncSync', text, offline})
       assert.equal((await child.next()).operation, 'fsyncSync', text)
       assert.equal((await child.kill()).signal, 'SIGKILL')
       assert.equal(stage(), root)
-      const result = run()
+      const result = await run()
       assert.equal(result.index.revision, newer ? 4 : 2, text)
       assert.equal(result.index.migration.phase, newer ? 'verified' : 'converted')
       if (newer) assert.deepEqual(result.current, newer)
       assert.deepEqual(f.reopen(result.rollback), f.saved)
       assert.equal(stage(), root)
-      assert.deepEqual(run(), result)
+      assert.deepEqual(await run(), result)
       assert.deepEqual(originals({dir: io.dir, id: f.id}), before)
       assert.equal(using(lock => openSettings({lock}).describe().requested.volume), 70)
     }

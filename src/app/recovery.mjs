@@ -1,6 +1,8 @@
 import {fork} from 'node:child_process'
 import {dirname} from 'node:path'
-import {verifyRestoredMoment} from '../runtime/snapshot.mjs'
+import {trialOwner} from '../runtime/trial.mjs'
+import {trialService} from '../data/storage/trial.mjs'
+import {generationSnapshot} from '../contracts/snapshot.mjs'
 import {resolveSystem, verifyBoundary} from '../systems/registry.mjs'
 import {lockGame} from '../data/lock.mjs'
 import {beginMigration,verifyBarrier,checkLegacyInputs,legacyInputs} from '../data/upgrade/legacy.mjs'
@@ -53,6 +55,8 @@ export function recoveryOwner(root,entry,{inspectOnly=false}={}) {
 
 export function startRecovery() {
   let lock,game,path,details,trial,inspectOnly,identity,descriptor
+  const trials = trialOwner()
+  const verify = trialService(trials.run)
   function file() {
     const data=descriptor.profile.probe(path)
     checkGame(data.identity,game)
@@ -91,18 +95,19 @@ export function startRecovery() {
     if (op==='cancel') { trial?.cancel(); trial=undefined; return }
     if (op==='restore' && details.earlier) {
       guard()
-      const {mgba,nativeBuild}=await import('../systems/mgba/mgba.mjs')
       const rom=file()
-      const build=nativeBuild()
-      verifyBoundary(identity,{build})
-      return restoreEarlier(lock,{build,shown:details.report,
-        verify:(position,ref)=>verifyRestoredMoment(mgba,rom,position,ref),
+      return restoreEarlier(lock,{build:descriptor.defaultBuild,shown:details.report,
+        async verify(position,ref) {
+          const proof = await verify(lock,rom,'recover',generationSnapshot(position,ref))
+          guard()
+          file()
+          return {id:ref.hash,hashes:proof.hashes}
+        },
         destination:data.destination,confirmed:data.confirmed})
     }
     if (op==='trial' && details.cartridge?.eligible && !trial) {
       guard()
-      const {mgba}=await import('../systems/mgba/mgba.mjs')
-      const result=prepareAdoption(lock,{adapter:mgba,rom:file(),source:details.cartridge.ref,backup:data.destination})
+      const result=await prepareAdoption(lock,{verify,rom:file(),source:details.cartridge.ref,backup:data.destination})
       if (!result.verified) return result
       trial=result
       const {confirm,cancel,frame,...report}=result
@@ -120,13 +125,22 @@ export function startRecovery() {
     }
     throw Error('Recovery action unavailable.')
   }
-  process.on('message',async ({op,data,identity:received})=>{
+  async function command({op,data,identity:received}) {
+    if (!process.connected) return
     try {
       const value=await run(op,data,received)
       if (process.connected) process.send({value,identity})
     } catch(error) {
       if (process.connected) process.send({error:{code:error.code??'ERECOVERY',owner:error.owner}})
     }
+  }
+  let pending = Promise.resolve()
+  process.on('message',request => {
+    pending = pending.then(() => command(request))
   })
-  process.once('disconnect',()=>lock?.close({abandon:true}))
+  process.once('disconnect',async()=>{
+    await trials.close()
+    try { await pending }
+    finally { lock?.close({abandon:true}) }
+  })
 }

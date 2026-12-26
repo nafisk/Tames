@@ -1,4 +1,6 @@
 import {fork} from 'node:child_process'
+import {trialService} from '../data/storage/trial.mjs'
+import {trialOwner} from '../runtime/trial.mjs'
 
 // Migration verification may temporarily open a core. Do it in a short-lived
 // process before the game runner starts, never in the keyboard controller.
@@ -19,10 +21,12 @@ export async function reconcileLibrary(root, paths = []) {
 }
 
 export function startReconciliation() {
+  const trials = trialOwner()
+  process.once('disconnect',trials.close)
   process.once('message', async ({root, paths}) => {
     try {
       const {migrateLibrary} = await import('../data/upgrade/migrate.mjs')
-      const results = await migrateLibrary(root, paths)
+      const results = await migrateLibrary(root, paths, trialService(trials.run))
       if (process.connected) process.send(results)
     } catch { process.exitCode = 1 }
     finally { if (process.connected) process.disconnect() }

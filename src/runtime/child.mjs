@@ -10,12 +10,14 @@ import {acceptsPresentation} from '../contracts/receipt.mjs'
 import {requireCapability} from '../systems/adapter.mjs'
 import {sealSnapshot} from '../contracts/snapshot.mjs'
 import {captureMoment} from './snapshot.mjs'
+import {trialOwner} from './trial.mjs'
 
 const [role, session, branch, extra] = process.argv.slice(2)
 if (import.meta.main || role !== 'runner' || !process.send || !session || !branch || extra !== undefined)
   throw Error('Private game channel required.')
 
 let systems, loadAdapter, readStats
+const trials = trialOwner()
 let player, lock, runner, life, timer, frame, audio, saves, input
 let metrics, restored = false, pendingPicture, activity, finalReceipt
 let activate, reopen, parked, rollback = false
@@ -26,6 +28,7 @@ const now = () => scripted ? clock : Number(process.hrtime.bigint()) / 1e6 - ori
 
 async function release(abandon = false) {
   clearTimeout(timer)
+  await trials.close()
   try {
     try { audio?.close() } finally { player?.close() }
   } finally {
@@ -73,7 +76,7 @@ async function open(data) {
   if (ended) return
   const openPlayer = () => adapter.open(data.rom, {boundary:data.identity})
   if (data.measure) metrics = measurements()
-  const storage = {session, root: data.root, game, metrics, onFailure() {
+  const storage = {session, root: data.root, game, metrics, trials, onFailure() {
     if (!life || ended) return
     life.event('saveFailed')
     if (process.connected) process.send({type:'save-failure', session, branch, status:life.status(),
@@ -134,8 +137,8 @@ async function open(data) {
       request={...request,timing:at,rom:transfer?data.rom:undefined,snapshot:capture && sealSnapshot(capture)}
       if (action==='read') request.snapshot=undefined
       if (transfer) {
-        // The locked worker may now use the single native instance for
-        // a trial or a protected load. The source stays sealed in RAM.
+        // The worker keeps the lock during a read-only trial. Keep the
+        // sealed source until the trial exits and publication is certain.
         slotPending={...at,snapshot:request.snapshot}
         clearTimeout(timer)
         audio.close()

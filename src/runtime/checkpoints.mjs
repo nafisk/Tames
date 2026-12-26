@@ -3,6 +3,7 @@ import {sealSnapshot} from '../contracts/snapshot.mjs'
 import {boundaryIdentity, checkBoundary} from '../contracts/records.mjs'
 import {captureMoment} from './snapshot.mjs'
 import {recoveryFailure} from '../data/storage/recovery.mjs'
+import {trialOwner} from './trial.mjs'
 
 function storageError(code) {
   return Object.assign(Error('Checkpoint could not be confirmed.'), {code})
@@ -11,6 +12,7 @@ function storageError(code) {
 // Coalesce on the producing side. A worker blocked in fsync cannot drain
 // messages, so posting every snapshot there would create an unbounded queue.
 export async function checkpointService(player, {root, game, session, onFailure, metrics, route, build, standby = false,
+  trials = trialOwner(),
   launch = workerData => new Worker(new URL('../data/worker-entry.mjs', import.meta.url), {workerData})}) {
   if (!route && !player.describe().snapshots) return null
   const native = route ? build : player.describe().build
@@ -41,8 +43,9 @@ export async function checkpointService(player, {root, game, session, onFailure,
     else if (first && !closing) onFailure?.(error)
   }
   worker.on('error', () => fail(storageError('EWORKER')))
-  worker.once('exit', code => {
+  worker.once('exit', async code => {
     exited = true
+    await trials.close()
     if (!closing || active) fail(storageError('EWORKER'))
     joined.resolve(code)
   })
@@ -62,7 +65,29 @@ export async function checkpointService(player, {root, game, session, onFailure,
     catch { fail(storageError('EWORKER')) }
   }
 
+  let trial
+  async function verify({request,reply}) {
+    try {
+      const {ticket} = request
+      checkBoundary(ticket.identity,identity)
+      if (trial || player || closing || standby || reserved || ticket.session !== session ||
+          ticket.branch !== (state?.branch ?? 0) ||
+          (state ? active?.op !== 'slots' || !['load','source','undo','adopt'].includes(ticket.kind)
+                 : ticket.kind !== 'migrate'))
+        throw storageError('ESTALE')
+      trial = request
+      const result = await trials.run(request)
+      if (!closing) reply.postMessage(result)
+    } catch {
+      // Closing the reply port rejects this operation at the owner.
+    } finally {
+      if (trial === request) trial = undefined
+      reply?.close()
+    }
+  }
+
   worker.on('message', message => {
+    if (message.op === 'trial') return void verify(message)
     if (!state) {
       if (message.ready || message.reserved) {
         try { checkBoundary(message.identity,identity) }
@@ -129,6 +154,7 @@ export async function checkpointService(player, {root, game, session, onFailure,
     } else await initialize()
   } catch (error) {
     closing = true
+    await trials.close()
     await worker.terminate()
     throw error
   }
@@ -268,9 +294,10 @@ export async function checkpointService(player, {root, game, session, onFailure,
     if (closing || exited) return joined.promise
     if (!abandon && (active || failed)) throw storageError('EORDER')
     closing = true
+    await trials.close()
     if (reserved) {
       worker.postMessage({op:'cancel'})
-    } else if (abandon && active) {
+    } else if (abandon && (!state || active)) {
       fail(storageError('ECLOSED'))
       await worker.terminate()
     } else worker.postMessage({op: 'release', request: {abandon}})

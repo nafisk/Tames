@@ -187,11 +187,13 @@ export function recoveryOptions(lock,build) {
   return {report,earlier,cartridge,indexes:[state.current.status,state.previous.status]}
 }
 
-export function restoreEarlier(lock,{build,verify,shown,destination,confirmed}) {
+export async function restoreEarlier(lock,{build,verify,shown,destination,confirmed}) {
   if (confirmed!=='restore-earlier') throw Error('Confirm the exact earlier position.')
   const {position}=checkedRestore(lock,build,shown)
   const ref=shown.earlier.ref
-  if (verify(position,ref)?.id !== ref.hash)
+  const proof = await verify(position,ref)
+  if (proof?.id !== ref.hash || ['frame','battery','clock'].some(part =>
+    proof.hashes?.[part] !== position.manifest.payloads[part]?.hash))
     throw Error('Could not verify the earlier position.')
   const copy=backupGame(lock,destination)
   const {base,next}=checkedRestore(lock,build,shown)

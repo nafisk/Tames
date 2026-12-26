@@ -102,7 +102,7 @@ function verifiedReopen(lock, root, game, build, error) {
 
 // The worker already holds the game lock. Re-read identity here so a
 // replaced file between selection and acquisition never reaches migration.
-export async function prepareLaunch(lock, build, route) {
+export async function prepareLaunch(lock, build, route, verify) {
   const game = ownedGame(lock)
   let file
   if (!route.demo) {
@@ -126,7 +126,7 @@ export async function prepareLaunch(lock, build, route) {
       if (!route.direct || !['ECATALOG','EACCES','EPERM','EROFS','EIO','ENOSPC','EBUSY'].includes(error.code))
         throw error
     }
-    try { convertLegacy(lock, file.rom, known) }
+    try { await convertLegacy(lock, file.rom, known, verify) }
     catch (error) {
       if (error.code === 'EBUSY') throw error
       if (!route.direct || known || !verifiedReopen(lock,root,game,build,error))

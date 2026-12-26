@@ -5,7 +5,7 @@ import {resolveTransition} from './transition.mjs'
 import {ownedGame,publicationPending} from '../lock.mjs'
 import {ownCapture,readGeneration} from './generation.mjs'
 import {generationSnapshot} from '../../contracts/snapshot.mjs'
-import {checkGame, checksum, fingerprintId} from '../../contracts/records.mjs'
+import {checkGame, fingerprintId} from '../../contracts/records.mjs'
 
 function currentPosition(lock,build) {
   const history=initializeIndex(lock).histories.find(item=>item.fingerprint===fingerprintId(build))
@@ -14,7 +14,7 @@ function currentPosition(lock,build) {
   return {frameNumber,activeMs,snapshot:generationSnapshot(data,history.current)}
 }
 
-export function slotService(lock,writer,build) {
+export function slotService(lock,writer,build,verify) {
   let trial,pending
   const blocked={status:'uncertain'}
   const reject={status:'unavailable'}
@@ -58,23 +58,21 @@ export function slotService(lock,writer,build) {
     return finish()
   }
 
-  async function change(request,open) {
+  async function change(request,rom) {
     const {action,revision,number,confirmed,timing,snapshot}=request
     if (confirmed!==action) return reject
-    const player=open()
-    let result
-    try {
-      player.restore(snapshot)
-      const context={lock,writer,player,open,timing}
-      result=action==='load'?await loadSlot(context,{number,revision,confirmed}):
-        await undoLoad(context,{revision})
-    } catch(error) { player.close(); throw error }
+    async function check(kind, state) {
+      if ((await verify(lock,rom,kind,state))?.verified !== true) throw Error('Unverified slot.')
+    }
+    await check('source',snapshot)
+    const context={lock,writer,timing,frozen:snapshot,verify:target=>check(action,target)}
+    let result=action==='load'?await loadSlot(context,{number,revision,confirmed}):
+      await undoLoad(context,{revision})
     function finish() {
       if (result.status==='uncertain') {
         result=result.retry()
         if (result.status==='uncertain') return blocked
       }
-      result.player?.close()
       if (result.status!=='completed') return reject
       return {status:'completed',position:currentPosition(lock,build)}
     }
@@ -118,12 +116,10 @@ export function slotService(lock,writer,build) {
       return edit(()=>{operation.confirm();return complete},true)
     }
     if (['load','undo','trial'].includes(action)) {
-      const {mgba}=await import('../../systems/mgba/mgba.mjs')
       const rom=Buffer.from(request.rom)
-      checkGame({system:mgba.profile.id,digest:checksum(rom)},ownedGame(lock))
-      if (action!=='trial') return change(request,()=>mgba.open(rom))
+      if (action!=='trial') return change(request,rom)
       if (trial || typeof request.hash!=='string' || typeof source!=='string') return reject
-      const result=prepareAdoption(lock,{adapter:mgba,rom,source,backup:destination,frozen:moment,expectedHash:request.hash})
+      const result=await prepareAdoption(lock,{verify,rom,source,backup:destination,frozen:moment,expectedHash:request.hash})
       if (!result.verified) return reject
       trial=result
       const {cancel,confirm,frame,...preview}=trial
