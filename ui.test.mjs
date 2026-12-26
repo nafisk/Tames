@@ -252,7 +252,7 @@ test('a remapped detach chord changes help and wake input, with fixed keys still
   const status={reasons:['wake'],paused:true,speed:1}
   const settings=resolveSettings({game:{bindings:{detach:'shift+x',a:'d'}}})
   const game={first:{status,audio:{},picture:{}},settings,
-    runner:{ready:{},now:()=>0,async request(type,data) {
+    runner:{ready:{info:{snapshots:true}},now:()=>0,async request(type,data) {
       assert.equal(data.action,'detach')
       return {status,audio:{},sequence:1,result:'detach'}
     }}}

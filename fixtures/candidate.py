@@ -36,13 +36,14 @@ def record(folder):
     return manifest
 
 class Terminal:
-    def __init__(self, env, args=(), name="tames", size=(80,24), graphics=True, releases=True, checkout=ROOT):
+    def __init__(self, env, args=(), name="tames", size=(80,24), graphics=True, releases=True, checkout=ROOT,
+                 executable=None):
         self.master,self.slave = pty.openpty()
         self.original = termios.tcgetattr(self.slave)
         self.pending,self.output = bytearray(),bytearray()
         self.graphics,self.releases = graphics,releases
         self.resize(*size, notify=False)
-        self.child = subprocess.Popen([checkout/".native"/"bin"/name, *args], cwd=checkout, env=env, stdin=self.slave,
+        self.child = subprocess.Popen([executable or checkout/".native"/"bin"/name, *args], cwd=checkout, env=env, stdin=self.slave,
             stdout=self.slave, stderr=subprocess.PIPE, start_new_session=True)
 
     def resize(self, cols, rows, notify=True):

@@ -2,7 +2,8 @@ import {basename,extname} from 'node:path'
 import {videoOptions} from '../host/launch.mjs'
 import {bindings} from './bindings.mjs'
 import {inputFocus} from './focus.mjs'
-import {pauseMenu} from './pause.mjs'
+import {pauseMenu,leaveDecision} from './pause.mjs'
+import {capability} from '../host/adapter.mjs'
 
 const titleOf=game=>game.entry?.title || (game.demo?'Tames demo':
   game.path?basename(game.path,extname(game.path)):'Game')
@@ -13,7 +14,10 @@ export function playSession(game,{pane,now=()=>performance.now()}={}) {
   let keys=bindings(settings),status=first.status,audio=first.audio,output=first.picture
   let note,until=0,latest=0,force=true
   const title=titleOf(game)
-  const focus=inputFocus({source:pane.source,wake:status.reasons.includes('wake'),resolve:key=>keys.resolve(key)})
+  const snapshots=capability(runner.ready.info,'detach').enabled
+  const exit=snapshots?'Detach':'Leave'
+  const focus=inputFocus({source:pane.source,wake:status.reasons.includes('wake'),
+    profile:runner.ready.info.buttons?runner.ready.info:undefined,resolve:key=>keys.resolve(key)})
   focus.presented(focus.status().epoch)
   function flash(text,duration=1400) { note=text; until=now()+duration }
   if (runner.ready.resumed) flash('Resumed')
@@ -27,13 +31,13 @@ export function playSession(game,{pane,now=()=>performance.now()}={}) {
   }
   function picture() {
     const video=videoOptions(settings,pane)
-    const help=keys.hint('play')
+    const help=keys.hint('play',exit)
     const wake=status.reasons.includes('wake')
     const error=warning()
     const feedback=now()<until?note:status.speed===4?'4×':''
     const sign=wake?'Press a key to resume':feedback
     const label=[error,sign,video.video==='Blocks'?'Blocks':'',help,title].filter(Boolean).join('   ')
-    const shortLabel=[error,sign,video.video==='Blocks'?'Blocks':'','? Menu',keys.name('detach').split(' / ')[0]+' Detach',title]
+    const shortLabel=[error,sign,video.video==='Blocks'?'Blocks':'','? Menu',keys.name('detach').split(' / ')[0]+' '+exit,title]
       .filter(Boolean).join('  ')
     return {...video,hideHud:video.hideHud && !error && !wake,force,label,
       shortLabel,toast:feedback,retryKey:keys.name('video')}
@@ -78,7 +82,7 @@ export function playSession(game,{pane,now=()=>performance.now()}={}) {
   async function pause() {
     const shot=await runner.request('picture',{geometry:pane.epoch})
     const frame={...shot.result,id:runner.ready.session+'-'+shot.sequence}
-    return pauseMenu({title,focus,frame,legacy:pane.source!=='kitty',warning:warning()})
+    return pauseMenu({title,focus,frame,legacy:pane.source!=='kitty',warning:warning(),snapshots})
   }
   function resize(next) {
     pane=next
@@ -90,6 +94,11 @@ export function playSession(game,{pane,now=()=>performance.now()}={}) {
     if (!command) return
     if (!['key','event'].includes(command.type)) return command
     const {data}=command
+    if (!snapshots && command.type==='key' && data.action==='detach') {
+      update(await runner.request('event',{type:'menu'},at))
+      delivery.invalidate()
+      return leaveDecision(()=>({kind:'leave'}),pause)
+    }
     // A Blocks fallback advertises G as Retry. Keep that gesture separate
     // from cycling the user's preferred renderer, even across slow probes.
     const retry=command.type==='key' && data.action==='video' &&

@@ -37,7 +37,7 @@ function describe(profile, core) {
     throw RangeError('Invalid checkpoint limit')
   const snapshots = maxStateBytes > 0 && typeof core.capture === 'function' &&
     typeof core.restore === 'function'
-  return Object.freeze({system: profile.id, build: Object.freeze({...build}), ...timing(details),
+  return Object.freeze({system: profile.id, buttons:profile.buttons, build: Object.freeze({...build}), ...timing(details),
     memory, clock, snapshots, maxStateBytes: snapshots ? maxStateBytes : 0,
     portableMemory: details.portableMemory === true && !['none', 'undetected'].includes(memory),
     readMemory: memory !== 'none' && typeof core.readMemory === 'function',

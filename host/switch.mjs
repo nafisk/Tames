@@ -60,7 +60,7 @@ export async function switchGame(source, request, options) {
     await candidate?.disconnect()
     if (left) {
       delivery.close()
-      return {screen:'library',error:true,failure:result,switched:false}
+      return {screen:'library',error:true,failure:result,switched:false,left:true}
     }
     // A lost reply can leave the source parked even if the controller
     // never observed the commit. Consult its owner after the candidate exits.

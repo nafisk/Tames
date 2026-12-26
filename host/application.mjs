@@ -6,6 +6,7 @@ import {switchGame} from './switch.mjs'
 import {inputFocus} from '../ui/focus.mjs'
 import {paintScreen} from '../ui/screen.mjs'
 import {playSession} from '../ui/play.mjs'
+import {leaveDecision} from '../ui/pause.mjs'
 import {openMenu} from '../ui/home.mjs'
 import {navigation} from '../ui/navigation.mjs'
 
@@ -15,12 +16,13 @@ function usage(publicMessage) {
 
 // Only the controller reads the terminal. Game edges go straight to the
 // runner, independent of the view. Menus serialize their own decisions.
-export async function runApplication(request,{root=home,measure=false,audioSink,observe}={}) {
+export async function runApplication(request,{root=home,measure=false,audioSink,observe,
+  scripted=false,resolve=resolveLaunch}={}) {
   const explicit=['resume','open','demo'].includes(request.kind)
-  const initial=await resolveLaunch(request,{root})
+  const initial=await resolve(request,{root})
   if (explicit && initial.error && ['open','library','home','setup'].includes(initial.screen))
     usage(initial.message ?? 'Run tames doctor and check the game path.')
-  let owner,game,play,pane,page,interrupted,closing=false,focused=true,checking=true
+  let owner,game,play,pane,page,interrupted,question,closing=false,focused=true,checking=true
   let failed=explicit && !!initial.error,timer,padTimer,fatal,queue=Promise.resolve()
   let focus=inputFocus({owner:'menu',resolve:()=>undefined})
   const context=()=>({pane,runner:game?.runner,play})
@@ -76,9 +78,23 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     focus.failure(true)
     show(await nav.recovery(undefined,reply?.saves?.recovery ?? game.report,true))
   }
+  // switchGame has reserved the destination and owns the menu queue
+  // until the user responds. Route this dialog independently of that queue.
+  async function confirmLeave() {
+    if (closing) return false
+    const answer=Promise.withResolvers()
+    question={page:leaveDecision(()=>true,()=>false),answer}
+    try {
+      show(question.page)
+      return await answer.promise
+    } finally {
+      focus.interrupt()
+      question=undefined
+    }
+  }
   function launchOptions(choice) {
-    return {root,pane,choice,view:owner.view,measure,audioSink,setRunner:owner.setRunner,
-      onSaveFailure:reply=>enqueue(()=>recover(reply)),
+    return {root,pane,choice,view:owner.view,measure,audioSink,scripted,resolve,setRunner:owner.setRunner,
+      confirmLeave,onSaveFailure:reply=>enqueue(()=>recover(reply)),
       async beforePresent(runner) {
         if (!focused) await runner.request('event',{type:'blur'})
         const {columns,rows}=pane.state
@@ -89,6 +105,12 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     const options=launchOptions(choice)
     if (!game) return openVerified(next,options)
     const result=await switchGame(game,next,options)
+    if (result.left) {
+      game=play=undefined
+      focus=inputFocus({owner:'menu',resolve:()=>undefined,source:pane.source})
+      if (!focused) focus.route({type:'focus',focused:false},performance.now())
+      return nav.route({kind:'library',warning:'Could not open the next game.'},page)
+    }
     if (result.runner===game.runner && result.screen==='recovery') {
       await recover(await game.runner.request('status'))
       return page
@@ -119,11 +141,11 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     if (next.screen==='recovery') return recover()
     show(undefined)
   }
-  async function close(discard=false) {
+  async function close({discard=false,leaveWithoutSaving=false}={}) {
     if (closing) return
     closing=true
     if (discard) owner.setRunner(undefined)
-    const result=await owner.close()
+    const result=await owner.close({leaveWithoutSaving})
     if (!result.closed) {
       closing=false
       if (result.reason==='storage') await recover(await game.runner.request('status'))
@@ -139,7 +161,8 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     switch (next.kind) {
       case 'quit':
       case 'detach': return close()
-      case 'discarded': return close(true)
+      case 'discarded': return close({discard:true})
+      case 'leave': return close({leaveWithoutSaving:true})
       case 'recovered':
         play.update(next.response)
         focus.failure(false)
@@ -175,6 +198,14 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     const at=game?.runner.now() ?? performance.now()
     const command=focus.route(event,at)
     if (!command) return
+    if (question && source===question.page && ['ui','cancel'].includes(command.type)) {
+      const {answer}=question
+      Promise.resolve(source.handle(command)).then(result=>{
+        if (typeof result==='boolean') answer.resolve(result)
+        else if (result?.kind==='paint') redraw()
+      }).catch(error=>{answer.resolve(false);problem(error)})
+      return
+    }
     if (command.type==='event' || command.type==='key') {
       if (!active) return
       active.dispatch(command,at).then(next=>{
@@ -207,7 +238,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
   }
 
   owner=await openMeasuredTerminal({onInput:input,output:{measure},pane:{invalidate,report}})
-  owner.closed.then(()=>{closing=true})
+  owner.closed.then(()=>{closing=true;question?.answer.resolve(false)})
   try {
     await owner.measured
     if (!closing && pane) {
