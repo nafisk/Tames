@@ -1,0 +1,187 @@
+import fs from 'node:fs'
+import {randomUUID} from 'node:crypto'
+import {dirname, isAbsolute, join} from 'node:path'
+import {setTimeout as delay} from 'node:timers/promises'
+import {lockCatalog} from '../storage/lock.mjs'
+import {readPrivate, renameExclusive, syncDirectory, writeNew} from '../storage/files.mjs'
+import {checkGame, checksum} from '../storage/schema.mjs'
+
+const limit = 16 << 20
+const primary = 'library.json', mirror = 'library.backup.json', pending = 'catalog.pending.json'
+export const gameKey = game => game.system + '/' + game.digest
+export function libraryEntry(game, path, revision) {
+  checkGame(game)
+  return {game: {...game}, path, title: null, favorite: false, hidden: false,
+    visibility: revision, activity: null}
+}
+
+function empty() {
+  return {version: 1, revision: 0, parent: null, nextOrder: 1, cleared: 0, target: null,
+    entries: [], views: {}}
+}
+
+function requireValid(ok) {
+  if (!ok) throw Object.assign(Error('Library needs repair. Keep both copies.'), {code: 'ECATALOG'})
+}
+const integer = n => Number.isSafeInteger(n) && n >= 0
+const fields = (item, names) => item && Object.getPrototypeOf(item) === Object.prototype &&
+  Object.keys(item).length === names.length && names.every(name => Object.hasOwn(item, name))
+const text = (value, max) => typeof value === 'string' && value.length && value.isWellFormed() &&
+  Buffer.byteLength(value) <= max && !value.includes('\0')
+
+function validate(record) {
+  requireValid(fields(record, Object.keys(empty())) && record.version === 1 &&
+    integer(record.revision) && record.revision > 0 &&
+    (record.revision === 1 ? record.parent === null :
+      typeof record.parent === 'string' && /^[0-9a-f]{64}$/.test(record.parent)) &&
+    integer(record.nextOrder) && integer(record.cleared) && record.nextOrder > record.cleared &&
+    Array.isArray(record.entries) && record.entries.length <= 50000)
+  const seen = new Map()
+  for (const entry of record.entries) {
+    requireValid(fields(entry, ['game', 'path', 'title', 'favorite', 'hidden', 'visibility', 'activity']))
+    checkGame(entry.game)
+    const key = gameKey(entry.game)
+    requireValid(!seen.has(key) && text(entry.path, 16384) && isAbsolute(entry.path) &&
+      (entry.title === null || text(entry.title, 512)) &&
+      typeof entry.hidden === 'boolean' && typeof entry.favorite === 'boolean' &&
+      integer(entry.visibility) && entry.visibility > 0 && entry.visibility <= record.revision)
+    if (entry.activity !== null) {
+      const {order, playedAt} = entry.activity
+      requireValid(fields(entry.activity, ['order', 'playedAt']) && integer(order) &&
+        order > 0 && order < record.nextOrder && integer(playedAt) && playedAt <= 8640000000000000)
+    }
+    seen.set(key, entry)
+  }
+  if (record.target !== null) {
+    const {key, order} = record.target
+    const entry = seen.get(key)
+    requireValid(fields(record.target, ['key', 'order']) && entry && !entry.hidden &&
+      integer(order) && order > record.cleared && entry.activity?.order === order)
+  }
+  requireValid(record.views && Object.getPrototypeOf(record.views) === Object.prototype)
+  for (const [name, view] of Object.entries(record.views)) {
+    requireValid(['library', 'favorites', 'recent', 'alphabetical'].includes(name) &&
+      fields(view, ['selected', 'scroll']) && (view.selected === null || seen.has(view.selected)) &&
+      integer(view.scroll) && view.scroll <= 50000)
+  }
+}
+
+function bytesFor(record) {
+  validate(record)
+  const bytes = Buffer.from(JSON.stringify({record, checksum: checksum(JSON.stringify(record))}))
+  requireValid(bytes.length <= limit)
+  return bytes
+}
+
+function inspect(dir, name) {
+  let bytes
+  try {
+    bytes = readPrivate(join(dir, name), limit)
+    const {record} = JSON.parse(bytes.toString('utf8'))
+    requireValid(bytesFor(record).equals(bytes))
+    return {name, status: 'valid', bytes, record}
+  } catch (error) {
+    return {name, status: error.code === 'ENOENT' ? 'missing' : 'damaged', bytes}
+  }
+}
+
+// Only the three bounded catalog records are read while holding this
+// lock. Retry contention outside the critical section, including between
+// separate terminal processes. A busy game never blocks this lock.
+async function locked(root, action) {
+  const until = performance.now() + 5000
+  let lock
+  while (!lock) {
+    try { lock = lockCatalog(root) }
+    catch (error) {
+      if (error.code !== 'EBUSY' || performance.now() >= until) throw error
+      await delay(10)
+    }
+  }
+  try { return action(lock) } finally { lock.close() }
+}
+
+function same(copy, bytes) {
+  return copy.status === 'valid' && copy.bytes.equals(bytes)
+}
+
+function install(lock, name, bytes, old) {
+  const temp = join(lock.dir, '.catalog-' + randomUUID())
+  const dest = join(lock.dir, name)
+  let moved = false
+  try {
+    writeNew(temp, bytes)
+    requireValid(readPrivate(temp, limit).equals(bytes))
+    lock.assertHeld()
+    if (old) {
+      requireValid(same(inspect(lock.dir, name), old))
+      fs.renameSync(temp, dest)
+    } else renameExclusive(temp, dest)
+    moved = true
+  } finally {
+    if (!moved) {
+      try { fs.unlinkSync(temp) }
+      catch (error) { if (error.code !== 'ENOENT') throw error }
+    }
+  }
+}
+
+function complete(lock, candidate) {
+  const {dir} = lock
+  const {bytes, record} = candidate
+  requireValid(same(inspect(dir, pending), bytes))
+  syncDirectory(dir)
+  lock.initialize()
+  if (record.revision === 1) syncDirectory(dirname(dir))
+  for (const name of [primary, mirror]) {
+    const copy = inspect(dir, name)
+    if (!same(copy, bytes)) {
+      requireValid(copy.status === 'missing' ? record.revision === 1 :
+        copy.status === 'valid' && copy.record.revision + 1 === record.revision &&
+        checksum(copy.bytes) === record.parent)
+      install(lock, name, bytes, copy.bytes)
+    }
+    // A visible rename from a killed writer still needs this barrier.
+    syncDirectory(dir)
+  }
+  lock.assertHeld()
+  requireValid([primary, mirror, pending].every(name => same(inspect(dir, name), bytes)))
+  fs.unlinkSync(join(dir, pending))
+  syncDirectory(dir)
+  return candidate
+}
+
+function current(lock) {
+  const pendingCopy = inspect(lock.dir, pending)
+  if (pendingCopy.status === 'valid') return complete(lock, pendingCopy)
+  requireValid(pendingCopy.status === 'missing')
+  const a = inspect(lock.dir, primary), b = inspect(lock.dir, mirror)
+  if (!lock.initialized() && a.status === 'missing' && b.status === 'missing')
+    return {record: empty(), bytes: null}
+  requireValid(a.status === 'valid' && same(b, a.bytes))
+  return a
+}
+
+export function readCatalog(root) {
+  return locked(root, lock => current(lock).record)
+}
+
+// Edits are synchronous in-memory merges against the latest revision.
+// Stage paths, file contents and game-lock work before entering this call.
+export function updateCatalog(root, edit, {expectedRevision} = {}) {
+  return locked(root, lock => {
+    const base = current(lock)
+    const {revision} = base.record
+    if (expectedRevision !== undefined && expectedRevision !== revision)
+      throw Object.assign(Error('Library changed. Refresh the selection.'), {code: 'ESTALE'})
+    const next = structuredClone(base.record)
+    const result = edit(next)
+    if (result === false) return base.record
+    if (result !== undefined) throw TypeError('Expected a synchronous library edit.')
+    next.revision = revision + 1
+    next.parent = base.bytes ? checksum(base.bytes) : null
+    const bytes = bytesFor(next)
+    install(lock, pending, bytes, null)
+    return complete(lock, {bytes, record: next}).record
+  })
+}

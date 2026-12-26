@@ -32,7 +32,20 @@ syncBuiltinESMExports()
 const {atomic, home} = await import('../session.mjs')
 try {
   const game = {system: 'gba', digest: 'a'.repeat(64)}
-  if (scenario === 'transition') {
+  if (scenario === 'catalog') {
+    const {libraryEntry, updateCatalog} = await import('../library/catalog.mjs')
+    await updateCatalog(home, catalog => {
+      if (text === 'create') {
+        catalog.entries.push(libraryEntry(game, '/fixtures/a.gba', 1))
+        return
+      }
+      const row = catalog.entries.find(entry => entry.game.digest[0] === text[0])
+      if (text.endsWith('hide')) {
+        row.hidden = true
+        row.visibility = catalog.revision + 1
+      } else row.favorite = true
+    })
+  } else if (scenario === 'transition') {
     const {lockGame} = await import('../storage/lock.mjs')
     const {commitTransition} = await import('../storage/transition.mjs')
     const lock = lockGame(game)
