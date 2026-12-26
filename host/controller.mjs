@@ -98,3 +98,28 @@ export async function openRunner({purpose = 'play', scripted = false, ...options
     throw error
   } finally { clearTimeout(deadline) }
 }
+
+export {openView} from './view-channel.mjs'
+
+const readers = new WeakSet()
+export function claimKeyboard(input, onBytes) {
+  if (!input.isTTY || !input.setRawMode || input.listenerCount('data') || readers.has(input))
+    throw Error('Terminal input is unavailable or already in use.')
+  const raw = !!input.isRaw, flowing = input.readableFlowing === true
+  function release() {
+    if (!readers.delete(input)) return
+    input.off('data', onBytes)
+    if (!flowing) input.pause()
+    input.setRawMode(raw)
+  }
+  readers.add(input)
+  try {
+    input.setRawMode(true)
+    input.on('data', onBytes)
+    input.resume()
+    return release
+  } catch (error) {
+    release()
+    throw error
+  }
+}
