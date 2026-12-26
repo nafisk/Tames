@@ -181,6 +181,21 @@ export async function checkpointService(player, {root, game, session, onFailure,
     return result
   }
 
+  // Commands from the runner are ordered. Let publications already in
+  // flight finish before the owner touches a preference file.
+  async function preference(field,value) {
+    while (active) await active.reply.promise
+    if (!presented || !preparation || closing || exited || failed || state.closed || state.paused)
+      throw storageError('EORDER')
+    const job = {op:'preference',id:++serial,kind:'preference',receipt:{field,value},
+      reply:Promise.withResolvers()}
+    send(job)
+    const result = await job.reply.promise
+    if (result.rejected) throw storageError('ESETTING')
+    preparation.settings = result
+    return result
+  }
+
   function operation(op, receipt, activeMs) {
     if (active || closing || exited || (op === 'retry' ? !state.failed : !state.paused))
       throw storageError('EORDER')
@@ -250,7 +265,7 @@ export async function checkpointService(player, {root, game, session, onFailure,
   }
   return Object.freeze({status, takeResume, save:(kind,timing) => save(kind,timing), automatic, close,
     get preparation() { return preparation },
-    attach, activate, publish, recover, park: timing => save('manual',timing,true),
+    attach, activate, publish, preference, recover, park: timing => save('manual',timing,true),
     retry: () => operation('retry'),
     resumeBranch: (receipt, timing) => operation('resume', receipt, timing?.activeMs)})
 }

@@ -242,3 +242,35 @@ test('the wide menu uses local village and traveler artwork, retaining the text 
   assert.equal(small.art,undefined)
   assert.match(small.plain.join(' '),/Tames.*Games for your Terminal.*> Try demo/)
 })
+
+import {pauseMenu} from './ui/pause.mjs'
+import {overlay} from './ui/feedback.mjs'
+import {playSession} from './ui/play.mjs'
+import {resolveSettings} from './settings.mjs'
+
+test('a remapped detach chord changes help and wake input, with fixed keys still available',async()=>{
+  const status={reasons:['wake'],paused:true,speed:1}
+  const settings=resolveSettings({game:{bindings:{detach:'shift+x',a:'d'}}})
+  const game={first:{status,audio:{},picture:{}},settings,
+    runner:{ready:{},now:()=>0,async request(type,data) {
+      assert.equal(data.action,'detach')
+      return {status,audio:{},sequence:1,result:'detach'}
+    }}}
+  for (const key of [{name:'x',shift:true},{name:'escape'},{name:'q'},{name:'d',ctrl:true}]) {
+    const session=playSession(game,{pane:{source:'kitty'}})
+    assert.match(session.picture().label,/Shift\+X \/ Ctrl\+D \/ Q \/ Esc Detach/)
+    assert.equal((await session.input({type:'key',key})).kind,'detach')
+  }
+})
+
+test('hidden feedback uses a bounded sprite and never needs an extra row',()=>{
+  const original=new Uint32Array(240*160).fill(0xffabcdef)
+  const frame={width:240,height:160,pixels:original.slice()}
+  overlay(frame,'Muted')
+  assert.notDeepEqual(frame.pixels,original)
+  assert.deepEqual(frame.pixels.slice(11*240),original.slice(11*240))
+  assert.ok(frame.pixels.includes(0xffffbf6b))
+  const menu=pauseMenu({title:'Homebrew',legacy:true})
+  assert.match(layout(menu.model,{columns:80,rows:24}).plain.join(' '),/key repeat/)
+  assert.equal(menu.handle({type:'ui',key:{name:'return'}}).kind,'resume')
+})

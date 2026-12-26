@@ -133,7 +133,8 @@ function start(data, adapter, game, resume) {
       audio.write(value.samples)
     }})
   life = lifecycle(runner, {resumePaused: rollback || data.resumePaused || data.purpose === 'recovery',
-    resetAudio: audio.pause, control: audio.control})
+    resetAudio: audio.pause, control:(edge,fresh) =>
+      !!settings && ['video','layout','smooth','statusRow'].includes(edge.action) || audio.control(edge,fresh)})
   if (!scripted) timer = setTimeout(tick, 0)
   return {game, info: player.describe(), resumed: !!resume, preparation: saves?.preparation}
 }
@@ -211,10 +212,15 @@ async function dispatch(command) {
         return reply(command, 'result', {result, geometry: data.geometry})
       }
       case 'metrics': result = metrics?.report(audio.status().metrics); break
-      case 'key':
+      case 'key': {
         if (data.action === 'detach' && data.down) requireCapability(player.describe(), 'detach')
         result = saves?.status().failed ? 'paused' : life.key({...data, at})
+        if (result==='control' && saves?.preparation && data.down && !data.repeated) {
+          const settings = await shortcut(data.action)
+          return reply(command,'result',{result,settings})
+        }
         break
+      }
       case 'recover': {
         if (!saves?.status().failed || !life.status().reasons.includes('storage'))
           throw Error('No pending save failure.')
@@ -292,6 +298,26 @@ async function dispatch(command) {
       'The game process could not perform this operation.', durable: false,
       actions: opening ? ['cancel'] : ['status', 'close']}, opening ? () => stop(1) : undefined)
   }
+}
+
+async function shortcut(action) {
+  const {requested:values}=saves.preparation.settings
+  const next = options=>options[(options.indexOf(values[action])+1)%options.length]
+  const changes={}
+  if (action==='video') changes.video=next(['sharp','fast','blocks'])
+  else if (action==='layout') changes.layout=next(['fit','fill','integer'])
+  else if (action==='statusRow') changes.statusRow=!values.statusRow
+  else if (action==='smooth') {
+    if (values.video==='sharp') changes.smooth=!values.smooth
+  } else {
+    const {muted,volume}=audio.status()
+    if (volume!==values.volume) changes.volume=volume
+    if (muted!==values.muted) changes.muted=muted
+  }
+  for (const [field,value] of Object.entries(changes)) {
+    if (saves.preparation.settings.source[field]!=='flags') await saves.preference(field,value)
+  }
+  return saves.preparation.settings
 }
 
 let ordered = Promise.resolve()

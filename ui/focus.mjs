@@ -121,7 +121,11 @@ export function inputFocus({owner = 'play', wake = false, source = 'legacy', res
     return send(action)
   }
   function resume() {
-    if (!visible() || current() !== 'pause' || !playing()) return
+    const search = current()==='field' && stack.length===3 && stack[1]==='pause'
+    if (!visible() || !accepts || (!search && current() !== 'pause') || !playing()) return
+    // Resume is authorized by the visible action, including a filtered
+    // result. Dismiss both layers under a single input quarantine.
+    if (search) stack.pop()
     wake = false
     back()
     return {type: 'event', data: {type: 'resume'}}
