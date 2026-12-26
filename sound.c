@@ -10,12 +10,46 @@ enum { CAPACITY = 8192, MASK = CAPACITY - 1 };
 _Static_assert(ATOMIC_INT_LOCK_FREE == 2, "The audio thread needs lock-free counters");
 
 static AudioUnit unit;
+static unsigned sink;
+static double rate;
 static int16_t queue[CAPACITY][2];
 static _Atomic unsigned head, tail, volume, played;
+static _Atomic unsigned underruns, first;
+static unsigned drops, rendered;
 static unsigned prefill;
 static bool primed;  // Owned by the output callback while the unit is running.
 static unsigned factor = 1, partial;
 static int sum_l, sum_r;
+
+// One consumer per stream. Offline reads exercise exactly the same gain,
+// prefill and underflow rules as the real-time device.
+static unsigned pull(int16_t *dst, unsigned requested) {
+    const unsigned read = atomic_load_explicit(&tail, memory_order_relaxed);
+    const unsigned available = atomic_load_explicit(&head, memory_order_acquire) - read;
+    const int gain = (int)atomic_load_explicit(&volume, memory_order_relaxed);
+    bool waiting = !atomic_load_explicit(&first, memory_order_relaxed);
+    if (available >= prefill) primed = true;
+    unsigned count = primed ? (available < requested ? available : requested) : 0;
+    for (unsigned i = 0; i < count; ++i) {
+        const int16_t *src = queue[(read + i) & MASK];
+        dst[2*i] = (int16_t)(src[0] * gain / 100);
+        dst[2*i+1] = (int16_t)(src[1] * gain / 100);
+        if (waiting && (dst[2*i] || dst[2*i+1])) {
+            atomic_store_explicit(&first, rendered + i + 1, memory_order_relaxed);
+            waiting = false;
+        }
+    }
+    if (count < requested) {
+        // Refill after a stall instead of playing a sequence of tiny fragments.
+        memset(dst + 2*count, 0, (requested - count) * 4);
+        if (primed) atomic_fetch_add_explicit(&underruns, 1, memory_order_relaxed);
+        primed = false;
+    }
+    atomic_store_explicit(&tail, read + count, memory_order_release);
+    atomic_fetch_add_explicit(&played, count, memory_order_relaxed);
+    rendered += requested;
+    return count;
+}
 
 static OSStatus render(void *ctx, AudioUnitRenderActionFlags *flags,
                        const AudioTimeStamp *time, UInt32 bus, UInt32 requested,
@@ -24,27 +58,25 @@ static OSStatus render(void *ctx, AudioUnitRenderActionFlags *flags,
     if (!output || output->mNumberBuffers != 1 || !output->mBuffers[0].mData ||
         requested > output->mBuffers[0].mDataByteSize / 4)
         return kAudio_ParamError;
-    int16_t *dst = output->mBuffers[0].mData;
-    const unsigned read = atomic_load_explicit(&tail, memory_order_relaxed);
-    const unsigned available = atomic_load_explicit(&head, memory_order_acquire) - read;
-    const int gain = (int)atomic_load_explicit(&volume, memory_order_relaxed);
-    if (available >= prefill) primed = true;
-    unsigned count = primed ? (available < requested ? available : requested) : 0;
-    for (unsigned i = 0; i < count; ++i) {
-        const int16_t *src = queue[(read + i) & MASK];
-        dst[2*i] = (int16_t)(src[0] * gain / 100);
-        dst[2*i+1] = (int16_t)(src[1] * gain / 100);
-    }
-    if (count < requested) {
-        // Refill after a stall instead of playing a sequence of tiny fragments.
-        memset(dst + 2*count, 0, (requested - count) * 4);
-        primed = false;
-        if (!count) *flags |= kAudioUnitRenderAction_OutputIsSilence;
-    }
-    atomic_store_explicit(&tail, read + count, memory_order_release);
-    atomic_fetch_add_explicit(&played, count, memory_order_relaxed);
+    if (!pull(output->mBuffers[0].mData, requested) && flags)
+        *flags |= kAudioUnitRenderAction_OutputIsSilence;
     return noErr;
 }
+
+unsigned sound_read(int16_t *stereo, unsigned frames) {
+    if (!stereo || frames > CAPACITY) return 0;
+    if (sink == SOUND_OFFLINE) return pull(stereo, frames);
+    memset(stereo, 0, (size_t)frames * 4);
+    return 0;
+}
+
+unsigned sound_depth(void) {
+    return atomic_load_explicit(&head, memory_order_relaxed) -
+           atomic_load_explicit(&tail, memory_order_acquire);
+}
+unsigned sound_drops(void) { return drops; }
+unsigned sound_underruns(void) { return atomic_load_explicit(&underruns, memory_order_relaxed); }
+unsigned sound_first(void) { return atomic_load_explicit(&first, memory_order_relaxed); }
 
 unsigned sound_played(void) {
     return atomic_load_explicit(&played, memory_order_relaxed);
@@ -58,47 +90,72 @@ void sound_speed(unsigned speed) {
 }
 
 void sound_write(const int16_t *stereo, size_t frames) {
-    if (!unit) return;
+    if (sink == SOUND_SILENT || !stereo) return;
     unsigned write = atomic_load_explicit(&head, memory_order_relaxed);
     unsigned space = CAPACITY - (write - atomic_load_explicit(&tail, memory_order_acquire));
     // A full queue drops excess samples rather than blocking input. At 4x,
     // average consecutive groups of four in each channel. Carry incomplete
     // groups across libretro callbacks, which aren't necessarily frame-aligned.
-    for (size_t i = 0; i < frames && space; ++i) {
+    for (size_t i = 0; i < frames; ++i) {
         sum_l += stereo[2*i];
         sum_r += stereo[2*i+1];
         if (++partial != factor) continue;
-        queue[write & MASK][0] = (int16_t)(sum_l / (int)factor);
-        queue[write & MASK][1] = (int16_t)(sum_r / (int)factor);
-        ++write;
-        --space;
+        if (space) {
+            queue[write & MASK][0] = (int16_t)(sum_l / (int)factor);
+            queue[write & MASK][1] = (int16_t)(sum_r / (int)factor);
+            ++write;
+            --space;
+        } else ++drops;
         partial = 0;
         sum_l = sum_r = 0;
     }
     atomic_store_explicit(&head, write, memory_order_release);
 }
 
+int sound_submit(const int16_t *stereo, unsigned bytes) {
+    if (!stereo || bytes % 4 || bytes > CAPACITY * 4) return kAudio_ParamError;
+    sound_write(stereo, bytes / 4);
+    return 0;
+}
+
 void sound_close(void) {
-    if (!unit) return;
-    AudioOutputUnitStop(unit);
-    AudioUnitUninitialize(unit);
-    AudioComponentInstanceDispose(unit);
-    unit = NULL;
+    if (unit) {
+        AudioOutputUnitStop(unit);
+        AudioUnitUninitialize(unit);
+        AudioComponentInstanceDispose(unit);
+        unit = NULL;
+    }
+    sink = SOUND_SILENT;
     head = tail = 0;
     primed = false;
+    factor = 1;
     partial = 0;
     sum_l = sum_r = 0;
 }
 
 int sound_set(double sample_rate, unsigned percent) {
-    if (!percent) {
+    return sound_configure(SOUND_DEVICE, sample_rate, percent);
+}
+
+int sound_configure(unsigned kind, double sample_rate, unsigned percent) {
+    if (kind > SOUND_DEVICE || percent > 100) return kAudio_ParamError;
+    if (!percent || kind == SOUND_SILENT) {
         sound_close();
         return 0;
     }
-    if (percent > 100 || !(sample_rate >= 8000 && sample_rate <= 96000))
+    if (!(sample_rate >= 8000 && sample_rate <= 192000))
         return kAudio_ParamError;
     volume = percent;
-    if (unit) return 0;
+    if (sink == kind && rate == sample_rate) return 0;
+    sound_close();
+    rate = sample_rate;
+    prefill = (unsigned)(sample_rate * .05);
+    if (prefill > CAPACITY / 2) prefill = CAPACITY / 2;
+    drops = rendered = first = underruns = 0;
+    if (kind == SOUND_OFFLINE) {
+        sink = kind;
+        return 0;
+    }
 
     const AudioComponentDescription desc = {
         .componentType = kAudioUnitType_Output,
@@ -118,7 +175,6 @@ int sound_set(double sample_rate, unsigned percent) {
         .mChannelsPerFrame = 2, .mBitsPerChannel = 16,
     };
     const AURenderCallbackStruct cb = { .inputProc = render };
-    prefill = (unsigned)(sample_rate * .05);
     err = AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat,
                                kAudioUnitScope_Input, 0, &pcm, sizeof pcm);
     if (!err) err = AudioUnitSetProperty(unit, kAudioUnitProperty_SetRenderCallback,
@@ -126,5 +182,6 @@ int sound_set(double sample_rate, unsigned percent) {
     if (!err) err = AudioUnitInitialize(unit);
     if (!err) err = AudioOutputUnitStart(unit);
     if (err) sound_close();
+    else sink = kind;
     return err;
 }

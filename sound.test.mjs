@@ -102,3 +102,33 @@ test('a paused restore waits through focus and resize and consumes the wake key'
   v.mockInput.pressKey('d')
   await v.renderer.closed
 })
+
+test('the host routes stereo exactly once and mGBA keeps stepping after output disconnects', async () => {
+  const {dlopen} = await import('node:ffi')
+  const {mgba} = await import('./mgba.mjs')
+  const {audioRom} = await import('./audio-fixture.mjs')
+  const size = {arguments: [], return: 'uint32'}
+  const {lib, functions: sink} = dlopen(join(import.meta.dirname, '.native/bridge.dylib'), {
+    sound_configure: {arguments: ['uint32', 'double', 'uint32'], return: 'int32'},
+    sound_submit: {arguments: ['buffer', 'uint32'], return: 'int32'},
+    sound_depth: size, sound_underruns: size, sound_drops: size
+  })
+  const game = mgba.open(audioRom())
+  try {
+    const {sampleRate} = game.describe()
+    assert.equal(sink.sound_configure(1, sampleRate, 100), 0)
+    for (let i = 0; i < 3; i++) game.step()
+    const {samples, pixels} = game.step()
+    assert.ok(samples.some(sample => sample !== 0))
+    assert.equal(sink.sound_depth(), 0)
+    const bytes = Buffer.from(samples.buffer, samples.byteOffset, samples.byteLength)
+    assert.equal(sink.sound_submit(bytes, bytes.length), 0)
+    assert.equal(sink.sound_depth(), samples.length / 2)
+    assert.equal(sink.sound_configure(0, sampleRate, 0), 0)
+    for (let i = 0; i < 8; ++i) game.step()
+    const fresh = game.step()
+    assert.notDeepEqual(fresh.pixels, pixels)
+    assert.ok(fresh.samples.length > 0)
+    assert.equal(sink.sound_depth() + sink.sound_drops() + sink.sound_underruns(), 0)
+  } finally { game.close(); lib.close() }
+})

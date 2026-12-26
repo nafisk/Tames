@@ -84,8 +84,11 @@ static size_t batch(const int16_t *samples, size_t count) {
             memcpy(capture + 2 * written, samples, count * 2 * sizeof(int16_t));
             written += count;
         }
+    } else {
+        // Only the legacy run API drives the device here. The step API
+        // hands signed stereo to the host, which selects its own output.
+        sound_write(samples, count);
     }
-    sound_write(samples, count);
     return count;
 }
 
@@ -167,7 +170,7 @@ void gba_run(unsigned count, unsigned buttons, uint32_t *out, unsigned speed) {
     if (!loaded) return;
     may_seed = may_restore = may_set_clock = false;
     keys = buttons;
-    sound_speed(speed);
+    if (!capture) sound_speed(speed);
     invalid_frame = false;
     for (unsigned i = 0; i < count; ++i) {
         fresh = false;

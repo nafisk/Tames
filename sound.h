@@ -5,10 +5,18 @@
 #include <stdint.h>
 
 // The emulation thread owns the output device and is the only producer.
+enum sound_sink { SOUND_SILENT, SOUND_OFFLINE, SOUND_DEVICE };
+int sound_configure(unsigned sink, double sample_rate, unsigned percent);
+unsigned sound_depth(void);
+unsigned sound_drops(void);
+unsigned sound_underruns(void);
+unsigned sound_first(void); // One-based output frame of first nonzero PCM, zero while waiting.
+unsigned sound_read(int16_t *stereo, unsigned frames);
 int sound_set(double sample_rate, unsigned percent);
 void sound_close(void);
 void sound_speed(unsigned speed);
 void sound_write(const int16_t *stereo, size_t frames);
+int sound_submit(const int16_t *stereo, unsigned bytes);
 unsigned sound_played(void);
 
 #endif
