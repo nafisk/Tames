@@ -6,7 +6,7 @@ import {checkpointIndex, classifyIndexes, initializeIndex, publishIndex} from '.
 import {stageGeneration} from '../storage/generation.mjs'
 import {checkGame, checksum} from '../storage/schema.mjs'
 import {inspectRecovery} from '../storage/recovery.mjs'
-import {verifyBarrier} from '../storage/legacy.mjs'
+import {verifyBarrier, checkLegacyInputs, legacyInputs} from '../storage/legacy.mjs'
 import {validateGba} from '../identity.mjs'
 
 const reservations = new WeakMap()
@@ -41,6 +41,7 @@ export async function reservePath(lock, file, build) {
   const root = rootOf(lock)
   verifyBarrier(root, game)
   const index = classifyIndexes(lock).current.index
+  if (index?.migration) checkLegacyInputs(legacyInputs(root, game), index.migration)
   const legacy = ['.json', '.srm'].some(ext =>
     fs.lstatSync(join(root, game.digest + ext), {throwIfNoEntry: false}))
   if ((legacy && !index?.migration) || index?.migration?.phase === 'staged' ||

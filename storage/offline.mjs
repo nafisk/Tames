@@ -79,6 +79,17 @@ function copy(dir, files) {
   syncDirectory(dir)
 }
 
+function verifyGameTree(dir, digest) {
+  for (const part of ['gba', digest]) {
+    checkPrivateDirectory(dir)
+    const names = fs.readdirSync(dir)
+    if (names.length === 0) return // stopped while creating the tree
+    if (names.length !== 1 || names[0] !== part) throw Error('Choose a new offline destination')
+    dir = join(dir, part)
+  }
+  checkPrivateDirectory(dir)
+}
+
 // The caller must explicitly select a new destination. Only a byte-identical,
 // previously published staging result can be reused after interruption.
 export function stageOffline(game, root, destination) {
@@ -99,7 +110,19 @@ export function stageOffline(game, root, destination) {
       const lock = readPrivate(join(dir, 'migration.lock'), 12).toString()
       if (!/^[1-9]\d{0,9}\n$/.test(lock)) throw Error('Unrecognized destination lock')
       verify(join(dir, 'rollback'), rollback)
-      verify(dir, inputs, ['rollback', 'migration.lock', digest + '.json.pid'])
+      const extra = ['rollback', 'migration.lock', digest + '.json.pid']
+      // A completed staging step can already have a partially converted
+      // game on retry. Recheck the source and every staged input without
+      // copying anything over the destination or following derived links.
+      if (dir === target && fs.lstatSync(join(dir, 'games'), {throwIfNoEntry: false})) {
+        verifyGameTree(join(dir, 'games'), digest)
+        extra.push('games')
+        if (fs.lstatSync(join(dir, 'settings.lock'), {throwIfNoEntry: false})) {
+          readPrivate(join(dir, 'settings.lock'), 12)
+          extra.push('settings.lock')
+        }
+      }
+      verify(dir, inputs, extra)
       compare(rollback, collect(source, digest).rollback)
       marker.check()
     }

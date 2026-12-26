@@ -50,7 +50,7 @@ export function sample(player) {
 // The stripe color is the original ROM's observable reading of the A button.
 export const inputs = [false, true, true, false, true, false]
 
-export async function createV1(t, style) {
+export async function createV1(t, style, rom) {
   if (![0, 1, 2, 3].includes(style)) throw new RangeError('Unknown v1 style')
   prepareWriter()
   const load = name => import(pathToFileURL(join(cache, name)).href)
@@ -59,7 +59,7 @@ export async function createV1(t, style) {
   const dir = mkdtempSync(join(tmpdir(), 'tames-v1-'))
   t.after(() => rmSync(dir, {recursive: true, force: true}))
   const path = join(dir, 'Original fixture.gba')
-  writeFileSync(path, testRom(), {flag: 'wx'})
+  writeFileSync(path, rom ?? testRom(), {flag: 'wx'})
   const clock = frameClock()
   const session = attach(path, {dir, now: clock.now})
   try {
@@ -73,7 +73,11 @@ export async function createV1(t, style) {
       clock.step(session, pressed)
       return sample(session)
     })
-    return {dir, path, id: session.id, prefs, saved, trace}
+    return {dir, path, id: session.id, prefs, saved, trace, reopen: copy => {
+      const restored = attach(path, {dir: copy, now: clock.now})
+      try { return sample(restored) }
+      finally { restored.close() }
+    }}
   } finally {
     session.close()
   }

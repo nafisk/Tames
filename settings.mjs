@@ -1,5 +1,6 @@
 import {gba} from './host/profile.mjs'
 import fs from 'node:fs'
+import {isDeepStrictEqual} from 'node:util'
 import {dirname, join, resolve} from 'node:path'
 import {home} from './session.mjs'
 import {initializeIndex} from './storage/index.mjs'
@@ -244,6 +245,21 @@ export function openSettings({root, lock, game, flags = {}, capabilities = {}, p
     temporary = preview
     return describe()
   }
+  function importLegacy(values) {
+    if (!lock || initializeIndex(lock).migration?.phase !== 'staged')
+      throw Error('No staged migration.')
+    const state = loaded.game
+    const defaults = validateSettings(values, profile, 'game')
+    // An interrupted first write may have installed just the backup.
+    // Complete that pair only when the backup matches this migration.
+    const interrupted = state.files.main.bytes === null && isDeepStrictEqual(state.good, defaults)
+    if (errors.some(e => !(interrupted && e.scope === 'game' && e.code === 'missing')))
+      throw Error('Resolve settings recovery before migration.')
+    const merged = {...defaults, ...state.main}
+    resolveSettings({...layers, game: merged}, {}, profile)
+    if (Object.keys(merged).length) write('game', merged, false)
+    return load()
+  }
   function reset(scope, {confirmed = false} = {}) {
     if (!scopes.includes(scope)) throw Error('Unknown settings scope.')
     if (!confirmed) return {status: 'cancelled'}
@@ -251,5 +267,5 @@ export function openSettings({root, lock, game, flags = {}, capabilities = {}, p
     return {status: 'reset', backup, settings: load()}
   }
   load()
-  return Object.freeze({describe, choose, edit, reset, reload: load})
+  return Object.freeze({describe, choose, edit, reset, importLegacy, reload: load})
 }
