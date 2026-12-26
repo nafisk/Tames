@@ -35,11 +35,11 @@ def check(home):
         page = text(p.wait("Locat"))
         assert "Bridge" in page and ("Locate" in page or "Resume" in page), page[-160:]
 
-    def session():
+    def session(graphics=False):
         return Terminal(env,["--experimental-ffi","--input-type=module","-e",entry],
-                        executable="node",graphics=False,size=(120,36))
+                        executable="node",graphics=graphics,size=(120,36))
 
-    with session() as p:
+    with session(graphics=True) as p:
         p.wait("Leave")
         p.press("ctrl+d")
         p.wait("Leave without saving?")
@@ -59,7 +59,10 @@ def check(home):
         p.press("enter")
         p.wait("Game Boy Advance")
         p.press("enter")
-        p.wait("Resume")
+        # The provisional row also says Resume. Only a verified saved
+        # preview includes the played time alongside the picture.
+        page = text(p.wait("Played"))
+        assert "Bridge" in page and "Resume" in page, page[-200:]
         p.press("enter")
         p.wait("Detach")
         p.press("ctrl+d")
