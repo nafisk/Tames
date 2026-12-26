@@ -1,6 +1,6 @@
 import {presentToMemory} from './presentation.mjs'
 // Private PTY harness. Never run against the normal save location.
-import {openRunner} from '../../host/controller.mjs'
+import {openRunner} from '../../src/app/controller.mjs'
 import {openTerminal} from '../../terminal.mjs'
 import {terminalProbes} from '../../terminal/probes.mjs'
 import {keypadRom} from './keypad.mjs'

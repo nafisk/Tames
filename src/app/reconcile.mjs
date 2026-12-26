@@ -3,7 +3,7 @@ import {fork} from 'node:child_process'
 // Migration verification may temporarily open a core. Do it in a short-lived
 // process before the game runner starts, never in the keyboard controller.
 export async function reconcileLibrary(root, paths = []) {
-  const child = fork(new URL('./reconcile.mjs', import.meta.url), [], {
+  const child = fork(new URL('./v1-entry.mjs', import.meta.url), ['reconcile'], {
     execArgv:['--experimental-ffi'], stdio:['ignore','ignore','ignore','ipc'], serialization:'advanced'
   })
   return new Promise((resolve, reject) => {
@@ -18,11 +18,13 @@ export async function reconcileLibrary(root, paths = []) {
   })
 }
 
-if (import.meta.main && process.send) process.once('message', async ({root, paths}) => {
-  try {
-    const {migrateLibrary} = await import('../src/data/upgrade/migrate.mjs')
-    const results = await migrateLibrary(root, paths)
-    if (process.connected) process.send(results)
-  } catch { process.exitCode = 1 }
-  finally { if (process.connected) process.disconnect() }
-})
+export function startReconciliation() {
+  process.once('message', async ({root, paths}) => {
+    try {
+      const {migrateLibrary} = await import('../data/upgrade/migrate.mjs')
+      const results = await migrateLibrary(root, paths)
+      if (process.connected) process.send(results)
+    } catch { process.exitCode = 1 }
+    finally { if (process.connected) process.disconnect() }
+  })
+}

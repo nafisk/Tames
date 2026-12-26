@@ -4,10 +4,10 @@ import {spawnSync} from 'node:child_process'
 import {join} from 'node:path'
 import {chmodSync, existsSync, symlinkSync, writeFileSync} from 'node:fs'
 import {libraryEntry, updateCatalog} from '../../src/data/library/catalog.mjs'
-import {inspectCommand} from '../../inspection.mjs'
-import {openRunner} from '../../host/controller.mjs'
+import {inspectCommand} from '../../src/app/inspection.mjs'
+import {openRunner} from '../../src/app/controller.mjs'
 import {keypadRom} from '../fixtures/keypad.mjs'
-import {parseCommand} from '../../cli.mjs'
+import {parseCommand} from '../../src/app/cli.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
 
 const flags = {}

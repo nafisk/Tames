@@ -4,7 +4,7 @@ import {initializeIndex,retryPublication} from './index.mjs'
 import {resolveTransition} from './transition.mjs'
 import {ownedGame,publicationPending} from '../lock.mjs'
 import {ownCapture,readGeneration} from './generation.mjs'
-import {generationSnapshot} from '../../../host/snapshot.mjs'
+import {generationSnapshot} from '../../runtime/snapshot.mjs'
 import {checkGame,checksum,fingerprintId} from './schema.mjs'
 
 function currentPosition(lock,build) {

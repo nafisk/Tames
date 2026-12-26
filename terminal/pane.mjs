@@ -1,5 +1,5 @@
 import {terminalProbes, graphicsProbe} from './probes.mjs'
-import {inspectAudio} from '../host/probe.mjs'
+import {inspectAudio} from '../src/app/probe.mjs'
 
 // Accessing stdout installs Node's SIGWINCH size refresh. Do this before
 // our listener so even the first resize sees the new dimensions.

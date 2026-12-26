@@ -1,4 +1,4 @@
-import {doctor} from '../doctor.mjs'
+import {doctor} from '../src/app/doctor.mjs'
 import {menu} from './menu.mjs'
 
 export async function checkSetup({root, pane, probes, env, liveBuild, back='home'} = {}) {

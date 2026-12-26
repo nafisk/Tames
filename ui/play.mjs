@@ -1,5 +1,5 @@
 import {basename,extname} from 'node:path'
-import {videoOptions} from '../host/launch.mjs'
+import {videoOptions} from '../src/app/launch.mjs'
 import {bindings} from './bindings.mjs'
 import {inputFocus} from './focus.mjs'
 import {pauseMenu,leaveDecision} from './pause.mjs'

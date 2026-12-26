@@ -1,6 +1,6 @@
 import {PassThrough} from 'node:stream'
 import {createCliRenderer, NativeSession, TextRenderable, resolveImageRenderProtocol} from '@opentui/core'
-import {measurements, measureWriter} from '../host/metrics.mjs'
+import {measurements, measureWriter} from '../src/runtime/metrics.mjs'
 import {pictures} from './picture.mjs'
 import {layout, screenText} from './layout.mjs'
 import {illustrations} from './illustrations.mjs'

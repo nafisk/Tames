@@ -341,7 +341,7 @@ test('a staged generation changed before low-space retry cannot become current',
   assert.equal(writer.status().failed, true)
 })
 
-import {checkpointService} from '../../../host/checkpoints.mjs'
+import {checkpointService} from '../../../src/runtime/checkpoints.mjs'
 import {randomUUID} from 'node:crypto'
 
 // Exercise the shipping worker including structured clone, compression,

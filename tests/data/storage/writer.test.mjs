@@ -164,9 +164,9 @@ test('a failed active write halts the queue and reports a pending explicit comma
 
 import {Worker} from 'node:worker_threads'
 import {join} from 'node:path'
-import {checkpointService} from '../../../host/checkpoints.mjs'
-import {measurements} from '../../../host/metrics.mjs'
-import {gameRunner} from '../../../host/runner.mjs'
+import {checkpointService} from '../../../src/runtime/checkpoints.mjs'
+import {measurements} from '../../../src/runtime/metrics.mjs'
+import {gameRunner} from '../../../src/runtime/runner.mjs'
 import {testConsole, simulated} from '../../fixtures/console.mjs'
 import {keypadRom} from '../../fixtures/keypad.mjs'
 import {mgba} from '../../../src/systems/mgba/mgba.mjs'

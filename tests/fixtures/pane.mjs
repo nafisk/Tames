@@ -1,7 +1,7 @@
-import {presentFirst} from '../../host/startup.mjs'
-import {frameDelivery} from '../../host/frames.mjs'
+import {presentFirst} from '../../src/app/startup.mjs'
+import {frameDelivery} from '../../src/runtime/frames.mjs'
 import {openMeasuredTerminal} from '../../terminal.mjs'
-import {openRunner} from '../../host/controller.mjs'
+import {openRunner} from '../../src/app/controller.mjs'
 import {keypadRom} from './keypad.mjs'
 
 if (!process.env.TAMES_HOME || process.argv[2] !== process.env.TAMES_HOME) throw Error('Use the isolated PTY test.')

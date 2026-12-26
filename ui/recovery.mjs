@@ -1,5 +1,5 @@
 import {home} from '../src/data/session.mjs'
-import {recoveryOwner} from '../host/recovery.mjs'
+import {recoveryOwner} from '../src/app/recovery.mjs'
 import {openFailure,recoveryFailure} from '../src/data/storage/recovery.mjs'
 import {menu} from './menu.mjs'
 import {decision,pathField} from './decision.mjs'

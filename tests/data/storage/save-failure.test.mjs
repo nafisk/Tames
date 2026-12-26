@@ -3,9 +3,9 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import {join} from 'node:path'
 import {storageFixture} from '../../fixtures/storage.mjs'
-import {openVerified} from '../../../host/controller.mjs'
+import {openVerified} from '../../../src/app/controller.mjs'
 import {keypadRom, keypadLog} from '../../fixtures/keypad.mjs'
-import {parseCommand} from '../../../cli.mjs'
+import {parseCommand} from '../../../src/app/cli.mjs'
 import {lockGame} from '../../../src/data/lock.mjs'
 import {readBackup} from '../../../src/data/storage/portable.mjs'
 import {peekCatalog} from '../../../src/data/library/catalog.mjs'
@@ -226,7 +226,7 @@ test('a 4× detach supersedes an older autosave, then both launcher routes resum
   })
 
 test('a failed source sync cancels the reservation and leaves recovery with the original owner', async t => {
-  const {switchGame} = await import('../../../host/switch.mjs')
+  const {switchGame} = await import('../../../src/app/switch.mjs')
   const {testRom} = await import('../../../src/diagnostics/test-rom.mjs')
   const {readGba} = await import('../../../src/systems/identity.mjs')
   const f = setup(t)
@@ -337,7 +337,7 @@ test('slot publication failure allows copy, blocks saves and completes exactly o
   assert.ok(runner.receipt)
 })
 
-import {switchGame} from '../../../host/switch.mjs'
+import {switchGame} from '../../../src/app/switch.mjs'
 test('an autosave failing during Library selection still owns the source through Retry and detach',async t=>{
   const f=setup(t)
   const source=await f.open(undefined,'silent')

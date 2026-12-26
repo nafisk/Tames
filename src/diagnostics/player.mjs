@@ -4,7 +4,7 @@ import {readGba} from '../systems/identity.mjs'
 import {atomic,demoDirectory,home,openSession} from '../data/session.mjs'
 import {openGame} from '../systems/mgba/mgba.mjs'
 import {testRom} from './test-rom.mjs'
-import {playback} from '../../playback.mjs'
+import {playback} from '../runtime/playback.mjs'
 
 function lastPersonal(last) {
   if (!existsSync(last)) return null

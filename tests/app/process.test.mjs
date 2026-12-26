@@ -4,9 +4,10 @@ import assert from 'node:assert/strict'
 import {fork, spawnSync} from 'node:child_process'
 import {once} from 'node:events'
 import {setTimeout as delay} from 'node:timers/promises'
-import {openRunner, matchesReply, openView, claimKeyboard} from '../../host/controller.mjs'
+import {openRunner, matchesReply, openView, claimKeyboard} from '../../src/app/controller.mjs'
 import {closeSync, openSync, readFileSync} from 'node:fs'
 import {join} from 'node:path'
+import {fileURLToPath} from 'node:url'
 import {PassThrough} from 'node:stream'
 import {storageFixture} from '../fixtures/storage.mjs'
 import {keypadRom, keypadLog} from '../fixtures/keypad.mjs'
@@ -21,8 +22,22 @@ async function play(t, root, settings = {}) {
 
 test('the controller loads without FFI and never imports the native adapter', () => {
   const check = spawnSync(process.execPath, ['--input-type=module', '-e',
-    "import '../../host/controller.mjs'"], {encoding: 'utf8', cwd: new URL('.', import.meta.url)})
+    "import '../../src/app/controller.mjs'"], {encoding: 'utf8', cwd: new URL('.', import.meta.url)})
   assert.equal(check.status, 0, check.stderr)
+})
+
+test('a writer cannot be started as a public command or selected by file path', t => {
+  const {root, env, snapshot} = storageFixture(t)
+  const entry = fileURLToPath(new URL('../../src/app/v1-entry.mjs', import.meta.url))
+  const child = fileURLToPath(new URL('../../src/runtime/child.mjs', import.meta.url))
+  for (const args of [[entry, 'runner', 'id', 'branch'], [entry, 'reconcile'], [entry, 'recovery'],
+    [entry, child], [child, 'runner', 'id', 'branch']]) {
+    const result = spawnSync(process.execPath, ['--experimental-ffi', ...args], {cwd:root, env})
+    assert.ifError(result.error)
+    assert.equal(result.status, 1)
+    assert.match(result.stderr.toString(), /Private (game|player) channel required/)
+    assert.deepEqual(snapshot(), [])
+  }
 })
 
 test('private game process owns the lock and samples real game inputs while running', {timeout: 8000}, async t => {
@@ -58,7 +73,7 @@ test('private game process owns the lock and samples real game inputs while runn
 
 test('a duplicate operation and stale session or branch never mutate game state', async t => {
   const {dir} = storageFixture(t)
-  const child = fork(new URL('../../host/child.mjs', import.meta.url), ['session', 'branch'],
+  const child = fork(new URL('../../src/app/v1-entry.mjs', import.meta.url), ['runner', 'session', 'branch'],
     {serialization: 'advanced', stdio: ['ignore', 'ignore', 'ignore', 'ipc']})
   const watchdog = setTimeout(() => child.kill('SIGKILL'), 5000).unref()
   child.once('exit', () => clearTimeout(watchdog))

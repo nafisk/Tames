@@ -5,7 +5,7 @@ import {lstatSync} from 'node:fs'
 import {basename, join} from 'node:path'
 import {writerHistory} from './history.mjs'
 
-export const recordedStep = 11
+export const recordedStep = 12
 const steps = [6, 7, 8, 9, 10, 11, 12, 13, 101]
 
 // Step, destination directory, original paths. Zero keeps the entire path.
@@ -100,7 +100,8 @@ const additions = [
   [0, '', `
     docs/verification/phase-0-baseline.md scripts/history.mjs scripts/suites.mjs
     scripts/verify-layout.mjs`],
-  [8, 'tests/fixtures/', 'fixtures/archived-v1.mjs fixtures/v1-homes.mjs']
+  [8, 'tests/fixtures/', 'fixtures/archived-v1.mjs fixtures/v1-homes.mjs'],
+  [0, '', 'src/app/v1-entry.mjs', 12]
 ]
 
 export function sourcePath(file) {
@@ -132,7 +133,8 @@ function checkPaths(paths) {
 
 function project(rows, step) {
   const paths = []
-  for (const [move, dir, sources] of rows) {
+  for (const [move, dir, sources, addedAt = 0] of rows) {
+    if (step < addedAt) continue
     for (const source of sources.trim().split(/\s+/)) {
       if (!move || move > step) paths.push(source)
       else if (dir !== 'retire') paths.push(dir + basename(source))

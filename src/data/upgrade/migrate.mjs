@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import {dirname, join} from 'node:path'
 import {mgba, nativeBuild} from '../../systems/mgba/mgba.mjs'
-import {generationSnapshot} from '../../../host/snapshot.mjs'
+import {generationSnapshot} from '../../runtime/snapshot.mjs'
 import {openSettings} from '../settings.mjs'
 import {readGba, validateGba} from '../../systems/identity.mjs'
 import {gameKey, libraryEntry, readCatalog, updateCatalog} from '../library/catalog.mjs'

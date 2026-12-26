@@ -1,5 +1,5 @@
-import {gba} from './src/systems/profile.mjs'
-import {retroPad} from './src/systems/mgba/mgba-input.mjs'
+import {gba} from '../systems/profile.mjs'
+import {retroPad} from '../systems/mgba/mgba-input.mjs'
 
 // Keep the original player on the same bindings while the new host is isolated.
 const buttons = Object.fromEntries(gba.buttons.map(name => [gba.bindings[name], retroPad([name])]))

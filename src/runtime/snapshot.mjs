@@ -1,4 +1,4 @@
-import {checkGame, checkRef, checksum, encodeRecord, filenames, fingerprintId, limits} from '../src/data/storage/schema.mjs'
+import {checkGame, checkRef, checksum, encodeRecord, filenames, fingerprintId, limits} from '../data/storage/schema.mjs'
 
 function damaged() {
   return Object.assign(Error('Damaged checkpoint. Keep the previous copy.'), {code: 'ECHECKPOINT'})

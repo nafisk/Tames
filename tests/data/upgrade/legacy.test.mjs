@@ -16,7 +16,7 @@ import {convertLegacy} from '../../../src/data/upgrade/migrate.mjs'
 import {lockGame} from '../../../src/data/lock.mjs'
 import {checkpointIndex, initializeIndex, publishIndex} from '../../../src/data/storage/index.mjs'
 import {readGeneration, stageGeneration} from '../../../src/data/storage/generation.mjs'
-import {captureMoment, generationSnapshot} from '../../../host/snapshot.mjs'
+import {captureMoment, generationSnapshot} from '../../../src/runtime/snapshot.mjs'
 import {openSettings} from '../../../src/data/settings.mjs'
 import {cartridgeRom} from '../../fixtures/cartridges.mjs'
 

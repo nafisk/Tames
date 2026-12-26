@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import {terminalInput} from '../../terminal/input.mjs'
 import {terminalProbes} from '../../terminal/probes.mjs'
 import {inputFocus} from '../../ui/focus.mjs'
-import {openRunner, routeInput} from '../../host/controller.mjs'
+import {openRunner, routeInput} from '../../src/app/controller.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
 import {keypadRom} from '../fixtures/keypad.mjs'
 

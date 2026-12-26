@@ -16,7 +16,7 @@ export async function openRunner({purpose = 'play', scripted = false, onSaveFail
   const session = randomUUID(), branch = randomUUID()
   const origin = scripted ? 0 : monotonic()
   const now = () => monotonic() - origin
-  const child = fork(new URL('./child.mjs', import.meta.url), [session, branch], {
+  const child = fork(new URL('./v1-entry.mjs', import.meta.url), ['runner', session, branch], {
     execArgv: ['--experimental-ffi'], stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
     serialization: 'advanced'
   })

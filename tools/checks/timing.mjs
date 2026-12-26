@@ -5,9 +5,9 @@ import fs from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
-import {openRunner,openView} from '../../host/controller.mjs'
-import {frameDelivery} from '../../host/frames.mjs'
-import {presentFirst} from '../../host/startup.mjs'
+import {openRunner,openView} from '../../src/app/controller.mjs'
+import {frameDelivery} from '../../src/runtime/frames.mjs'
+import {presentFirst} from '../../src/app/startup.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
 
 export async function measurePlay() {

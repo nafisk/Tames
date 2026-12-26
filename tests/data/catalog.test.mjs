@@ -13,7 +13,7 @@ import {libraryStatus, rebuildRecents, repairLibrary} from '../../src/data/libra
 import {readGba} from '../../src/systems/identity.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
 import {mgba, nativeBuild} from '../../src/systems/mgba/mgba.mjs'
-import {captureMoment} from '../../host/snapshot.mjs'
+import {captureMoment} from '../../src/runtime/snapshot.mjs'
 
 const game = letter => ({system: 'gba', digest: letter.repeat(64)})
 const entry = letter => libraryEntry(game(letter), '/fixtures/' + letter + '.gba', 1)

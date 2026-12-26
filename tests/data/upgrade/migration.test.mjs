@@ -16,7 +16,7 @@ import {gameKey, readCatalog, updateCatalog} from '../../../src/data/library/cat
 import {hideGame} from '../../../src/data/library/activity.mjs'
 import {browse, locate, rowAction} from '../../../src/data/library/query.mjs'
 import {repairFromMenu} from '../../../ui/home.mjs'
-import {resolveLaunch} from '../../../host/launch.mjs'
+import {resolveLaunch} from '../../../src/app/launch.mjs'
 
 const id = f => ({system: 'gba', digest: f.id})
 function withLock(f, fn) {
