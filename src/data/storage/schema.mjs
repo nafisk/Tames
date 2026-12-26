@@ -1,6 +1,6 @@
 import {isAbsolute, join} from 'node:path'
 import {checkPrivateDirectory, readPrivate} from '../files.mjs'
-import {checkGame, checkId, checkRef, expect, fields, filenames, hash, limits, manifestCodec,
+import {checkGame, checkId, checkRef, expect, fields, filenames, hash, limits, manifestCodec, manifestPart,
   number, recordCodec, text} from '../../contracts/records.mjs'
 
 export function emptyIndex(game) {
@@ -78,11 +78,12 @@ export function decodeRecord(bytes, kind, game, id) {
   return (kind === 'index' ? indexCodec : manifestCodec).decode(bytes, game, id)
 }
 
-export function readGenerationPart(dir, id, part) {
+export function readGenerationPart(dir, id, part, manifest) {
   checkId(id)
   expect(part === 'manifest' || Object.hasOwn(filenames, part), 'payload name')
   const folder = join(dir, 'generations', id)
   for (const path of [dir, join(dir, 'generations'), folder]) checkPrivateDirectory(path)
-  const file = part === 'manifest' ? 'manifest.json' : filenames[part]
-  return readPrivate(join(folder, file), limits[part])
+  if (part === 'manifest') return readPrivate(join(folder, 'manifest.json'), limits.manifest)
+  expect(manifest?.id === id, 'generation identity')
+  return readPrivate(join(folder, filenames[part]), manifestPart(manifest, part).stored)
 }

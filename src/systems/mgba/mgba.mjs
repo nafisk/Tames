@@ -1,7 +1,7 @@
 import {maxStateBytes, memoryKind, stateMemory, checkClock, validateState, decodeCheckpoint} from './state.mjs'
 import {deflateRawSync} from 'node:zlib'
 import {verifyBuild} from './compat.mjs'
-import {checksum} from '../../contracts/records.mjs'
+import {checksum, gbaSave} from '../../contracts/records.mjs'
 import {sealSnapshot, verifySnapshot} from '../../contracts/snapshot.mjs'
 import {validateGba} from '../identity.mjs'
 import {gba} from '../profile.mjs'
@@ -25,7 +25,7 @@ function readRam(core) {
 }
 
 function readClock(core) {
-  const bytes = Buffer.alloc(20)
+  const bytes = Buffer.alloc(gbaSave.maxima.clock)
   const status = core.gba_get_clock(bytes, bytes.length)
   if (status === 0) return null
   if (status !== 1) throw Error('Cannot read cartridge clock.')
@@ -54,7 +54,9 @@ export function restoreCheckpoint(core, saved, build, screen) {
 
 function captureNative(core) {
   const size = core.gba_state_size()
-  if (!size || size > maxStateBytes) throw Error('Invalid native state size.')
+  const capacity = core.gba_ram_size()
+  memoryKind(core.gba_ram_type(), capacity)
+  if (size !== gbaSave.stateBytes(capacity)) throw Error('Invalid native state size.')
   const state = Buffer.alloc(size)
   if (!core.gba_save(state, size)) throw Error('Cannot create a checkpoint.')
   const ram = readRam(core)
@@ -97,8 +99,8 @@ export function openGba(bind,rom,saved=null,{civilTime} = {}) {
   try {
     const build = loadedBuild(core)
     acquire()
-    const screen=Buffer.alloc(240*160*4)
-    const pixels=new Uint32Array(screen.buffer,screen.byteOffset,240*160)
+    const screen=Buffer.alloc(gbaSave.maxima.frame)
+    const pixels=new Uint32Array(screen.buffer,screen.byteOffset,gba.width*gba.height)
     if(saved) restoreCheckpoint(core, saved, build, screen)
     const fps=core.gba_fps()
     if(!(fps>59&&fps<61)) throw Error('Unsupported GBA timing.')
@@ -122,7 +124,7 @@ export function openGba(bind,rom,saved=null,{civilTime} = {}) {
         // The legacy run() API exposes unused high bytes as zero.
         for (let i = 3; i < frame.length; i += 4) frame[i] = 255
         return sealSnapshot({game, build, width: gba.width, height: gba.height, format: 'xrgb8888-le',
-          cartridge, clock: clock ? 'cartridge-v1' : 'none',
+          cartridge, clock: clock ? gbaSave.clockFormat : 'none',
           payloads: {state, frame, ...(ram.length && {battery: ram}), ...(clock && {clock})}})
       },
       restore(snapshot) {
@@ -173,7 +175,8 @@ export function openGba(bind,rom,saved=null,{civilTime} = {}) {
         // Called on a disposable cold boot only. The core enforces a
         // single seed before any step, reset or restore.
         if (!(bytes instanceof Uint8Array) || bytes.buffer instanceof SharedArrayBuffer ||
-            ![512, 8192, 32768, 65536, 131072].includes(bytes.length) || readClock(core) ||
+            !bytes.length || !Object.values(gbaSave.memorySizes).some(sizes => sizes.includes(bytes.length)) ||
+            readClock(core) ||
             !core.gba_write_ram(bytes, bytes.length))
           throw Error('Cannot initialize cartridge memory.')
         const readback = readRam(core)

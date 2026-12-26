@@ -58,7 +58,7 @@ function inspectCandidate(dir, name, game) {
       const key = Object.keys(manifest.payloads).find(part => filenames[part] === file)
       const meta = manifest.payloads[key]
       if (!meta) throw Error('Unknown retired file.')
-      decodePart(readPrivate(join(dir, file), meta.stored), meta, key)
+      decodePart(readPrivate(join(dir, file), meta.stored), manifest, key)
     }
   }
   return {name, id, hash, retired: !!retired}

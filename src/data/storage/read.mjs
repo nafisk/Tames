@@ -3,12 +3,13 @@ import {inflateRawSync} from 'node:zlib'
 import {join} from 'node:path'
 import {ownedGame} from '../lock.mjs'
 import {checkPrivateDirectory, readPrivate} from '../files.mjs'
-import {checkRef, checksum, filenames, limits} from '../../contracts/records.mjs'
+import {checkRef, checksum, filenames, limits, manifestPart} from '../../contracts/records.mjs'
 import {decodeRecord} from './schema.mjs'
 
-// Only called with length-checked metadata from a verified manifest.
-export function decodePart(bytes, meta, part) {
-  if (bytes.length === meta.stored && checksum(bytes) === (meta.storedHash ?? meta.hash)) {
+export function decodePart(bytes, manifest, part) {
+  const meta = manifestPart(manifest, part)
+  if (bytes instanceof Uint8Array && !(bytes.buffer instanceof SharedArrayBuffer) &&
+      bytes.byteLength === meta.stored && checksum(bytes) === (meta.storedHash ?? meta.hash)) {
     if (meta.encoding === 'raw') return bytes
     const {buffer, engine} = inflateRawSync(bytes, {info: true, maxOutputLength: meta.decoded})
     if (engine.bytesWritten === bytes.length && buffer.length === meta.decoded &&
@@ -25,7 +26,7 @@ export function verifyGeneration(dir, game, ref) {
   const payloads = {}
   for (const [part, meta] of Object.entries(manifest.payloads)) {
     const bytes = readPrivate(join(dir, filenames[part]), meta.stored)
-    payloads[part] = decodePart(bytes, meta, part)
+    payloads[part] = decodePart(bytes, manifest, part)
   }
   if (fs.readdirSync(dir).length !== Object.keys(manifest.payloads).length + 1)
     throw Error('Unexpected generation files')

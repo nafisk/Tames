@@ -29,18 +29,20 @@ function autosave(writer, snapshot) {
   return writer.submit({...state, kind: 'autosave', sequence: state.sequence + 1, snapshot})
 }
 
-// Exercise the real writer and filesystem with a constant-size test
-// system. The separate GBA tests use full frames and cartridge data.
+// Exercise the real writer with one fixed-size, battery-free GBA layout.
+const stateSize = 0x61000 + 32 + 16
+const frameSize = 240 * 160 * 4
+const maxBytes = 5 * (limits.manifest + stateSize + frameSize) + 3 * limits.index + 32
 function fixed(n) {
-  const state = Buffer.alloc(128)
+  const state = Buffer.alloc(stateSize)
   state.writeUInt32LE(n)
   return {frameNumber: n, activeMs: n * 5000, capturedAt: 1800000000000 + n,
-    width: 8, height: 8, format: 'xrgb8888-le', cartridge: 'none', clock: 'none', build,
-    payloads: {state, frame: Buffer.alloc(256, n & 255)}}
+    width: 240, height: 160, format: 'xrgb8888-le', cartridge: 'none', clock: 'none', build,
+    payloads: {state, frame: Buffer.alloc(frameSize, n & 255)}}
 }
 
 test('autosave storage stays bounded with a fixed set of protected generations', async t => {
-  const {lock, dir, write, names} = setup(t, {...game, system: 'fixture'})
+  const {lock, dir, write, names} = setup(t)
   const base = write(fixed(0))
   const pin = base.histories[0].current
   const next = structuredClone(base)
@@ -49,7 +51,6 @@ test('autosave storage stays bounded with a fixed set of protected generations',
   publishIndex(lock, base, next)
   const writer = saveWriter(lock)
   const count = process.env.TAMES_RETENTION_STRESS === '1' ? 10000 : 12
-  const maxBytes = 5 * (limits.manifest + 384) + 3 * limits.index + 32
   let high = 0, highBytes = 0
   const mkdtemp = fs.mkdtempSync
   fs.mkdtempSync = function (prefix, ...args) {
@@ -349,7 +350,7 @@ import {randomUUID} from 'node:crypto'
 // publication, verification, pruning and re-opening the final position.
 test('integrated autosave worker stays bounded with one locked slot through two restarts',async t=>{
   const {dir}=storageFixture(t)
-  const identity={...game,system:'fixture'}
+  const identity=game
   const count=process.env.TAMES_WORKER_STRESS==='1'?10000:12
   let number=0
   const player={describe:()=>({snapshots:true,build}),capture:()=>({...fixed(number),game:identity})}
@@ -366,7 +367,6 @@ test('integrated autosave worker stays bounded with one locked slot through two 
   const names=()=>fs.readdirSync(join(folder,'generations'))
   const pinned=join(folder,'generations',ref.id)
   const original=fs.readdirSync(pinned).map(name=>[name,fs.readFileSync(join(pinned,name))])
-  const maxBytes=5*(limits.manifest+384)+3*limits.index+32
   let high=0,highBytes=0
   const service=await open()
   try {

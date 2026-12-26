@@ -1,11 +1,12 @@
 import fs from 'node:fs'
+import {timedCapture} from '../../contracts/snapshot.mjs'
 import {decodePart} from './read.mjs'
 import {randomBytes} from 'node:crypto'
 import {basename, dirname, join, resolve} from 'node:path'
 import {ownedGame} from '../lock.mjs'
 import {checkGame, checkRef, checksum, filenames, fingerprintId, limits} from '../../contracts/records.mjs'
 import {decodeRecord, encodeRecord, readGenerationPart} from './schema.mjs'
-import {checkPrivateDirectory, readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
+import {archivePrivate, checkPrivateDirectory, readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
 import {describeGeneration, ownCapture, readGeneration, stageGeneration} from './generation.mjs'
 import {checkpointIndex, classifyIndexes, initializeIndex} from './index.mjs'
 import {commitTransition} from './transition.mjs'
@@ -24,7 +25,7 @@ export function cartridgeEvidence(lock, ref) {
   const record = readGenerationPart(lock.dir, ref.id, 'manifest')
   if (checksum(record) !== ref.hash) throw Error('Changed cartridge manifest.')
   const manifest = decodeRecord(record, 'manifest', game, ref.id)
-  const battery = readGenerationPart(lock.dir, ref.id, 'battery')
+  const battery = readGenerationPart(lock.dir, ref.id, 'battery', manifest)
   lock.assertHeld()
   return {ref, manifest, battery}
 }
@@ -70,20 +71,20 @@ function rawFiles(source, visit, relative = '', depth = 0) {
   for (const item of fs.readdirSync(dir, {withFileTypes: true}).sort((a, b) => a.name.localeCompare(b.name))) {
     const name = join(relative, item.name)
     if (item.isDirectory()) rawFiles(source, visit, name, depth + 1)
-    else if (item.isFile()) visit(name, readPrivate(join(source, name), limits.state))
+    else if (item.isFile()) visit(name, join(source, name))
     else throw Error('Cannot back up a link or special file.')
   }
 }
 
 function recoveryFiles(lock, visit) {
   const {digest} = ownedGame(lock)
-  rawFiles(lock.dir, (name, bytes) => {
-    if (name !== 'session.lock') visit(join('game', name), bytes)
+  rawFiles(lock.dir, (name, path) => {
+    if (name !== 'session.lock') visit(join('game', name), path)
   })
   for (const ext of ['.json', '.srm']) {
     const name = digest + ext
     const path = join(rootOf(lock), name)
-    if (exists(path)) visit(join('legacy', name), readPrivate(path, limits.state))
+    if (exists(path)) visit(join('legacy', name), path)
   }
   lock.assertHeld()
 }
@@ -91,11 +92,19 @@ function recoveryFiles(lock, visit) {
 // Never decode a damaged index to decide what survives. The list comes
 // from directory entries and never from paths supplied by a backup file.
 function copyRaw(destination, excluded, collect, onVerified) {
+  // Disk sources keep the original per-file backup ceiling. In-memory
+  // sources are already bounded by the verified capture or cartridge.
+  function transfer(path, source, verify = false) {
+    if (typeof source === 'string') return archivePrivate(source, path, limits.state, verify)
+    if (!verify) writeNew(path, source)
+    else if (!readPrivate(path, source.length).equals(source)) throw Error('Backup verification failed.')
+    return {size:source.length, hash:checksum(source)}
+  }
   const records = []
   let header
   function write(dir) {
     const folders = new Set()
-    collect((name, bytes) => {
+    collect((name, source) => {
       const path = join(dir, name)
       let folder = dirname(path)
       fs.mkdirSync(folder, {recursive: true, mode: 0o700})
@@ -103,8 +112,7 @@ function copyRaw(destination, excluded, collect, onVerified) {
         folders.add(folder)
         folder = dirname(folder)
       }
-      writeNew(path, bytes)
-      records.push({name, size: bytes.length, hash: checksum(bytes)})
+      records.push({name, ...transfer(path, source)})
     })
     if (!records.length) throw Error('No surviving files to copy.')
     for (const folder of [...folders].sort((a, b) => b.length - a.length)) syncDirectory(folder)
@@ -115,10 +123,11 @@ function copyRaw(destination, excluded, collect, onVerified) {
     checkPrivateDirectory(dir)
     if (!readPrivate(join(dir, 'backup.json'), header.length).equals(header)) throw Error('Invalid backup list.')
     let n = 0
-    collect((name, bytes) => {
+    collect((name, source) => {
       const expected = records[n++]
-      if (expected?.name !== name || checksum(bytes) !== expected.hash ||
-          !readPrivate(join(dir, name), bytes.length).equals(bytes)) throw Error('Backup verification failed.')
+      if (expected?.name !== name) throw Error('Source files changed during backup.')
+      const {size,hash} = transfer(join(dir,name), source, true)
+      if (size !== expected.size || hash !== expected.hash) throw Error('Backup verification failed.')
     })
     if (n !== records.length) throw Error('Source files changed during backup.')
   }
@@ -171,7 +180,7 @@ export function readBackup(folder) {
   for (const part of keys) {
     const {stored} = manifest.payloads[part]
     const bytes = readPrivate(join(dir, filenames[part]), stored)
-    try { payloads[part] = decodePart(bytes, manifest.payloads[part], part) }
+    try { payloads[part] = decodePart(bytes, manifest, part) }
     catch { throw Error('Changed backup payload.') }
   }
   if (fs.readdirSync(dir).length !== keys.length + 2) throw Error('Unexpected backup contents.')
@@ -192,7 +201,7 @@ function exportCopy(lock, destination, kind, ref, {manifest, payloads}) {
     for (const [name, bytes] of Object.entries(payloads)) {
       if (kind !== 'checkpoint' && name !== 'battery') continue
       const stored = manifest.payloads[name].encoding === 'raw' ? bytes :
-        readGenerationPart(lock.dir, ref.id, name)
+        readGenerationPart(lock.dir, ref.id, name, manifest)
       writeNew(join(dir, filenames[name]), stored)
     }
     writeNew(join(dir, 'backup.json'), metadata)
@@ -281,7 +290,7 @@ export async function prepareAdoption(lock, {verify, rom, source, backup, frozen
   if (!trial.verified) return {...trial, backup: saved.destination}
 
   const {snapshot, frames, seeded, ...details} = trial
-  const {hashes: _, ...moment} = ownCapture(snapshot)
+  const moment = ownCapture(timedCapture(snapshot,{frameNumber:frames,activeMs:0,capturedAt:trial.capturedAt}))
   checkGame(moment.game,game)
   checkMemory(moment,moment.payloads)
   const {frame} = moment.payloads

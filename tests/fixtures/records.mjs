@@ -10,8 +10,8 @@ export function capture(seed = 1) {
     frameNumber: seed, activeMs: seed * 16, capturedAt: 1700000000000 + seed,
     width: 240, height: 160, format: 'xrgb8888-le', cartridge: 'flash', clock: 'cartridge-v1',
     build: {...build},
-    payloads: {state: Buffer.alloc(100, seed), frame: Buffer.alloc(240 * 160 * 4, seed + 1),
-      battery: Buffer.alloc(65536, seed + 2), clock: Buffer.alloc(16, seed + 3)}
+    payloads: {state: Buffer.alloc(0x61000 + 48 + 65536 + 16, seed), frame: Buffer.alloc(240 * 160 * 4, seed + 1),
+      battery: Buffer.alloc(65536, seed + 2), clock: Buffer.alloc(20, seed + 3)}
   }
 }
 

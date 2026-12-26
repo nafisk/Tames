@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import {test} from 'node:test'
 import {storageFixture} from '../../fixtures/storage.mjs'
-import {game, capture, build} from '../../fixtures/records.mjs'
+import {game, capture, build, manifest} from '../../fixtures/records.mjs'
 import {lockGame} from '../../../src/data/lock.mjs'
 import {readGeneration, stageGeneration} from '../../../src/data/storage/generation.mjs'
 import {initializeIndex, checkpointIndex, publishIndex, classifyIndexes} from '../../../src/data/storage/index.mjs'
@@ -298,15 +298,20 @@ test('the test console plays beyond five seconds and exits without a worker or s
 test('compression rejects trailing bytes, truncated data, wrong decoded hashes and expansion over the declared length', async () => {
   const {deflateRawSync} = await import('node:zlib')
   const {decodePart} = await import('../../../src/data/storage/read.mjs')
-  const raw = Buffer.alloc(65536, 7)
+  const raw = capture(7).payloads.state
   const encoded = deflateRawSync(raw)
-  const decode = (stored, fields) => decodePart(stored, {hash: checksum(raw), encoding: 'deflate',
-    stored: stored.length, storedHash: checksum(stored), decoded: raw.length, ...fields}, 'state')
+  const record = manifest()
+  const decode = (stored, fields) => {
+    record.payloads.state = {hash: checksum(raw), encoding: 'deflate',
+      stored: stored.length, storedHash: checksum(stored), decoded: raw.length, ...fields}
+    return decodePart(stored, record, 'state')
+  }
   assert.deepEqual(decode(encoded), raw)
   assert.throws(() => decode(Buffer.concat([encoded, Buffer.from([0])])))
   assert.throws(() => decode(encoded.subarray(0, -1)))
   assert.throws(() => decode(encoded, {hash: '0'.repeat(64)}))
   assert.throws(() => decode(encoded, {decoded: raw.length - 1}))
+  assert.throws(() => decode(deflateRawSync(Buffer.alloc(raw.length + 1))), {code: 'ERR_BUFFER_TOO_LARGE'})
 })
 
 test('resuming an older or newer timeline resets the five-second deadline only after admission', async t => {

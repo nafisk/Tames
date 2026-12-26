@@ -6,7 +6,7 @@ import {decodeCheckpoint} from '../../systems/mgba/state.mjs'
 import {gba} from '../../systems/profile.mjs'
 import {sealSnapshot} from '../../contracts/snapshot.mjs'
 import {validateSettings} from '../settings.mjs'
-import {checkGame, checksum} from '../../contracts/records.mjs'
+import {checkGame, checksum, gbaSave} from '../../contracts/records.mjs'
 import {home} from '../root.mjs'
 import {lockMigration} from '../lock.mjs'
 import {checkPrivateDirectory, readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
@@ -196,7 +196,7 @@ export function legacyInputs(dir, game) {
   const read = (file, limit) => fs.lstatSync(file, {throwIfNoEntry: false}) ?
     readPrivate(file, limit) : null
   const checkpoint = read(path, checkpointLimit)
-  const battery = read(join(dir, digest + '.srm'), 131072)
+  const battery = read(join(dir, digest + '.srm'), gbaSave.maxima.battery)
   return {checkpoint, battery, capturedAt: checkpoint ? Math.trunc(fs.lstatSync(path).mtimeMs) : null}
 }
 

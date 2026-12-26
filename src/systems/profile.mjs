@@ -1,5 +1,5 @@
 import {gbaBindings} from '../contracts/bindings.mjs'
-import {checksum} from '../contracts/records.mjs'
+import {checksum, gbaSave} from '../contracts/records.mjs'
 import {gbaMaxBytes, gbaMinBytes, identifyGba, readGba, validateGba} from './identity.mjs'
 
 const maxRomBytes = 64 * 1024 * 1024
@@ -70,10 +70,10 @@ export function systemProfile(spec) {
 
 // No native libraries are loaded to browse a library or inspect a game.
 export const gba = systemProfile({
-  id: 'gba', model: 'gba', name: 'Game Boy Advance', extension: '.gba',
+  id: gbaSave.system, model: 'gba', name: 'Game Boy Advance', extension: '.gba',
   minBytes: gbaMinBytes, maxBytes: gbaMaxBytes,
   firmware: 'none', probe: readGba, validate: validateGba,
-  fps: 16777216 / 280896, width: 240, height: 160, aspect: 3 / 2,
+  fps: 16777216 / 280896, width: gbaSave.width, height: gbaSave.height, aspect: 3 / 2,
   sampleRate: 65536, channels: 2, clock: 'optional',
   memory: ['none', 'undetected', 'eeprom', 'sram', 'flash'],
   bindings: gbaBindings

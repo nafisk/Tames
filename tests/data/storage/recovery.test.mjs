@@ -13,6 +13,7 @@ import {keypadRom} from '../../fixtures/keypad.mjs'
 import {storageFixture, snapshot} from '../../fixtures/storage.mjs'
 import {build, game, capture} from '../../fixtures/records.mjs'
 import {lockGame} from '../../../src/data/lock.mjs'
+import {archivePrivate} from '../../../src/data/files.mjs'
 import {checkpointIndex, initializeIndex, publishIndex} from '../../../src/data/storage/index.mjs'
 import {stageGeneration} from '../../../src/data/storage/generation.mjs'
 import {checksum} from '../../../src/contracts/records.mjs'
@@ -225,6 +226,56 @@ test('new, ready, missing game, no history, setup and busy have distinct actions
   assert.doesNotMatch(busy.explanation, /private|\x1b/)
   assert.equal(openFailure({code: 'EBUSY', owner: '\x1b[2J'}).owner, undefined)
   assert.throws(() => busy.actions.push('start'))
+})
+
+test('raw archive uses bounded private reads and checks the short final chunk', t => {
+  const dir = fs.realpathSync(storageFixture(t).dir)
+  const source = join(dir,'source')
+  const target = join(dir,'copy')
+  const size = 128 * 1024 + 1
+  const bytes = Buffer.alloc(size,0x61)
+  bytes[size-1] = 0x62
+  fs.writeFileSync(source,bytes,{mode:0o600})
+  assert.throws(() => archivePrivate(source,target,size-1),/oversized/)
+  assert.equal(fs.existsSync(target),false)
+  const read = t.mock.method(fs,'readSync')
+  try {
+    const proof = {size,hash:checksum(bytes)}
+    assert.deepEqual(archivePrivate(source,target,size),proof)
+    assert.throws(() => archivePrivate(source,target,size),{code:'EEXIST'})
+    assert.deepEqual(archivePrivate(source,target,size,true),proof)
+    assert.ok(read.mock.calls.length >= 9)
+    assert.ok(read.mock.calls.every(call => call.arguments[3] <= 65536))
+  } finally { read.mock.restore() }
+  bytes[size-1] ^= 1
+  fs.writeFileSync(target,bytes)
+  assert.throws(() => archivePrivate(source,target,size,true),/verification failed/)
+  fs.unlinkSync(target)
+  fs.symlinkSync(source,target)
+  assert.throws(() => archivePrivate(source,target,size,true))
+})
+
+test('restore archives an oversized clock without accepting it as playable', async t => {
+  const f = setup(t)
+  const file = f.file(2,'clock.bin')
+  fs.appendFileSync(file, Buffer.from([0xab]))
+  const damaged = fs.readFileSync(file)
+  assert.equal(damaged.length,21)
+  const shown = f.inspect()
+  assert.deepEqual(shown.earlier.ref,f.refs[0])
+  assert.equal(shown.reason,'damaged-checkpoint')
+  const result = await restoreEarlier(f.lock,{
+    build, shown, confirmed:'restore-earlier', destination:join(f.root,'preserved'),
+    verify({payloads},ref) {
+      assert.deepEqual(payloads,capture(1).payloads)
+      const hashes = Object.fromEntries(Object.entries(payloads).map(([key,data]) => [key,checksum(data)]))
+      return {id:ref.hash,hashes}
+    }
+  })
+  const archive = join(result.backup,'game','generations',f.refs[1].id,'clock.bin')
+  assert.deepEqual(fs.readFileSync(archive),damaged)
+  assert.equal(JSON.parse(fs.readFileSync(join(result.backup,'backup.json'))).kind,'unverified')
+  assert.deepEqual(readRecoveryChoice(f.lock,build,f.inspect(),'resume').payloads,capture(1).payloads)
 })
 
 test('an unverified or mismatched restore cannot create a backup or publish the earlier save', async t => {

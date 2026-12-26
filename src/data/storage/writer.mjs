@@ -2,9 +2,10 @@ import {randomUUID} from 'node:crypto'
 import {setImmediate as yieldTurn} from 'node:timers/promises'
 import {join} from 'node:path'
 import {prepareGeneration, readGeneration} from './generation.mjs'
+import {ownedGame} from '../lock.mjs'
 import {syncDirectory} from '../files.mjs'
 import {checkpointIndex, classifyIndexes, initializeIndex, publishIndex, retryPublication} from './index.mjs'
-import {fingerprintId} from '../../contracts/records.mjs'
+import {fingerprintId, saveProfile} from '../../contracts/records.mjs'
 import {pruneGenerations, retainGeneration} from './retention.mjs'
 
 const kinds = ['autosave', 'manual', 'detach', 'switch', 'barrier']
@@ -12,6 +13,8 @@ const kinds = ['autosave', 'manual', 'detach', 'switch', 'barrier']
 // A barrier transfers the frozen position to Load, Undo or import. Only
 // resumeBranch can reopen admission, after the owner has resolved the change.
 export function saveWriter(lock, {schedule = yieldTurn, session = randomUUID(), compress = false} = {}) {
+  const game = ownedGame(lock)
+  saveProfile(game.system)
   let revision = initializeIndex(lock).revision
   let branch = 0, sequence = 0
   let active, queued, failed, paused, closed = false, cleanupDue = true
@@ -104,7 +107,7 @@ export function saveWriter(lock, {schedule = yieldTurn, session = randomUUID(), 
     if (kind !== 'barrier') {
       job.build = {...snapshot.build}
       job.key = fingerprintId(job.build)
-      job.stage = prepareGeneration(snapshot, compress)
+      job.stage = prepareGeneration(snapshot, compress, game)
     }
     sequence = order
     if (!active) run(job)

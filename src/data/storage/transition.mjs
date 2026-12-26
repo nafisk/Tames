@@ -90,10 +90,10 @@ function verifyPrior(lock, change) {
       manifest.clock !== 'none' || !manifest.payloads.battery ||
       fs.lstatSync(join(lock.dir, 'generations', orphan.id, 'state.bin'), {throwIfNoEntry: false}))
     throw Error('Expected one orphaned cartridge.')
-  for (const [name, meta] of Object.entries(manifest.payloads)) {
+  for (const name of Object.keys(manifest.payloads)) {
     if (name === 'state') continue
-    const part = readGenerationPart(lock.dir, orphan.id, name)
-    try { decodePart(part, meta, name) }
+    const part = readGenerationPart(lock.dir, orphan.id, name, manifest)
+    try { decodePart(part, manifest, name) }
     catch { throw Error('Changed orphan data.') }
   }
   const expected = structuredClone(prior)

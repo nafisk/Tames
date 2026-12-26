@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import {basename, dirname, join, resolve} from 'node:path'
 import {beginMigration, personalDigest, verifyBarrier} from '../upgrade/legacy.mjs'
 import {checkPrivateDirectory, readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
+import {gbaSave} from '../../contracts/records.mjs'
 import {O_NOFOLLOW_ANY} from '../lock.mjs'
 
 function verifyStopped(bytes) {
@@ -44,7 +45,7 @@ function collect(source, digest) {
   verifyStopped(pid)
   const rollback = new Map([['original.pid', pid]])
   const inputs = new Map()
-  for (const [name, max] of [[digest + '.json', 8 << 20], [digest + '.srm', 1 << 20],
+  for (const [name, max] of [[digest + '.json', 8 << 20], [digest + '.srm', gbaSave.maxima.battery],
     ['last.json', 65536]]) {
     if (!fs.lstatSync(join(source.dir, name), {throwIfNoEntry: false})) continue
     const bytes = read(name, max)

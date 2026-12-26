@@ -1,8 +1,9 @@
 import {inflateRawSync} from 'node:zlib'
 import {expectedBuild} from './compat.mjs'
-import {fingerprintId} from '../../contracts/records.mjs'
+import {fingerprintId, gbaSave, limits} from '../../contracts/records.mjs'
 
-export const maxStateBytes = 0x61000 + 48 + 131072 + 16
+const {maxima, memorySizes} = gbaSave
+export const maxStateBytes = maxima.state
 // Both pre-clock builds share this serializer. Their RTC games lack the
 // adapter extension, so compatibility is limited to games without an RTC.
 const legacyBuild = '12bbcd2dfb2880f4c3c2a15668448636048c6186d7c9af482dab324971e07f58'
@@ -14,8 +15,13 @@ const clockBuild = 'c6cebfec53a4fceaa19ee7d03f3770e6f6f8834d18dd40cb99030d2be50f
 const audioBuild = '9f51a210513b703dac299ea033120e6cc2b1a48e7946c20a823c2b0b02674fc3'
 const legacyDestination = '8d97d2147564111db91b53c859ad4af3b2a6c47150274da094ee7737f6a52a8d'
 
-function unpack(encoded, limit) {
-  if (typeof encoded !== 'string' || !encoded.length || encoded.length > 4 * Math.ceil((limit + 1024) / 3))
+function unpack(encoded, part, limit = maxima[part]) {
+  // The flat writer always used DEFLATE, including for incompressible RAM
+  // and tiny clocks. Preserve its overhead allowance, counting base64 padding
+  // before allocating the compressed bytes.
+  const stored = Math.min(limits[part], limit + 1024)
+  if (typeof encoded !== 'string' || !encoded.length || encoded.length > 4 * Math.ceil(stored / 3) ||
+      Buffer.byteLength(encoded, 'base64') > stored)
     throw Error('Invalid compressed checkpoint length.')
   const bytes = Buffer.from(encoded, 'base64')
   if (bytes.toString('base64') !== encoded) throw Error('Invalid checkpoint base64.')
@@ -27,9 +33,10 @@ function unpack(encoded, limit) {
 // Indexed by the signed GBASavedataType plus one. AUTODETECT describes
 // capacity only and must never be promoted to a portable flash save.
 const kinds = ['undetected', 'none', 'sram', 'flash', 'flash', 'eeprom', 'eeprom']
-const sizes = [131072, 0, 32768, 65536, 131072, 8192, 512]
+const sizes = [...memorySizes.undetected, ...memorySizes.none, ...memorySizes.sram,
+  ...memorySizes.flash, ...memorySizes.eeprom.toReversed()]
 export function memoryKind(type, length) {
-  if (!Number.isInteger(type) || sizes[type + 1] !== length)
+  if (!Number.isInteger(type) || !Number.isSafeInteger(length) || sizes[type + 1] !== length)
     throw Error('Unexpected cartridge memory type or size.')
   return kinds[type + 1]
 }
@@ -39,9 +46,9 @@ export function memoryKind(type, length) {
 // Validate the embedded copy too. Native deserialization can replace the
 // initially seeded bytes with this copy.
 export function stateMemory(state, ram) {
-  const base = 0x61000
-  const start = base + (ram.length ? 48 : 32)
-  const end = start + ram.length
+  const base = gbaSave.stateBase
+  const end = gbaSave.stateBytes(ram.length) - 16
+  const start = end - ram.length
   const header = (at, tag, size, offset) => state.readUInt32LE(at) === tag &&
     state.readUInt32LE(at + 4) === size && state.readBigUInt64LE(at + 8) === BigInt(offset)
   if (state.length !== end + 16 || state.readUInt32LE(0) !== 0x0100000b ||
@@ -54,7 +61,7 @@ export function stateMemory(state, ram) {
 }
 
 export function checkClock(bytes) {
-  if (bytes.length !== 20 || bytes.readUInt32LE(0) !== 0x31435452)
+  if (bytes.length !== maxima.clock || bytes.readUInt32LE(0) !== 0x31435452)
     throw Error('Unknown cartridge clock format.')
   for (const at of [4, 12]) {
     const seconds = bytes.readBigInt64LE(at)
@@ -84,11 +91,12 @@ export function decodeCheckpoint(saved, build) {
   if (actual !== fingerprintId(expectedBuild) || saved.build !== build.revision ||
       (required !== actual && (actual !== legacyDestination || !testedSource)))
     throw Error('The checkpoint requires a different mGBA build.')
-  const ram=unpack(saved.ram,131072)
-  const state=unpack(saved.state,maxStateBytes)
-  const picture=unpack(saved.picture,240 * 160 * 4)
-  if (picture.length !== 240 * 160 * 4) throw Error('Invalid checkpoint picture.')
-  const clock = saved.clock == null ? null : unpack(saved.clock, 20)
+  const ram = unpack(saved.ram, 'battery')
+  if (!sizes.includes(ram.length)) throw Error('Unexpected cartridge memory size.')
+  const state = unpack(saved.state, 'state', gbaSave.stateBytes(ram.length))
+  const picture = unpack(saved.picture, 'frame')
+  if (picture.length !== maxima.frame) throw Error('Invalid checkpoint picture.')
+  const clock = saved.clock == null ? null : unpack(saved.clock, 'clock')
   const type = validateState(state, ram, clock)
   return {state, ram, picture, clock, cartridge: memoryKind(type, ram.length)}
 }

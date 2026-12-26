@@ -1,6 +1,6 @@
 import {extname} from 'node:path'
 import {boundaryIdentity, checkBoundary, checkBuildId, checkSystem, fields,
-  fingerprintId, hash} from '../contracts/records.mjs'
+  fingerprintId, gbaSave, hash} from '../contracts/records.mjs'
 import {expectedBuild} from './mgba/compat.mjs'
 import {gba, timing} from './profile.mjs'
 
@@ -222,14 +222,8 @@ export const gbaDescriptor = systemDescriptor({
   factory: 'mgba-gba',
   bridge: 'bridge.dylib',
   builds: [expectedBuild],
-  clockFormat: 'cartridge-v1',
-  memorySizes: {
-    none: [0],
-    undetected: [131072],
-    sram: [32768],
-    flash: [65536, 131072],
-    eeprom: [512, 8192]
-  }
+  clockFormat: gbaSave.clockFormat,
+  memorySizes: gbaSave.memorySizes
 })
 
 // Closed Phase 0 registry: GBA only. Unknown IDs never select a default adapter.
