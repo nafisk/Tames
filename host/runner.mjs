@@ -1,0 +1,67 @@
+import {setImmediate as yieldTurn} from 'node:timers/promises'
+import {timing} from './profile.mjs'
+
+function instant(value) {
+  if (!Number.isFinite(value) || value < 0) throw RangeError('Invalid monotonic time.')
+  return value
+}
+
+// All intervals are monotonic milliseconds. The adapter owns civil time.
+// Schedule samples from their ordinal, so rounding each tick cannot discard
+// a fraction of a frame or accumulate a bias at non-integer rates.
+export function gameRunner(player, {now = () => performance.now(), frameNumber = 0, activeMs = 0,
+  paused = false, sleepMs = 1000, onFrame = () => {}, yieldStep = yieldTurn} = {}) {
+  const {fps} = timing(player.describe())
+  if (![frameNumber, activeMs].every(n => Number.isSafeInteger(n) && n >= 0) ||
+      !Number.isFinite(sleepMs) || sleepMs <= 0) throw RangeError('Invalid runner timing.')
+  const initial = frameNumber
+  let cursor = instant(now()), active = activeMs, gameMs = 0, speed = 1
+  let advancing = false, epoch = 0, sleeps = 0
+  const boundary = () => (frameNumber - initial + 1) * 1000 / fps
+  const status = () => ({frameNumber, activeMs: Math.round(active), gameMs, speed, paused, sleeps,
+    time: cursor, nextSample: paused ? null : cursor + (boundary() - gameMs) / speed})
+
+  function interrupt(frozen, time = now()) {
+    cursor = Math.max(cursor, instant(time))
+    ++epoch
+    paused = frozen
+    speed = 1
+    return status()
+  }
+  function setSpeed(rate) {
+    if (rate !== 1 && rate !== 4) throw RangeError('Expected normal or accelerated speed.')
+    if (!paused) speed = rate
+  }
+  async function advance(until = now()) {
+    instant(until)
+    if (advancing) throw Error('A runner tick is already in progress.')
+    if (until <= cursor) return status()
+    if (paused) { cursor = until; return status() }
+    if (until - cursor > sleepMs) {
+      ++sleeps
+      return interrupt(false, until)
+    }
+    const branch = epoch
+    advancing = true
+    try {
+      while (cursor < until && branch === epoch) {
+        const next = boundary()
+        const due = cursor + (next - gameMs) / speed
+        const step = due <= until + 1e-8
+        const end = step ? Math.min(until, due) : until
+        const delta = end - cursor
+        active += delta
+        gameMs = step ? next : gameMs + delta * speed
+        cursor = end
+        if (!step) break
+        const frame = player.step()
+        ++frameNumber
+        onFrame(frame, status())
+        if (branch === epoch && cursor < until) await yieldStep()
+      }
+      return status()
+    } finally { advancing = false }
+  }
+  return Object.freeze({advance, status, setSpeed, pause: time => interrupt(true, time),
+    resume: time => interrupt(false, time)})
+}
