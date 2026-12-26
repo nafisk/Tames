@@ -32,7 +32,8 @@ function review(preview,changed=false) {
   const page = menu('import',{title:'Add games',items,requireDescription:true,
     warning:changed?'The selection changed. Review the new list before adding.':undefined,
     hint:'↑ ↓ Review    Enter Choose    Esc Cancel'},{
-    decorate:item=>({description:summary,subtitle:item.reason || 'Files stay where they are. No game will start.'}),
+    decorate:item=>({description:item.reason?summary+' · '+item.reason:summary,
+      subtitle:'Files stay where they are. No game will start.'}),
     select:item => {
       if (item.id==='file') return
       return outcome ??= item.id==='confirm'?commit():edit()

@@ -49,7 +49,9 @@ export function picker(mode,options={}) {
       browse(path)
       return {kind:'paint'}
     }
-    if (!field.value) field=textField(path)
+    // The paste parser treats a quoted path literally, including Finder
+    // escapes and trailing spaces. Keep that form for Retry and Edit path.
+    if (!field.value) field=textField('"'+path+'"')
     try {
       if (adding) return reviewAdd(path,field.value,options.root)
       if (mode==='locate') return await onLocate(path)

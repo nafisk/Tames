@@ -28,7 +28,7 @@ function findGame(row,root) {
       return menu('mismatch',{title:'Different game',
         description:'This file does not match. Keep the original save and add a separate game?',
         requireDescription:true,items:[{id:'library',label:'Cancel'},{id:'add',label:'Review addition'}]},
-        {back:'library',select:item=>item.id==='add'?reviewAdd(path,path,root):{kind:'library'}})
+        {back:'library',select:item=>item.id==='add'?reviewAdd(path,'"'+path+'"',root):{kind:'library'}})
     }})
 }
 
