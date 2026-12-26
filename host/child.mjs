@@ -204,7 +204,8 @@ function start(data, adapter, game, resume) {
     resetAudio: audio.pause, control:(edge,fresh) =>
       !!settings && ['video','layout','smooth','statusRow'].includes(edge.action) || audio.control(edge,fresh)})
   if (!scripted) timer = setTimeout(tick, 0)
-  return {game, info: player.describe(), resumed: !!resume, preparation: saves?.preparation}
+  return {game, info: player.describe(), resumed: !!resume, preparation: saves?.preparation,
+    ...(metrics && {clockOffset: (scripted ? 0 : origin) - data.origin})}
 }
 
 function reply(command, type, fields, done) {

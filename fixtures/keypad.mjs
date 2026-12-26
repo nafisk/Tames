@@ -2,13 +2,19 @@ import {assembleRom, sampleKeys} from './arm.mjs'
 
 // SRAM contains a 16-bit frame count followed by a ring of 8192 samples.
 // SRAM is an 8-bit bus, so both bytes are written explicitly.
-export function keypadRom() {
+export function keypadRom({animate = false} = {}) {
   return assembleRom(`
     mov r8, #0x04000000
     mov r9, #0x0e000000
     mov r10, #0
     ldr r11, =8191
+    ${animate ? `mov r4, #0x05000000
+    mov r5, #0
+    strh r5, [r8]
+    ldr r7, =0x0421` : ''}
     ${sampleKeys}
+    ${animate ? `add r5, r5, r7
+    strh r5, [r4]` : ''}
     and r1, r10, r11
     add r1, r9, r1, lsl #1
     strb r6, [r1, #2]
