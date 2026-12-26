@@ -45,7 +45,12 @@ export function inputFocus({owner = 'play', wake = false, source = 'legacy', res
   }
   function failure(value) {
     if (failed !== value) {
-      if (value) interruptedDepth=stack.length
+      if (value) {
+        interruptedDepth=stack.length
+        // The runner adds wake on saveFailed, including a failed switch
+        // with no blur. Consume even an unbound key after closing Pause.
+        if (playing()) wake=true
+      }
       else { stack.length=interruptedDepth; interruptedDepth=undefined }
       failed=value
       interrupt()

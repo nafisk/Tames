@@ -148,6 +148,26 @@ function screen(options = {}) {
   return {...f, send, tap, paint}
 }
 
+test('recovering in Library preserves a fresh wake press through both Esc keys', () => {
+  const f=screen()
+  f.show('menu')
+  f.failure(true)
+  f.paint()
+  assert.equal(f.tap('return').owner,'recovery')
+  f.failure(false)
+  f.show('menu')
+  f.paint()
+  assert.equal(f.tap('escape').owner,'menu')
+  f.paint()
+  assert.equal(f.tap('escape').data.type,'back')
+  f.paint()
+  assert.equal(f.send('j','repeat'),undefined)
+  assert.equal(f.send('j').data.action,'wake')
+  assert.equal(f.send('j','release'),undefined)
+  assert.equal(f.tap('j'),undefined)
+  assert.equal(f.tap('x').data.action,'a')
+})
+
 test('paste never invokes shortcuts and Esc restores one visible owner at a time', () => {
   const f = screen({wake: true})
   const paste = {type: 'paste', text: 'D \r?'}

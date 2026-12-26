@@ -340,3 +340,68 @@ test('a staged generation changed before low-space retry cannot become current',
   assert.equal(pruneGenerations(lock).removed, 0)
   assert.equal(writer.status().failed, true)
 })
+
+import {checkpointService} from './host/checkpoints.mjs'
+import {randomUUID} from 'node:crypto'
+
+// Exercise the shipping worker including structured clone, compression,
+// publication, verification, pruning and re-opening the final position.
+test('integrated autosave worker stays bounded with one locked slot through two restarts',async t=>{
+  const {dir}=storageFixture(t)
+  const identity={...game,system:'fixture'}
+  const count=process.env.TAMES_WORKER_STRESS==='1'?10000:12
+  let number=0
+  const player={describe:()=>({snapshots:true,build}),capture:()=>fixed(number)}
+  const open=()=>checkpointService(player,{game:identity,root:dir,session:randomUUID()})
+  const owner=lockGame(identity,dir)
+  const folder=owner.dir
+  const index=initializeIndex(owner)
+  const ref=stageGeneration(owner,fixed(0))
+  const next=checkpointIndex(index,build,ref)
+  next.slots[0]={name:'Keep',locked:true,ref}
+  publishIndex(owner,index,next)
+  owner.close()
+  const names=()=>fs.readdirSync(join(folder,'generations'))
+  const pinned=join(folder,'generations',ref.id)
+  const original=fs.readdirSync(pinned).map(name=>[name,fs.readFileSync(join(pinned,name))])
+  const maxBytes=5*(limits.manifest+384)+3*limits.index+32
+  let high=0,highBytes=0
+  const service=await open()
+  try {
+    assert.equal(service.takeResume().frameNumber,0)
+    for (number=1;number<=count;number++) {
+      const receipt=await service.automatic({frameNumber:number,activeMs:number*5000})
+      assert.equal(receipt.outcome,'committed')
+      assert.equal(receipt.sequence,number)
+      assert.equal(receipt.cleanup,'complete')
+      const committed=names().length
+      high=Math.max(high,committed)
+      assert.ok(committed<=4)
+      if (number%100===0 || number===count) {
+        const total=fs.readdirSync(folder,{recursive:true}).reduce((sum,name)=>{
+          const stat=fs.lstatSync(join(folder,name))
+          return sum+(stat.isFile()?stat.size:0)
+        },0)
+        highBytes=Math.max(total,highBytes)
+        assert.ok(total<=maxBytes)
+        for (const [name,bytes] of original) assert.deepEqual(fs.readFileSync(join(pinned,name)),bytes)
+      }
+      if (number%1000===0) process.stderr.write('Worker committed '+number+' checkpoints\n')
+    }
+  } finally { await service.close({abandon:true}) }
+  assert.equal(high,4)
+  for (let i=0;i<2;i++) {
+    const resumed=await open()
+    try {
+      const last=resumed.takeResume()
+      assert.equal(last.frameNumber,count)
+      assert.equal(last.activeMs,count*5000)
+      assert.deepEqual(last.snapshot.payloads,fixed(count).payloads)
+      const saved=await resumed.slots({action:'read'})
+      assert.equal(saved.slots[0].locked,true)
+      assert.deepEqual(saved.slots[0].ref,ref)
+      assert.deepEqual(Buffer.from(saved.slots[0].frame),fixed(0).payloads.frame)
+    } finally { await resumed.close({abandon:true}) }
+  }
+  t.diagnostic(JSON.stringify({count,high,highBytes,maxBytes}))
+})

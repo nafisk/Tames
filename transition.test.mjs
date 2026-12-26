@@ -194,3 +194,131 @@ test('a failed rollback sync keeps the journal and retry restores the earlier un
     assert.deepEqual(initializeIndex(lock), f.transition.base)
   })
 })
+
+import {serialize} from 'node:v8'
+import {mgba} from './mgba.mjs'
+import {clockRom} from './fixtures/cartridges.mjs'
+import {generationSnapshot} from './host/snapshot.mjs'
+import {inspectRecovery,readRecoveryChoice} from './storage/recovery.mjs'
+import {readGeneration} from './storage/read.mjs'
+import {checksum} from './storage/schema.mjs'
+
+function compareMoment(actual,expected,context) {
+  assert.deepEqual(Object.keys(actual).sort(),Object.keys(expected).sort())
+  for (const key in expected) assert.equal(checksum(actual[key]),checksum(expected[key]),context+' '+key)
+}
+
+function moments() {
+  const rom=clockRom()
+  const open=()=>mgba.open(rom,{civilTime:()=>1800000000000})
+  const player=open()
+  try {
+    let frameNumber=0
+    const advance=(count,buttons)=>{
+      for(let n=0;n<count;n++) player.step(buttons)
+      frameNumber+=count
+      const timing={frameNumber,activeMs:17*frameNumber,capturedAt:1800000000000+frameNumber*17}
+      const snapshot=player.capture()
+      const {hashes,...all}=snapshot
+      return {rom,snapshot,timing,position:{...all,...timing}}
+    }
+    const target=advance(6,[])
+    const prior=advance(32,['a'])
+    const next=advance(5,['b','select'])
+    assert.equal(next.snapshot.payloads.battery[65536],0xa5)
+    return {target,prior,next,open}
+  } finally { player.close() }
+}
+
+function nextInput(open,position) {
+  const player=open()
+  try {
+    const frame=player.restore(position)
+    assert.deepEqual(Buffer.from(frame.pixels.buffer),position.payloads.frame)
+    assert.deepEqual(player.readMemory(),position.payloads.battery)
+    assert.deepEqual(player.capture().payloads.clock,position.payloads.clock)
+    for (let i=0;i<4;i++) player.step(['b','select'])
+    const {battery,clock,frame:pixels}=player.capture().payloads
+    assert.equal(battery[65536],0xa5)
+    return {battery,clock,pixels}
+  } finally { player.close() }
+}
+
+for (const mode of ['first','later','undo']) test('worker crash matrix with RTC and flash: '+mode,async t=>{
+  const {target,prior,next,open}=moments()
+  const {game:identity,build:version}=next.snapshot
+  const template=storageFixture(t)
+  let pin
+  if (mode!=='first') {
+    const lock=lockGame(identity,template.dir)
+    try {
+      const base=initializeIndex(lock)
+      pin=stageGeneration(lock,target.position)
+      const previous=publishIndex(lock,base,checkpointIndex(base,version,pin))
+      const current=checkpointIndex(previous,version,stageGeneration(lock,prior.position,pin.id))
+      current.slots[0]={name:'Keep',locked:true,ref:pin}
+      if (mode==='undo') current.undo=pin
+      publishIndex(lock,previous,current)
+    } finally {lock.close()}
+  }
+  const source=serialize({rom:next.rom,snapshot:next.snapshot,timing:next.timing})
+  const expected=[mode==='first'?null:prior,next,...(mode==='undo'?[target]:[])]
+  const traces=expected.map(item=>item && nextInput(open,item.snapshot))
+  let kills=0
+  for (const when of ['before','after']) {
+    for (let occurrence=1;occurrence<=80;occurrence++) {
+      const f=storageFixture(t)
+      if (pin) fs.cpSync(join(template.dir,'games'),join(f.dir,'games'),{recursive:true})
+      fs.writeFileSync(join(f.root,'position'),source)
+      const child=f.writer({scenario:'worker',when,occurrence,text:mode})
+      const stopped=await child.next()
+      if (stopped.saved) {
+        assert.equal((await child.done).code,0)
+        assert.ok(occurrence>12)
+        if (when==='after') assert.equal(kills,2*(occurrence-1))
+        break
+      }
+      assert.ok(occurrence<80)
+      assert.equal(stopped.occurrence,occurrence)
+      assert.equal((await child.kill()).signal,'SIGKILL')
+      kills++
+      const wanted=expected[stopped.published]
+      assert.notEqual(wanted,undefined)
+      for (let pass=0;pass<2;pass++) {
+        const lock=lockGame(identity,f.dir)
+        try {
+          if (classifyIndexes(lock).journal) resolveTransition(lock)
+          const report=inspectRecovery(lock,version)
+          if (!wanted) {
+            assert.ok(['new','damaged-checkpoint'].includes(report.reason),report.reason)
+            assert.ok(!report.actions.includes('resume'))
+            continue
+          }
+          assert.equal(report.reason,'ready')
+          const data=readRecoveryChoice(lock,version,report,'resume')
+          assert.equal(data.manifest.frameNumber,wanted.timing.frameNumber)
+          compareMoment(data.payloads,wanted.snapshot.payloads,JSON.stringify(stopped))
+          const position=generationSnapshot(data,report.checkpoint.ref)
+          compareMoment(nextInput(open,position),traces[stopped.published],'next input')
+          const {current:{index},previous}=classifyIndexes(lock)
+          if (pin) {
+            assert.deepEqual(index.slots[0],{name:'Keep',locked:true,ref:pin})
+            compareMoment(readGeneration(lock,pin).payloads,target.snapshot.payloads,'locked slot')
+            assert.deepEqual(index.undo,mode==='undo' && stopped.published!==2?pin:null)
+            // Between the two index renames the fallback index can be
+            // identical to the primary. The history still pins its predecessor.
+            const fallback=index.histories[0].previous
+            if (previous.index.revision===index.revision) assert.deepEqual(previous.index,index)
+            else assert.deepEqual(previous.index.histories[0].current,fallback)
+            const earlier=readGeneration(lock,fallback)
+            const before=stopped.published?expected[stopped.published-1]:target
+            compareMoment(earlier.payloads,before.snapshot.payloads,'fallback')
+            compareMoment(nextInput(open,generationSnapshot(earlier,fallback)),nextInput(open,before.snapshot),'replay')
+          }
+        } finally { lock.close() }
+      }
+      fs.rmSync(f.root,{recursive:true,force:true})
+    }
+  }
+  t.diagnostic(mode+' · '+kills+' kills, two restarts each')
+})

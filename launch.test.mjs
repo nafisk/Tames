@@ -172,10 +172,13 @@ test('lost indexes forbid journal replay and migration, while unrelated damage d
   for (const name of ['game.json','game.previous.json','transition.json'])
     fs.writeFileSync(join(dir,name),'damaged',{mode:0o600})
   const before = snapshot(dir)
-  const refused = await f.run([f.path])
-  assert.equal(refused.report.reason,'lost-indexes')
-  assert.deepEqual(snapshot(dir),before)
-  assert.ok(!fs.existsSync(join(f.dir,f.game.digest+'.json.pid')))
+  for (let restart=0; restart<2; restart++) {
+    const refused = await f.run([f.path])
+    assert.equal(refused.report.reason,'lost-indexes')
+    assert.deepEqual(refused.report.actions,['inspect','copy'])
+    assert.deepEqual(snapshot(dir),before)
+    assert.ok(!fs.existsSync(join(f.dir,f.game.digest+'.json.pid')))
+  }
   const other = join(f.root,'other.gba')
   fs.writeFileSync(other,testRom())
   await finish(await f.run([other]))
@@ -617,10 +620,20 @@ async function damagedGame(t,damage) {
     if (damage==='both') fs.unlinkSync(join(lock.dir,'game.previous.json'))
     if (damage==='state') fs.unlinkSync(join(lock.dir,'generations',history.current.id,'state.bin'))
   } finally { lock.close() }
-  const failure=await f.run([f.path])
-  assert.equal(failure.screen,'recovery')
-  const menu=await recoveryMenu({...failure,root:f.dir})
-  t.after(menu.close)
+  let menu,choices
+  for (let pass=0;pass<2;pass++) {
+    const failure=await f.run([f.path])
+    assert.equal(failure.screen,'recovery')
+    menu=await recoveryMenu({...failure,root:f.dir})
+    const ids=menu.model.items.map(item=>item.id)
+    if (!pass) {
+      choices=ids
+      await menu.close()
+    } else {
+      t.after(menu.close)
+      assert.deepEqual(ids,choices)
+    }
+  }
   return {...f,game,menu,earlier}
 }
 
