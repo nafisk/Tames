@@ -10,6 +10,15 @@ import {playback} from './playback.mjs'
 import {testRom} from './test-rom.mjs'
 import {showPreview} from './terminal.mjs'
 
+import {mgba} from './mgba.mjs'
+import {cartridges, cartridgeRom, clockRom} from './fixtures/cartridges.mjs'
+import {storageFixture} from './fixtures/storage.mjs'
+import {frameStream} from './host/frame.mjs'
+import {captureMoment, generationSnapshot} from './host/snapshot.mjs'
+import {lockGame} from './storage/lock.mjs'
+import {readGeneration, stageGeneration} from './storage/generation.mjs'
+import {checksum} from './storage/schema.mjs'
+
 const space={source:'kitty', name:'space'}
 function temp(t){
   const dir=mkdtempSync(join(tmpdir(),'gba-resume-'))
@@ -178,4 +187,113 @@ test('real mGBA runs at 1×/4×/1×, restores frames, input and cartridge data a
   assert.equal(other.clock.frames,0)
   assert.notEqual(p.id,other.id)
   other.close()
+})
+
+const start = 1798200000000
+const keys = [['l'], ['r'], ['a'], [], ['up', 'a'], [], ['right'], []]
+function warm(game) {
+  let frame
+  for (let i = 0; i < 20; i++) frame = game.step()
+  return frame
+}
+
+for (const id of [...cartridges.map(item => item.id), 'clock']) {
+  test(id + ' restores an owned first picture with zero steps and survives a later save', t => {
+    const rom = id === 'clock' ? clockRom() : cartridgeRom(id)
+    const {dir} = storageFixture(t)
+    const lock = lockGame({system: 'gba', digest: checksum(rom)}, dir)
+    const timing = {frameNumber: 20, activeMs: 333, capturedAt: start}
+    let now = start
+    const options = {civilTime: () => now}
+    let player
+    try {
+      player = mgba.open(rom, options)
+      assert.equal(player.describe().snapshots, true)
+      assert.throws(() => player.capture(), {code: 'ENOFRAME'})
+      const first = warm(player)
+      const capture = captureMoment(player, timing)
+      const ref = stageGeneration(lock, capture)
+      assert.equal(capture.payloads.frame.length, first.pixels.byteLength)
+      assert.deepEqual(capture.payloads.frame, Buffer.from(first.pixels.buffer))
+      assert.equal(capture.clock, id === 'clock' ? 'cartridge-v1' : 'none')
+      if (id === 'none') assert.ok(!Object.hasOwn(capture.payloads, 'battery'))
+      const trace = keys.map((held, i) => {
+        now = start + 1000 * (i + 1)
+        const {pixels} = player.step(held)
+        const {battery, clock} = player.capture().payloads
+        return {pixels, battery, clock}
+      })
+      if (id !== 'none') assert.equal(trace.at(-1).battery[1], 0x3c)
+      assert.deepEqual(capture.payloads.frame, Buffer.from(first.pixels.buffer))
+      const stored = readGeneration(lock, ref)
+      assert.equal(stored.manifest.frameNumber, 20)
+      const saved = generationSnapshot(stored, ref)
+      const restored = player.restore(structuredClone(saved))
+      assert.equal(restored.samples.length, 0)
+      assert.deepEqual(restored.pixels, first.pixels)
+      const stream = frameStream()
+      stream.push(restored)
+      restored.pixels.fill(0)
+      assert.deepEqual(stream.push({...restored, pixels: null}).pixels, first.pixels)
+      const beforeStep = player.capture().payloads
+      for (const part of ['frame', 'battery', 'clock'])
+        assert.deepEqual(beforeStep[part], capture.payloads[part])
+      for (const [i, held] of keys.entries()) {
+        now = start + 1000 * (i + 1)
+        const {pixels} = player.step(held)
+        const {battery, clock} = player.capture().payloads
+        assert.deepEqual({pixels, battery, clock}, trace[i])
+      }
+      const later = stageGeneration(lock, captureMoment(player,
+        {frameNumber: 28, activeMs: 466, capturedAt: now}), ref.id)
+      player.close()
+      player = mgba.open(rom, options)
+      const last = player.restore(generationSnapshot(readGeneration(lock, later), later))
+      assert.deepEqual(last.pixels, trace.at(-1).pixels)
+      if (id !== 'none') assert.deepEqual(player.readMemory(), trace.at(-1).battery)
+      assert.deepEqual(player.capture().payloads.clock, trace.at(-1).clock)
+    } finally { player?.close(); lock.close() }
+  })
+}
+
+test('the adapter rejects changed payloads, identities and builds before play or autosave', () => {
+  const rom = clockRom()
+  const source = mgba.open(rom)
+  let original
+  try { warm(source); original = source.capture() } finally { source.close() }
+  for (const field of ['state', 'frame', 'battery', 'clock', 'game', 'build', 'size', 'missing']) {
+    const bad = structuredClone(original)
+    let code = 'ECHECKPOINT'
+    if (field === 'game') { bad.game.digest = '0'.repeat(64); code = 'EIDENTITY' }
+    else if (field === 'build') { bad.build.abi++; code = 'EINCOMPATIBLE' }
+    else if (field === 'size') bad.payloads.state = Buffer.alloc(600000)
+    else if (field === 'missing') delete bad.payloads.clock
+    else bad.payloads[field][10] ^= 1
+    const player = mgba.open(rom)
+    try {
+      assert.throws(() => player.restore(bad), {code})
+      assert.throws(() => player.step(), {code: 'ECLOSED'})
+      assert.throws(() => player.capture(), {code: 'ECLOSED'})
+    } finally { player.close() }
+  }
+})
+
+test('a captured moment cannot be staged under another game or relabeled during transfer', t => {
+  const {dir} = storageFixture(t)
+  const player = mgba.open(cartridgeRom('sram'))
+  let moment
+  try {
+    warm(player)
+    moment = captureMoment(player, {frameNumber: 20, capturedAt: start, activeMs: 334})
+  } finally { player.close() }
+  const other = lockGame({system: 'gba', digest: '1'.repeat(64)}, dir)
+  try { assert.throws(() => stageGeneration(other, moment), {code: 'EIDENTITY'}) }
+  finally { other.close() }
+  const lock = lockGame(moment.game, dir)
+  try {
+    const ref = stageGeneration(lock, moment)
+    const copy = readGeneration(lock, ref)
+    copy.manifest.frameNumber++
+    assert.throws(() => generationSnapshot(copy, ref), {code: 'ECHECKPOINT'})
+  } finally { lock.close() }
 })

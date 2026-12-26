@@ -5,7 +5,7 @@ import {ownedGame, privateDirectory} from './lock.mjs'
 import {renameExclusive, syncDirectory, writeNew} from './files.mjs'
 import {verifyGeneration} from './read.mjs'
 import {initializeIndex} from './index.mjs'
-import {checksum, encodeRecord, filenames, limits} from './schema.mjs'
+import {checkGame, checksum, encodeRecord, filenames, limits} from './schema.mjs'
 export {readGeneration} from './read.mjs'
 
 // Copy each view once at the frame boundary, before doing any file work.
@@ -43,6 +43,7 @@ export function stageGeneration(lock, snapshot, parent = null) {
 
 function stageOwned(lock, capture, parent) {
   const game = ownedGame(lock)
+  if (Object.hasOwn(capture, 'game')) checkGame(capture.game, game)
   const id = randomBytes(16).toString('hex')
   const manifest = describe(game, id, parent, capture)
   const ref = Object.freeze({id, hash: checksum(manifest)})
