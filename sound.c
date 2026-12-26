@@ -4,6 +4,7 @@
 #include <AudioToolbox/AudioToolbox.h>
 #include <stdatomic.h>
 #include <stdbool.h>
+#include <sched.h>
 #include <string.h>
 
 enum { CAPACITY = 8192, MASK = CAPACITY - 1 };
@@ -15,6 +16,7 @@ static double rate;
 static int16_t queue[CAPACITY][2];
 static _Atomic unsigned head, tail, volume, played;
 static _Atomic unsigned underruns, first;
+static _Atomic unsigned stream = 1, callbacks;
 static unsigned drops, rendered;
 static unsigned prefill;
 static bool primed;  // Owned by the output callback while the unit is running.
@@ -54,12 +56,22 @@ static unsigned pull(int16_t *dst, unsigned requested) {
 static OSStatus render(void *ctx, AudioUnitRenderActionFlags *flags,
                        const AudioTimeStamp *time, UInt32 bus, UInt32 requested,
                        AudioBufferList *output) {
-    (void)ctx; (void)time; (void)bus;
+    (void)time; (void)bus;
     if (!output || output->mNumberBuffers != 1 || !output->mBuffers[0].mData ||
         requested > output->mBuffers[0].mDataByteSize / 4)
         return kAudio_ParamError;
-    if (!pull(output->mBuffers[0].mData, requested) && flags)
+    // No waiting or allocation in the output callback. A retired callback
+    // must not consume a single pair from its successor.
+    atomic_fetch_add(&callbacks, 1);
+    unsigned token = (unsigned)(uintptr_t)ctx;
+    unsigned count = token == atomic_load(&stream) ? pull(output->mBuffers[0].mData, requested) : 0;
+    if (token != atomic_load(&stream)) {
+        memset(output->mBuffers[0].mData, 0, (size_t)requested * 4);
+        count = 0;
+    }
+    if (!count && flags)
         *flags |= kAudioUnitRenderAction_OutputIsSilence;
+    atomic_fetch_sub(&callbacks, 1);
     return noErr;
 }
 
@@ -83,10 +95,12 @@ unsigned sound_played(void) {
 }
 
 void sound_speed(unsigned speed) {
-    if (factor == speed) return;
-    factor = speed == 4 ? 4 : 1;
-    partial = 0;
-    sum_l = sum_r = 0;
+    unsigned next = speed == 4 ? 4 : 1;
+    if (factor == next) return;
+    unsigned previous = sink, gain = volume;
+    sound_close();
+    if (previous != SOUND_SILENT) sound_configure(previous, rate, gain);
+    factor = next;
 }
 
 void sound_write(const int16_t *stereo, size_t frames) {
@@ -119,12 +133,14 @@ int sound_submit(const int16_t *stereo, unsigned bytes) {
 }
 
 void sound_close(void) {
+    atomic_fetch_add(&stream, 1);
     if (unit) {
         AudioOutputUnitStop(unit);
         AudioUnitUninitialize(unit);
         AudioComponentInstanceDispose(unit);
         unit = NULL;
     }
+    while (atomic_load(&callbacks)) sched_yield();
     sink = SOUND_SILENT;
     head = tail = 0;
     primed = false;
@@ -174,7 +190,8 @@ int sound_configure(unsigned kind, double sample_rate, unsigned percent) {
         .mBytesPerPacket = 4, .mFramesPerPacket = 1, .mBytesPerFrame = 4,
         .mChannelsPerFrame = 2, .mBitsPerChannel = 16,
     };
-    const AURenderCallbackStruct cb = { .inputProc = render };
+    const AURenderCallbackStruct cb = { .inputProc = render,
+        .inputProcRefCon = (void *)(uintptr_t)atomic_load(&stream) };
     err = AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat,
                                kAudioUnitScope_Input, 0, &pcm, sizeof pcm);
     if (!err) err = AudioUnitSetProperty(unit, kAudioUnitProperty_SetRenderCallback,

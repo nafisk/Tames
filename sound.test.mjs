@@ -132,3 +132,58 @@ test('the host routes stereo exactly once and mGBA keeps stepping after output d
     assert.equal(sink.sound_depth() + sink.sound_drops() + sink.sound_underruns(), 0)
   } finally { game.close(); lib.close() }
 })
+
+// mGBA serializer v11 stores the partially rendered block at 0x390.
+// Force one old stereo pair into the first half of a 32,768 Hz block.
+// A clean 2x converter repeats its first fresh pair before interpolating.
+test('restore suppresses only the hardware prefix and resets converter history without changing game state', async () => {
+  const {mgba} = await import('./mgba.mjs')
+  const {sealSnapshot} = await import('./host/snapshot.mjs')
+  const {audioRom} = await import('./audio-fixture.mjs')
+  const {testRom} = await import('./test-rom.mjs')
+  for (const rom of [testRom(), audioRom()]) {
+    const game = mgba.open(rom)
+    try {
+      game.step()
+      game.step()
+      const baseline = game.capture()
+      const clean = baseline.payloads.state
+      assert.equal(clean.readUInt16LE(0x488) >>> 14, 0)
+      assert.equal(clean[0x1e4] & 15, 0)
+      game.restore(baseline)
+      const expected = game.step()
+      const next = game.step()
+      const state = Buffer.from(clean)
+      state[0x1e4] |= 1
+      state.writeInt16LE(27001, 0x390)
+      state.writeInt16LE(-18003, 0x392)
+      const marked = sealSnapshot({...baseline, payloads: {...baseline.payloads, state}})
+      for (const resets of [0, 1, 2]) {
+        game.restore(marked)
+        const before = game.capture()
+        assert.equal(before.payloads.state[0x1e4] & 15, 1)
+        for (let i = 0; i < resets; ++i) game.resetAudio()
+        assert.deepEqual(game.capture(), before)
+        const fresh = game.step()
+        const reference = expected.samples.slice(4)
+        reference.set(reference.subarray(2, 4))
+        assert.equal(fresh.samples.length, reference.length)
+        assert.deepEqual(fresh.samples, reference)
+        assert.deepEqual(fresh.pixels, expected.pixels)
+        assert.deepEqual(game.step().samples, next.samples)
+      }
+    } finally { game.close() }
+  }
+})
+
+test('a full hardware reset starts with the same stereo as cold boot', async () => {
+  const {mgba} = await import('./mgba.mjs')
+  const {audioRom} = await import('./audio-fixture.mjs')
+  const game = mgba.open(audioRom())
+  try {
+    const cold = game.step().samples
+    game.step()
+    game.reset()
+    assert.deepEqual(game.step().samples, cold)
+  } finally { game.close() }
+})

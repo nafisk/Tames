@@ -370,6 +370,12 @@ test('the v1 decoder rejects incompatible, conflicting, overlong and clock-incom
   assert.throws(() => decode(record => { record.frames = Number.MAX_SAFE_INTEGER }), /duration/)
   assert.throws(() => decode(record => { record.game.build = 'unrecognized' }), /different/)
   assert.throws(() => decode(() => {}, {...nativeBuild(), abi: 999}), /different/)
+  const previous = {...nativeBuild(), abi: 2,
+    patch: '5bed1136cf041ce9fb1b0c05528518634f9cef44c92225e0ca89776977d6027b'}
+  const upgraded = decode(record => { record.game.fingerprint = previous })
+  assert.equal(upgraded.snapshot.build.abi, 3)
+  assert.throws(() => decode(record => { record.game.fingerprint = {...previous, patch: '0'.repeat(64)} }),
+    /different/)
   assert.throws(() => decode(record => { record.game.ram += '!' }), /base64/)
   assert.throws(() => decode(record => { record.game.state = 'x'.repeat(1 << 20) }), /length/)
   assert.throws(() => decode(record => {

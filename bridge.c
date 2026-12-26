@@ -16,6 +16,7 @@ extern const uint32_t GBASavestateVersion;
 extern int tames_ram_type(void);
 extern int tames_clock(int64_t pair[2], int restore);
 extern void tames_civil_time(int64_t milliseconds);
+extern void tames_reset_audio(int hardware_reset);
 
 int gba_build(uint8_t *dst, unsigned capacity) {
     static const char info[] = TAMES_BUILD_JSON;
@@ -32,6 +33,7 @@ static int16_t *capture;
 static size_t room, written;
 static bool overflow;
 static unsigned keys;
+static unsigned legacy_speed = 1;
 static double fps, sample_rate;
 static enum software_format format;
 static uint32_t frame[HEIGHT * WIDTH];
@@ -112,6 +114,7 @@ void gba_close(void) {
     retro_deinit();
     loaded = have_frame = false;
     keys = 0;
+    legacy_speed = 1;
     fps = sample_rate = 0;
     atomic_store(&claimed, false);
 }
@@ -147,12 +150,17 @@ int gba_open(const uint8_t *rom, unsigned len) {
     }
     fps = av.timing.fps;
     sample_rate = av.timing.sample_rate;
+    tames_reset_audio(1);
     return 1;
 }
 
 double gba_fps(void) { return fps; }
 double gba_sample_rate(void) { return sample_rate; }
-void gba_reset_audio(void) { if (loaded) sound_close(); }
+void gba_reset_audio(void) {
+    if (!loaded) return;
+    sound_close();
+    tames_reset_audio(0);
+}
 void gba_reset(void) {
     if (!loaded) return;
     may_seed = may_restore = may_set_clock = false;
@@ -160,17 +168,26 @@ void gba_reset(void) {
     int rtc = tames_clock(clock, 0);
     keys = 0;
     have_frame = false;
-    gba_reset_audio();
+    sound_close();
     retro_reset();
+    tames_reset_audio(1);
     if (rtc == 1) tames_clock(clock, 1);
 }
-int gba_volume(unsigned percent) { return sound_set(sample_rate, percent); }
+int gba_volume(unsigned percent) {
+    if (!loaded || percent > 100) return -1;
+    tames_reset_audio(0);
+    return sound_set(sample_rate, percent);
+}
 
 void gba_run(unsigned count, unsigned buttons, uint32_t *out, unsigned speed) {
     if (!loaded) return;
     may_seed = may_restore = may_set_clock = false;
     keys = buttons;
-    if (!capture) sound_speed(speed);
+    if (!capture) {
+        if (legacy_speed != speed) tames_reset_audio(0);
+        legacy_speed = speed;
+        sound_speed(speed);
+    }
     invalid_frame = false;
     for (unsigned i = 0; i < count; ++i) {
         fresh = false;
@@ -206,6 +223,7 @@ int gba_restore(const uint8_t *src, unsigned len) {
     if (!loaded || !may_restore || may_seed || !src || !len) return 0;
     may_restore = false;
     if (!retro_unserialize(src, len)) return 0;
+    gba_reset_audio();
     may_set_clock = true;
     have_frame = false;
     return 1;
