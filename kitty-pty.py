@@ -15,7 +15,7 @@ import tempfile
 import termios
 import time
 import zlib
-from fixtures.candidate import Terminal, record, command
+from fixtures.candidate import Terminal, record, command, text
 from fixtures.raster import check_rasters
 
 
@@ -111,8 +111,10 @@ def check_frames(fd, child):
 def check_no_personal_history(env):
     """Exercise the real launch routes after the built-in demo detaches."""
     with Terminal(env) as pane:
-        data = pane.wait("Select console")
-        assert b"Settings" in data
+        # A PTY read can end between menu rows. Wait for the second row
+        # before checking that the first appeared in the same Home screen.
+        data = pane.wait("Settings")
+        assert "Selectconsole" in text(data)
         pane.settle()
         pane.key("q")
         pane.exit()
