@@ -56,3 +56,9 @@ node --experimental-ffi docs/measure.mjs --stall --device
 ```
 
 The first command uses silent sinks throughout. The second opens the Mac's current audio device for the blocked run. Keep these checks separate from other launch tests because the migration safety check looks for older players across processes.
+
+### Detach with no reader
+
+The follow-up read the committed manifest and the runner's exit receipt before allowing the PTY to drain. They matched the exact frame where D arrived. An additional run left output unwritable through process exit. The supervisor's bounded shutdown released the raw terminal and both children within seven seconds. A terminal that never accepts another byte can miss the alternate-screen cleanup sequence. The game save is independent of that cleanup.
+
+Each progress sample also matched the hardware frame count predicted by active time plus three times the accelerated interval, within one frame. The delayed run submitted more than 40 different picture hashes. The first recovered picture in the blocked run differed from the old in-flight picture.

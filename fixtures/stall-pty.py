@@ -1,5 +1,5 @@
 """Exercise an actual blocked fd 1 and a separately delayed OpenTUI process."""
-from candidate import Terminal, environment
+from candidate import Terminal, environment, record
 from pathlib import Path
 import json
 import math
@@ -85,6 +85,10 @@ def check(delayed,device):
                 assert b['frame']>a['frame'] and b['pairs']>a['pairs']
             if device:
                 assert samples[-1]['played']-samples[0]['played']>200000
+                assert all(b['played']>a['played'] for a,b in zip(samples,samples[25:]))
+            for s in samples:
+                predicted=(s['active']+3*s['fast'])*16777216/280896000
+                assert abs(s['frame']-1-predicted)<1.001,(s,predicted)
             start,end=holds[0]
             assert all(any(a-5<=s['t']<=b+(60 if device else 12) for a,b in holds)
                        for s in samples if s['speed']==4)
@@ -106,6 +110,8 @@ def check(delayed,device):
             fresh=[m for m in rows('draw') if m['t']>release]
             assert fresh and fresh[0]['frame']==still['frame'],fresh[:2]
             assert any(m['id']==fresh[0]['id'] and m['ok'] for m in rows('paint'))
+            if not delayed:
+                assert fresh[0]['hash']!=outstanding['hash']
             p.press('x',.24)
             resumed=rows('sample')[-1]
             assert not resumed['paused'] and 0<resumed['frame']-still['frame']<30,resumed
@@ -114,9 +120,16 @@ def check(delayed,device):
                 time.sleep(.22)
             p.key('d')
             if not delayed:
-                time.sleep(.18)
+                deadline=now()+2000
+                while not rows('released') and now()<deadline:
+                    time.sleep(.02)
                 assert rows('key')[-1]['action']=='detach'
+                assert rows('released')[0]['committed'] and not select.select([],[p.slave],[],0)[1]
+                game,=(Path(tmp)/'data/games/gba').iterdir()
+                assert record(game)['frameNumber']==rows('key')[-1]['frame']
             p.exit()
+            while select.select([p.master],[],[],0)[0]:
+                p.read(0)
             size=p.total
         saved=rows('saved')[0]
         keys=saved['keys']
@@ -136,13 +149,14 @@ def check(delayed,device):
         controller=sum(b['at']-a['at'] for a,b in zip(edges[::2],edges[1::2]))
         external=sum(b-a for a,b in holds)
         m=saved['metrics']
-        assert abs(controller-external)<max(15,len(holds)),(controller,external)
-        assert abs(m['game']['fastMs']-controller)<max(6,len(holds)*.8),(m['game'],controller)
+        assert abs(controller-external)<max(15,external*.02),(controller,external)
+        assert abs(m['game']['fastMs']-controller)<max(6,controller*.02),(m['game'],controller)
         assert m['saves']['peakPending']<=1 and not m['saves']['failed']
         assert max(s['depth'] for s in samples)<=2 and saved['video']['peakPending']<=1
         assert saved['video']['bytes']==size,(size,saved['video'])
         if delayed:
             paints={r['id']:r for r in rows('paint')}
+            assert len({d['hash'] for d in rows('draw')})>40
             delays=[paints[d['id']]['t']-d['t'] for d in rows('draw')[1:] if d['id'] in paints]
             assert len(delays)>60 and min(delays)>=24
         skipped=len(rows('busy'))
@@ -157,6 +171,21 @@ def check(delayed,device):
             p.exit()
         again=rows('saved')[0]
         assert again['frame']==saved['frame'] and again['keys']==keys
+        if not delayed:
+            # With no reader at all, the alternate-screen cleanup bytes may
+            # be undeliverable. The supervisor must still stop both children.
+            path.unlink()
+            with session('--reopen','--no-reader') as p:
+                p.wait('Detach')
+                p.press('x',.15)
+                blocked()
+                time.sleep(.2)
+                p.key('d')
+                p.child.wait(timeout=7)
+                assert not select.select([],[p.slave],[],0)[1]
+                assert rows('released')[0]['committed']
+                p.exit()
+            assert rows('saved')[0]['frame']==rows('key')[-1]['frame']>saved['frame']
         print(json.dumps(dict(mode='25ms' if delayed else 'blocked',ms=round(release-begin),
               frames=samples[-1]['frame']-samples[0]['frame'],pairs=samples[-1]['pairs']-samples[0]['pairs'],
               consumed=(samples[-1]['played']-samples[0]['played']) if device else None,
