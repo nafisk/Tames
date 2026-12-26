@@ -135,3 +135,28 @@ test('a fresh tap after wake survives one delayed IPC batch with different clock
   await runner.advance(150)
   assert.deepEqual(frames, [['b'], []])
 })
+
+test('late pre-presentation or pre-recovery keys cannot wake, detach or open a menu', async () => {
+  let now = 0
+  const input = inputTimeline(gba, {controllerOrigin: 1000, runnerOrigin: 6000})
+  const runner = gameRunner({describe: () => gba, step: () => assert.fail('unexpected step')},
+    {input, now: () => now})
+  const session = lifecycle(runner, {resumePaused: true})
+  for (const reason of ['presented', 'resolved']) {
+    if (reason === 'resolved') {
+      session.event('blur')
+      session.event('saveFailed')
+      session.event('focus')
+    }
+    now += 20
+    session.event(reason)
+    for (const action of ['a', 'menu', 'detach'])
+      assert.equal(session.key({at: 5000 + now - 10, action, down: true}), 'ignored')
+    assert.deepEqual(session.status().reasons, ['wake'])
+    now += 5
+    assert.equal(session.key({at: 5000 + now, action: 'fastForward', down: true}), 'consumed')
+    await runner.advance(now += 5)
+    assert.equal(session.status().speed, 1)
+    assert.equal(session.status().frameNumber, 0)
+  }
+})

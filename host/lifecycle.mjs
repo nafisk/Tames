@@ -59,6 +59,9 @@ export function lifecycle(runner, {resumePaused = false, resetAudio = () => {}} 
   }
 
   function key(edge) {
+    // A control key can bypass the gameplay queue, but never its clock
+    // boundary. A delayed press must not wake a newly presented screen.
+    if (!runner.currentInput(edge.at)) return 'ignored'
     const fresh = edge.down === true && !edge.repeated
     if (fresh && (edge.action === 'menu' || edge.action === 'detach')) {
       event(edge.action, edge)

@@ -141,5 +141,8 @@ export function inputTimeline(profile, {controllerOrigin = 0, runnerOrigin = 0,
     return held
   }
 
-  return {post, sample, clear, drain, nextChange, status: () => ({pending, late})}
+  function current(at) {
+    return Number.isFinite(at) && at + offset >= cutoff
+  }
+  return {post, sample, clear, drain, nextChange, current, status: () => ({pending, late})}
 }

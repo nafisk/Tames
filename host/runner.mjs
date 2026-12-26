@@ -79,6 +79,7 @@ export function gameRunner(player, {now = () => performance.now(), frameNumber =
     } finally { advancing = false }
   }
   return Object.freeze({advance, status, setSpeed, post: event => !paused && !!input?.post(event),
+    currentInput: at => input ? input.current(at) : Number.isFinite(at),
     pause: (time, at) => interrupt(true, time, at),
     resume: (time, at) => interrupt(false, time, at)})
 }
