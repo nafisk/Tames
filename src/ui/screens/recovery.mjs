@@ -1,4 +1,4 @@
-import {home} from '../../data/session.mjs'
+import {home} from '../../data/root.mjs'
 import {recoveryOwner} from '../../app/recovery.mjs'
 import {openFailure,recoveryFailure} from '../../data/storage/recovery.mjs'
 import {menu} from '../menu.mjs'

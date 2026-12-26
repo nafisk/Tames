@@ -1,5 +1,5 @@
 import {existsSync} from 'node:fs'
-import {home} from '../../data/session.mjs'
+import {home} from '../../data/root.mjs'
 import {peekCatalog} from '../../data/library/catalog.mjs'
 import {repairLibrary} from '../../data/library/repair.mjs'
 import {resolveLaunch} from '../../app/launch.mjs'

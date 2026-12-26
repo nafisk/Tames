@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import {resolve} from 'node:path'
-import {home} from '../../data/session.mjs'
+import {home} from '../../data/root.mjs'
 import {pastedPath, previewSelection} from '../../data/library/import.mjs'
 import {reviewAdd} from './import.mjs'
 import {textField} from '../field.mjs'

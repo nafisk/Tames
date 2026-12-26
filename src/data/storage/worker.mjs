@@ -3,7 +3,7 @@
 import {parentPort as port, workerData} from 'node:worker_threads'
 import {lstatSync} from 'node:fs'
 import {join} from 'node:path'
-import {home} from '../session.mjs'
+import {home} from '../root.mjs'
 import {lockGame, publicationPending} from '../lock.mjs'
 import {classifyIndexes, verifyReferences} from './index.mjs'
 import {exportFrozen} from './portable.mjs'
