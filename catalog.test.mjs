@@ -5,10 +5,15 @@ import {test} from 'node:test'
 import {storageFixture} from './fixtures/storage.mjs'
 import {libraryEntry, readCatalog, updateCatalog} from './library/catalog.mjs'
 import {lockGame} from './storage/lock.mjs'
-import {reserveLaunch, finishLaunch, hideGame} from './library/activity.mjs'
+import {reserveLaunch, finishLaunch, hideGame, reservePath} from './library/activity.mjs'
 import {capture} from './fixtures/records.mjs'
 import {checkpointIndex, initializeIndex, publishIndex} from './storage/index.mjs'
 import {stageGeneration} from './storage/generation.mjs'
+import {libraryStatus, rebuildRecents, repairLibrary} from './library/repair.mjs'
+import {readGba} from './identity.mjs'
+import {testRom} from './test-rom.mjs'
+import {mgba, nativeBuild} from './mgba.mjs'
+import {captureMoment} from './host/snapshot.mjs'
 
 const game = letter => ({system: 'gba', digest: letter.repeat(64)})
 const entry = letter => libraryEntry(game(letter), '/fixtures/' + letter + '.gba', 1)
@@ -167,6 +172,8 @@ test('delayed 10 cannot reclaim a cleared target after 11 is hidden, even with 1
     const catalog = await readCatalog(dir)
     assert.equal(catalog.target, null)
     assert.ok(catalog.entries[1].hidden)
+    assert.deepEqual((await rebuildRecents(dir)).items, [{key: slow.key, order: 10}])
+    assert.equal((await readCatalog(dir)).target, null)
     assert.equal(initializeIndex(a).activity.order, 10)
     assert.equal(initializeIndex(b).activity.order, 12)
     await assert.rejects(reserveLaunch(b), {code: 'EHIDDEN'})
@@ -243,4 +250,132 @@ test('a library failure after a real open preserves the committed game and origi
     assert.equal(index.activity.order, ticket.order)
     assert.equal(index.histories.length, 1)
   } finally { a.close() }
+})
+
+function pathFixture(t) {
+  const f = storageFixture(t)
+  const path = join(f.root, 'B game.gba')
+  fs.writeFileSync(path, testRom())
+  const file = readGba(path)
+  // Install the same private marker as a completed migration. Ownership
+  // scanning is exercised separately in the isolated legacy suite.
+  const {digest} = file.identity
+  const barrier = join(f.dir, digest + '.json.pid')
+  fs.mkdirSync(barrier, {mode: 0o700})
+  fs.writeFileSync(join(barrier, 'format.json'), JSON.stringify({format: 'tames', version: 1, digest}),
+    {mode: 0o600})
+  return {...f, file}
+}
+
+for (const fault of ['corrupt', 'read-only']) {
+  test('direct path during ' + fault + ' catalog keeps hidden A private and B playable', async t => {
+    const {dir, file} = pathFixture(t)
+    await updateCatalog(dir, data => { data.entries.push(entry('a'), libraryEntry(file.identity, file.location, 1)) })
+    const hidden = await hideGame(dir, game('a'))
+    const lock = lockGame(file.identity, dir)
+    const primary = join(dir, 'library.json')
+    try {
+      if (fault === 'corrupt') fs.writeFileSync(primary, 'damaged library')
+      else fs.chmodSync(dir, 0o500)
+      const status = await libraryStatus(dir)
+      assert.equal(status.status, 'repair')
+      assert.deepEqual(status.entries, [])
+      assert.equal(status.target, null)
+      const ticket = await reservePath(lock, file, nativeBuild())
+      assert.ok(ticket.unlisted)
+      assert.equal(ticket.order, undefined)
+      const player = mgba.open(file.rom)
+      try {
+        for (let i = 0; i < 12; i++) player.step()
+        const first = captureMoment(player, {frameNumber: 12, activeMs: 200, capturedAt: 1000})
+        const outcome = await finishLaunch(lock, ticket, {path: file.location, presented: true, initial: first})
+        assert.equal(outcome.status, 'unlisted')
+        const base = initializeIndex(lock)
+        const ref = stageGeneration(lock, first)
+        publishIndex(lock, base, checkpointIndex(base, first.build, ref))
+        assert.equal(initializeIndex(lock).activity, null)
+      } finally { player.close() }
+      assert.equal((await libraryStatus(dir)).target, null)
+      if (fault === 'read-only') fs.chmodSync(dir, 0o700)
+      const after = await repairLibrary(dir)
+      assert.equal(after.status, 'ready')
+      assert.deepEqual(after.entries.map(row => row.game), [file.identity])
+      assert.equal(after.target, null)
+      assert.deepEqual(await readCatalog(dir), hidden)
+      if (fault === 'corrupt') {
+        const backup = fs.readdirSync(dir).find(path => path.startsWith('library.json.damaged-'))
+        assert.equal(fs.readFileSync(join(dir, backup), 'utf8'), 'damaged library')
+      }
+      paired(dir)
+    } finally { fs.chmodSync(dir, 0o700); lock.close() }
+  })
+}
+
+test('neither a raw game folder nor stale recents can revive unknown visibility', async t => {
+  const f = await catalogFixture(t)
+  await hideGame(f.dir, game('a'))
+  fs.writeFileSync(join(f.dir, 'recents.json'), JSON.stringify([entry('a')]))
+  fs.mkdirSync(join(f.dir, 'games'))
+  for (const name of ['library.json', 'library.backup.json']) fs.unlinkSync(join(f.dir, name))
+  const before = f.snapshot()
+  const readdir = fs.readdirSync
+  const scan = t.mock.method(fs, 'readdirSync', () => { throw Error('Unexpected folder scan') })
+  try {
+    await assert.rejects(repairLibrary(f.dir), {code: 'ECATALOG'})
+    await assert.rejects(rebuildRecents(f.dir), {code: 'ECATALOG'})
+    const state = await libraryStatus(f.dir)
+    assert.deepEqual(state.entries, [])
+    assert.equal(state.target, null)
+    assert.equal(scan.mock.callCount(), 0)
+  } finally { scan.mock.restore() }
+  assert.equal(fs.readdirSync, readdir)
+  assert.deepEqual(f.snapshot(), before)
+})
+
+test('a verified pending hide takes precedence over a mirror showing the old game', async t => {
+  const f = await catalogFixture(t)
+  const writer = f.writer({scenario: 'catalog', text: 'a-hide', operation: 'renameSync'})
+  await writer.next()
+  await writer.kill()
+  fs.writeFileSync(join(f.dir, 'library.json'), 'broken')
+  const result = await repairLibrary(f.dir)
+  assert.deepEqual(result.entries.map(row => row.game), [game('b')])
+  assert.equal((await readCatalog(f.dir)).revision, 2)
+  paired(f.dir)
+})
+
+test('direct recovery still requires the correct bytes, game lock and completed migration', async t => {
+  const {dir, file} = pathFixture(t)
+  const lock = lockGame(file.identity, dir)
+  try {
+    const wrong = Buffer.from(file.rom)
+    wrong[1000] ^= 1
+    await assert.rejects(reservePath(lock, {...file, rom: wrong}, nativeBuild()), {code: 'EIDENTITY'})
+    fs.writeFileSync(join(dir, file.identity.digest + '.srm'), 'only copy')
+    await assert.rejects(reservePath(lock, file, nativeBuild()), {code: 'ERECOVERY'})
+    lock.close()
+    await assert.rejects(reservePath(lock, file, nativeBuild()), /closed/)
+  } finally { lock.close() }
+})
+
+test('rebuilding history skips damaged activity, keeps the target and advances beyond known orders', async t => {
+  const {dir} = await catalogFixture(t)
+  const a = lockGame(game('a'), dir), b = lockGame(game('b'), dir)
+  try {
+    await finishLaunch(b, await reserveLaunch(b), launch('b'))
+    const launched = await reserveLaunch(a)
+    await finishLaunch(a, launched, launch('a'))
+    await hideGame(dir, game('b'))
+    const base = initializeIndex(b)
+    publishIndex(b, base, {...base, revision: base.revision + 1, activity: {...base.activity, order: 99}})
+    assert.deepEqual((await rebuildRecents(dir)).items, [{key: launched.key, order: launched.order}])
+    assert.equal((await readCatalog(dir)).nextOrder, 100)
+    fs.writeFileSync(join(a.dir, 'game.json'), 'invalid')
+    assert.deepEqual((await rebuildRecents(dir)).items, [])
+    assert.deepEqual((await readCatalog(dir)).target, {key: launched.key, order: launched.order})
+    fs.unlinkSync(join(dir, 'recents.json'))
+    fs.symlinkSync(join(dir, 'library.json'), join(dir, 'recents.json'))
+    await assert.rejects(rebuildRecents(dir), {code: 'ECATALOG'})
+    assert.equal((await libraryStatus(dir)).entries.length, 1)
+  } finally { a.close(); b.close() }
 })
