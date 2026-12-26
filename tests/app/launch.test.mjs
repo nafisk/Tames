@@ -112,6 +112,66 @@ test('restore by ID and auto, observe ownership, refuse missing and changed ROMs
   assert.deepEqual(f.catalog(), before)
 })
 
+test('a superseded first paint keeps one reservation and the exact stopped picture', async t => {
+  const f = fixture(t)
+  const first = await f.run([f.path])
+  check(first)
+  const saved = await first.runner.request('advance', {}, 100)
+  await finish(first)
+  const before = f.catalog()
+  const paints = []
+  const view = {paneRevision:1, async request(type, data) {
+    paints.push(data)
+    if (paints.length === 1) view.paneRevision = null
+    return memoryPaint(data)
+  }}
+  const paused = []
+  const result = await f.run([f.path], {view, async beforePresent(runner) {
+    if (view.paneRevision === null) {
+      await runner.request('event',{type:'blur'})
+      paused.push(await runner.request('advance',{},5000))
+      assert.deepEqual(f.catalog().target,before.target)
+      assert.throws(() => lockGame(f.game,f.dir), {code:'EBUSY',owner:runner.pid})
+      await runner.request('event',{type:'focus'})
+      view.paneRevision = 2
+    }
+    return {epoch:view.paneRevision}
+  }})
+  check(result)
+  assert.deepEqual(paints.map(p => p.geometry), [1,2])
+  assert.equal(paints[0].session, paints[1].session)
+  assert.notEqual(paints[0].ticket, paints[1].ticket)
+  for (const paint of paints) {
+    assert.deepEqual(paint.frame.pixels,saved.result.frame.pixels)
+    assert.equal(paint.frameNumber,saved.status.frameNumber)
+  }
+  assert.equal(paused.length,1)
+  for (const reply of [...paused,result.first]) {
+    assert.equal(reply.status.activeMs,saved.status.activeMs)
+    assert.equal(reply.audio.running,false)
+  }
+  assert.deepEqual(result.first.status.reasons,['wake'])
+  assert.equal(f.catalog().nextOrder,before.nextOrder+1)
+  assert.equal(result.first.activity.status,'target')
+  await finish(result)
+})
+
+for (const closed of [true,false]) test('first paint fails closed on '+(closed?'shutdown':'a bad current receipt'), async t => {
+  const f = fixture(t)
+  const before = f.catalog()
+  let writes = 0
+  const view = {paneRevision:1, async request(type, data) {
+    ++writes
+    if (closed) view.paneRevision = null
+    return {...memoryPaint(data), submitted:false}
+  }}
+  const result = await f.run([f.path], {view,beforePresent:() => view.paneRevision === null ? undefined : {epoch:1}})
+  assert.equal(result.screen,'setup')
+  assert.equal(writes,1)
+  assert.deepEqual(f.catalog().target,before.target)
+  lockGame(f.game,f.dir).close()
+})
+
 test('reserve before rendering, retain hidden state on failure and unhide only on success', async t => {
   const f = fixture(t)
   await finish(await f.run([f.path]))

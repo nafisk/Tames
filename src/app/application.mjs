@@ -26,7 +26,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     usage(initial.message ?? 'Run tames doctor and check the game path.')
   let owner,game,play,pane,page,interrupted,question,closing=false,focused=true,checking=true,returningHome=false
   let failed=explicit && !!initial.error,timer,padTimer,fatal,queue=Promise.resolve()
-  let waitingForPane
+  let waitingForPane,lastHold
   let focus=inputFocus({owner:'menu',resolve:()=>undefined})
   const context=()=>({pane,runner:game?.runner,play})
   const refresh=()=>owner.pane.refresh('retry')
@@ -102,11 +102,11 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
   function usablePane() {
     return !checking && focused && pane?.state.columns>=12 && pane.state.rows>=5
   }
-  function rollbackPane() {
+  function waitForPane() {
     focus.interrupt()
     if (closing) return
     if (usablePane()) return pane
-    waitingForPane=Promise.withResolvers()
+    waitingForPane??=Promise.withResolvers()
     return waitingForPane.promise
   }
   function finishWait(reading) {
@@ -114,12 +114,21 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     waitingForPane=undefined
   }
   function launchOptions(choice) {
+    let observed=lastHold
     return {root,pane,choice,view:owner.view,measure,audioSink,scripted,resolve,openRunner,setRunner:owner.setRunner,
-      confirmLeave,rollbackPane,onSaveFailure:reply=>enqueue(()=>recover(reply)),
+      confirmLeave,rollbackPane:waitForPane,onSaveFailure:reply=>enqueue(()=>recover(reply)),
       async beforePresent(runner) {
-        if (!focused) await runner.request('event',{type:'blur'})
-        const {columns,rows}=pane.state
-        if (columns<12 || rows<5) await runner.request('event',{type:'resize',columns,rows})
+        // Until adoption only the outgoing game receives terminal events.
+        // Carry any interruption across the handoff, even if it ended
+        // while the new runner was opening. The next key only wakes play.
+        for (;;) {
+          const current=await waitForPane()
+          if (!current || observed===lastHold) return current
+          observed=lastHold
+          await runner.request('event',observed)
+          const {columns,rows}=current.state
+          await runner.request('event',observed.type==='blur' ? {type:'focus'} : {type:'resize',columns,rows})
+        }
       }}
   }
   async function open(next,choice) {
@@ -257,6 +266,8 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
   }
   function terminal(event) {
     if (event.type==='focus') focused=event.focused
+    if (event.type==='focus' && !focused) lastHold={type:'blur'}
+    if (event.type==='resize' && (event.columns<12 || event.rows<5)) lastHold=event
     page?.clear?.()
     const command=focus.route(event,game?.runner.now() ?? performance.now())
     if (!command || !game) return
@@ -319,8 +330,18 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     await owner.measured
     if (!closing && pane) {
       let result=initial
-      if (initial.screen==='ready') result=await launchResolved(openRunner,initial,launchOptions())
-      else if (['home','library','setup','repair'].includes(initial.screen))
+      if (initial.screen==='ready') {
+        // A background launch cannot present or claim the game yet.
+        if (!usablePane()) {
+          if (!checking) await owner.view.request('text',focused ? 'Enlarge the terminal' : 'Waiting for focus')
+          if (!await waitForPane()) return {...await owner.closed,failed}
+        }
+        result=await launchResolved(openRunner,{...initial,resumePaused:initial.resumePaused || !!lastHold},launchOptions())
+        if (closing) {
+          await result.runner?.disconnect()
+          return {...await owner.closed,failed}
+        }
+      } else if (['home','library','setup','repair'].includes(initial.screen))
         result=await openMenu(request,{root,pane})
       failed=explicit && !!result.error
       if (result.screen==='setup' && result.error && explicit) usage(result.message)

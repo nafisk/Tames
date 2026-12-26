@@ -134,10 +134,18 @@ export async function launchResolved(openRunner, destination, options) {
     const {preparation, game} = runner.ready
     delivery = frameDelivery(options.view)
     const settings = preparation?.settings ?? destination.settings
-    const video = videoOptions(settings, options.pane)
-    await options.beforePresent?.(runner)
-    const first = await presentFirst(runner, delivery, video)
-    if (!first.presented) throw Object.assign(Error('Pane changed.'), {code:'EPICTURE'})
+    let first
+    for (;;) {
+      const current = options.beforePresent ? await options.beforePresent(runner) : options.pane
+      if (!current) throw Object.assign(Error('Terminal closed.'), {code:'EPICTURE'})
+      first = await presentFirst(runner, delivery, videoOptions(settings, current))
+      if (first.presented) break
+      // Only a superseded pane can retry. A broken receipt for the live
+      // pane must fail without publishing the pending launch.
+      const revision = options.view.paneRevision
+      if (!options.beforePresent || revision === undefined || revision === current.epoch)
+        throw Object.assign(Error('Pane changed.'), {code:'EPICTURE'})
+    }
     return {screen:first.recovery ? 'recovery' : 'game', runner, delivery, first, settings, game, entry,
       report:first.recovery, path:route?.path, demo:route?.demo,
       warning: first.activity?.explanation ?? preparation?.warning}
