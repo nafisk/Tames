@@ -44,7 +44,8 @@ def check(home,name):
     subprocess.run(['node','--input-type=module','-e',SEED],cwd=ROOT,env=env,check=True)
     batch=home/'Add here'
     def hashes():
-        return {p:hashlib.sha256(p.read_bytes()).hexdigest() for p in home.glob('**/*.gba')}
+        return {p:hashlib.sha256(p.read_bytes()).hexdigest()
+                for p in home.glob('**/*.gba') if not p.is_relative_to(data)}
     original=hashes()
     guard=home/'observe.mjs'
     guard.write_text("""
@@ -67,31 +68,36 @@ def check(home,name):
     assert len(before)==999 and not any(g['played'] for g in before)
     assert all(g['id']!='gba:'+original[home/'Title 5.gba'][:8] for g in before)
     with Terminal(env,['library'],name=name,size=(120,36)) as p:
-        p.wait('Library · 999')
+        p.wait('1001 games')
         p.settle(.65)
         p.press('/',.4)
-        p.wait('Clear search')
+        p.wait('Clear')
         paste(p,'Same edition')
         p.wait('Same edition')
         p.press('esc',.5)
         p.press('a',.36)
-        p.wait('Add games')
+        p.wait('Add game')
         paste(p,batch)
-        counts='2 new · 1 duplicate · 1 unsupported · 1 skipped'
+        counts='3 new · 0 duplicate · 1 unsupported · 1 skipped'
         p.press('enter',.36)
         p.wait(counts)
         p.press('esc',.32)
-        p.wait('Preview this path')
+        p.wait('Review path')
         assert listing()==before and hashes()==original
         p.press('enter',.36)
         p.wait(counts)
         p.press('down')
         p.press('enter',.48)
-        p.wait('Ready to play')
+        p.wait('Game added')
+        upgraded=original[batch/'Existing.gba']
         first=original[batch/'First arrival.gba']
-        assert catalog()['views']['library']['selected']=='gba/'+first
+        assert catalog()['views']['library']['selected']=='gba/'+upgraded
+        assert (data/'roms'/'gba'/(upgraded+'.gba')).is_file()
+        assert (data/'roms'/'gba'/(first+'.gba')).is_file()
         p.press('esc',.36)
-        p.wait('Open game')
+        p.wait('Select console')
+        p.press('esc',.36)
+        p.wait('Settings')
         p.press('q')
         p.exit()
     after=listing()

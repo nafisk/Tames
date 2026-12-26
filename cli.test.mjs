@@ -165,7 +165,7 @@ test('config shows typed values and sources, redacts invalid fields and never re
     const {stdout, stderr} = shell(f, ['config', 'show'], {status})
     if (!status) {
       assert.match(stdout, /volume\s+37 \(user\)/)
-      assert.match(stdout, /bindings.a\s+x \(console\)/)
+      assert.match(stdout, /bindings.a\s+z \(console\)/)
     } else {
       assert.equal(stdout, '')
       assert.match(stderr, /volume|unknown setting/)

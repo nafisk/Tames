@@ -26,14 +26,17 @@ def resize(fd, cols, rows):
 
 def key(fd, letter):
     # Kitty disambiguation + key event reporting, including release.
-    os.write(fd, f"\x1b[{ord(letter)};1:1u\x1b[{ord(letter)};1:3u".encode())
+    if letter == "ctrl+d":
+        os.write(fd, b"\x1b[100;5:1u\x1b[100;5:3u")
+    else:
+        os.write(fd, f"\x1b[{ord(letter)};1:1u\x1b[{ord(letter)};1:3u".encode())
 
 
 def check_frames(fd, child):
     # Each expected geometry is in terminal cells. Pixel dimensions are
     # independently checked against the transmitted RGB raster.
     cols, rows = 209, 56
-    stages = iter([(165, 55, "f"), (209, 55, "h"), (209, 56, "resize"), (160, 48, "d")])
+    stages = iter([(165, 55, "f"), (209, 55, "h"), (209, 56, "resize"), (160, 48, "ctrl+d")])
     width, height, action = next(stages)
     token = re.compile(rb"\x1b_G([^\x1b]*)\x1b\\|\x1b\[(?:14t|>0q|\?u|c|\?1049l)")
     pending = bytearray()
@@ -108,8 +111,8 @@ def check_frames(fd, child):
 def check_no_personal_history(env):
     """Exercise the real launch routes after the built-in demo detaches."""
     with Terminal(env) as pane:
-        data = pane.wait("Try demo")
-        assert b"Open" in data
+        data = pane.wait("Select console")
+        assert b"Settings" in data
         pane.settle()
         pane.key("q")
         pane.exit()
@@ -132,13 +135,13 @@ def check_forced_text(env):
     with Terminal(env,[path]) as pane:
         pane.wait(b"a=t,")
         pane.settle()
-        pane.key("d")
+        pane.key("ctrl+d")
         pane.exit()
     with Terminal(env,["--video","blocks","--resume"],name="termgba") as pane:
         data=pane.wait("Blocks")
         pane.settle()
         assert b"a=t," not in data + pane.output
-        pane.key("d")
+        pane.key("ctrl+d")
         pane.exit()
     print("Verified forced Blocks resume after discarded graphics.")
 

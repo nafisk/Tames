@@ -472,7 +472,7 @@ for (const [columns,rows] of [[209,56],[64,20]]) {
     assert.equal(page.model.items.length,5)
     const screen=layout(page.model,{columns,rows})
     assert.equal(screen.wide,columns===209)
-    assert.match(screen.plain.join(' '),/> Slot 1 · Harbor.*Saved/)
+    assert.match(screen.plain.join(' '),/▸ Slot 1 · Harbor.*Saved/)
     assert.equal(page.model.aside.frame.pixels[0],0x0a0a0a0a)
     const saved=read()
     for (const action of ['load','replace','delete']) {

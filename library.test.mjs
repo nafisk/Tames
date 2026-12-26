@@ -13,6 +13,7 @@ import {initializeIndex, publishIndex, checkpointIndex} from './storage/index.mj
 import {checksum} from './storage/schema.mjs'
 import {hideGame} from './library/activity.mjs'
 import {pastedPath, previewAdd} from './library/import.mjs'
+import {isManagedCopy} from './library/managed.mjs'
 import {readGba} from './identity.mjs'
 
 function collection(t) {
@@ -65,9 +66,10 @@ test('preview inspects one folder once, adds references in place and keeps the e
   assert.equal(catalog.entries.length, 3)
   assert.equal(catalog.views.library.selected, a.selected)
   assert.deepEqual(catalog.target, {key, order: 1})
-  assert.deepEqual(catalog.entries.map(row => row.path), [existing, first, join(folder, 'Another.gba')])
+  assert.ok(catalog.entries.every(row => isManagedCopy(dir, row.game, row.path)))
+  assert.deepEqual(catalog.entries.map(row => row.title), ['Existing', '- First', 'Another'])
   assert.deepEqual(snapshot(folder), before)
-  assert.deepEqual(fs.readdirSync(dir).sort(), ['catalog.lock', 'library.backup.json', 'library.json'])
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['catalog.lock', 'library.backup.json', 'library.json', 'roms'])
   const again = await add(folder)
   assert.equal(again.counts.new, 0)
   assert.equal((await again.confirm()).count, 0)
@@ -103,12 +105,12 @@ test('a concurrent hide requires fresh approval to restore a duplicate', async t
   const changed = await preview.confirm()
   assert.equal(changed.status, 'changed')
   assert.deepEqual(await readCatalog(dir), hidden)
-  assert.equal(changed.preview.items[0].reason, 'Restore hidden game')
+  assert.equal(changed.preview.items[0].reason, 'Re-add removed game')
   await changed.preview.confirm()
   const after = await readCatalog(dir)
   assert.equal(after.entries.length, 1)
   assert.equal(after.entries[0].hidden, false)
-  assert.equal(after.entries[0].path, copy)
+  assert.ok(isManagedCopy(dir, after.entries[0].game, after.entries[0].path))
   assert.equal(after.target, null)
 })
 
@@ -217,9 +219,14 @@ test('locate requires the same bytes, survives removal and keeps a saved positio
   assert.equal(rowAction(row, {recovery: {reason: 'ready'}}), 'Resume')
   assert.equal(rowAction(row, {recovery: {reason: 'new'}}), 'Play')
   assert.equal(rowAction(row, {recovery: {reason: 'damaged-checkpoint'}}), 'Recover')
+  // Managed copy survives moving the original source file.
   const moved = join(folder, 'Moved.gba')
   fs.renameSync(path, moved)
-  assert.equal(rowAction(row), 'Locate')
+  assert.equal(rowAction(row, {recovery: {reason: 'ready'}}), 'Resume')
+  // Legacy linked entries use Locate when the source moves.
+  await updateCatalog(dir, data => { data.entries[0].path = path })
+  const linked = browse(peekCatalog(dir)).rows[0]
+  assert.equal(rowAction(linked), 'Locate')
   assert.deepEqual(await locate(dir, game, wrong), {status: 'mismatch', actions: ['add', 'cancel']})
   assert.equal(resolveId(peekCatalog(dir), row.id).path, path)
   assert.equal((await locate(dir, game, moved)).status, 'located')
@@ -256,7 +263,7 @@ import {build} from './fixtures/records.mjs'
 const press=(page,name)=>page.handle({type:'ui',key:{name}})
 const cancel=page=>page.handle({type:'cancel'})
 
-test('search and scroll stay inside each view of 1000 entries and ignore late pictures',async t=>{
+test('search and scroll handle 1000 entries plus starters and ignore late pictures',async t=>{
   const {dir}=collection(t)
   await updateCatalog(dir,catalog=>{
     catalog.entries=Array.from({length:1000},(_,i)=>{
@@ -274,44 +281,35 @@ test('search and scroll stay inside each view of 1000 entries and ignore late pi
     return {action:'Play'}
   }}
   const page=await library(options)
-  assert.equal(page.model.total,1000)
-  assert.ok(page.model.items.length<100)
+  // 1000 user entries + 2 built-in starters + "+ Add game" row.
+  assert.equal(page.model.total,1003)
+  assert.ok(page.model.items.length<150)
   const initial=page.selected
   for(let i=0;i<50;++i) await press(page,'down')
   gate.resolve({action:'Resume',frame:{id:'stale'}})
   await page.ready
   assert.equal(calls.length,2)
   assert.notEqual(page.selected,initial)
-  assert.equal(page.model.aside.art,'cartridge')
-  for (const view of ['library','favorites','recent','alphabetical']) {
-    assert.equal(page.view,view)
-    await press(page,'end')
-    await page.ready
-    const screen=layout(page.model,{columns:80,rows:24})
-    assert.ok(screen.top>0)
-    assert.match(screen.plain.join(' '),/Play/)
-    page.painted({...screen,visible:true})
-    const selected=page.selected
-    await press(page,'right')
-    const next=await library({...options,view})
-    assert.equal(next.selected,selected)
-    assert.equal(next.model.top,screen.top)
-    next.close()
-  }
-  await press(page,'right')
+  assert.equal(page.model.aside.art,'cartGBA')
+  await press(page,'end')
+  const screen=layout(page.model,{columns:80,rows:24})
+  assert.ok(screen.top>0)
+  assert.match(screen.plain.join(' '),/\+ Add game/)
+  page.painted({...screen,visible:true})
+  await press(page,'home')
+  await page.ready
   await press(page,'/')
-  await page.handle({type:'paste',text:'Game 999'})
+  await page.handle({type:'paste',text:'no-such-title-99999'})
   assert.equal(page.model.total,0)
   await cancel(page)
-  assert.equal(page.view,'favorites')
-  assert.equal(page.model.total,250)
+  assert.equal(page.model.total,1003)
   assert.equal(page.owner,'menu')
-  assert.equal((await cancel(page)).kind,'home')
+  assert.equal((await cancel(page)).kind,'console')
   assert.equal(fs.existsSync(join(dir,'games')),false)
   page.close()
 })
 
-test('selected preview checks the real bytes, shows all five actions and preserves saves on removal',async t=>{
+test('selected preview checks the real bytes, shows all actions and preserves saves on removal',async t=>{
   const {dir,folder,put,add}=collection(t)
   const path=put('Town.gba')
   await (await add(path)).confirm()
@@ -324,7 +322,7 @@ test('selected preview checks the real bytes, shows all five actions and preserv
     return page
   }
   const fresh=await show('Play')
-  assert.equal(fresh.model.description,'Ready to play')
+  assert.match(fresh.model.aside.label,/Ready to play/)
   assert.equal((await press(fresh,'return')).kind,'play')
   assert.equal((await press(await show('Check setup',{available:false}),'return')).kind,'setup')
   const row=browse(peekCatalog(dir)).rows[0]
@@ -347,21 +345,28 @@ test('selected preview checks the real bytes, shows all five actions and preserv
     assert.equal(reads,2)
     assert.equal(resumed.model.aside.frame.id,second.hash)
     const graphic=layout(resumed.model,{columns:209,rows:56})
-    assert.deepEqual(graphic.art.frame,graphic.preview)
-    assert.match(graphic.plain.join(' '),/Saved .*played/)
+    assert.equal(graphic.art.frame.x,graphic.preview.x)
+    assert.equal(graphic.art.frame.y,graphic.preview.y)
+    assert.equal(graphic.art.frame.width,graphic.preview.width)
+    assert.ok(graphic.art.frame.height<=graphic.preview.height)
+    assert.match(graphic.plain.join(' '),/Played/)
     assert.equal((await press(resumed,'return')).id,'gba:'+row.game.digest)
   } finally { lock.close() }
   const before=snapshot(join(dir,'games'))
   const saved=await show('Resume')
   assert.equal(saved.model.aside.frame.pixels[0],0x0d0d0d0d)
-  await press(saved,'f')
-  assert.equal(peekCatalog(dir).entries[0].favorite,true)
+  const managedPath=peekCatalog(dir).entries[0].path
+  assert.ok(isManagedCopy(dir,row.game,managedPath))
   const dialog=await press(saved,'r')
   await press(dialog,'down')
   await press(dialog,'return')
   assert.equal(browse(peekCatalog(dir)).rows.length,0)
+  assert.equal(fs.existsSync(managedPath),false)
+  assert.equal(fs.existsSync(path),true)
   await (await add(path)).confirm()
   assert.equal((await show('Resume')).model.aside.frame.id,second.hash)
+  // Verify Locate on a legacy linked entry whose source file moves.
+  await updateCatalog(dir,data=>{ data.entries[0].path=path })
   const moved=join(folder,'Moved.gba')
   fs.renameSync(path,moved)
   const locatePage=await press(await show('Locate'),'return')

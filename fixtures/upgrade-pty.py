@@ -51,7 +51,7 @@ def check(home,offline):
     def restore(name):
         with Terminal(env,['--resume-paused'],name=name) as p:
             p.wait('Press a key')
-            p.press('d')
+            p.press('ctrl+d')
             p.exit()
         return checkpoint()
 
@@ -59,7 +59,9 @@ def check(home,offline):
         p.wait('Original fixture')
         p.settle(.5)
         p.press('esc',.48)
-        p.wait('Open game')
+        p.wait('Select console')
+        p.press('esc',.48)
+        p.wait('Settings')
         p.press('q')
         p.exit()
     initial=checkpoint()
@@ -68,7 +70,7 @@ def check(home,offline):
     with Terminal(env,['--resume-paused']) as p:
         p.wait('Press a key')
         p.press('j',.5)
-        p.press('d')
+        p.press('ctrl+d')
         p.exit()
     current=checkpoint()
     assert current[0]>initial[0] and current[3]!=initial[3]

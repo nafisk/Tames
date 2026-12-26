@@ -45,7 +45,7 @@ for (const [columns,rows] of sizes) test('OpenTUI text-only capture at '+columns
     assert.equal(receipt.wide,columns===209)
     assert.equal(receipt.accepts,true)
     assert.ok(receipt.top>0 && receipt.top+receipt.count>89)
-    assert.match(page.plain[page.selectedRow],/> 89 東京.*Resume/)
+    assert.match(page.plain[page.selectedRow],/▸ 89 東京.*Resume/)
     assert.match(raw,/Resume/)
     assert.match(raw,/89/)
     assert.match(raw,/Enter/)
@@ -63,7 +63,7 @@ test('untrusted names stay on one line and graphemes do not split or hide action
   for (const widthMethod of ['wcwidth','unicode','unicode-wide']) {
     for (const columns of [12,18,33,64,113,209]) {
       const page = layout({...library,items:[{label:name,action:'Play'}]}, {columns,rows:30,widthMethod})
-      assert.match(page.plain[page.selectedRow],/> .*Play/)
+      assert.match(page.plain[page.selectedRow],/▸ .*Play/)
       for (const row of page.plain) {
         assert.ok(cellTools(widthMethod).width(row) <= columns)
         assert.doesNotMatch(row,/[\p{Cc}\p{Bidi_Control}]/u)
@@ -175,29 +175,29 @@ test('Home and empty Library remain navigable without a build or writing anythin
     const page = await openMenu(parseCommand(args),options)
     assert.equal(page.screen,'home')
     assert.equal(page.model.subtitle,'Games for your Terminal')
-    assert.deepEqual(page.model.items.map(item=>item.label),['Open game','Try demo','Settings','Check setup'])
+    assert.deepEqual(page.model.items.map(item=>item.label),['Select console','Settings','Quit'])
     assert.deepEqual(press(page,'/'),{kind:'search',view:'library'})
-    assert.equal(press(page,'return').kind,'open')
+    assert.equal(press(page,'return').kind,'console')
     press(page,'down')
-    assert.deepEqual(press(page,'return'),parseCommand(['--test-rom']))
+    assert.equal(press(page,'return').kind,'settings')
     press(page,'end')
-    assert.equal(press(page,'return').kind,'setup')
+    assert.equal(press(page,'return').kind,'quit')
     assert.equal(cancel(page).kind,'quit')
   }
   const list = await openMenu(parseCommand(['library']),options)
-  assert.deepEqual(list.model.items.map(item=>item.label),['Add games','Try demo'])
-  assert.equal(cancel(list).kind,'home')
+  assert.equal(list.screen,'library')
+  assert.deepEqual(list.catalog.entries,[])
   const failed = await openMenu(parseCommand(['--resume']),options)
   assert.equal(failed.error,true)
   assert.match(failed.message,/npm run core/)
   assert.deepEqual(f.snapshot(),[])
   await updateCatalog(f.dir,data=>{data.entries.push(libraryEntry(identity,'/a.gba',1))})
   const before = f.snapshot()
-  assert.ok((await openMenu({kind:'home'},options)).model.items.some(item=>item.id==='library'))
+  assert.deepEqual((await openMenu({kind:'home'},options)).model.items.map(item=>item.id),['console','settings','quit'])
   assert.equal((await openMenu({kind:'library'},options)).catalog.entries.length,1)
   assert.deepEqual(f.snapshot(),before)
   await hideGame(f.dir,identity)
-  assert.ok(!(await openMenu({kind:'home'},options)).model.items.some(item=>item.id==='library'))
+  assert.deepEqual((await openMenu({kind:'home'},options)).model.items.map(item=>item.id),['console','settings','quit'])
 })
 
 test('Check setup uses the live terminal and device readings, displays fixes and returns to its caller',async t => {
@@ -223,12 +223,13 @@ test('Check setup uses the live terminal and device readings, displays fixes and
   assert.deepEqual(f.snapshot(),[])
 })
 
-test('the wide menu uses local village and traveler artwork, retaining the text arrow',async t => {
+test('the wide menu uses local banner, handheld and traveler artwork without a duplicate arrow',async t => {
   const f = storageFixture(t)
   const pane = {columns:209,rows:56,protocol:'kitty',pixels:{width:1672,height:896}}
   const page = await openMenu({kind:'home'},{root:f.dir,pane,inspect:async()=>({status:'missing'})})
   const first = layout(page.model,pane)
-  assert.match(first.plain[first.selectedRow],/> Open game/)
+  assert.match(first.plain[first.selectedRow],/Select console/)
+  assert.doesNotMatch(first.plain[first.selectedRow],/▸/)
   assert.ok(new Set(homeArt.handheld.pixels).size>150)
   for (const [id,area] of Object.entries(first.art)) {
     const {left,top,width,height} = imageBox(homeArt[id],area,pane)
@@ -240,7 +241,7 @@ test('the wide menu uses local village and traveler artwork, retaining the text 
   assert.equal(next.art.traveler.y+1,next.selectedRow)
   const small = layout(page.model,{columns:80,rows:24})
   assert.equal(small.art,undefined)
-  assert.match(small.plain.join(' '),/Tames.*Games for your Terminal.*> Try demo/)
+  assert.match(small.plain.join(' '),/Games for your Terminal.*▸ Settings/)
 })
 
 import {pauseMenu} from './ui/pause.mjs'
@@ -248,7 +249,7 @@ import {overlay} from './ui/feedback.mjs'
 import {playSession} from './ui/play.mjs'
 import {resolveSettings} from './settings.mjs'
 
-test('a remapped detach chord changes help and wake input, with fixed keys still available',async()=>{
+test('a remapped detach chord changes help and wake input, with Ctrl+D and Cmd+D still available',async()=>{
   const status={reasons:['wake'],paused:true,speed:1}
   const settings=resolveSettings({game:{bindings:{detach:'shift+x',a:'d'}}})
   const game={first:{status,audio:{},picture:{}},settings,
@@ -256,9 +257,9 @@ test('a remapped detach chord changes help and wake input, with fixed keys still
       assert.equal(data.action,'detach')
       return {status,audio:{},sequence:1,result:'detach'}
     }}}
-  for (const key of [{name:'x',shift:true},{name:'escape'},{name:'q'},{name:'d',ctrl:true}]) {
+  for (const key of [{name:'x',shift:true},{name:'d',ctrl:true},{name:'d',meta:true}]) {
     const session=playSession(game,{pane:{source:'kitty'}})
-    assert.match(session.picture().label,/Shift\+X \/ Ctrl\+D \/ Q \/ Esc Detach/)
+    assert.match(session.picture().label,/Shift\+X \/ Ctrl\+D Detach/)
     assert.equal((await session.input({type:'key',key})).kind,'detach')
   }
 })
@@ -271,6 +272,7 @@ test('hidden feedback uses a bounded sprite and never needs an extra row',()=>{
   assert.deepEqual(frame.pixels.slice(11*240),original.slice(11*240))
   assert.ok(frame.pixels.includes(0xffffbf6b))
   const menu=pauseMenu({title:'Homebrew',legacy:true})
-  assert.match(layout(menu.model,{columns:80,rows:24}).plain.join(' '),/key repeat/)
   assert.equal(menu.handle({type:'ui',key:{name:'return'}}).kind,'resume')
+  menu.handle({type:'ui',key:{name:'end'}})
+  assert.match(layout(menu.model,{columns:80,rows:24}).plain.join(' '),/key repeat/)
 })

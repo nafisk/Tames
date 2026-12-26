@@ -1,7 +1,9 @@
 import fs from 'node:fs'
 import {dirname, isAbsolute, join} from 'node:path'
-import {gameKey, libraryEntry, updateCatalog} from './catalog.mjs'
-import {ownedGame} from '../storage/lock.mjs'
+import {gameKey, libraryEntry, peekCatalog, updateCatalog} from './catalog.mjs'
+import {isManagedCopy, removeManagedRom, verifyManagedCopy} from './managed.mjs'
+import {starterForGame} from '../starters/registry.mjs'
+import {lockGame, ownedGame} from '../storage/lock.mjs'
 import {checkpointIndex, classifyIndexes, initializeIndex, publishIndex, retryPublication} from '../storage/index.mjs'
 import {stageGeneration} from '../storage/generation.mjs'
 import {checkGame, checksum} from '../storage/schema.mjs'
@@ -128,7 +130,10 @@ export async function finishLaunch(lock, ticket, launch) {
         entry.hidden = false
         entry.visibility = catalog.revision + 1
       }
-      entry.path = path
+      const existingManaged = entry.path && isManagedCopy(rootOf(lock), game, entry.path)
+      if (!existingManaged || isManagedCopy(rootOf(lock), game, path)) entry.path = path
+      const starter = starterForGame(game)
+      if (starter && !entry.title) entry.title = starter.title
       entry.activity = {order, playedAt}
       status = 'recorded'
       if (order > catalog.cleared && order > (catalog.target?.order ?? 0)) {
@@ -140,6 +145,32 @@ export async function finishLaunch(lock, ticket, launch) {
   } catch (cause) {
     return {status: 'library-failed', durable: true, cause}
   }
+}
+
+// Explicitly publish this game as the detach launch shortcut after verified detach.
+// A later successful detach wins the shortcut without altering other saves.
+export function setTarget(root, game) {
+  checkGame(game)
+  const key = gameKey(game)
+  return updateCatalog(root, catalog => {
+    const entry = lookup(catalog, key)
+    if (!entry || entry.hidden) return false
+    const order = catalog.nextOrder++
+    entry.activity = {order, playedAt: Date.now()}
+    catalog.target = {key, order}
+  })
+}
+
+// Save & return home saves the game's checkpoint and activity, then clears
+// the detach shortcut so the next ordinary `tames` launch opens Home.
+export function clearTarget(root, game) {
+  checkGame(game)
+  const key = gameKey(game)
+  return updateCatalog(root, catalog => {
+    if (catalog.target?.key !== key) return false
+    catalog.target = null
+    catalog.cleared = Math.max(catalog.cleared, catalog.nextOrder - 1)
+  })
 }
 
 export function hideGame(root, game) {
@@ -155,4 +186,53 @@ export function hideGame(root, game) {
       catalog.cleared = catalog.nextOrder - 1
     }
   })
+}
+
+// Remove a user-added game safely: verify no other terminal is playing it,
+// verify managed copy contents before deletion, hide catalog entry FIRST
+// (so catalog lock contention never deletes a visible ROM), then unlink ONLY
+// the verified Tames copy while preserving original external files and all saves.
+export async function removeGame(root, game) {
+  checkGame(game)
+  if (starterForGame(game)) throw Object.assign(Error('Included starter games cannot be removed.'), {code: 'EBUILTIN'})
+  const key = gameKey(game)
+  const lock = lockGame(game, root)
+  try {
+    const snapshot = peekCatalog(root)
+    const existing = lookup(snapshot, key)
+    if (!existing || existing.hidden) return {removed: false, deletedCopy: false}
+    const targetPath = existing.path
+    const looksManaged = isManagedCopy(root, game, targetPath)
+    if (looksManaged && !verifyManagedCopy(root, game, targetPath)) {
+      throw Object.assign(Error('Managed copy could not be verified before removal.'), {code: 'EIDENTITY'})
+    }
+    let committedPath = null
+    try {
+      await updateCatalog(root, catalog => {
+        lock.assertHeld()
+        const entry = lookup(catalog, key)
+        if (!entry || entry.hidden) return false
+        committedPath = entry.path
+        entry.hidden = true
+        entry.visibility = catalog.revision + 1
+        if (catalog.target?.key === key) {
+          catalog.target = null
+          catalog.cleared = catalog.nextOrder - 1
+        }
+      })
+    } catch (error) {
+      if (error.code === 'EBUSY') error.lock = 'catalog'
+      throw error
+    }
+    if (!committedPath) return {removed: false, deletedCopy: false}
+    let deletedCopy = false
+    if (isManagedCopy(root, game, committedPath)) {
+      lock.assertHeld()
+      deletedCopy = removeManagedRom(root, game, committedPath)
+      if (!deletedCopy) throw Object.assign(Error('Could not remove the managed copy.'), {code: 'EREMOVE'})
+    }
+    return {removed: true, deletedCopy}
+  } finally {
+    lock.close()
+  }
 }

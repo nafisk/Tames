@@ -38,8 +38,10 @@ export function pictures(renderer, state, metrics) {
         info.box.reason || (info.box.gridAdjusted?'Adjusted to grid':'')].filter(Boolean).join(' · ')
       const tools=cellTools(renderer.widthMethod)
       let text = [feedback,blockToast?toast:label].filter(Boolean).join('   ') || info.method
-      if (!blockToast && shortLabel && tools.width(text)>renderer.width)
-        text=[feedback,shortLabel].filter(Boolean).join('  ')
+      if (!blockToast && shortLabel && tools.width(text)>renderer.width) {
+        const tight = [feedback,shortLabel].filter(Boolean).join(' ')
+        text = feedback && renderer.width < 60 ? shortLabel : tight
+      }
       footer.visible = !hideHud || !!info.notice || blockToast || !!info.box.reason
       footer.content = tools.clip(
         text.replace(/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/gu,''),renderer.width)

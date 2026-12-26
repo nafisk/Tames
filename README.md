@@ -2,7 +2,7 @@
 
 **Games for your Terminal**
 
-Play a Game Boy Advance game in a terminal on an Apple silicon Mac. Tames runs [mGBA](https://github.com/libretro/mgba) locally, draws the game through [OpenTUI](https://opentui.com/) and plays stereo audio through Core Audio. Detach with **D** and reopen the same game from another terminal.
+Play Game Boy Advance games in a terminal on an Apple silicon Mac. Tames runs [mGBA](https://github.com/libretro/mgba) locally, draws through [OpenTUI](https://opentui.com/) and plays stereo audio through Core Audio. Includes two original playable starter games (**Riverbend** and **Night Circuit**) plus managed ROM importing. Detach with **Ctrl+D** and reopen the same game from another terminal.
 
 **Source preview.** The offline player passed the automated checks on Apple silicon. A first install on a clean Mac is still unverified. See the [release decision and test results](docs/verification/release.md).
 
@@ -49,25 +49,25 @@ Run `tames doctor` for setup checks. On an idle foreground terminal it can measu
 tames "/path/to/game.gba"
 ```
 
-Press **D** to save the exact game state and return to your shell. Run **tames** by itself to pick up the last session, even in a new terminal. Use `tames --resume-paused` to load the picture and wait for a key before the game and sound start. Each ROM gets its own checkpoint. If you move a file, pass its new path once. The same ROM contents reopen the same checkpoint.
+Press **Esc** to pause, save & return home to pick another game, or press **Ctrl+D** (**⌘D** where forwarded by the terminal) to save the exact game state and return to your shell. Run **tames** by itself to pick up a detached session, or `tames --menu` to open Home. Each game keeps its own independent checkpoint.
 
 | Keys | Action |
 | --- | --- |
 | Hold Space | 4× emulation. Release to return to 1×. |
 | Arrow keys | D-pad |
-| X / Z | GBA A / B |
+| Z / X | GBA A / B |
 | A / S | Left / right shoulder |
 | Enter / Backspace | Start / Select |
-| F1 or ? | Pause, search the menu, open Save slots, Settings or Library |
+| Esc (or F1 / ?) | Pause, Save & return home, Save & detach, Save slots, or Settings |
+| Ctrl+D (or ⌘D) | Save and detach |
 | F | Cycle Fit, Fill and Integer |
 | H | Hide or restore the one-line status bar |
 | G | Cycle Sharp, Fast and Blocks during a game |
 | P | Toggle Scale2x smoothing in Sharp mode |
 | M | Mute or restore game audio, or retry if the output device failed |
 | − / + | Lower or raise game volume by 10 percentage points. The equals key works too. |
-| D, Ctrl+D, Q or Esc | Save and detach |
 
-Use `tames --menu` for Home and `tames library` for the game list. Add local games with **A**, search with **/** and switch views with Left and Right. **Esc** backs out of a menu. In Play, the controls above are the defaults. Pause offers a pad test and lets you change them.
+Use `tames --menu` for Home (**Select console**, **Settings**, **Quit**) and `tames library` for the Game Boy Advance list. Add local `.gba` files with **A** (Tames copies them into its managed folder while leaving your original untouched), filter with **/** and remove user-added copies with **R** (preserving your original file and saved progress). Pause lets you customize controls or run the pad test.
 
 The player pauses on focus loss and in panes under 12 columns or 5 rows. It clears held buttons on blur, resize and detach. Rex and Ghostty support separate press and release events. Legacy terminal input uses a short timeout and depends on keyboard repeat. The player requires no external BIOS.
 

@@ -44,7 +44,7 @@ export const gba = systemProfile({
   sampleRate: 65536, channels: 2, clock: 'optional',
   memory: ['none', 'undetected', 'eeprom', 'sram', 'flash'],
   bindings: {up: 'up', down: 'down', left: 'left', right: 'right',
-    a: 'x', b: 'z', l: 'a', r: 's', start: 'return', select: 'backspace'}
+    a: 'z', b: 'x', l: 'a', r: 's', start: 'return', select: 'backspace'}
 })
 
 export const systems = Object.freeze([gba])

@@ -10,11 +10,12 @@ import {backupPreferences, decodePreferences, preferenceFiles, storePreferences}
 
 const hostKeys = Object.freeze({
   fastForward: 'space', mute: 'm', quieter: '-', louder: '+', layout: 'f', video: 'g',
-  smooth: 'p', statusRow: 'h', detach: 'd'
+  smooth: 'p', statusRow: 'h', detach: 'ctrl+d'
 })
-export const menuKeys = Object.freeze(['f1', '?'])
-export const fixedExitKeys = Object.freeze(['ctrl+d', 'q', 'escape'])
-const fixed = new Set([...menuKeys, ...fixedExitKeys, 'ctrl+c', 'ctrl+z'])
+export const menuKeys = Object.freeze(['escape', 'f1', '?'])
+export const fixedExitKeys = Object.freeze(['ctrl+d', 'meta+d'])
+const reserved = new Set([...menuKeys, 'ctrl+c', 'ctrl+z'])
+const fixedExit = new Set(fixedExitKeys)
 const defaults = Object.freeze({
   video: 'sharp', layout: 'fit', smooth: false, statusRow: true, muted: false,
   volume: 60, muteFastForward: false, speedMode: 'hold', bindings: hostKeys
@@ -37,7 +38,8 @@ function invalid(field, scope, reason = 'Invalid value') {
 export function bindingKey(value, field = 'bindings', scope = 'user') {
   if (typeof value !== 'string' || value.length > 48 || !value.length) invalid(field, scope)
   const name = value.toLowerCase()
-  if (name === 'shift+/' || name === 'shift+?' || fixed.has(name))
+  const isDetach = field === 'bindings.detach'
+  if (name === 'shift+/' || name === 'shift+?' || reserved.has(name) || (!isDetach && fixedExit.has(name)))
     invalid(field, scope, 'Reserved key')
   if (name === '+' || name === 'shift+=') return '+'
   const parts = name.split('+')
@@ -47,7 +49,7 @@ export function bindingKey(value, field = 'bindings', scope = 'user') {
   if (!/^(?:[a-z0-9.,/;='\[\]\\-]|space|return|backspace|tab|up|down|left|right|f[1-9]|f1[0-2])$/.test(key) ||
       new Set(parts).size !== parts.length || parts.some(mod => !modifiers.includes(mod))) invalid(field, scope)
   const binding = [...modifiers.filter(mod => parts.includes(mod)), key].join('+')
-  if (fixed.has(binding)) invalid(field, scope, 'Reserved key')
+  if (reserved.has(binding) || (!isDetach && fixedExit.has(binding))) invalid(field, scope, 'Reserved key')
   return binding
 }
 
