@@ -1,5 +1,12 @@
+import fs from 'node:fs'
+import {randomBytes} from 'node:crypto'
+import {basename, dirname, join, resolve} from 'node:path'
 import {ownedGame} from './lock.mjs'
-import {checkGame, checkRef, checksum, decodeRecord, encodeRecord, readGenerationPart} from './schema.mjs'
+import {checkGame, checkRef, checksum, decodeRecord, encodeRecord, filenames, limits, readGenerationPart} from './schema.mjs'
+import {checkPrivateDirectory, readPrivate, renameExclusive, syncDirectory, writeNew} from './files.mjs'
+import {describeGeneration, ownCapture, readGeneration} from './generation.mjs'
+import {classifyIndexes} from './index.mjs'
+import {validateState} from '../native/state.mjs'
 
 const unavailable = (reason, details = {}) => ({
   verified: false, reason, actions: ['copy', 'cancel'], ...details
@@ -70,4 +77,199 @@ export function inspectCartridge(adapter, rom, evidence) {
     const reason = {EIDENTITY: 'wrong-game', EMEMORY: 'memory-mismatch', EBUSY: 'busy'}[error.code]
     return unavailable(reason ?? 'unverified-cartridge', details)
   } finally { player?.close() }
+}
+
+const rootOf = lock => dirname(dirname(dirname(lock.dir)))
+const exists = path => !!fs.lstatSync(path, {throwIfNoEntry: false})
+
+// The temporary tree is private and on the destination volume. Publication
+// never replaces a file, even when one appears after the initial check.
+function publishCopy(destination, excluded, write, verify) {
+  const path = resolve(destination)
+  const parent = fs.realpathSync(dirname(path))
+  const target = join(parent, basename(path))
+  if (!basename(path) || exists(target) || (excluded && (target === excluded || target.startsWith(excluded + '/'))))
+    throw Error('Choose a fresh destination outside the save directory.')
+  const stage = fs.mkdtempSync(join(parent, '.tames-copy-'))
+  let published = false
+  try {
+    write(stage)
+    syncDirectory(stage)
+    verify(stage)
+    renameExclusive(stage, target)
+    published = true
+    syncDirectory(parent)
+    verify(target)
+    return target
+  } catch (cause) {
+    if (!published) {
+      fs.rmSync(stage, {recursive: true, force: true})
+      throw cause
+    }
+    throw Object.assign(Error('Copy is unconfirmed. Inspect it before choosing a new destination.'),
+      {code: 'EUNCERTAIN', destination: target, cause})
+  }
+}
+
+function rawFiles(source, visit, relative = '', depth = 0) {
+  if (depth > 8) throw Error('Unexpected backup depth.')
+  const dir = join(source, relative)
+  checkPrivateDirectory(dir)
+  for (const item of fs.readdirSync(dir, {withFileTypes: true}).sort((a, b) => a.name.localeCompare(b.name))) {
+    const name = join(relative, item.name)
+    if (item.isDirectory()) rawFiles(source, visit, name, depth + 1)
+    else if (item.isFile()) visit(name, readPrivate(join(source, name), limits.state))
+    else throw Error('Cannot back up a link or special file.')
+  }
+}
+
+function recoveryFiles(lock, visit) {
+  const {digest} = ownedGame(lock)
+  rawFiles(lock.dir, (name, bytes) => {
+    if (name !== 'session.lock') visit(join('game', name), bytes)
+  })
+  for (const ext of ['.json', '.srm']) {
+    const name = digest + ext
+    const path = join(rootOf(lock), name)
+    if (exists(path)) visit(join('legacy', name), readPrivate(path, limits.state))
+  }
+  lock.assertHeld()
+}
+
+// Never decode a damaged index to decide what survives. The list comes
+// from directory entries and never from paths supplied by a backup file.
+function copyRaw(destination, excluded, collect) {
+  const records = []
+  let header
+  function write(dir) {
+    const folders = new Set()
+    collect((name, bytes) => {
+      const path = join(dir, name)
+      let folder = dirname(path)
+      fs.mkdirSync(folder, {recursive: true, mode: 0o700})
+      while (folder !== dir) {
+        folders.add(folder)
+        folder = dirname(folder)
+      }
+      writeNew(path, bytes)
+      records.push({name, size: bytes.length, hash: checksum(bytes)})
+    })
+    if (!records.length) throw Error('No surviving files to copy.')
+    for (const folder of [...folders].sort((a, b) => b.length - a.length)) syncDirectory(folder)
+    header = Buffer.from(JSON.stringify({version: 1, kind: 'unverified', files: records}))
+    writeNew(join(dir, 'backup.json'), header)
+  }
+  function verify(dir) {
+    checkPrivateDirectory(dir)
+    if (!readPrivate(join(dir, 'backup.json'), header.length).equals(header)) throw Error('Invalid backup list.')
+    let n = 0
+    collect((name, bytes) => {
+      const expected = records[n++]
+      if (expected?.name !== name || checksum(bytes) !== expected.hash ||
+          !readPrivate(join(dir, name), bytes.length).equals(bytes)) throw Error('Backup verification failed.')
+    })
+    if (n !== records.length) throw Error('Source files changed during backup.')
+  }
+  const path = publishCopy(destination, excluded, write, verify)
+  return {status: 'copied', destination: path, verified: false, files: records,
+    explanation: 'File bytes verified. Game identity and playability are unverified.'}
+}
+
+export function backupGame(lock, destination) {
+  ownedGame(lock)
+  return copyRaw(destination, rootOf(lock), visit => recoveryFiles(lock, visit))
+}
+
+export function backupRaw(source, destination) {
+  const path = join(fs.realpathSync(dirname(resolve(source))), basename(source))
+  return copyRaw(destination, null, visit => visit('unverified.srm', readPrivate(path, limits.battery)))
+}
+
+function headerFor(kind, ref, manifest) {
+  const {game, cartridge, clock, capturedAt, payloads} = manifest
+  return {version: 1, kind, ref, game, cartridge, size: payloads.battery?.stored ?? 0, clock, capturedAt}
+}
+
+function checkMemory(manifest, payloads) {
+  if (manifest.game.system === 'gba')
+    validateState(payloads.state, payloads.battery ?? Buffer.alloc(0), payloads.clock, manifest.cartridge)
+}
+
+function canTravel(manifest) {
+  return manifest.game.system === 'gba' && manifest.clock === 'none' &&
+    ['sram', 'flash', 'eeprom'].includes(manifest.cartridge)
+}
+
+export function readBackup(folder) {
+  const dir = join(fs.realpathSync(dirname(resolve(folder))), basename(folder))
+  checkPrivateDirectory(dir)
+  const headerBytes = readPrivate(join(dir, 'backup.json'), limits.manifest)
+  const {kind, ref, game} = JSON.parse(headerBytes)
+  if (!['cartridge', 'checkpoint'].includes(kind)) throw Error('Unverified copy. Keep the original files.')
+  checkRef(ref)
+  const record = readPrivate(join(dir, 'manifest.json'), limits.manifest)
+  if (checksum(record) !== ref.hash) throw Error('Backup manifest changed.')
+  const manifest = decodeRecord(record, 'manifest', game, ref.id)
+  const header = headerFor(kind, ref, manifest)
+  if (!headerBytes.equals(Buffer.from(JSON.stringify(header))) || (kind === 'cartridge' && !canTravel(manifest)))
+    throw Error('Invalid backup metadata.')
+  const payloads = {}
+  const keys = kind === 'cartridge' ? ['battery'] : Object.keys(manifest.payloads)
+  for (const part of keys) {
+    const {stored, hash} = manifest.payloads[part]
+    const bytes = readPrivate(join(dir, filenames[part]), stored)
+    if (bytes.length !== stored || checksum(bytes) !== hash) throw Error('Changed backup payload.')
+    payloads[part] = bytes
+  }
+  if (fs.readdirSync(dir).length !== keys.length + 2) throw Error('Unexpected backup contents.')
+  if (kind === 'checkpoint') checkMemory(manifest, payloads)
+  return {header, ref, manifest, payloads, battery: payloads.battery}
+}
+
+function exportCopy(lock, destination, kind, ref, {manifest, payloads}) {
+  checkGame(manifest.game, ownedGame(lock))
+  checkMemory(manifest, payloads)
+  const header = headerFor(kind, ref, manifest)
+  if (kind === 'cartridge' && !canTravel(manifest))
+    return {status: 'unavailable', ...header, actions: ['checkpoint', 'cancel'],
+      reason: manifest.clock !== 'none' ? 'clock-required' : 'unsupported-cartridge'}
+  const metadata = Buffer.from(JSON.stringify(header))
+  function write(dir) {
+    writeNew(join(dir, 'manifest.json'), encodeRecord(manifest))
+    for (const [name, bytes] of Object.entries(payloads))
+      if (kind === 'checkpoint' || name === 'battery') writeNew(join(dir, filenames[name]), bytes)
+    writeNew(join(dir, 'backup.json'), metadata)
+  }
+  function verify(dir) {
+    lock.assertHeld()
+    const copy = readBackup(dir)
+    if (!metadata.equals(Buffer.from(JSON.stringify(copy.header)))) throw Error('Backup identity changed.')
+  }
+  const path = publishCopy(destination, rootOf(lock), write, verify)
+  return {status: 'copied', source: ref.id, destination: path, ...header}
+}
+
+export function exportSave(lock, ref, destination, kind = 'cartridge') {
+  if (!['cartridge', 'checkpoint'].includes(kind)) throw Error('Unknown backup type.')
+  checkRef(ref)
+  const state = classifyIndexes(lock)
+  const index = state.current.index
+  const refs = index && [...index.histories.flatMap(h => [h.current, h.previous]),
+    ...index.slots.map(s => s?.ref), index.undo, ...index.pins, index.migration?.ref]
+  if (!state.writable || !refs?.some(r => r?.id === ref.id && r.hash === ref.hash))
+    throw Error('Unverified source. Copy the surviving files instead.')
+  return exportCopy(lock, destination, kind, ref, readGeneration(lock, ref))
+}
+
+// A first save may have failed before any generation exists. This path
+// never initializes an index or changes the live resume target.
+export function exportFrozen(lock, snapshot, destination) {
+  const game = ownedGame(lock)
+  checkGame(snapshot.game, game)
+  const capture = ownCapture(snapshot)
+  const id = randomBytes(16).toString('hex')
+  const record = describeGeneration(game, id, null, capture)
+  const manifest = decodeRecord(record, 'manifest', game, id)
+  return exportCopy(lock, destination, 'checkpoint', {id, hash: checksum(record)},
+    {manifest, payloads: capture.payloads})
 }
