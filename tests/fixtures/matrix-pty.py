@@ -268,11 +268,20 @@ class Background(Terminal):
 def blurred(home):
     env,path,folder=game(home)
     with Background(env,[path],graphics=False) as p:
-        p.wait('retry G')
+        p.wait('Waiting for focus')
+        p.send(b'\x03')
+        p.exit()
+    assert not folder.exists()
+    with Background(env,[path],graphics=False) as p:
+        p.wait('Waiting for focus')
         assert p.reported
+        p.key('j')
         p.settle(.25)
+        assert not folder.exists()
+        assert 'retryG' not in text(p.output)
         p.send(b'\x1b[I\x1b[I')
-        p.wait('Press a key')
+        first=p.wait('Press a key')
+        assert 'retryG' in text(first)
         p.press('j')
         p.wait('Resumed')
         p.press('g',.6)
@@ -281,6 +290,21 @@ def blurred(home):
         p.exit()
     assert record(folder)['frameNumber']>0
     print('Started blurred, fresh wake and graphics retry OK',flush=True)
+
+
+def tiny_start(home):
+    env,path,folder=game(home)
+    with Terminal(env,[path],size=(11,4),graphics=False) as p:
+        p.wait('Enlarge')
+        assert not folder.exists()
+        p.resize(80,24)
+        p.wait('Press a key')
+        p.press('j')
+        p.wait('Resumed')
+        p.press('ctrl+d')
+        p.exit()
+    assert record(folder)['frameNumber']>0
+    print('Tiny startup waited for a usable pane and a fresh key',flush=True)
 
 
 def main():
@@ -293,7 +317,7 @@ def main():
         return
     if sys.argv[1:]:
         raise SystemExit('Usage: python3 tests/fixtures/matrix-pty.py [--live]')
-    for check in (controls,interruptions,blurred,reattach):
+    for check in (controls,interruptions,blurred,tiny_start,reattach):
         with tempfile.TemporaryDirectory() as tmp:
             check(Path(tmp))
     for size in SIZES:
