@@ -236,24 +236,43 @@ export function openSettings({root, lock, game, flags = {}, capabilities = {}, p
     } finally { owner.close() }
   }
   function edit(scope, field, value) {
+    return change(scope, [[field, value]])
+  }
+  function bindingsFor(scope) {
+    if (!scopes.includes(scope)) throw Error('Unknown settings scope.')
+    const through = Object.fromEntries(scopes.slice(0, scopes.indexOf(scope) + 1)
+      .map(name => [name, layers[name]]))
+    return resolveSettings(errors.length ? {...layers, flags, temporary} : through,
+      capabilities, profile).actual.bindings
+  }
+  function editBindings(scope, entries) {
+    const edits = Object.entries(entries).map(([action, key]) => ['bindings.' + action, key])
+    if (!edits.length) throw Error('Choose a binding to change.')
+    return change(scope, edits)
+  }
+  function change(scope, edits) {
     if (!scopes.includes(scope)) throw Error('Unknown settings scope.')
     if (!accepted) throw Error('Choose fallback controls before editing.')
-    const changes = editOverride(layers[scope] ?? {}, field, value, profile)
+    const apply = base => edits.reduce((values, [field, value]) =>
+      editOverride(values, field, value, profile), base)
+    // A swap must validate and commit as a pair. Neither intermediate
+    // duplicate can be allowed to reach the live settings or the backup.
+    const changes = apply(layers[scope] ?? {})
     const next = {...layers, [scope]: changes}
-    resolveSettings({...next, flags, temporary}, capabilities, profile)
     if (!errors.length) {
+      resolveSettings({...next, flags, temporary}, capabilities, profile)
       try {
         write(scope, changes, false)
         loaded[scope] = inspectScope(scopeFiles(scope), scope, next, profile)
         layers = next
         return describe()
       } catch (error) {
-        errors.push({scope, field, code: error.code === 'ESTALE' ? 'changed' : 'write-failed'})
+        errors.push({scope, field: edits[0][0], code: error.code === 'ESTALE' ? 'changed' : 'write-failed'})
       }
     }
     // A failure in either scope makes even the other scope's hotkeys
     // session-only. Never write the fallback map into an override.
-    const preview = editOverride(temporary, field, value, profile)
+    const preview = apply(temporary)
     resolveSettings({...layers, flags, temporary: preview}, capabilities, profile)
     temporary = preview
     return describe()
@@ -280,5 +299,5 @@ export function openSettings({root, lock, game, flags = {}, capabilities = {}, p
     return {status: 'reset', backup, settings: load()}
   }
   load()
-  return Object.freeze({describe, choose, edit, reset, importLegacy, reload: load})
+  return Object.freeze({describe, choose, edit, editBindings, bindingsFor, reset, importLegacy, reload: load})
 }
