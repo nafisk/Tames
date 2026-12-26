@@ -2,6 +2,10 @@
 // default output unit pulls from this queue on its own real-time thread.
 #include "sound.h"
 #include <AudioToolbox/AudioToolbox.h>
+#include <CoreAudio/CoreAudio.h>
+#include <Block.h>
+#include <dispatch/dispatch.h>
+#include <dlfcn.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <sched.h>
@@ -16,9 +20,19 @@ static double rate;
 static int16_t queue[CAPACITY][2];
 static _Atomic unsigned head, tail, volume, played;
 static _Atomic unsigned underruns, first;
+// Single callback writer per stream. Diagnostics never allocate or wait.
+static _Atomic unsigned largest_pull, minimum_depth, shortage_request, shortage_available;
 static _Atomic unsigned stream = 1, callbacks;
+static unsigned device_stream;
+static dispatch_queue_t changes;
+static void *listener_image;
+static AudioObjectPropertyListenerBlock listener;
+static const AudioObjectPropertyAddress default_output = {
+    kAudioHardwarePropertyDefaultOutputDevice,
+    kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain
+};
 static unsigned drops, rendered;
-static unsigned prefill;
+static unsigned prefill, target;
 static bool primed;  // Owned by the output callback while the unit is running.
 static unsigned factor = 1, partial;
 static int sum_l, sum_r;
@@ -27,6 +41,73 @@ static bool adaptive, have_prior;
 static unsigned phase, saturation, initial_played;
 static double filtered;
 static int correction, prior_l, prior_r;
+
+// The captured token belongs to exactly one output. A delayed notification
+// cannot retire a replacement. Only the producer reopens the device.
+static void invalidate_device(unsigned token) {
+    unsigned expected = token;
+    atomic_compare_exchange_strong(&stream, &expected, token + 1);
+}
+
+unsigned sound_device_changed(void) {
+    return sink == SOUND_DEVICE && device_stream != atomic_load(&stream);
+}
+
+static void unwatch_output(void) {
+    if (!changes) return;
+    if (listener) {
+        // A failed removal can leave a callback registered. Keep its queue,
+        // token and code alive. The next close or explicit retry tries again.
+        if (AudioObjectRemovePropertyListenerBlock(kAudioObjectSystemObject, &default_output,
+                                                   changes, listener)) return;
+        dispatch_sync(changes, ^{}); // drain notifications before the bridge unloads
+        Block_release(listener);
+        listener = NULL;
+    }
+    dispatch_release(changes);
+    changes = NULL;
+    dlclose(listener_image);
+    listener_image = NULL;
+}
+
+static OSStatus select_output(void) {
+    if (changes) return kAudioUnitErr_FailedInitialization;
+    // Hold one additional reference while Core Audio can call into this
+    // image. NOLOAD ensures a rebuild on disk cannot load another bridge.
+    Dl_info info;
+    if (!dladdr((const void *)invalidate_device, &info)) return kAudioUnitErr_FailedInitialization;
+    listener_image = dlopen(info.dli_fname, RTLD_NOLOAD | RTLD_LOCAL | RTLD_NOW);
+    if (!listener_image) return kAudioUnitErr_FailedInitialization;
+    const unsigned token = device_stream = atomic_load(&stream);
+    changes = dispatch_queue_create("tames.output", DISPATCH_QUEUE_SERIAL);
+    if (!changes) {
+        dlclose(listener_image);
+        listener_image = NULL;
+        return kAudioUnitErr_FailedInitialization;
+    }
+    AudioObjectPropertyListenerBlock change = Block_copy(^(UInt32 n, const AudioObjectPropertyAddress *p) {
+        for (UInt32 i = 0; i < n; ++i)
+            if (p[i].mSelector == default_output.mSelector) invalidate_device(token);
+    });
+    OSStatus err = AudioObjectAddPropertyListenerBlock(kAudioObjectSystemObject,
+                                                      &default_output, changes, change);
+    if (err) {
+        Block_release(change);
+        return err;
+    }
+    listener = change;
+    // Bind this unit to one device. Automatic rerouting could send queued
+    // samples to a new device before its notification reaches the runner.
+    AudioDeviceID device = kAudioObjectUnknown;
+    UInt32 bytes = sizeof device;
+    err = AudioObjectGetPropertyData(kAudioObjectSystemObject, &default_output,
+                                     0, NULL, &bytes, &device);
+    if (err) return err;
+    if (bytes != sizeof device || device == kAudioObjectUnknown)
+        return kAudioUnitErr_FailedInitialization;
+    return AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice,
+                                kAudioUnitScope_Global, 0, &device, sizeof device);
+}
 
 // One consumer per stream. Offline reads exercise exactly the same gain,
 // prefill and underflow rules as the real-time device.
@@ -37,6 +118,10 @@ static unsigned pull(int16_t *dst, unsigned requested) {
     bool waiting = !atomic_load_explicit(&first, memory_order_relaxed);
     if (available >= prefill) primed = true;
     unsigned count = primed ? (available < requested ? available : requested) : 0;
+    if (requested > atomic_load_explicit(&largest_pull, memory_order_relaxed))
+        atomic_store_explicit(&largest_pull, requested, memory_order_relaxed);
+    if (primed && available - count < atomic_load_explicit(&minimum_depth, memory_order_relaxed))
+        atomic_store_explicit(&minimum_depth, available - count, memory_order_relaxed);
     for (unsigned i = 0; i < count; ++i) {
         const int16_t *src = queue[(read + i) & MASK];
         dst[2*i] = (int16_t)(src[0] * gain / 100);
@@ -49,7 +134,11 @@ static unsigned pull(int16_t *dst, unsigned requested) {
     if (count < requested) {
         // Refill after a stall instead of playing a sequence of tiny fragments.
         memset(dst + 2*count, 0, (requested - count) * 4);
-        if (primed) atomic_fetch_add_explicit(&underruns, 1, memory_order_relaxed);
+        if (primed) {
+            atomic_store_explicit(&shortage_request, requested, memory_order_relaxed);
+            atomic_store_explicit(&shortage_available, available, memory_order_relaxed);
+            atomic_fetch_add_explicit(&underruns, 1, memory_order_relaxed);
+        }
         primed = false;
     }
     atomic_store_explicit(&tail, read + count, memory_order_release);
@@ -94,6 +183,10 @@ unsigned sound_depth(void) {
 unsigned sound_drops(void) { return drops; }
 unsigned sound_underruns(void) { return atomic_load_explicit(&underruns, memory_order_relaxed); }
 unsigned sound_first(void) { return atomic_load_explicit(&first, memory_order_relaxed); }
+unsigned sound_largest_pull(void) { return largest_pull; }
+unsigned sound_minimum_depth(void) { return minimum_depth; }
+unsigned sound_shortage_request(void) { return shortage_request; }
+unsigned sound_shortage_available(void) { return shortage_available; }
 
 unsigned sound_played(void) {
     return atomic_load_explicit(&played, memory_order_relaxed);
@@ -101,6 +194,9 @@ unsigned sound_played(void) {
 
 void sound_drift(int enabled) {
     adaptive = enabled != 0;
+    // Keep 50 ms startup, then allow another 25 ms for scheduler jitter.
+    // Even at the highest rate the target leaves a quarter of the ring free.
+    target = prefill + prefill / 2;
     phase = saturation = 0;
     correction = 0;
     filtered = prefill;
@@ -124,7 +220,7 @@ static void track_depth(unsigned depth, size_t frames) {
     if (!adaptive || sound_played() == initial_played) return;
     double midpoint = depth + (double)frames / (2 * factor);
     filtered += .02 * (midpoint - filtered);
-    double adjust = (prefill - filtered) * 50000.0 / rate;
+    double adjust = (target - filtered) * 50000.0 / rate;
     if (adjust < -LIMIT || adjust > LIMIT) ++saturation;
     correction = adjust < -LIMIT ? -LIMIT : adjust > LIMIT ? LIMIT : (int)adjust;
 }
@@ -187,6 +283,7 @@ int sound_submit(const int16_t *stereo, unsigned bytes) {
 
 void sound_close(void) {
     atomic_fetch_add(&stream, 1);
+    unwatch_output();
     if (unit) {
         AudioOutputUnitStop(unit);
         AudioUnitUninitialize(unit);
@@ -231,6 +328,8 @@ int sound_configure(unsigned kind, double sample_rate, unsigned percent) {
     if (prefill > CAPACITY / 2) prefill = CAPACITY / 2;
     sound_drift(kind == SOUND_DEVICE);
     drops = rendered = first = underruns = 0;
+    largest_pull = shortage_request = shortage_available = 0;
+    minimum_depth = CAPACITY;
     if (kind == SOUND_OFFLINE) {
         sink = kind;
         return 0;
@@ -238,7 +337,7 @@ int sound_configure(unsigned kind, double sample_rate, unsigned percent) {
 
     const AudioComponentDescription desc = {
         .componentType = kAudioUnitType_Output,
-        .componentSubType = kAudioUnitSubType_DefaultOutput,
+        .componentSubType = kAudioUnitSubType_HALOutput,
         .componentManufacturer = kAudioUnitManufacturer_Apple,
     };
     AudioComponent component = AudioComponentFindNext(NULL, &desc);
@@ -253,9 +352,10 @@ int sound_configure(unsigned kind, double sample_rate, unsigned percent) {
         .mBytesPerPacket = 4, .mFramesPerPacket = 1, .mBytesPerFrame = 4,
         .mChannelsPerFrame = 2, .mBitsPerChannel = 16,
     };
+    err = select_output();
     const AURenderCallbackStruct cb = { .inputProc = render,
-        .inputProcRefCon = (void *)(uintptr_t)atomic_load(&stream) };
-    err = AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat,
+        .inputProcRefCon = (void *)(uintptr_t)device_stream };
+    if (!err) err = AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat,
                                kAudioUnitScope_Input, 0, &pcm, sizeof pcm);
     if (!err) err = AudioUnitSetProperty(unit, kAudioUnitProperty_SetRenderCallback,
                                         kAudioUnitScope_Input, 0, &cb, sizeof cb);

@@ -16,13 +16,16 @@ export function stereoOutput(kind = 'device') {
     sound_submit: {arguments: ['buffer', 'uint32'], return: 'int32'},
     sound_read: {arguments: ['buffer', 'uint32'], return: 'uint32'},
     sound_depth: size, sound_room: size, sound_first: size, sound_underruns: size,
-    sound_drops: size, sound_played: size, sound_saturation: size,
+    sound_drops: size, sound_played: size, sound_saturation: size, sound_device_changed: size,
+    sound_largest_pull: size, sound_minimum_depth: size,
+    sound_shortage_request: size, sound_shortage_available: size,
     sound_correction: {arguments: [], return: 'int32'}
   })
   return {
     start: (hz, volume, speed) => f.sound_start(sink, hz, volume, speed) === 0,
     gain: (hz, volume) => f.sound_configure(sink, hz, volume) === 0,
     room: f.sound_room,
+    changed: f.sound_device_changed,
     write(samples) {
       if (!(samples instanceof Int16Array) || samples.length % 2 || samples.length > 16384)
         throw TypeError('Expected interleaved signed stereo.')
@@ -39,7 +42,9 @@ export function stereoOutput(kind = 'device') {
     },
     metrics: () => ({depth: f.sound_depth(), first: f.sound_first(), played: f.sound_played(),
       drops: f.sound_drops(), underruns: f.sound_underruns(), saturation: f.sound_saturation(),
-      correction: f.sound_correction()}),
+      correction: f.sound_correction(), largestPull: f.sound_largest_pull(),
+      minimumDepth: f.sound_minimum_depth(), shortageRequest: f.sound_shortage_request(),
+      shortageAvailable: f.sound_shortage_available()}),
     stop: f.sound_close,
     close() { f.sound_close(); lib.close() }
   }
@@ -79,7 +84,14 @@ export function gameAudio(player, {output, settings, scope = 'game', preferences
     if (output.start(sampleRate, volume, speed)) running = true
     else lost()
   }
+  function refreshDevice() {
+    if (!running || !output.changed?.()) return false
+    reset()
+    start()
+    return true
+  }
   function canStep() {
+    refreshDevice()
     start()
     if (!running || output.room() >= burst) {
       stalled = undefined
@@ -94,6 +106,8 @@ export function gameAudio(player, {output, settings, scope = 'game', preferences
     return true
   }
   function write(samples) {
+    // A change during emulation invalidates this entire burst.
+    if (refreshDevice()) return
     start()
     if (running && !output.write(samples)) lost()
   }

@@ -71,7 +71,7 @@ The player pauses on focus loss and in panes under 12 columns or 5 rows. It clea
 
 ## Sound
 
-Game audio starts at 60% and plays in stereo on the Mac running the emulator. Volume and mute are saved per game. These controls leave the system volume alone. The [default Core Audio output](https://developer.apple.com/documentation/audiotoolbox/kaudiounitsubtype_defaultoutput) converts the rate reported by mGBA to the device rate. The queue starts with about 50 ms of audio and holds at most 125 ms with this core.
+Game audio starts at 60% and plays in stereo on the Mac running the emulator. Volume and mute are saved per game. These controls leave the system volume alone. Tames uses the Mac’s default output and starts a fresh stream when that device changes. Core Audio converts the rate reported by mGBA to the device rate. The GBA player can start with 50 ms of buffered audio. It aims for 75 ms while playing to cover scheduling delays. The queue holds at most 125 ms.
 
 Holding Space speeds up the audio along with the game, raising its pitch. Muting, pausing and detaching discard queued samples. If sound cannot start, the game keeps running. Choose an available audio output on the Mac and press **M** to retry. A remote terminal shows the game but audio plays on the host.
 
@@ -130,5 +130,7 @@ The core build fetches [libretro/mGBA](https://github.com/libretro/mgba/tree/075
 The Python check uses a private pseudo-terminal and temporary save directory. It decompresses the actual Kitty uploads, checks the test ROM's colors, verifies image placement through a resize, and confirms detach saves and releases the lock. It uses only the Python 3 standard library.
 
 The moving stripe and preview are silent. Run `npm run test:audio` to send a short 512 Hz diagnostic tone to the Mac at 1% game volume. It counts frames consumed at normal speed, during fast-forward and after mute. It does not record audio or open a game save.
+
+The [stereo checks](docs/verification/audio.md) cover device recovery, stale sound and a separate 30-minute endurance run.
 
 See the [backlog](BACKLOG.md) for deferred work.

@@ -25,10 +25,18 @@ function duration() {
 export function measurements() {
   const latency = duration(), wall = duration(), saveTime = duration()
   let steps = 0, pairs = 0, late = 0, activeMs = 0, fastMs = 0, peakSaves = 0, replaced = 0
+  let lastPCM, maxPCMGapMs = 0
   let bytes = 0, submitted = 0, skipped = 0, peakPictures = 0, failed = 0
   return Object.freeze({
     interval(ms, speed) { activeMs += ms; if (speed === 4) fastMs += ms },
-    step(samples) { ++steps; pairs += samples.length / 2 },
+    step(samples) {
+      ++steps
+      pairs += samples.length / 2
+      if (!samples.length) return
+      const at = performance.now()
+      if (lastPCM !== undefined) maxPCMGapMs = Math.max(maxPCMGapMs, at - lastPCM)
+      lastPCM = at
+    },
     applied(edge, now) {
       latency.add(Math.max(0, edge.sampledAt - edge.at))
       wall.add(Math.max(0, now - edge.at))
@@ -46,7 +54,7 @@ export function measurements() {
     skip(count = 1) { skipped += count },
     report(audio) {
       return {
-        game: {steps, activeMs, fastMs, stereoPairs: pairs},
+        game: {steps, activeMs, fastMs, stereoPairs: pairs, maxPCMGapMs},
         input: {sample: latency.report(), elapsed: wall.report(), late},
         saves: {committed: saveTime.report(), peakPending: peakSaves, replaced, failed},
         video: {bytes, submitted, skipped, peakPending: peakPictures},

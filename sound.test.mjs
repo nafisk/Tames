@@ -315,3 +315,114 @@ for (const [from, to, freshPairs] of [[0, 1, 1095], [3, 0, 1096]]) {
     } finally { game.close() }
   })
 }
+
+test('endurance fixture produces a short stereo marker followed by silence', async () => {
+  const {mgba} = await import('./mgba.mjs')
+  const {audioRom} = await import('./audio-fixture.mjs')
+  const game = mgba.open(audioRom({onsetOnly: true}))
+  try {
+    let distinct = false
+    for (let n = 0; n < 125; ++n) {
+      const {samples} = game.step()
+      assert.ok(samples.length)
+      for (let i = 0; i < samples.length; i += 2) {
+        if (samples[i] > 100 && samples[i + 1] > 100 && samples[i] !== samples[i + 1]) distinct = true
+      }
+      if (n >= 30) assert.ok(samples.every(value => !value))
+    }
+    assert.ok(distinct)
+  } finally { game.close() }
+})
+
+for (const change of ['speed', 'mute', 'pause', 'device', 'during step', 'retry', 'detach', 'restore']) {
+  test(change + ' discards the queued, partial and hardware markers on both channels', async () => {
+    const {mgba} = await import('./mgba.mjs')
+    const {audioRom} = await import('./audio-fixture.mjs')
+    const {sealSnapshot} = await import('./host/snapshot.mjs')
+    const game = mgba.open(audioRom({onsetOnly: true}))
+    let audio, output, changed = false, available = true, resets = 0
+    function open() {
+      output = stereoOutput('offline')
+      const start = output.start
+      output.changed = () => changed
+      output.start = (...args) => {
+        changed = false
+        return available && start(...args)
+      }
+      audio = gameAudio({describe: () => game.describe(), resetAudio() {
+        ++resets
+        game.resetAudio()
+      }}, {output, preferences: {volume: 100}})
+      audio.pause(false)
+    }
+    try {
+      game.step()
+      game.step()
+      const clean = game.capture()
+      game.restore(clean)
+      const reference = game.step().samples.slice(4)
+      reference.set(reference.subarray(2, 4))
+      const state = Buffer.from(clean.payloads.state)
+      assert.equal(state.readUInt16LE(0x488) >>> 14, 0) // 32,768 Hz
+      assert.equal(state[0x1e4] & 15, 0)
+      state[0x1e4] |= 1
+      state.writeInt16LE(27001, 0x390)
+      state.writeInt16LE(-18003, 0x392)
+      const marked = sealSnapshot({...clean, payloads: {...clean.payloads, state}})
+      game.restore(marked)
+      open()
+      audio.speed(4)
+      // One queued pair and three quarters of the next group.
+      const old = Int16Array.from({length: 14}, (_, i) => i % 2 ? -21400 : 14100)
+      audio.write(old)
+      assert.equal(audio.status().metrics.depth, 1)
+      const before = game.capture()
+      assert.equal(before.payloads.state[0x1e4] & 15, 1)
+      const previous = resets
+      switch (change) {
+        case 'speed': audio.speed(1); break
+        case 'mute': audio.action('mute'); audio.action('mute'); break
+        case 'pause': audio.pause(true); audio.pause(false); break
+        case 'device': changed = true; assert.ok(audio.canStep()); break
+        case 'during step': changed = true; audio.write(old); break
+        case 'retry':
+          available = false
+          changed = true
+          assert.ok(audio.canStep())
+          assert.match(audio.status().message, /M Retry/)
+          assert.ok(audio.canStep())
+          available = true
+          assert.equal(audio.action('mute').effectiveVolume, 100)
+          break
+        case 'detach':
+          audio.close()
+          game.restore(before)
+          open()
+          break
+        case 'restore':
+          audio.pause(true)
+          game.restore(before)
+          audio.pause(false)
+          break
+      }
+      assert.ok(resets > previous, 'transition must reset upstream before any fresh samples')
+      assert.ok(audio.canStep())
+      assert.equal(audio.status().metrics.depth, 0)
+      assert.deepEqual([...output.read(1).pcm], [0, 0])
+      assert.deepEqual(game.capture(), before)
+      const fresh = game.step().samples
+      assert.deepEqual(fresh, reference)
+      // The first complete output pair must be exact, even at 4x.
+      const factor = audio.status().speed
+      const marker = new Int16Array(2 * factor)
+      for (let i = 0; i < marker.length; i += 2) marker.set([-1568, 3724], i)
+      audio.write(marker)
+      for (let i = 0; i < factor; ++i) audio.write(new Int16Array(2 * 3276))
+      const {frames, pcm} = output.read(3277)
+      assert.equal(frames, 3277)
+      assert.deepEqual([...pcm.subarray(0, 2)], [-1568, 3724])
+      assert.ok(pcm.subarray(2).every(n => n === 0))
+      assert.equal(audio.status().metrics.underruns + audio.status().metrics.drops, 0)
+    } finally { audio?.close(); game.close() }
+  })
+}

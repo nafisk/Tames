@@ -32,7 +32,7 @@ probe="$stage/legacy-owner"
 cc -std=c11 -O2 -Wall -Wextra -Werror storage/legacy-owner.c -o "$probe"
 cc -std=c11 -dynamiclib -O3 -Wall -Wextra -Werror -I"$stage" -I"$stage/src/src/platform/libretro" \
   bridge.c sound.c "$stage/mgba_libretro.a" -framework CoreFoundation \
-  -framework AudioToolbox -framework AudioUnit -o "$target"
+  -framework AudioToolbox -framework AudioUnit -framework CoreAudio -o "$target"
 node --experimental-ffi --input-type=module -e 'import {nativeBuild} from "./mgba.mjs"; console.log(JSON.stringify(nativeBuild(process.argv[1])))' "$target"
 # Both launcher names stay local to this source release. A build in a
 # second checkout never replaces a command on the current PATH.
