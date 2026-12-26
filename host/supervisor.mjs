@@ -69,18 +69,18 @@ export function supervise({view, runner, probes, input = process.stdin, events =
     try { return emergency(Buffer.concat([pop, reset])) !== false }
     catch { return false }
   }
-  async function shutdown() {
+  async function shutdown(options) {
     let saved = false, clean = !failedChild
     if (runner && failedChild !== 'runner') {
       try {
-        const exit = await runner.close()
+        const exit = await runner.close(options)
         saved = exit.code === 0 && !!runner.receipt
         clean &&= exit.code === 0
       } catch (error) {
         // Keep the live frame and lock for recovery after a user detach.
         if (!forced && error.type === 'failure' && error.action === 'close') {
           closing = undefined
-          return {closed: false, saved: false, reason: 'storage'}
+          return {closed: false, saved: false, reason: error.code === 'EUNSUPPORTED' ? 'unsupported' : 'storage'}
         }
         clean = false
         await runner.disconnect()
@@ -95,9 +95,9 @@ export function supervise({view, runner, probes, input = process.stdin, events =
     completion.resolve(result)
     return result
   }
-  function close() {
+  function close(options) {
     // Publish the in-flight guard before either child can report exit.
-    return closing ??= Promise.resolve().then(shutdown)
+    return closing ??= Promise.resolve().then(() => shutdown(options))
   }
   listen()
   try { detach = claimKeyboard(input, incoming) }

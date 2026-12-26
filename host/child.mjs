@@ -7,6 +7,7 @@ import {gameAudio, stereoOutput} from './audio.mjs'
 import {checkpointService} from './checkpoints.mjs'
 import {measurements} from './metrics.mjs'
 import {acceptsPresentation} from './startup.mjs'
+import {requireCapability} from './adapter.mjs'
 
 const [session, branch] = process.argv.slice(2)
 if (!process.send || !session || !branch) throw Error('Private game channel required.')
@@ -20,12 +21,11 @@ const now = () => scripted ? clock : Number(process.hrtime.bigint()) / 1e6 - ori
 async function release(abandon = false) {
   clearTimeout(timer)
   try {
-    await saves?.close({abandon})
-  } finally {
     try { audio?.close() } finally { player?.close() }
+  } finally {
     player = undefined
-    lock?.close()
-    lock = undefined
+    try { await saves?.close({abandon}) }
+    finally { lock?.close(); lock = undefined }
   }
 }
 async function stop(code = 0) {
@@ -146,6 +146,8 @@ async function dispatch(command) {
       return reply(command, 'ready', ready)
     }
     if (!player) throw Error('No open game.')
+    if (finalReceipt && !['status','close','metrics'].includes(action))
+      throw Error('The final save is complete.')
     let result
     switch (action) {
       case 'status': break
@@ -163,6 +165,7 @@ async function dispatch(command) {
       }
       case 'metrics': result = metrics?.report(audio.status().metrics); break
       case 'key':
+        if (data.action === 'detach' && data.down) requireCapability(player.describe(), 'detach')
         result = saves?.status().failed ? 'paused' : life.key({...data, at})
         break
       case 'recover': {
@@ -186,6 +189,7 @@ async function dispatch(command) {
         break
       }
       case 'event': {
+        if (data.type === 'detach') requireCapability(player.describe(), 'detach')
         if (data.type === 'resolved' || data.type === 'saveFailed' ||
             (saves?.status().failed && !['blur','focus','resize'].includes(data.type)))
           throw Error('Resolve the save failure first.')
@@ -216,12 +220,14 @@ async function dispatch(command) {
         result = player.readMemory()
         break
       case 'close': {
-        life.event('detach')
+        const info = player.describe()
+        if (info.snapshots || data.leaveWithoutSaving !== true) requireCapability(info, 'detach')
         if (saves?.status().failed) throw Error('Resolve the save failure first.')
+        life.event('detach')
         let receipt = finalReceipt
         if (!receipt && saves && frame?.pixels && !life.status().reasons.includes('present')) {
           receipt = await saves.save('detach', life.status())
-          if (receipt.outcome !== 'committed') throw Error('Unconfirmed detach.')
+          if (receipt.outcome !== 'committed' || !saves.status().closed) throw Error('Unconfirmed detach.')
         }
         await release()
         return reply(command, 'result', {receipt, measurements: metrics?.report()}, () => stop())

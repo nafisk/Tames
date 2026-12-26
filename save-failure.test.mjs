@@ -4,7 +4,8 @@ import fs from 'node:fs'
 import {join} from 'node:path'
 import {storageFixture} from './fixtures/storage.mjs'
 import {openVerified} from './host/controller.mjs'
-import {keypadRom} from './fixtures/keypad.mjs'
+import {keypadRom, keypadLog} from './fixtures/keypad.mjs'
+import {parseCommand} from './cli.mjs'
 import {lockGame} from './storage/lock.mjs'
 import {readBackup} from './storage/portable.mjs'
 import {peekCatalog} from './library/catalog.mjs'
@@ -17,7 +18,7 @@ function setup(t) {
   fs.writeFileSync(path,keypadRom())
   const fail = mode => fs.writeFileSync(join(f.dir,'test-save-fault'), mode, {flag:'wx'})
   const frozen = Promise.withResolvers()
-  async function open(during) {
+  async function open(during, audioSink = 'offline') {
     const options = '--import=' + new URL('./fixtures/save-fault.mjs', import.meta.url)
     for (const [name, value] of Object.entries({NODE_OPTIONS: options, TAMES_HOME: f.dir})) {
       const previous = process.env[name]
@@ -27,7 +28,7 @@ function setup(t) {
         else process.env[name] = previous
       })
     }
-    const result = await openVerified({kind:'open', path}, {root:f.dir, scripted:true, audioSink:'offline',
+    const result = await openVerified(parseCommand([path],'tames'), {root:f.dir, scripted:true, audioSink,
       pane:{epoch:1}, onSaveFailure:frozen.resolve, view:{async request(_, msg) {
         during?.()
         const {session, branch, geometry, sequence, ticket} = msg
@@ -164,3 +165,62 @@ test('safe return after an initial staging failure permits a later durable save'
     assert.equal(readGeneration(lock,index.histories[0].current).manifest.frameNumber,final.status.frameNumber)
   } finally { lock.close() }
 })
+
+test('a 4× detach supersedes an older autosave, then both launcher routes resume the exact frame',
+  {timeout:20000}, async t => {
+    const f = setup(t)
+    const {runner,game} = await f.open(undefined,'silent')
+    await runner.request('key',{action:'fastForward',down:true})
+    await runner.request('key',{action:'l',down:true})
+    f.fail('hold')
+    for (let n=1; n<=5; ++n) await runner.request('advance',{},n*1000)
+    const exact = await runner.request('advance',{},5115)
+    assert.equal(exact.status.speed,4)
+    assert.equal(exact.saves.active,'autosave')
+    const bytes = (await runner.request('memory')).result
+    assert.equal(keypadLog(bytes).samples.at(-1),512)
+    const paused = await runner.request('key',{action:'detach',down:true})
+    assert.equal(paused.status.frameNumber,exact.status.frameNumber)
+    assert.equal(paused.status.speed,1)
+    const close = runner.close()
+    assert.equal(close,runner.close())
+    assert.throws(() => lockGame(game,f.dir),{code:'EBUSY'})
+    assert.equal(runner.receipt,undefined)
+    fs.unlinkSync(join(f.dir,'test-save-fault'))
+    assert.equal((await close).code,0)
+    assert.equal(runner.receipt.sequence,2)
+    assert.equal(runner.receipt.revision,3)
+    const lock = lockGame(game,f.dir)
+    try {
+      const history = initializeIndex(lock).histories[0]
+      assert.equal(readGeneration(lock,history.previous).manifest.activeMs,5000)
+      assert.equal(readGeneration(lock,history.current).manifest.activeMs,5115)
+    } finally { lock.close() }
+    for (const launcher of ['termgba','tames']) {
+      const frames = []
+      const next = await openVerified(parseCommand(['--resume-paused'],launcher), {root:f.dir,
+        scripted:true,audioSink:'silent',pane:{epoch:1},view:{async request(_,msg) {
+          const {frame,session,branch,geometry,sequence,ticket} = msg
+          frames.push(frame.pixels)
+          return {session,branch,geometry,sequence,ticket,submitted:true}
+        }}})
+      assert.equal(next.screen,'game',next.message)
+      t.after(() => next.runner.disconnect())
+      assert.notEqual(next.runner.pid,runner.pid)
+      assert.deepEqual(frames,[exact.result.frame.pixels])
+      assert.deepEqual((await next.runner.request('memory')).result,bytes)
+      const {status} = next.first
+      assert.deepEqual(status.reasons,['wake'])
+      assert.equal(status.frameNumber,exact.status.frameNumber)
+      assert.equal(status.activeMs,5115)
+      assert.equal(status.speed,1)
+      if (launcher === 'tames') {
+        assert.equal((await next.runner.request('key',{action:'a',down:true})).result,'consumed')
+        const step = await next.runner.request('advance',{},40)
+        assert.equal(step.status.frameNumber,status.frameNumber+2)
+        const log = keypadLog((await next.runner.request('memory')).result)
+        assert.deepEqual(log.samples.slice(-2),[0,0])
+      }
+      assert.equal((await next.runner.close()).code,0)
+    }
+  })
