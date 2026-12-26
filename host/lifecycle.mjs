@@ -7,9 +7,9 @@ export function lifecycle(runner, {resumePaused = false, resetAudio = () => {}} 
   function status() {
     return {...runner.status(), reasons: [...reasons]}
   }
-  function sync() {
-    if (reasons.size) runner.pause()
-    else runner.resume()
+  function sync(at) {
+    if (reasons.size) runner.pause(undefined, at)
+    else runner.resume(undefined, at)
     resetAudio(reasons.size > 0)
   }
   sync()
@@ -54,19 +54,19 @@ export function lifecycle(runner, {resumePaused = false, resetAudio = () => {}} 
       case 'cancelDetach': changed = change('shutdown', false); break
       default: throw RangeError('Unknown session event.')
     }
-    if (changed) sync()
+    if (changed) sync(details.at)
     return status()
   }
 
   function key(edge) {
     const fresh = edge.down === true && !edge.repeated
     if (fresh && (edge.action === 'menu' || edge.action === 'detach')) {
-      event(edge.action)
+      event(edge.action, edge)
       return edge.action
     }
     if (reasons.size === 1 && reasons.has('wake') && fresh) {
       reasons.delete('wake')
-      sync()
+      sync(edge.at)
       return 'consumed'
     }
     if (reasons.size) return 'paused'
