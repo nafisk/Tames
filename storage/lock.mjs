@@ -99,8 +99,19 @@ export function lockMigration(root = home) {
   return acquire(privateDirectory(root), 'migration.lock')
 }
 
+const games = new WeakMap()
+
+export function ownedGame(lock) {
+  const game = games.get(lock)
+  if (!game) throw Error('Game ownership required')
+  lock.assertHeld()
+  return game
+}
+
 export function lockGame({system, digest}, root = home) {
   if (typeof system !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/.test(system) || typeof digest !== 'string' ||
       !/^[0-9a-f]{64}$/.test(digest)) throw Error('Invalid game identity')
-  return acquire(privateDirectory(root, 'games', system, digest), 'session.lock')
+  const lock = Object.freeze(acquire(privateDirectory(root, 'games', system, digest), 'session.lock'))
+  games.set(lock, Object.freeze({system, digest}))
+  return lock
 }

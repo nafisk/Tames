@@ -32,7 +32,14 @@ syncBuiltinESMExports()
 const {atomic, home} = await import('../session.mjs')
 try {
   const game = {system: 'gba', digest: 'a'.repeat(64)}
-  if (scenario === 'offline') {
+  if (scenario === 'generation') {
+    const {lockGame} = await import('../storage/lock.mjs')
+    const {capture} = await import('./records.mjs')
+    const {stageGeneration} = await import('../storage/generation.mjs')
+    const lock = lockGame(game)
+    try { stageGeneration(lock, capture()) }
+    finally { lock.close() }
+  } else if (scenario === 'offline') {
     const {stageOffline} = await import('../storage/offline.mjs')
     stageOffline(game, home, join(HOME, 'upgrade'))
   } else if (scenario === 'barrier') {
