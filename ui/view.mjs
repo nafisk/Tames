@@ -46,7 +46,7 @@ export async function createView({width, height, measure}) {
         let page = layout(graphics?model:plain,dimensions)
         async function draw() {
           const start = state()
-          if (!await art.place(page,pane)) return false
+          if (!await art.place(page,pane,model.aside?.frame)) return false
           body.content = screenText(page,color)
           return submitPicture({renderer,state,before:start,
             failed:() => art.failed || renderer.width !== columns || renderer.height !== rows})
