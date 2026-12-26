@@ -34,10 +34,10 @@ export function bindings(settings) {
     if (action === 'detach') return [map.detach, ...fixedExitKeys]
     return Object.hasOwn(map, action) ? [map[action]] : []
   }
-  function hint(owner) {
+  function hint(owner,exit='Detach') {
     switch (owner) {
       case 'play': return keys('menu').map(label).join(' / ') + ' Menu   ' +
-        keys('detach').map(label).join(' / ') + ' Detach'
+        keys('detach').map(label).join(' / ') + ' ' + exit
       case 'pause': return 'Enter Select   Esc Close menu'
       case 'field': return 'Enter Apply   Esc Cancel'
       case 'confirm': return 'Enter Confirm   Esc Cancel'
