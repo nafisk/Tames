@@ -373,3 +373,40 @@ test('explicit dismissal only clears the displayed undo and never changes the au
   restart()
   assert.deepEqual(current(), {...before, revision: before.revision + 1, undo: null})
 })
+
+for (const phase of ['source', 'target']) {
+  test('loss of directory access during ' + phase + ' failure retains a resumable writer barrier', async t => {
+    const {context, current, play, load, submit, a} = session(t)
+    const source = play(5)
+    const dir = context.lock.dir
+    const rename = fs.renameSync, list = fs.readdirSync
+    let offline = false
+    const fault = t.mock.method(fs, 'renameSync', (from, to) => {
+      rename(from, to)
+      if (to === join(dir, 'game.json') &&
+          fs.existsSync(join(dir, 'transition.json')) === (phase === 'target')) {
+        offline = true
+        throw Error('storage inaccessible after rename')
+      }
+    })
+    const access = t.mock.method(fs, 'readdirSync', (folder, ...rest) => {
+      if (offline && folder === dir) throw Error('directory unavailable')
+      return list(folder, ...rest)
+    })
+    const pending = await load(1)
+    assert.equal(pending.status, 'uncertain')
+    assert.equal(context.writer.status().paused, true)
+    const stillOffline = pending.retry()
+    assert.equal(stillOffline.status, 'uncertain')
+    fault.mock.restore()
+    access.mock.restore()
+    const result = stillOffline.retry()
+    assert.equal(result.status, phase === 'source' ? 'cancelled' : 'completed')
+    assert.equal(context.writer.status().paused, false)
+    assert.deepEqual(context.player.readMemory(), (phase === 'source' ? source : a).payloads.battery)
+    const undo = current().undo
+    assert.equal(!!undo, phase === 'target')
+    assert.equal((await submit(play(2))).outcome, 'committed')
+    assert.deepEqual(current().undo, undo)
+  })
+}
