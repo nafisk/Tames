@@ -410,3 +410,109 @@ for (const phase of ['source', 'target']) {
     assert.deepEqual(current().undo, undo)
   })
 }
+
+import {slotService} from './storage/slot-service.mjs'
+import {slotsMenu} from './ui/slots.mjs'
+import {layout} from './ui/layout.mjs'
+import {inputFocus} from './ui/focus.mjs'
+
+test('failure before a slot edit retries only the barrier, then permits autosave and detach',async t=>{
+  const {dir}=storageFixture(t)
+  const lock=lockGame(game,dir)
+  t.after(()=>lock.close({abandon:true}))
+  const first=initializeIndex(lock)
+  const ref=stageGeneration(lock,capture(1))
+  const base=checkpointIndex(first,build,ref)
+  base.undo=ref
+  publishIndex(lock,first,base)
+  let failures=2
+  const writer=saveWriter(lock,{schedule:async ()=>{
+    if (failures-->0) throw Object.assign(Error('Directory unavailable'),{code:'EIO'})
+  }})
+  const submit=kind=>writer.submit({...writer.status(),kind,sequence:writer.status().sequence+1,snapshot:capture(2)})
+  const service=slotService(lock,writer,build)
+  const retry=()=>service({action:'retry'})
+  assert.equal((await service({action:'dismiss',confirmed:'dismiss',revision:base.revision})).status,'uncertain')
+  assert.equal((await retry()).status,'uncertain')
+  assert.equal((await retry()).status,'unavailable')
+  assert.deepEqual(initializeIndex(lock),base)
+  assert.equal((await submit('autosave')).outcome,'committed')
+  assert.equal((await submit('detach')).outcome,'committed')
+  assert.deepEqual(initializeIndex(lock).undo,ref)
+})
+
+test('slots explain disabled consoles without ever asking for a snapshot',async ()=>{
+  const page=await slotsMenu({info:{snapshots:false},slots:()=>assert.fail('unsupported')})
+  assert.match(page.model.description,/cannot save/)
+  assert.deepEqual(page.model.items.map(i=>i.id),['pause'])
+})
+
+for (const [columns,rows] of [[209,56],[64,20]]) {
+  test('slot navigation and fresh destructive confirmation after shrinking a '+columns+' × '+rows+' pane',async t=>{
+    const {read,edit}=setup(t)
+    const requests=[]
+    const play={info:{snapshots:true},async slots(command){
+      if (command.action==='read') return {status:'ready',...read()}
+      requests.push(command)
+      assert.equal(command.revision,read().revision)
+      return edit(command.action,command.number,{...command,snapshot:capture(9)})
+    }}
+    const press=(page,name)=>page.handle({type:'ui',key:{name}})
+    const choose=(page,id)=>{
+      const index=page.model.items.findIndex(item=>item.id===id)
+      assert.ok(index>=0)
+      press(page,'home')
+      for (let i=0;i<index;i++) press(page,'down')
+      return press(page,'return')
+    }
+    const empty=await slotsMenu(play)
+    const naming=choose(empty,1)
+    naming.handle({type:'paste',text:'Harbor'})
+    let page=await press(naming,'return')
+    assert.equal(page.model.items.length,5)
+    const screen=layout(page.model,{columns,rows})
+    assert.equal(screen.wide,columns===209)
+    assert.match(screen.plain.join(' '),/> Slot 1 · Harbor.*Saved/)
+    assert.equal(page.model.aside.frame.pixels[0],0x0a0a0a0a)
+    const saved=read()
+    for (const action of ['load','replace','delete']) {
+      const confirm=choose(choose(page,1),action)
+      assert.equal(confirm.owner,'confirm')
+      assert.equal(layout(confirm.model,{columns,rows}).accepts,true)
+      page=await press(confirm,'return')
+      assert.deepEqual(read(),saved)
+    }
+    page=await choose(choose(page,1),'lock')
+    const locked=choose(page,1)
+    assert.deepEqual(locked.model.items.map(i=>i.id),['load','rename','unlock'])
+    page=await choose(locked,'unlock')
+    page=await choose(choose(choose(page,1),'replace'),'accept')
+    const confirm=choose(choose(page,1),'delete')
+    const focus=inputFocus({owner:confirm.owner,source:'kitty',resolve:()=>undefined})
+    const paint=()=>focus.presented(focus.beginPaint(),layout(confirm.model,{columns,rows}).accepts)
+    const key=eventType=>confirm.handle(focus.route({type:'key',key:{name:'return',eventType}},1))
+    paint()
+    press(confirm,'down')
+    focus.route({type:'resize',columns:11,rows:4})
+    assert.equal(layout(confirm.model,{columns:11,rows:4}).accepts,false)
+    assert.equal(key('press'),undefined)
+    focus.route({type:'resize',columns,rows})
+    assert.equal(key('repeat'),undefined)
+    paint()
+    assert.equal(key('repeat'),undefined)
+    key('release')
+    assert.ok(read().slots[0].ref)
+    await key('press')
+    assert.equal(read().slots[0].ref,null)
+    assert.deepEqual(requests.map(c=>c.action),['save','lock','unlock','replace','delete'])
+  })
+}
+
+test('reviewing a long destination keeps the entire path visible or blocks confirmation',()=>{
+  const path='/saves/'+'a'.repeat(80)+'📂'.repeat(8)
+  const model={title:'Export',consequence:path,items:[{label:'Cancel'},{label:'Save a copy'}]}
+  const compact=layout(model,{columns:64,rows:20})
+  assert.ok(compact.accepts)
+  assert.ok(compact.plain.join('').replaceAll(' ','').includes(path))
+  assert.equal(layout(model,{columns:12,rows:5}).accepts,false)
+})

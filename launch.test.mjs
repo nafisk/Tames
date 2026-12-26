@@ -714,3 +714,141 @@ test('retrying a video fallback never saves the downgrade or cycles away from th
   assert.equal(resumed.settings.requested.video,'fast')
   await finish(resumed)
 })
+
+test('slot commands under the runner lock preserve Undo through detach and exact reopen',async t=>{
+  const f=fixture(t)
+  const result=await f.run([f.path],{audioSink:'silent'})
+  check(result)
+  const {runner}=result
+  const slot=async (action,revision,other={})=>(await runner.request('slots',{action,revision,...other})).result
+  await assert.rejects(slot('read'))
+  const first=await runner.request('advance',{},110)
+  const one=(await runner.request('memory')).result
+  await runner.request('event',{type:'menu'})
+  const start=await slot('read')
+  assert.equal(start.slots.length,3)
+  assert.equal((await slot('save',start.revision,{number:1,name:'At the bridge'})).status,'committed')
+  const saved=await slot('read')
+  assert.equal(saved.slots[0].name,'At the bridge')
+  await runner.request('event',{type:'resume'})
+  const second=await runner.request('advance',{},470)
+  const two=(await runner.request('memory')).result
+  assert.notDeepEqual(one,two)
+  await runner.request('event',{type:'menu'})
+  assert.equal((await slot('load',saved.revision,{number:1,confirmed:'load'})).status,'completed')
+  assert.deepEqual((await runner.request('memory')).result,one)
+  const loaded=(await runner.request('status')).status
+  assert.equal(loaded.frameNumber,first.status.frameNumber)
+  assert.deepEqual(loaded.reasons,['menu'])
+  await finish(result)
+  const resumed=await f.run(['--resume-paused'],{audioSink:'silent'})
+  check(resumed)
+  const next=resumed.runner
+  await next.request('event',{type:'menu'})
+  const state=(await next.request('slots',{action:'read'})).result
+  assert.equal(state.undo.frameNumber,second.status.frameNumber)
+  const undone=await next.request('slots',{action:'undo',revision:state.revision,confirmed:'undo'})
+  assert.equal(undone.result.status,'completed')
+  assert.equal(undone.status.activeMs,second.status.activeMs)
+  assert.deepEqual((await next.request('memory')).result,two)
+  assert.equal((await next.request('slots',{action:'read'})).result.undo,null)
+  await finish(resumed)
+})
+
+import {slotsMenu} from './ui/slots.mjs'
+import {clockRom} from './fixtures/cartridges.mjs'
+import {readBackup} from './storage/portable.mjs'
+
+function selectById(page,id) {
+  const index=page.model.items.findIndex(item=>item.id===id)
+  assert.ok(index>=0,page.screen+' is missing '+id)
+  const press=name=>page.handle({type:'ui',key:{name}})
+  press('home')
+  for (let i=0;i<index;i++) press('down')
+  return press('return')
+}
+async function enterPath(page,text) {
+  assert.equal(page.owner,'field')
+  await page.handle({type:'paste',text})
+  return page.handle({type:'ui',key:{name:'return'}})
+}
+
+test('portable save review, failed backup, cancel and adoption preserve the frozen source or start from the verified copy',async t=>{
+  const f=fixture(t)
+  fs.writeFileSync(f.path,cartridgeRom('sram'))
+  const result=await f.run([f.path],{audioSink:'silent'})
+  check(result)
+  const {play,tap,advance}=playFixture(result)
+  await advance(360)
+  await tap('f1')
+  const memory=async ()=>(await result.runner.request('memory')).result
+  const before=await memory()
+  const saved=join(f.root,'original')
+  const portable=async ()=>selectById(await slotsMenu(play),'portable')
+  const prompt=await enterPath(selectById(await portable(),'cartridge'),saved)
+  assert.match(prompt.model.consequence,/sram · 32768 bytes · Clock none/)
+  assert.ok(prompt.model.consequence.includes(saved))
+  assert.equal((await selectById(prompt,'accept')).screen,'slots')
+  assert.deepEqual(readBackup(saved).battery,before)
+  await result.runner.request('event',{type:'resume'})
+  await result.runner.request('key',{action:'a',down:true,source:'kitty'})
+  await advance(360)
+  await result.runner.request('event',{type:'menu'})
+  const current=await memory()
+  assert.notDeepEqual(current,before)
+  const position=play.status.frameNumber
+  async function trial(path) {
+    const choose=await enterPath(selectById(await portable(),'import'),saved)
+    const review=await enterPath(choose,path)
+    for (const value of [saved,path,'sram','32768','Clock none']) assert.ok(review.model.consequence.includes(value))
+    return selectById(review,'accept')
+  }
+  const failed=await trial(saved)
+  assert.equal(failed.screen,'slots')
+  assert.match(failed.model.warning,/verify/)
+  assert.deepEqual(await memory(),current)
+  const proposed=await trial(join(f.root,'cancelled'))
+  assert.equal(proposed.screen,'confirm')
+  assert.match(proposed.model.consequence,/in-game save/)
+  await proposed.handle({type:'cancel'})
+  assert.deepEqual(await memory(),current)
+  assert.equal(play.status.frameNumber,position)
+  const backup=join(f.root,'backup')
+  const final=await trial(backup)
+  assert.deepEqual(fs.readFileSync(join(backup,'frozen','battery.srm')),current)
+  const after=await selectById(final,'accept')
+  assert.equal(after.screen,'slots')
+  assert.equal(play.status.activeMs,0)
+  // This fixture increments the first byte once per cold boot. Import
+  // runs the cartridge, while a checkpoint restore must not run it again.
+  const booted=Buffer.from(before)
+  booted[0]++
+  assert.deepEqual(await memory(),booted)
+  assert.deepEqual(readBackup(saved).battery,before)
+  await finish(result)
+  const restarted=await f.run(['--resume-paused'])
+  check(restarted)
+  assert.deepEqual((await restarted.runner.request('memory')).result,booted)
+  await finish(restarted)
+})
+
+test('a clock game offers a complete checkpoint and the owner denies a forced cartridge export',async t=>{
+  const f=fixture(t)
+  fs.writeFileSync(f.path,clockRom())
+  const result=await f.run([f.path],{audioSink:'silent'})
+  check(result)
+  const {play,tap,advance}=playFixture(result)
+  await advance(420)
+  await tap('f1')
+  const portable=selectById(await slotsMenu(play),'portable')
+  assert.match(portable.model.description,/clock/)
+  assert.deepEqual(portable.model.items.map(i=>i.id),['checkpoint'])
+  const destination=join(f.root,'clock')
+  await assert.rejects(play.slots({action:'export',kind:'cartridge',destination,confirmed:'export'}),{code:'EUNSUPPORTED'})
+  assert.ok(!fs.existsSync(destination))
+  const prompt=await enterPath(selectById(portable,'checkpoint'),destination)
+  assert.match(prompt.model.consequence,/Clock included/)
+  await selectById(prompt,'accept')
+  assert.ok(readBackup(destination).payloads.clock)
+  await finish(result)
+})

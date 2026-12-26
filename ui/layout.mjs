@@ -31,8 +31,18 @@ export function cellTools(widthMethod = 'unicode') {
       if (width(next) <= cells) line = next
       else {
         if (line) lines.push(line)
-        if (width(word) > cells) return null
-        line = word
+        line = ''
+        if (width(word) <= cells) { line=word; continue }
+        // A single path can exceed even the widest confirmation column.
+        // Wrap it without omitting characters or splitting a grapheme.
+        let used=0
+        for (const {segment} of graphemes.segment(word)) {
+          const n=width(segment)
+          if (n>cells) return null
+          if (used+n>cells) { lines.push(line); line=''; used=0 }
+          line+=segment
+          used+=n
+        }
       }
     }
     if (line) lines.push(line)

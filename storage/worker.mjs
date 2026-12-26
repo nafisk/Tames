@@ -10,9 +10,10 @@ import {exportFrozen} from './portable.mjs'
 import {inspectRecovery, readRecoveryChoice} from './recovery.mjs'
 import {saveWriter} from './writer.mjs'
 import {generationSnapshot} from '../host/snapshot.mjs'
+import {slotService} from './slot-service.mjs'
 
 const {game, build, root = home, session, route} = workerData
-let lock, writer, launch, published, preferences
+let lock, writer, launch, published, preferences, slots
 function status() {
   return {...writer.status(), uncertain: publicationPending(lock) || !!published,
     launchCommitted: ['target','recorded','library-failed'].includes(published?.status)}
@@ -63,6 +64,9 @@ try {
         result = published
         published = undefined
         launch = undefined
+      } else if (op==='slots' && !launch) {
+        slots??=slotService(lock,writer,build)
+        result=await slots(request)
       } else if (op === 'preference' && preferences && !launch) {
         // Invalid input is a settings error, never a failed checkpoint.
         try {

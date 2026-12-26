@@ -64,6 +64,20 @@ export function playSession(game,{pane,now=()=>performance.now()}={}) {
     update(reply)
     return settings
   }
+  async function slots(command) {
+    const reply=await runner.request('slots',command)
+    update(reply)
+    if (reply.result.status==='completed') {
+      delivery.invalidate()
+      force=true
+    }
+    return reply.result
+  }
+  async function pause() {
+    const shot=await runner.request('picture',{geometry:pane.epoch})
+    const frame={...shot.result,id:runner.ready.session+'-'+shot.sequence}
+    return pauseMenu({title,focus,frame,legacy:pane.source!=='kitty',warning:warning()})
+  }
   function resize(next) {
     pane=next
     focus.keyboard(pane.source,runner.now())
@@ -83,9 +97,7 @@ export function playSession(game,{pane,now=()=>performance.now()}={}) {
     if (reply.saves?.failed) return {kind:'recovery',report:reply.saves.recovery}
     if (reply.result==='menu') {
       delivery.invalidate()
-      const shot=await runner.request('picture',{geometry:pane.epoch})
-      const frame={...shot.result,id:runner.ready.session+'-'+shot.sequence}
-      return pauseMenu({title,focus,frame,legacy:pane.source!=='kitty',warning:warning()})
+      return pause()
     }
     if (reply.result==='detach') return {kind:'detach'}
     if (reply.result==='consumed' || ['back','resume'].includes(data.type)) {
@@ -111,7 +123,8 @@ export function playSession(game,{pane,now=()=>performance.now()}={}) {
   function input(event,at=runner.now()) {
     return dispatch(focus.route(event,at),at)
   }
-  return {input,dispatch,focus,draw,picture,resize,update,preferences,
+  return {input,dispatch,focus,draw,picture,resize,update,preferences,slots,pause,
+    info:runner.ready.info,
     resume:()=>dispatch(focus.resume()),get output(){return output},get settings(){return settings},
     get status(){return status},get audio(){return audio},get title(){return title}}
 }
