@@ -170,7 +170,7 @@ import {gameRunner} from '../../../src/runtime/runner.mjs'
 import {testConsole, simulated} from '../../fixtures/console.mjs'
 import {keypadRom} from '../../fixtures/keypad.mjs'
 import {mgba} from '../../../src/systems/mgba/mgba.mjs'
-import {checksum} from '../../../src/data/storage/schema.mjs'
+import {checksum} from '../../../src/contracts/records.mjs'
 import {exportSave, readBackup} from '../../../src/data/storage/portable.mjs'
 
 async function slowStorage(t, fail = false) {

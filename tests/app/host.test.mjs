@@ -15,7 +15,7 @@ import {resolveSettings} from '../../src/data/settings.mjs'
 import {playSession} from '../../src/ui/screens/play.mjs'
 import {leaveDecision} from '../../src/ui/screens/pause.mjs'
 import {paintScreen} from '../../src/ui/screen.mjs'
-import {checksum} from '../../src/data/storage/schema.mjs'
+import {checksum} from '../../src/contracts/records.mjs'
 
 const key=(name,down=true)=>({type:'key',key:{name,eventType:down?'press':'release'}})
 const bytes=data=>Buffer.from(data.buffer,data.byteOffset,data.byteLength)

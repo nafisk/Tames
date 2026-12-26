@@ -4,7 +4,7 @@ import {beginMigration, personalDigest, verifyBarrier} from '../upgrade/legacy.m
 import {checkPrivateDirectory, readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
 import {O_NOFOLLOW_ANY} from '../lock.mjs'
 import {peekCatalog} from '../library/catalog.mjs'
-import {checksum} from './schema.mjs'
+import {checksum} from '../../contracts/records.mjs'
 
 function verifyStopped(bytes) {
   const pid = Number(bytes.toString())

@@ -8,7 +8,8 @@ import {lockGame} from '../../../src/data/lock.mjs'
 import {checkpointIndex, classifyIndexes, initializeIndex, publishIndex,
   retryPublication} from '../../../src/data/storage/index.mjs'
 import {readGeneration, stageGeneration} from '../../../src/data/storage/generation.mjs'
-import {checksum, emptyIndex} from '../../../src/data/storage/schema.mjs'
+import {checksum} from '../../../src/contracts/records.mjs'
+import {emptyIndex} from '../../../src/data/storage/schema.mjs'
 
 function seed(t) {
   const fixture = storageFixture(t)

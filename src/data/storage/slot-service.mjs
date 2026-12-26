@@ -4,8 +4,8 @@ import {initializeIndex,retryPublication} from './index.mjs'
 import {resolveTransition} from './transition.mjs'
 import {ownedGame,publicationPending} from '../lock.mjs'
 import {ownCapture,readGeneration} from './generation.mjs'
-import {generationSnapshot} from '../../runtime/snapshot.mjs'
-import {checkGame,checksum,fingerprintId} from './schema.mjs'
+import {generationSnapshot} from '../../contracts/snapshot.mjs'
+import {checkGame, checksum, fingerprintId} from '../../contracts/records.mjs'
 
 function currentPosition(lock,build) {
   const history=initializeIndex(lock).histories.find(item=>item.fingerprint===fingerprintId(build))

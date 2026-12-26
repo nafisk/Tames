@@ -10,11 +10,12 @@ import fs from 'node:fs'
 import {join} from 'node:path'
 import {readGeneration} from '../../../src/data/storage/generation.mjs'
 import {saveWriter} from '../../../src/data/storage/writer.mjs'
-import {captureMoment, generationSnapshot, sealSnapshot} from '../../../src/runtime/snapshot.mjs'
+import {generationSnapshot, sealSnapshot} from '../../../src/contracts/snapshot.mjs'
+import {captureMoment} from '../../../src/runtime/snapshot.mjs'
 import {clockRom} from '../../fixtures/cartridges.mjs'
 import {mgba} from '../../../src/systems/mgba/mgba.mjs'
 import {testRom} from '../../../src/diagnostics/test-rom.mjs'
-import {checksum} from '../../../src/data/storage/schema.mjs'
+import {checksum} from '../../../src/contracts/records.mjs'
 
 function setup(t) {
   const {dir} = storageFixture(t)

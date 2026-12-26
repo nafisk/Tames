@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import {dirname, join} from 'node:path'
 import {mgba, nativeBuild} from '../../systems/mgba/mgba.mjs'
-import {generationSnapshot} from '../../runtime/snapshot.mjs'
+import {generationSnapshot} from '../../contracts/snapshot.mjs'
 import {openSettings} from '../settings.mjs'
 import {readGba, validateGba} from '../../systems/identity.mjs'
 import {gameKey, libraryEntry, readCatalog, updateCatalog} from '../library/catalog.mjs'
@@ -10,7 +10,7 @@ import {beginMigration, checkLegacyInputs, decodeLegacy, decodeLegacyPointer, le
 import {checkPrivateDirectory, readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
 import {checkpointIndex, classifyIndexes, initializeIndex, publishIndex} from '../storage/index.mjs'
 import {readGeneration, stageGeneration} from '../storage/generation.mjs'
-import {checksum, fingerprintId} from '../storage/schema.mjs'
+import {checksum, fingerprintId} from '../../contracts/records.mjs'
 
 const exists = path => !!fs.lstatSync(path, {throwIfNoEntry: false})
 function conflict() {

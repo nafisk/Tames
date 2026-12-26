@@ -4,7 +4,8 @@ import {ownedGame} from '../lock.mjs'
 import {checkPrivateDirectory, readPrivate, renameExclusive, syncDirectory} from '../files.mjs'
 import {classifyIndexes, verifyReferences} from './index.mjs'
 import {decodePart, verifyGeneration} from './read.mjs'
-import {checkRef, checksum, decodeRecord, filenames, limits} from './schema.mjs'
+import {checkRef, checksum, filenames, limits} from '../../contracts/records.mjs'
+import {decodeRecord} from './schema.mjs'
 
 // Pins outliving the owner are part of both durable indexes. A live
 // reader or exporter may additionally hold any number of short leases.

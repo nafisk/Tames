@@ -5,7 +5,7 @@ import {dirname, join, relative, resolve} from 'node:path'
 import {home} from './session.mjs'
 import {initializeIndex} from './storage/index.mjs'
 import {lockSettings, ownedGame} from './lock.mjs'
-import {checkGame} from './storage/schema.mjs'
+import {checkGame} from '../contracts/records.mjs'
 import {backupPreferences, decodePreferences, preferenceFiles, storePreferences} from './preferences.mjs'
 
 const hostKeys = Object.freeze({

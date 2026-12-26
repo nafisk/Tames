@@ -1,5 +1,6 @@
 import {fork} from 'node:child_process'
 import {dirname} from 'node:path'
+import {verifyRestoredMoment} from '../runtime/snapshot.mjs'
 import {readGba} from '../systems/identity.mjs'
 import {expectedBuild} from '../systems/mgba/compat.mjs'
 import {lockGame} from '../data/lock.mjs'
@@ -7,7 +8,7 @@ import {beginMigration,verifyBarrier,checkLegacyInputs,legacyInputs} from '../da
 import {classifyIndexes} from '../data/storage/index.mjs'
 import {recoveryOptions,restoreEarlier} from '../data/storage/recovery.mjs'
 import {backupGame,prepareAdoption} from '../data/storage/portable.mjs'
-import {checkGame} from '../data/storage/schema.mjs'
+import {checkGame} from '../contracts/records.mjs'
 
 // The controller never opens a core or stores recovery bytes. A single
 // short-lived child owns the game until confirmation or cancellation.
@@ -83,7 +84,9 @@ export function startRecovery() {
     if (op==='restore' && details.earlier) {
       guard()
       const {mgba,nativeBuild}=await import('../systems/mgba/mgba.mjs')
-      return restoreEarlier(lock,{adapter:mgba,build:nativeBuild(),rom:file(),shown:details.report,
+      const rom=file()
+      return restoreEarlier(lock,{build:nativeBuild(),shown:details.report,
+        verify:(position,ref)=>verifyRestoredMoment(mgba,rom,position,ref),
         destination:data.destination,confirmed:data.confirmed})
     }
     if (op==='trial' && details.cartridge?.eligible && !trial) {

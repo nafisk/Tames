@@ -2,7 +2,8 @@ import {realpathSync} from 'node:fs'
 import {join} from 'node:path'
 import {home} from '../session.mjs'
 import {readPrivate} from '../files.mjs'
-import {decodeRecord, limits} from '../storage/schema.mjs'
+import {limits} from '../../contracts/records.mjs'
+import {decodeRecord} from '../storage/schema.mjs'
 import {gameKey, readCatalog, repairCatalog, updateCatalog, writeRecents} from './catalog.mjs'
 
 export async function libraryStatus(root = home) {

@@ -5,7 +5,7 @@ import {setTimeout as delay} from 'node:timers/promises'
 import {expectedBuild} from '../../systems/mgba/compat.mjs'
 import {checkPrivateDirectory} from '../files.mjs'
 import {inspectIndexes} from '../storage/index.mjs'
-import {checkGame, fingerprintId} from '../storage/schema.mjs'
+import {checkGame, fingerprintId} from '../../contracts/records.mjs'
 import {verifyGeneration} from '../storage/read.mjs'
 import {rowAction} from './query.mjs'
 

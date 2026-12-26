@@ -1,4 +1,5 @@
-import {checksum, emptyIndex, fingerprintId} from '../../src/data/storage/schema.mjs'
+import {checksum, fingerprintId} from '../../src/contracts/records.mjs'
+import {emptyIndex} from '../../src/data/storage/schema.mjs'
 
 export const game = {system: 'gba', digest: 'a'.repeat(64)}
 export const build = {adapter: 'fixture', revision: 'test-1', patch: checksum('restore'),

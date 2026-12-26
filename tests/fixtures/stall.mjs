@@ -2,7 +2,7 @@
 // passes through the observer. Never preload this in a normal session.
 import fs from 'node:fs'
 import {join} from 'node:path'
-import {checksum} from '../../src/data/storage/schema.mjs'
+import {checksum} from '../../src/contracts/records.mjs'
 import {keypadLog,keypadRom} from './keypad.mjs'
 
 const root=process.env.TAMES_HOME

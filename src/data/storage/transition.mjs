@@ -4,8 +4,8 @@ import {randomBytes, randomUUID} from 'node:crypto'
 import {join} from 'node:path'
 import {ownedGame, protectPublication} from '../lock.mjs'
 import {readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
-import {checkId, checkRef, checksum, decodeRecord, encodeRecord, fingerprintId, limits,
-  readGenerationPart} from './schema.mjs'
+import {checkId, checkRef, checksum, fingerprintId, limits} from '../../contracts/records.mjs'
+import {decodeRecord, encodeRecord, readGenerationPart} from './schema.mjs'
 import {classifyIndexes, replaceIndex, verifyReferences} from './index.mjs'
 
 const journal = 'transition.json'

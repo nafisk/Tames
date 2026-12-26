@@ -1,5 +1,6 @@
 import {Worker, isMarkedAsUntransferable} from 'node:worker_threads'
-import {captureMoment, sealSnapshot} from './snapshot.mjs'
+import {sealSnapshot} from '../contracts/snapshot.mjs'
+import {captureMoment} from './snapshot.mjs'
 import {recoveryFailure} from '../data/storage/recovery.mjs'
 
 function storageError(code) {

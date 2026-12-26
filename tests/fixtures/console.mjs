@@ -2,7 +2,7 @@
 import {adapterFor} from '../../src/systems/adapter.mjs'
 import {frameStream} from '../../src/runtime/frame.mjs'
 import {systemProfile} from '../../src/systems/profile.mjs'
-import {checksum} from '../../src/data/storage/schema.mjs'
+import {checksum} from '../../src/contracts/records.mjs'
 
 const cartridge = Buffer.from('tames test console 1')
 const build = Object.freeze({adapter: 'simulated', revision: '1', abi: 1, serialization: 1,

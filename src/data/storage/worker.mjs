@@ -9,7 +9,7 @@ import {classifyIndexes, verifyReferences} from './index.mjs'
 import {exportFrozen} from './portable.mjs'
 import {inspectRecovery, readRecoveryChoice} from './recovery.mjs'
 import {saveWriter} from './writer.mjs'
-import {generationSnapshot} from '../../runtime/snapshot.mjs'
+import {generationSnapshot} from '../../contracts/snapshot.mjs'
 import {slotService} from './slot-service.mjs'
 
 const {game, build, root = home, session, route} = workerData
