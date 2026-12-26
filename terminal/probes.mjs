@@ -8,6 +8,7 @@ export function terminalProbes({keyboard = 220, focus = 250, pixels = 300} = {})
   const pending = new Map()
   let pushed = false, report = {}
   function begin(now) {
+    expire(now)
     if (pending.size) throw Error('Measurement already in progress.')
     report = {}
     for (const [name, delay] of Object.entries({keyboard, focus, pixels})) pending.set(name, now + delay)
