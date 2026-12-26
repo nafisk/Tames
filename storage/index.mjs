@@ -177,7 +177,8 @@ export function retryPublication(lock) {
     throw Error('Save index changed. Inspect both copies before continuing.')
   verifyReferences(lock, before)
   verifyReferences(lock, after)
-  const expectedFallback = before.revision > 0 ? base : undefined
+  // A rolled-back first import can leave two identical revision-zero indexes.
+  const expectedFallback = before.revision > 0 || prior ? base : undefined
   if (!matches(state.previous, expectedFallback)) {
     if (visible || !expectedFallback || !matches(state.previous, prior))
       throw Error('Previous save changed. Preserve both copies.')

@@ -8,7 +8,9 @@ import {captureMoment, generationSnapshot} from './host/snapshot.mjs'
 import {mgba} from './mgba.mjs'
 import {lockGame} from './storage/lock.mjs'
 import {checksum} from './storage/schema.mjs'
-import {stageGeneration} from './storage/generation.mjs'
+import {readGeneration, stageGeneration} from './storage/generation.mjs'
+import {resolveTransition} from './storage/transition.mjs'
+import {prepareAdoption} from './storage/portable.mjs'
 import {checkpointIndex, initializeIndex, publishIndex} from './storage/index.mjs'
 import {backupGame, backupRaw, exportFrozen, exportSave, inspectCartridge, readBackup} from './storage/portable.mjs'
 
@@ -182,4 +184,176 @@ test('a competing destination wins without replacement and tampered export metad
   const header = JSON.parse(fs.readFileSync(file))
   fs.writeFileSync(file, JSON.stringify({...header, clock: 'cartridge-v1'}))
   assert.throws(() => readBackup(output.destination), /metadata/)
+})
+
+function trial(f, source, name = 'protect', extras = {}) {
+  return prepareAdoption(f.lock, {adapter: mgba, rom: f.rom, source, backup: f.dest(name), ...extras})
+}
+
+function removeState(f) {
+  fs.unlinkSync(join(f.lock.dir, 'generations', f.ref.id, 'state.bin'))
+  return f.ref
+}
+
+function reopen(t, f) {
+  f.lock.close({abandon: true})
+  f.lock = lockGame(f.game, f.dir)
+  const lock = f.lock
+  t.after(() => lock.close({abandon: true}))
+}
+
+test('trial and cancellation preserve the entire game. Backup failure prevents the boot', t => {
+  const f = sample(t)
+  const ref = removeState(f)
+  const before = f.snapshot()
+  const operation = trial(f, ref)
+  assert.equal(operation.verified, true)
+  assert.match(operation.explanation, /last in-game save/)
+  assert.deepEqual(f.snapshot(), before)
+  assert.deepEqual(operation.cancel(), {status: 'cancelled'})
+  assert.throws(operation.confirm, /expired/)
+  assert.deepEqual(f.snapshot(), before)
+  const open = t.mock.fn(mgba.open)
+  assert.throws(() => trial(f, ref, 'protect', {adapter: {...mgba, open}}), /fresh/)
+  assert.equal(open.mock.callCount(), 0)
+  assert.deepEqual(f.snapshot(), before)
+})
+
+test('the adopted copy survives another in-game write and reopening. Preview pixels do not alias it', t => {
+  const f = sample(t)
+  const pending = trial(f, removeState(f))
+  const expected = Buffer.from(pending.frame)
+  pending.frame.fill(0)
+  const result = pending.confirm()
+  assert.equal(result.operation, 'adopt')
+  assert.equal(result.outcome, 'completed')
+  assert.throws(pending.confirm, /expired/)
+  const original = join(result.backup, 'game', 'generations', f.ref.id, 'battery.srm')
+  assert.deepEqual(fs.readFileSync(original), f.moment.payloads.battery)
+  reopen(t, f)
+  let ref = initializeIndex(f.lock).histories[0].current
+  const data = readGeneration(f.lock, ref)
+  assert.deepEqual(data.payloads.frame, expected)
+  const player = mgba.open(f.rom)
+  try {
+    player.restore(generationSnapshot(data, ref))
+    assert.equal(player.readMemory()[1], 0x3c)
+    for (let i = 0; i < 4; ++i) player.step(['start'])
+    assert.equal(player.readMemory()[1], 0x18)
+    const later = captureMoment(player, {frameNumber: 124, activeMs: 67, capturedAt: Date.now()})
+    const base = initializeIndex(f.lock)
+    const next = stageGeneration(f.lock, later, ref.id)
+    publishIndex(f.lock, base, checkpointIndex(base, later.build, next))
+  } finally { player.close() }
+  reopen(t, f)
+  ref = initializeIndex(f.lock).histories[0].current
+  const restored = mgba.open(f.rom)
+  try {
+    restored.restore(generationSnapshot(readGeneration(f.lock, ref), ref))
+    assert.equal(restored.readMemory()[1], 0x18)
+  } finally { restored.close() }
+  assert.deepEqual(fs.readFileSync(original), f.moment.payloads.battery)
+})
+
+test('a clean destination has no save until confirmation. Incoming and current bytes are rechecked', t => {
+  const source = sample(t)
+  const output = exportSave(source.lock, source.ref, source.dest('portable'))
+  const f = sample(t, 'sram', false)
+  const before = f.snapshot()
+  const first = trial(f, output.destination)
+  assert.equal(first.verified, true)
+  assert.deepEqual(f.snapshot(), before)
+  fs.writeFileSync(join(first.backup, 'incoming/battery.srm'), 'tampered')
+  assert.throws(first.confirm, /verification/)
+  assert.deepEqual(f.snapshot(), before)
+  const next = trial(f, output.destination, 'second')
+  assert.equal(next.confirm().outcome, 'completed')
+  assert.equal(initializeIndex(f.lock).revision, 1)
+  const pending = trial(f, output.destination, 'third')
+  f.save(f.moment)
+  assert.throws(pending.confirm, {code: 'ESTALE'})
+  const changed = trial(f, output.destination, 'fourth')
+  const after = f.snapshot()
+  fs.writeFileSync(join(output.destination, 'battery.srm'), 'changed')
+  assert.throws(changed.confirm, /payload|changed/)
+  assert.deepEqual(f.snapshot(), after)
+})
+
+for (const after of [false, true]) {
+  test('interrupted adoption restarts twice with one outcome, after rename=' + after, t => {
+    const f = sample(t)
+    const base = initializeIndex(f.lock)
+    const ref = removeState(f)
+    const pending = trial(f, ref)
+    const path = join(f.lock.dir, 'game.json')
+    const rename = fs.renameSync
+    const fault = t.mock.method(fs, 'renameSync', (from, to) => {
+      if (to !== path) return rename(from, to)
+      if (after) rename(from, to)
+      throw Error('interrupted adoption')
+    })
+    assert.throws(pending.confirm, /interrupted adoption/)
+    fault.mock.restore()
+    reopen(t, f)
+    const result = resolveTransition(f.lock)
+    assert.equal(result.outcome, after ? 'completed' : 'rolled-back')
+    if (!after) assert.deepEqual(result.index, base)
+    else readGeneration(f.lock, result.index.histories[0].current)
+    reopen(t, f)
+    assert.equal(resolveTransition(f.lock).outcome, 'none')
+    assert.deepEqual(initializeIndex(f.lock), result.index)
+    assert.deepEqual(fs.readFileSync(join(pending.backup, 'incoming/battery.srm')), f.moment.payloads.battery)
+    if (!after) assert.equal(trial(f, ref, 'retry').confirm().outcome, 'completed')
+  })
+}
+
+test('unknown, wrong-game and clock-bearing sources cannot offer confirmation', t => {
+  const f = sample(t)
+  const other = sample(t, 'flash64')
+  const path = exportSave(other.lock, other.ref, other.dest('external')).destination
+  const raw = f.dest('unknown.srm')
+  fs.writeFileSync(raw, f.moment.payloads.battery, {mode: 0o600})
+  const clock = sample(t, 'clock')
+  for (const result of [trial(f, raw), trial(f, path), trial(clock, clock.ref)]) {
+    assert.equal(result.verified, false)
+    assert.deepEqual(result.actions, ['copy', 'cancel'])
+    assert.equal(result.confirm, undefined)
+  }
+})
+
+test('the newest frozen bytes are backed up independently. Missing state never excuses another damaged payload', t => {
+  const f = sample(t)
+  const current = {...f.moment, capturedAt: f.moment.capturedAt + 120000}
+  const original = removeState(f)
+  const pending = trial(f, original, 'first', {frozen: current})
+  assert.equal(pending.ageMs, 120000)
+  assert.match(pending.explanation, /2 minutes older/)
+  assert.deepEqual(fs.readFileSync(join(pending.backup, 'frozen/state.bin')), current.payloads.state)
+  pending.cancel()
+  const before = initializeIndex(f.lock)
+  fs.writeFileSync(join(f.lock.dir, 'generations', original.id, 'frame.bin'), 'broken')
+  const damaged = trial(f, original, 'second')
+  assert.throws(damaged.confirm, /orphan data/)
+  assert.deepEqual(initializeIndex(f.lock), before)
+})
+
+test('a first import interrupted before index replacement leaves revision zero writable on retry', t => {
+  const src = sample(t)
+  const source = exportSave(src.lock, src.ref, src.dest('bundle')).destination
+  const f = sample(t, 'sram', false)
+  const pending = trial(f, source)
+  const rename = fs.renameSync
+  const fault = t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === join(f.lock.dir, 'game.json')) throw Error('interrupted')
+    return rename(from, to)
+  })
+  assert.throws(pending.confirm, /interrupted/)
+  fault.mock.restore()
+  reopen(t, f)
+  assert.equal(resolveTransition(f.lock).outcome, 'rolled-back')
+  assert.equal(initializeIndex(f.lock).revision, 0)
+  const base = initializeIndex(f.lock)
+  const ref = stageGeneration(f.lock, f.moment)
+  const published = publishIndex(f.lock, base, checkpointIndex(base, f.moment.build, ref))
+  assert.equal(published.revision, 1)
 })
