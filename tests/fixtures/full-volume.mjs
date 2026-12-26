@@ -6,7 +6,7 @@ import {randomBytes,randomUUID} from 'node:crypto'
 import {execFileSync} from 'node:child_process'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
-import {mgba} from '../../src/systems/mgba/mgba.mjs'
+import {mgba} from './mgba.mjs'
 import {clockRom} from './cartridges.mjs'
 import {checkpointService} from '../../src/runtime/checkpoints.mjs'
 

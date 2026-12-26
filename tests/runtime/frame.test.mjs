@@ -5,7 +5,7 @@ import {join} from 'node:path'
 import {dlopen} from 'node:ffi'
 import {storageFixture} from '../fixtures/storage.mjs'
 import {frameStream} from '../../src/runtime/frame.mjs'
-import {openGame} from '../../src/systems/mgba/mgba.mjs'
+import {openGame} from '../fixtures/mgba.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
 
 test('native frame converter checks pitch, format negotiation, channels, buffer reuse and overflow', t => {

@@ -10,7 +10,7 @@ import {playback} from '../../../src/runtime/playback.mjs'
 import {testRom} from '../../../src/diagnostics/test-rom.mjs'
 import {showPreview} from '../../fixtures/preview.mjs'
 
-import {mgba} from '../../../src/systems/mgba/mgba.mjs'
+import {mgba} from '../../fixtures/mgba.mjs'
 import {cartridges, cartridgeRom, clockRom} from '../../fixtures/cartridges.mjs'
 import {storageFixture} from '../../fixtures/storage.mjs'
 import {frameStream} from '../../../src/runtime/frame.mjs'

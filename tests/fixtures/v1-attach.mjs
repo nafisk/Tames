@@ -4,7 +4,7 @@ import {join} from 'node:path'
 import {readGba} from '../../src/systems/identity.mjs'
 import {home} from '../../src/data/root.mjs'
 import {atomic, demoDirectory, openSession} from '../../src/diagnostics/session.mjs'
-import {openGame} from '../../src/systems/mgba/mgba.mjs'
+import {openGame} from './mgba.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
 import {playback} from '../../src/runtime/playback.mjs'
 

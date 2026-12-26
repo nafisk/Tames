@@ -2,7 +2,7 @@
 // Counts stereo frames pulled by the Mac output callback. No recording.
 import {strict as assert} from 'node:assert'
 import {setTimeout as delay} from 'node:timers/promises'
-import {openGame} from '../../src/systems/mgba/mgba.mjs'
+import {openDiagnosticGame} from '../../src/runtime/runner-entry.mjs'
 import {audioRom} from './audio-fixture.mjs'
 import {playback} from '../../src/runtime/playback.mjs'
 
@@ -12,7 +12,7 @@ if (process.argv.includes('--endurance')) {
 } else await smoke()
 
 async function smoke() {
-  const game=openGame(audioRom())
+  const game=await openDiagnosticGame(audioRom())
   try {
     const clock=playback({fps:game.fps,run:game.run})
     async function play(speed,ms) {

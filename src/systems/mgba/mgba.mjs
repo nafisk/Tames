@@ -1,47 +1,19 @@
 import {maxStateBytes, memoryKind, stateMemory, checkClock, validateState, decodeCheckpoint} from './state.mjs'
-import {dlopen} from 'node:ffi'
-import {fileURLToPath} from 'node:url'
 import {deflateRawSync} from 'node:zlib'
 import {verifyBuild} from './compat.mjs'
 import {checksum} from '../../contracts/records.mjs'
 import {sealSnapshot, verifySnapshot} from '../../contracts/snapshot.mjs'
 import {validateGba} from '../identity.mjs'
-import {adapterFor} from '../adapter.mjs'
 import {gba} from '../profile.mjs'
 import {retroPad} from './mgba-input.mjs'
 
-const bridge = fileURLToPath(new URL('../../../.native/bridge.dylib',import.meta.url))
-const bufferLen = {arguments:['buffer','uint32'],return:'int32'}
-const size = {arguments:[],return:'uint32'}
-const symbols = {
-  gba_build:bufferLen,
-  gba_get_clock:bufferLen, gba_set_clock:bufferLen,
-  gba_civil_time:{arguments:['double'],return:'void'},
-  gba_frame_status:{arguments:[],return:'int32'}, gba_seed_frame:bufferLen,
-  gba_open:bufferLen, gba_close:{arguments:[],return:'void'},
-  gba_run:{arguments:['uint32','uint32','buffer','uint32'],return:'void'},
-  gba_volume:{arguments:['uint32'],return:'int32'}, sound_played:size,
-  gba_fps:{arguments:[],return:'double'},
-  gba_sample_rate:{arguments:[],return:'double'},
-  gba_reset:{arguments:[],return:'void'}, gba_reset_audio:{arguments:[],return:'void'},
-  gba_step:{arguments:['uint32','buffer','buffer','uint32'],return:'int32'},
-  gba_state_size:size, gba_ram_size:size, gba_ram_type:{arguments:[],return:'int32'},
-  gba_save:bufferLen, gba_restore:bufferLen, gba_read_ram:bufferLen, gba_write_ram:bufferLen,
-}
 const pack=bytes=>deflateRawSync(bytes,{level:1}).toString('base64')
 
-function loadedBuild(core) {
+export function loadedBuild(core) {
   const bytes = Buffer.alloc(1024)
   const n = core.gba_build(bytes, bytes.length)
   if (n < 1 || n >= bytes.length) throw Error('Unrecognized native build. Run npm run core.')
   return verifyBuild(JSON.parse(bytes.toString('utf8', 0, n)))
-}
-
-export function nativeBuild(path = bridge) {
-  // The output API is required for playback but has no effect on save compatibility.
-  const {functions, lib} = dlopen(path, {gba_build: bufferLen, sound_device_changed: size})
-  try { return loadedBuild(functions) }
-  finally { lib.close() }
 }
 
 function readRam(core) {
@@ -91,11 +63,11 @@ function captureNative(core) {
   return {state, ram, cartridge: memoryKind(type, ram.length), clock: readClock(core)}
 }
 
-export function openGame(rom,saved=null,{civilTime} = {}) {
+export function openGba(bind,rom,saved=null,{civilTime} = {}) {
   validateGba(rom)
   const cartridge = Buffer.from(rom)
   const game = Object.freeze({system: gba.id, digest: checksum(cartridge)})
-  const {functions:core,lib}=dlopen(bridge,symbols)
+  const {functions:core,lib}=bind()
   let closed = false, acquired = false
   function live() {
     if (closed) throw Object.assign(Error('Emulator closed'), {code: 'ECLOSED'})
@@ -227,5 +199,3 @@ export function openGame(rom,saved=null,{civilTime} = {}) {
     throw error
   }
 }
-
-export const mgba = adapterFor(gba, {open: (rom, options) => openGame(rom, null, options)})
