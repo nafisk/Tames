@@ -2,19 +2,19 @@ import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {storageFixture} from '../../fixtures/storage.mjs'
 import {game, capture, build} from '../../fixtures/records.mjs'
-import {lockGame} from '../../../storage/lock.mjs'
-import {initializeIndex, publishIndex, checkpointIndex} from '../../../storage/index.mjs'
-import {stageGeneration} from '../../../storage/generation.mjs'
-import {dismissUndo, editSlot, loadSlot, readSlots, undoLoad} from '../../../storage/slots.mjs'
+import {lockGame} from '../../../src/data/lock.mjs'
+import {initializeIndex, publishIndex, checkpointIndex} from '../../../src/data/storage/index.mjs'
+import {stageGeneration} from '../../../src/data/storage/generation.mjs'
+import {dismissUndo, editSlot, loadSlot, readSlots, undoLoad} from '../../../src/data/storage/slots.mjs'
 import fs from 'node:fs'
 import {join} from 'node:path'
-import {readGeneration} from '../../../storage/generation.mjs'
-import {saveWriter} from '../../../storage/writer.mjs'
+import {readGeneration} from '../../../src/data/storage/generation.mjs'
+import {saveWriter} from '../../../src/data/storage/writer.mjs'
 import {captureMoment, generationSnapshot, sealSnapshot} from '../../../host/snapshot.mjs'
 import {clockRom} from '../../fixtures/cartridges.mjs'
 import {mgba} from '../../../src/systems/mgba/mgba.mjs'
 import {testRom} from '../../../src/diagnostics/test-rom.mjs'
-import {checksum} from '../../../storage/schema.mjs'
+import {checksum} from '../../../src/data/storage/schema.mjs'
 
 function setup(t) {
   const {dir} = storageFixture(t)
@@ -411,7 +411,7 @@ for (const phase of ['source', 'target']) {
   })
 }
 
-import {slotService} from '../../../storage/slot-service.mjs'
+import {slotService} from '../../../src/data/storage/slot-service.mjs'
 import {slotsMenu} from '../../../ui/slots.mjs'
 import {layout} from '../../../ui/layout.mjs'
 import {inputFocus} from '../../../ui/focus.mjs'

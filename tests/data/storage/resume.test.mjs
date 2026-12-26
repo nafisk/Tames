@@ -15,9 +15,9 @@ import {cartridges, cartridgeRom, clockRom} from '../../fixtures/cartridges.mjs'
 import {storageFixture} from '../../fixtures/storage.mjs'
 import {frameStream} from '../../../host/frame.mjs'
 import {captureMoment, generationSnapshot} from '../../../host/snapshot.mjs'
-import {lockGame} from '../../../storage/lock.mjs'
-import {readGeneration, stageGeneration} from '../../../storage/generation.mjs'
-import {checksum} from '../../../storage/schema.mjs'
+import {lockGame} from '../../../src/data/lock.mjs'
+import {readGeneration, stageGeneration} from '../../../src/data/storage/generation.mjs'
+import {checksum} from '../../../src/data/storage/schema.mjs'
 
 const space={source:'kitty', name:'space'}
 function temp(t){

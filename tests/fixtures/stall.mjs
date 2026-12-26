@@ -2,7 +2,7 @@
 // passes through the observer. Never preload this in a normal session.
 import fs from 'node:fs'
 import {join} from 'node:path'
-import {checksum} from '../../storage/schema.mjs'
+import {checksum} from '../../src/data/storage/schema.mjs'
 import {keypadLog,keypadRom} from './keypad.mjs'
 
 const root=process.env.TAMES_HOME
@@ -38,9 +38,9 @@ function observeIPC(view) {
 
 async function run() {
   const {runApplication}=await import('../../host/application.mjs')
-  const {readGeneration}=await import('../../storage/generation.mjs')
-  const {initializeIndex}=await import('../../storage/index.mjs')
-  const {lockGame}=await import('../../storage/lock.mjs')
+  const {readGeneration}=await import('../../src/data/storage/generation.mjs')
+  const {initializeIndex}=await import('../../src/data/storage/index.mjs')
+  const {lockGame}=await import('../../src/data/lock.mjs')
   const path=join(dir,'Motion.gba')
   const reopen=process.argv.includes('--reopen')
   if (!reopen) fs.writeFileSync(path,keypadRom({animate:true}),{flag:'wx'})

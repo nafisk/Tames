@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto'
 import {isAbsolute, join} from 'node:path'
-import {checkPrivateDirectory, readPrivate} from './files.mjs'
+import {checkPrivateDirectory, readPrivate} from '../files.mjs'
 
 export const limits = Object.freeze({
   index: 256 * 1024, manifest: 16 * 1024,

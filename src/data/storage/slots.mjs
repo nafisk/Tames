@@ -2,8 +2,8 @@ import {checkpointIndex, classifyIndexes, initializeIndex, publishIndex, retryPu
 import {readGeneration, stageGeneration} from './generation.mjs'
 import {fingerprintId} from './schema.mjs'
 import {commitTransition, resolveTransition} from './transition.mjs'
-import {captureMoment, generationSnapshot} from '../host/snapshot.mjs'
-import {publicationPending} from './lock.mjs'
+import {captureMoment, generationSnapshot} from '../../../host/snapshot.mjs'
+import {publicationPending} from '../lock.mjs'
 
 function slotAt(index, number, revision) {
   if (!Number.isInteger(number) || number < 1 || number > 3) throw RangeError('Choose slot 1, 2 or 3.')

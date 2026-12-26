@@ -4,11 +4,11 @@ import {join} from 'node:path'
 import fs, {readFileSync, writeFileSync} from 'node:fs'
 import {storageFixture, snapshot} from '../../fixtures/storage.mjs'
 import {game, capture, build} from '../../fixtures/records.mjs'
-import {lockGame} from '../../../storage/lock.mjs'
+import {lockGame} from '../../../src/data/lock.mjs'
 import {checkpointIndex, classifyIndexes, initializeIndex, publishIndex,
-  retryPublication} from '../../../storage/index.mjs'
-import {readGeneration, stageGeneration} from '../../../storage/generation.mjs'
-import {checksum, emptyIndex} from '../../../storage/schema.mjs'
+  retryPublication} from '../../../src/data/storage/index.mjs'
+import {readGeneration, stageGeneration} from '../../../src/data/storage/generation.mjs'
+import {checksum, emptyIndex} from '../../../src/data/storage/schema.mjs'
 
 function seed(t) {
   const fixture = storageFixture(t)

@@ -10,12 +10,12 @@ import {gba,systems} from '../../src/systems/profile.mjs'
 import {openVerified,openView} from '../../host/controller.mjs'
 import {switchGame} from '../../host/switch.mjs'
 import {capability} from '../../src/systems/adapter.mjs'
-import {peekCatalog} from '../../library/catalog.mjs'
-import {resolveSettings} from '../../settings.mjs'
+import {peekCatalog} from '../../src/data/library/catalog.mjs'
+import {resolveSettings} from '../../src/data/settings.mjs'
 import {playSession} from '../../ui/play.mjs'
 import {leaveDecision} from '../../ui/pause.mjs'
 import {paintScreen} from '../../ui/screen.mjs'
-import {checksum} from '../../storage/schema.mjs'
+import {checksum} from '../../src/data/storage/schema.mjs'
 
 const key=(name,down=true)=>({type:'key',key:{name,eventType:down?'press':'release'}})
 const bytes=data=>Buffer.from(data.buffer,data.byteOffset,data.byteLength)

@@ -2,12 +2,12 @@ import {fork} from 'node:child_process'
 import {dirname} from 'node:path'
 import {readGba} from '../src/systems/identity.mjs'
 import {expectedBuild} from '../src/systems/mgba/compat.mjs'
-import {lockGame} from '../storage/lock.mjs'
-import {beginMigration,verifyBarrier,checkLegacyInputs,legacyInputs} from '../storage/legacy.mjs'
-import {classifyIndexes} from '../storage/index.mjs'
-import {recoveryOptions,restoreEarlier} from '../storage/recovery.mjs'
-import {backupGame,prepareAdoption} from '../storage/portable.mjs'
-import {checkGame} from '../storage/schema.mjs'
+import {lockGame} from '../src/data/lock.mjs'
+import {beginMigration,verifyBarrier,checkLegacyInputs,legacyInputs} from '../src/data/upgrade/legacy.mjs'
+import {classifyIndexes} from '../src/data/storage/index.mjs'
+import {recoveryOptions,restoreEarlier} from '../src/data/storage/recovery.mjs'
+import {backupGame,prepareAdoption} from '../src/data/storage/portable.mjs'
+import {checkGame} from '../src/data/storage/schema.mjs'
 
 // The controller never opens a core or stores recovery bytes. A single
 // short-lived child owns the game until confirmation or cancellation.

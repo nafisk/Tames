@@ -4,7 +4,7 @@ import {openRunner} from '../../host/controller.mjs'
 import {openTerminal} from '../../terminal.mjs'
 import {terminalProbes} from '../../terminal/probes.mjs'
 import {keypadRom} from './keypad.mjs'
-import {lockGame} from '../../storage/lock.mjs'
+import {lockGame} from '../../src/data/lock.mjs'
 import {writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 

@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import {randomUUID} from 'node:crypto'
 import {dirname, join} from 'node:path'
 import {readPrivate, renameExclusive, syncDirectory, writeNew} from './files.mjs'
-import {checksum} from './schema.mjs'
+import {checksum} from './storage/schema.mjs'
 
 const limit = 64 * 1024
 function read(path) {

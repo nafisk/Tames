@@ -4,12 +4,12 @@ import {join} from 'node:path'
 import {test} from 'node:test'
 import {storageFixture} from '../../fixtures/storage.mjs'
 import {build, capture, game} from '../../fixtures/records.mjs'
-import {lockGame} from '../../../storage/lock.mjs'
-import {readGeneration, stageGeneration} from '../../../storage/generation.mjs'
-import {initializeIndex, publishIndex, checkpointIndex} from '../../../storage/index.mjs'
-import {pruneGenerations, retainGeneration} from '../../../storage/retention.mjs'
-import {saveWriter} from '../../../storage/writer.mjs'
-import {checksum, limits} from '../../../storage/schema.mjs'
+import {lockGame} from '../../../src/data/lock.mjs'
+import {readGeneration, stageGeneration} from '../../../src/data/storage/generation.mjs'
+import {initializeIndex, publishIndex, checkpointIndex} from '../../../src/data/storage/index.mjs'
+import {pruneGenerations, retainGeneration} from '../../../src/data/storage/retention.mjs'
+import {saveWriter} from '../../../src/data/storage/writer.mjs'
+import {checksum, limits} from '../../../src/data/storage/schema.mjs'
 
 function setup(t, identity = game) {
   const io = storageFixture(t)

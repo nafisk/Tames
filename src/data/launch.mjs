@@ -1,14 +1,14 @@
-import {openSettings} from '../settings.mjs'
+import {openSettings} from './settings.mjs'
 import {dirname, join} from 'node:path'
-import {gameKey, peekCatalog, readCatalog} from '../library/catalog.mjs'
-import {verifyUnmigratedFence} from './legacy.mjs'
-import {reserveLaunch, reservePath, finishLaunch} from '../library/activity.mjs'
-import {classifyIndexes} from './index.mjs'
-import {resolveTransition} from './transition.mjs'
-import {inspectRecovery, recoveryFailure} from './recovery.mjs'
-import {readGba} from '../src/systems/identity.mjs'
+import {gameKey, peekCatalog, readCatalog} from './library/catalog.mjs'
+import {verifyUnmigratedFence} from './upgrade/legacy.mjs'
+import {reserveLaunch, reservePath, finishLaunch} from './library/activity.mjs'
+import {classifyIndexes} from './storage/index.mjs'
+import {resolveTransition} from './storage/transition.mjs'
+import {inspectRecovery, recoveryFailure} from './storage/recovery.mjs'
+import {readGba} from '../systems/identity.mjs'
 import {ownedGame} from './lock.mjs'
-import {checkGame} from './schema.mjs'
+import {checkGame} from './storage/schema.mjs'
 
 function refuse(report) {
   throw Object.assign(Error('Check saved progress before opening.'), {code:'ERECOVERY', report})
@@ -42,7 +42,7 @@ export async function prepareLaunch(lock, build, route) {
     catch { refuse(recoveryFailure('uncertain')) }
   }
   if (file) {
-    const {convertLegacy} = await import('./migrate.mjs')
+    const {convertLegacy} = await import('./upgrade/migrate.mjs')
     const root = dirname(dirname(dirname(lock.dir)))
     let known
     try {

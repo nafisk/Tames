@@ -1,6 +1,6 @@
 import {accessSync, constants, lstatSync, statSync} from 'node:fs'
 import {dirname, resolve} from 'node:path'
-import {storageRoot} from './session.mjs'
+import {storageRoot} from './src/data/session.mjs'
 import {inspectBuild, inspectAudio} from './host/probe.mjs'
 
 function storage(env, path) {

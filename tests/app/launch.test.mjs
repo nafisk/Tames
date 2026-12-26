@@ -8,10 +8,10 @@ import {keypadRom} from '../fixtures/keypad.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
 import {openVerified} from '../../host/controller.mjs'
 import {reconcileLibrary} from '../../host/reconcile.mjs'
-import {hideGame} from '../../library/activity.mjs'
-import {browse} from '../../library/query.mjs'
-import {peekCatalog, gameKey} from '../../library/catalog.mjs'
-import {lockGame} from '../../storage/lock.mjs'
+import {hideGame} from '../../src/data/library/activity.mjs'
+import {browse} from '../../src/data/library/query.mjs'
+import {peekCatalog, gameKey} from '../../src/data/library/catalog.mjs'
+import {lockGame} from '../../src/data/lock.mjs'
 import {readGba} from '../../src/systems/identity.mjs'
 import {parseCommand} from '../../cli.mjs'
 
@@ -601,8 +601,8 @@ test('game reset before launch checks the exact reviewed settings before backing
 })
 
 import {recoveryMenu} from '../../ui/recovery.mjs'
-import {classifyIndexes} from '../../storage/index.mjs'
-import {readGeneration} from '../../storage/generation.mjs'
+import {classifyIndexes} from '../../src/data/storage/index.mjs'
+import {readGeneration} from '../../src/data/storage/generation.mjs'
 import {cartridgeRom} from '../fixtures/cartridges.mjs'
 
 async function damagedGame(t,damage) {
@@ -774,7 +774,7 @@ test('slot commands under the runner lock preserve Undo through detach and exact
 
 import {slotsMenu} from '../../ui/slots.mjs'
 import {clockRom} from '../fixtures/cartridges.mjs'
-import {readBackup} from '../../storage/portable.mjs'
+import {readBackup} from '../../src/data/storage/portable.mjs'
 
 function selectById(page,id) {
   const index=page.model.items.findIndex(item=>item.id===id)

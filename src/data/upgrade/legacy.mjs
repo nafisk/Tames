@@ -1,17 +1,17 @@
 import childProcess from 'node:child_process'
 import fs from 'node:fs'
 import {isAbsolute, join} from 'node:path'
-import {expectedBuild} from '../src/systems/mgba/compat.mjs'
-import {decodeCheckpoint} from '../src/systems/mgba/state.mjs'
-import {gba} from '../src/systems/profile.mjs'
-import {sealSnapshot} from '../host/snapshot.mjs'
+import {expectedBuild} from '../../systems/mgba/compat.mjs'
+import {decodeCheckpoint} from '../../systems/mgba/state.mjs'
+import {gba} from '../../systems/profile.mjs'
+import {sealSnapshot} from '../../../host/snapshot.mjs'
 import {validateSettings} from '../settings.mjs'
-import {checkGame, checksum} from './schema.mjs'
+import {checkGame, checksum} from '../storage/schema.mjs'
 import {home} from '../session.mjs'
-import {lockMigration} from './lock.mjs'
-import {checkPrivateDirectory, readPrivate, renameExclusive, syncDirectory, writeNew} from './files.mjs'
+import {lockMigration} from '../lock.mjs'
+import {checkPrivateDirectory, readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
 
-const probe = join(import.meta.dirname, '..', '.native', 'legacy-owner')
+const probe = join(import.meta.dirname, '../../../.native/legacy-owner')
 
 // Neither PID files nor the process table alone exclude a new v1 open.
 // Repeat this check under the migration lock after fencing a game.

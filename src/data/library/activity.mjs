@@ -2,14 +2,14 @@ import fs from 'node:fs'
 import {dirname, isAbsolute, join} from 'node:path'
 import {gameKey, libraryEntry, peekCatalog, updateCatalog} from './catalog.mjs'
 import {isManagedCopy, removeManagedRom, verifyManagedCopy} from './managed.mjs'
-import {starterForGame} from '../starters/registry.mjs'
-import {lockGame, ownedGame} from '../storage/lock.mjs'
+import {starterForGame} from '../../../starters/registry.mjs'
+import {lockGame, ownedGame} from '../lock.mjs'
 import {checkpointIndex, classifyIndexes, initializeIndex, publishIndex, retryPublication} from '../storage/index.mjs'
 import {stageGeneration} from '../storage/generation.mjs'
 import {checkGame, checksum} from '../storage/schema.mjs'
 import {inspectRecovery} from '../storage/recovery.mjs'
-import {verifyBarrier, checkLegacyInputs, legacyInputs} from '../storage/legacy.mjs'
-import {validateGba} from '../src/systems/identity.mjs'
+import {verifyBarrier, checkLegacyInputs, legacyInputs} from '../upgrade/legacy.mjs'
+import {validateGba} from '../../systems/identity.mjs'
 
 const reservations = new WeakMap()
 const pendingLaunches = new WeakSet()

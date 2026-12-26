@@ -22,7 +22,7 @@ const owner = await openMeasuredTerminal({async onInput(event) {
 }})
 const pane = await owner.measured
 if (process.argv[3]==='library') {
-  const {libraryEntry}=await import('../../library/catalog.mjs')
+  const {libraryEntry}=await import('../../src/data/library/catalog.mjs')
   const entries=[0,1,2].map(i=>libraryEntry({system:'gba',digest:String(i).repeat(64)},'/game'+i+'.gba',1))
   page=await library({root,pane,available:true,catalog:{entries,views:{}},read:({row})=>{
     const i=Number(row.game.digest[0])

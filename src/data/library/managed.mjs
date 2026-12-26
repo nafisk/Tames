@@ -1,9 +1,9 @@
 import fs from 'node:fs'
 import {randomUUID} from 'node:crypto'
 import {basename, dirname, extname, join, resolve} from 'node:path'
-import {systems} from '../src/systems/profile.mjs'
-import {checkPrivateDirectory, renameExclusive, syncDirectory, writeNew} from '../storage/files.mjs'
-import {privateDirectory} from '../storage/lock.mjs'
+import {systems} from '../../systems/profile.mjs'
+import {checkPrivateDirectory, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
+import {privateDirectory} from '../lock.mjs'
 import {checkGame} from '../storage/schema.mjs'
 
 function profileFor(system) {

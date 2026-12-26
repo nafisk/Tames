@@ -1,6 +1,6 @@
-import {home} from '../session.mjs'
-import {peekCatalog} from '../library/catalog.mjs'
-import {browse} from '../library/query.mjs'
+import {home} from '../src/data/session.mjs'
+import {peekCatalog} from '../src/data/library/catalog.mjs'
+import {browse} from '../src/data/library/query.mjs'
 
 const catalogConsoles = Object.freeze([
   {id:'gba', label:'Game Boy Advance', art:'gba', playable:true},

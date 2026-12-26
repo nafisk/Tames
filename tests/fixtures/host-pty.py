@@ -9,7 +9,7 @@ import tempfile
 entry="""
 import {runApplication} from './host/application.mjs'
 import {resolveLaunch} from './host/launch.mjs'
-import {resolveSettings} from './settings.mjs'
+import {resolveSettings} from './src/data/settings.mjs'
 import {simulated} from './tests/fixtures/console.mjs'
 const resolve=(request,options)=>request.kind!=='fixture'?resolveLaunch(request,options):{
   screen:'ready',root:options.root,system:simulated.id,rom:simulated.probe('fixture.sim').rom,

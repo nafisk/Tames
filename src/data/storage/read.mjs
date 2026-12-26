@@ -1,8 +1,8 @@
 import fs from 'node:fs'
 import {inflateRawSync} from 'node:zlib'
 import {join} from 'node:path'
-import {ownedGame} from './lock.mjs'
-import {checkPrivateDirectory, readPrivate} from './files.mjs'
+import {ownedGame} from '../lock.mjs'
+import {checkPrivateDirectory, readPrivate} from '../files.mjs'
 import {checkRef, checksum, decodeRecord, filenames, limits} from './schema.mjs'
 
 // Only called with length-checked metadata from a verified manifest.

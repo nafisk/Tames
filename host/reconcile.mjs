@@ -20,7 +20,7 @@ export async function reconcileLibrary(root, paths = []) {
 
 if (import.meta.main && process.send) process.once('message', async ({root, paths}) => {
   try {
-    const {migrateLibrary} = await import('../storage/migrate.mjs')
+    const {migrateLibrary} = await import('../src/data/upgrade/migrate.mjs')
     const results = await migrateLibrary(root, paths)
     if (process.connected) process.send(results)
   } catch { process.exitCode = 1 }

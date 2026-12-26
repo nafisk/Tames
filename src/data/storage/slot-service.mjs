@@ -2,9 +2,9 @@ import {readSlots,editSlot,loadSlot,undoLoad,dismissUndo} from './slots.mjs'
 import {backupGame,exportFrozen,readBackup,prepareAdoption} from './portable.mjs'
 import {initializeIndex,retryPublication} from './index.mjs'
 import {resolveTransition} from './transition.mjs'
-import {ownedGame,publicationPending} from './lock.mjs'
+import {ownedGame,publicationPending} from '../lock.mjs'
 import {ownCapture,readGeneration} from './generation.mjs'
-import {generationSnapshot} from '../host/snapshot.mjs'
+import {generationSnapshot} from '../../../host/snapshot.mjs'
 import {checkGame,checksum,fingerprintId} from './schema.mjs'
 
 function currentPosition(lock,build) {
@@ -118,7 +118,7 @@ export function slotService(lock,writer,build) {
       return edit(()=>{operation.confirm();return complete},true)
     }
     if (['load','undo','trial'].includes(action)) {
-      const {mgba}=await import('../src/systems/mgba/mgba.mjs')
+      const {mgba}=await import('../../systems/mgba/mgba.mjs')
       const rom=Buffer.from(request.rom)
       checkGame({system:mgba.profile.id,digest:checksum(rom)},ownedGame(lock))
       if (action!=='trial') return change(request,()=>mgba.open(rom))

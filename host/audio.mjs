@@ -1,6 +1,6 @@
 import {dlopen} from 'node:ffi'
 import {join} from 'node:path'
-import {resolveSettings} from '../settings.mjs'
+import {resolveSettings} from '../src/data/settings.mjs'
 
 // Only the runner loads this module. The simulated console and the GBA
 // share the same stereo output, independent of their native sample rates.

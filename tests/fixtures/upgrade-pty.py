@@ -33,7 +33,7 @@ def check(home,offline):
         if not offline:
             return source
         return Path(node(setup,"""
-            import {stageOffline} from './storage/offline.mjs'
+            import {stageOffline} from './src/data/storage/offline.mjs'
             const [digest,source,destination]=process.argv.slice(1)
             console.log(stageOffline({system:'gba',digest},source,destination))
         """,digest,source,home/'new store'))

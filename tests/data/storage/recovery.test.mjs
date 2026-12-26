@@ -4,11 +4,11 @@ import {join} from 'node:path'
 import {test} from 'node:test'
 import {storageFixture, snapshot} from '../../fixtures/storage.mjs'
 import {build, game, capture} from '../../fixtures/records.mjs'
-import {lockGame} from '../../../storage/lock.mjs'
-import {checkpointIndex, initializeIndex, publishIndex} from '../../../storage/index.mjs'
-import {stageGeneration} from '../../../storage/generation.mjs'
-import {checksum, encodeRecord} from '../../../storage/schema.mjs'
-import {inspectRecovery, openFailure, readRecoveryChoice, recoveryFailure} from '../../../storage/recovery.mjs'
+import {lockGame} from '../../../src/data/lock.mjs'
+import {checkpointIndex, initializeIndex, publishIndex} from '../../../src/data/storage/index.mjs'
+import {stageGeneration} from '../../../src/data/storage/generation.mjs'
+import {checksum, encodeRecord} from '../../../src/data/storage/schema.mjs'
+import {inspectRecovery, openFailure, readRecoveryChoice, recoveryFailure} from '../../../src/data/storage/recovery.mjs'
 
 function setup(t, count = 2) {
   const f = storageFixture(t)
@@ -155,10 +155,10 @@ test('only an empty private folder is harmless before the first save', t => {
   assert.deepEqual(f.snapshot(),before)
 })
 
-import {recoveryOptions} from '../../../storage/recovery.mjs'
-import {commitTransition,resolveTransition,restoredIndex} from '../../../storage/transition.mjs'
-import {classifyIndexes} from '../../../storage/index.mjs'
-import {limits} from '../../../storage/schema.mjs'
+import {recoveryOptions} from '../../../src/data/storage/recovery.mjs'
+import {commitTransition,resolveTransition,restoredIndex} from '../../../src/data/storage/transition.mjs'
+import {classifyIndexes} from '../../../src/data/storage/index.mjs'
+import {limits} from '../../../src/data/storage/schema.mjs'
 
 for (const name of ['game.json','game.previous.json']) {
   test('oversized '+name+' permits no recovery writes or unreplayable journal',t=>{

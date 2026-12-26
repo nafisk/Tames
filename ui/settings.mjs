@@ -1,4 +1,4 @@
-import {openSettings} from '../settings.mjs'
+import {openSettings} from '../src/data/settings.mjs'
 import {viewport} from '../host/geometry.mjs'
 import {videoOptions} from '../host/launch.mjs'
 import {preflight} from '../terminal/video.mjs'

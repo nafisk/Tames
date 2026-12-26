@@ -8,7 +8,7 @@ import {homedir} from 'node:os'
 import {join} from 'node:path'
 import {storageFixture} from '../fixtures/storage.mjs'
 import {expectedBuild} from '../../src/systems/mgba/compat.mjs'
-import {fingerprintId,checksum} from '../../storage/schema.mjs'
+import {fingerprintId,checksum} from '../../src/data/storage/schema.mjs'
 
 test('source install keeps both launchers usable through bad inputs and an interrupted update',t=>{
   const {root,env,snapshot}=storageFixture(t)

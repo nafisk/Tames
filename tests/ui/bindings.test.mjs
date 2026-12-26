@@ -4,10 +4,10 @@ import {readFileSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {parseKeypress} from '@opentui/core'
 import {storageFixture} from '../fixtures/storage.mjs'
-import {lockGame} from '../../storage/lock.mjs'
+import {lockGame} from '../../src/data/lock.mjs'
 import {bindings, chord, proposeBinding} from '../../ui/bindings.mjs'
 import {inputFocus} from '../../ui/focus.mjs'
-import {openSettings, resolveSettings} from '../../settings.mjs'
+import {openSettings, resolveSettings} from '../../src/data/settings.mjs'
 
 const key = raw => parseKeypress(raw, {useKittyKeyboard: true})
 

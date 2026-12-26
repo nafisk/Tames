@@ -1,4 +1,4 @@
-import {bindingKey, menuKeys, fixedExitKeys} from '../settings.mjs'
+import {bindingKey, menuKeys, fixedExitKeys} from '../src/data/settings.mjs'
 
 // Kitty reports Alt as option plus meta, and Meta without option.
 // A legacy ESC-prefixed Alt stroke only sets meta.
