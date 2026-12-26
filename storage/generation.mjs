@@ -4,9 +4,9 @@ import {join} from 'node:path'
 import {ownedGame, privateDirectory} from './lock.mjs'
 import {renameExclusive, syncDirectory, writeNew} from './files.mjs'
 import {verifyGeneration} from './read.mjs'
-export {readGeneration} from './read.mjs'
 import {initializeIndex} from './index.mjs'
 import {checksum, encodeRecord, filenames, limits} from './schema.mjs'
+export {readGeneration} from './read.mjs'
 
 // Copy each view once at the frame boundary, before doing any file work.
 // Reject unbounded or shared backing storage rather than racing a producer.
@@ -30,9 +30,19 @@ function describe(game, id, parent, capture) {
   return encodeRecord({...metadata, kind: 'manifest', version: 1, game, id, parent, payloads: parts})
 }
 
-export function stageGeneration(lock, snapshot, parent = null) {
-  const game = ownedGame(lock)
+export function prepareGeneration(snapshot) {
   const capture = ownCapture(snapshot)
+  // No live buffer or mutable metadata escapes this closure. A retry
+  // stages the same frame without re-reading the emulator.
+  return (lock, parent = null) => stageOwned(lock, capture, parent)
+}
+
+export function stageGeneration(lock, snapshot, parent = null) {
+  return prepareGeneration(snapshot)(lock, parent)
+}
+
+function stageOwned(lock, capture, parent) {
+  const game = ownedGame(lock)
   const id = randomBytes(16).toString('hex')
   const manifest = describe(game, id, parent, capture)
   const ref = Object.freeze({id, hash: checksum(manifest)})

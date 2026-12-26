@@ -1,0 +1,118 @@
+import {randomUUID} from 'node:crypto'
+import {setImmediate as yieldTurn} from 'node:timers/promises'
+import {prepareGeneration} from './generation.mjs'
+import {checkpointIndex, classifyIndexes, initializeIndex, publishIndex, retryPublication} from './index.mjs'
+import {fingerprintId} from './schema.mjs'
+
+const kinds = ['autosave', 'manual', 'detach', 'switch', 'barrier']
+
+// A barrier transfers the frozen position to Load, Undo or import. Only
+// resumeBranch can reopen admission, after the owner has resolved the change.
+export function saveWriter(lock, {schedule = yieldTurn} = {}) {
+  const session = randomUUID()
+  let revision = initializeIndex(lock).revision
+  let branch = 0, sequence = 0
+  let active, queued, failed, paused, closed = false
+
+  function status() {
+    return {session, branch, revision, sequence, active: active?.kind ?? null,
+      pending: queued?.kind ?? null, failed: !!failed, paused: !!paused, closed}
+  }
+
+  function confirm(job) {
+    if (active !== job || closed || job.session !== session || job.branch !== branch ||
+        job.expected !== revision) throw Error('Stale save completion')
+  }
+
+  async function run(job) {
+    active = job
+    try {
+      await schedule(job.sequence)
+      confirm(job)
+      let outcome
+      if (job.kind === 'barrier') {
+        if (initializeIndex(lock).revision !== job.expected) throw Error('Save revision changed')
+        paused = job.sequence
+        outcome = 'drained'
+      } else {
+        let index
+        if (job.publishing && classifyIndexes(lock).uncertain) {
+          index = retryPublication(lock)
+        } else {
+          const base = initializeIndex(lock)
+          if (base.revision !== job.expected) throw Error('Save revision changed')
+          const current = base.histories.find(h => h.fingerprint === job.key)?.current
+          const ref = job.stage(lock, current?.id)
+          confirm(job)
+          job.publishing = true
+          index = publishIndex(lock, base, checkpointIndex(base, job.build, ref))
+        }
+        confirm(job)
+        revision = index.revision
+        if (job.kind === 'detach' || job.kind === 'switch') closed = true
+        outcome = 'committed'
+      }
+      job.reply.resolve({outcome, session, branch, sequence: job.sequence, revision})
+    } catch (error) {
+      failed = job
+      job.reply.reject(error)
+      queued?.reply.reject(Error('Earlier save failed. Retry that save first.'))
+      queued = undefined
+    } finally {
+      active = undefined
+      if (queued) {
+        const next = queued
+        queued = undefined
+        run(next)
+      }
+    }
+  }
+
+  function submit(request) {
+    const {kind, sequence: order, snapshot} = request
+    if (closed || failed || paused) throw Error('Writer is closed or paused')
+    if (!kinds.includes(kind) || request.session !== session || request.branch !== branch ||
+        request.revision !== revision || !Number.isSafeInteger(order) || order <= sequence)
+      throw Error('Invalid or stale save request')
+    // The runner freezes on explicit commands. An already accepted explicit
+    // operation cannot be replaced or overtaken by another request.
+    if ((active && active.kind !== 'autosave') || (queued && queued.kind !== 'autosave'))
+      throw Error('An explicit save operation is pending')
+    const job = {session, branch, kind, sequence: order, expected: revision + (active ? 1 : 0),
+      reply: Promise.withResolvers()}
+    if (kind !== 'barrier') {
+      job.build = {...snapshot.build}
+      job.key = fingerprintId(job.build)
+      job.stage = prepareGeneration(snapshot)
+    }
+    sequence = order
+    if (!active) run(job)
+    else {
+      queued?.reply.resolve({outcome: 'superseded', session, branch, sequence: queued.sequence})
+      queued = job
+    }
+    return job.reply.promise
+  }
+
+  function resumeBranch(receipt) {
+    if (!paused || receipt?.session !== session || receipt.branch !== branch ||
+        receipt.sequence !== paused || receipt.revision !== revision) throw Error('Stale branch barrier')
+    const next = initializeIndex(lock)
+    if (next.revision < revision) throw Error('Branch revision went backwards')
+    revision = next.revision
+    branch++
+    paused = undefined
+    return status()
+  }
+
+  function retry() {
+    if (!failed) throw Error('No failed save')
+    const job = failed
+    failed = undefined
+    job.reply = Promise.withResolvers()
+    run(job)
+    return job.reply.promise
+  }
+
+  return {status, submit, resumeBranch, retry}
+}
