@@ -5,7 +5,15 @@ import {game, capture, build} from './fixtures/records.mjs'
 import {lockGame} from './storage/lock.mjs'
 import {initializeIndex, publishIndex, checkpointIndex} from './storage/index.mjs'
 import {stageGeneration} from './storage/generation.mjs'
-import {editSlot, readSlots} from './storage/slots.mjs'
+import {editSlot, loadSlot, readSlots} from './storage/slots.mjs'
+import fs from 'node:fs'
+import {join} from 'node:path'
+import {readGeneration} from './storage/generation.mjs'
+import {saveWriter} from './storage/writer.mjs'
+import {captureMoment, generationSnapshot} from './host/snapshot.mjs'
+import {mgba} from './mgba.mjs'
+import {testRom} from './test-rom.mjs'
+import {checksum} from './storage/schema.mjs'
 
 function setup(t) {
   const {dir} = storageFixture(t)
@@ -86,4 +94,195 @@ test('invalid names, identities, slot numbers and failed captures never publish 
   snapshot.payloads.frame = Buffer.alloc(0)
   assert.throws(() => edit('save', 1, {snapshot}))
   assert.deepEqual(read(), before)
+})
+
+function session(t, rom = testRom(), options = {}) {
+  const {dir} = storageFixture(t)
+  const identity = {system: 'gba', digest: checksum(rom)}
+  const open = () => mgba.open(rom, options)
+  const context = {lock: lockGame(identity, dir), open, player: open(), timing: {}}
+  t.after(() => { context.player.close(); context.lock.close({abandon: true}) })
+  const build = context.player.describe().build
+  const current = () => initializeIndex(context.lock)
+  const read = ref => readGeneration(context.lock, ref)
+  let frames = 0
+  function play(count, buttons = []) {
+    for (let i = 0; i < count; ++i) context.player.step(buttons)
+    frames += count
+    context.timing = {frameNumber: frames, activeMs: frames * 17, capturedAt: Date.now()}
+    return captureMoment(context.player, context.timing)
+  }
+  const a = play(6)
+  editSlot(context.lock, {action: 'save', revision: 0, number: 1, snapshot: a})
+  const b = play(6, ['a'])
+  editSlot(context.lock, {action: 'save', revision: 1, number: 2, snapshot: b})
+  context.writer = saveWriter(context.lock)
+  const load = (number, confirmed = 'load') =>
+    loadSlot(context, {number, revision: current().revision, confirmed})
+  function submit(snapshot) {
+    const status = context.writer.status()
+    return context.writer.submit({...status, kind: 'autosave', sequence: status.sequence + 1, snapshot})
+  }
+  function restart() {
+    context.player.close()
+    context.lock.close()
+    context.lock = lockGame(identity, dir)
+    const ref = current().histories[0].current
+    context.player = open()
+    context.player.restore(generationSnapshot(read(ref), ref))
+    context.writer = saveWriter(context.lock)
+  }
+  return {context, a, b, current, read, play, load, submit, restart, build}
+}
+
+test('confirmed load drains a running save, supersedes the pending one and protects the frozen moment', async t => {
+  const {context, current, a, play, read, submit, load} = session(t)
+  const before = current()
+  assert.equal((await load(1, 'delete')).status, 'confirm')
+  assert.deepEqual(current(), before)
+  const active = submit(play(4))
+  const pending = submit(play(3))
+  const source = play(2, ['a'])
+  const loading = load(1)
+  assert.equal((await pending).outcome, 'superseded')
+  assert.equal((await active).outcome, 'committed')
+  const result = await loading
+  assert.equal(result.status, 'completed')
+  assert.equal(result.frameNumber, a.frameNumber)
+  assert.deepEqual(Buffer.from(result.frame.pixels.buffer), a.payloads.frame)
+  assert.deepEqual(context.player.readMemory(), a.payloads.battery)
+  assert.deepEqual(current().histories[0].current, before.slots[0].ref)
+  assert.deepEqual(current().histories[0].previous, current().undo)
+  assert.deepEqual(read(current().undo).payloads, source.payloads)
+  assert.equal(context.writer.status().branch, 1)
+})
+
+test('a failed source write never calls native restore or replaces an existing undo', async t => {
+  const {context, current, play, load} = session(t)
+  play(5)
+  await load(1)
+  const before = current()
+  const frozen = play(5, ['a'])
+  let restored = false
+  const original = context.player
+  context.player = {...original, restore() { restored = true }}
+  const fault = t.mock.method(fs, 'writeFileSync', () => { throw Error('disk full') })
+  await assert.rejects(load(2), /disk full/)
+  fault.mock.restore()
+  assert.equal(restored, false)
+  assert.deepEqual(current(), before)
+  assert.deepEqual(context.player.readMemory(), frozen.payloads.battery)
+  assert.equal(context.writer.status().paused, false)
+})
+
+for (const damaged of [true, false]) {
+  test('failed second load resolves the whole index and preserves the right undo, rollback=' + damaged, async t => {
+    const {context, current, read, play, load, submit, restart, b} = session(t)
+    const first = play(9)
+    assert.equal((await load(1)).status, 'completed')
+    const previousUndo = current().undo
+    const source = play(4)
+    const path = join(context.lock.dir, 'game.json')
+    const rename = fs.renameSync
+    const fault = t.mock.method(fs, 'renameSync', (from, to) => {
+      rename(from, to)
+      if (to === path && fs.existsSync(join(context.lock.dir, 'transition.json')))
+        throw Error('interrupted before sync')
+    })
+    const pending = await load(2)
+    fault.mock.restore()
+    assert.equal(pending.status, 'uncertain')
+    assert.equal(context.writer.status().paused, true)
+    assert.throws(() => submit(source), /paused/)
+    if (damaged) fs.writeFileSync(path, 'corrupt')
+    const result = pending.retry()
+    assert.equal(result.status, damaged ? 'rolled-back' : 'completed')
+    context.player = result.player
+    assert.throws(pending.retry, /already used/)
+    const expected = damaged ? source : b
+    assert.deepEqual(context.player.readMemory(), expected.payloads.battery)
+    assert.deepEqual(Buffer.from(result.frame.pixels.buffer), expected.payloads.frame)
+    const undo = current().undo
+    if (damaged) assert.deepEqual(undo, previousUndo)
+    else assert.notDeepEqual(undo, previousUndo)
+    await submit(play(3))
+    await submit(play(2))
+    restart()
+    assert.deepEqual(current().undo, undo)
+    assert.deepEqual(read(undo).payloads, (damaged ? first : source).payloads)
+  })
+}
+
+test('a visible source save still waits for sync. Retry keeps the player and cancels the load', async t => {
+  const {context, current, read, play, load} = session(t)
+  play(4)
+  await load(2)
+  const before = current()
+  const source = play(6)
+  const path = join(context.lock.dir, 'game.json')
+  const rename = fs.renameSync
+  const fault = t.mock.method(fs, 'renameSync', (from, to) => {
+    rename(from, to)
+    if (to === path) throw Error('pending source sync')
+  })
+  const pending = await load(1)
+  fault.mock.restore()
+  assert.equal(pending.status, 'uncertain')
+  assert.equal(context.writer.status().paused, true)
+  assert.deepEqual(context.player.readMemory(), source.payloads.battery)
+  const retry = t.mock.method(context.writer, 'resumeBranch', () => { throw Error('temporary read failure') })
+  const again = pending.retry()
+  retry.mock.restore()
+  assert.equal(again.status, 'uncertain')
+  const result = again.retry()
+  assert.equal(result.status, 'cancelled')
+  assert.equal(result.player, context.player)
+  assert.deepEqual(current().undo, before.undo)
+  assert.deepEqual(read(current().histories[0].current).payloads, source.payloads)
+  assert.equal(context.writer.status().paused, false)
+})
+
+test('retrying a failed writer restart cannot reverse a completed load', async t => {
+  const {context, current, play, load, a} = session(t)
+  play(7)
+  const retry = t.mock.method(context.writer, 'resumeBranch', () => { throw Error('temporary read failure') })
+  const pending = await load(1)
+  retry.mock.restore()
+  assert.equal(pending.status, 'uncertain')
+  assert.equal(context.writer.status().paused, true)
+  const before = current()
+  assert.deepEqual(before.histories[0].current, before.slots[0].ref)
+  const result = pending.retry()
+  assert.equal(result.status, 'completed')
+  assert.deepEqual(result.player.readMemory(), a.payloads.battery)
+  assert.deepEqual(current(), before)
+})
+
+test('a failed native load with a failed first reopen stays frozen until the source is restored', async t => {
+  const {context, current, play, load} = session(t)
+  play(4)
+  await load(1)
+  const before = current()
+  const source = play(7, ['a'])
+  const original = context.player
+  context.player = {...original, restore(snapshot) {
+    original.restore(snapshot)
+    throw Error('failed native check')
+  }}
+  const open = context.open
+  let attempts = 0
+  context.open = () => {
+    if (!attempts++) throw Error('failed reopen')
+    return open()
+  }
+  const pending = await load(2)
+  assert.equal(pending.status, 'uncertain')
+  assert.equal(context.writer.status().paused, true)
+  const result = pending.retry()
+  assert.equal(result.status, 'rolled-back')
+  context.player = result.player
+  assert.deepEqual(Buffer.from(result.frame.pixels.buffer), source.payloads.frame)
+  assert.deepEqual(result.player.readMemory(), source.payloads.battery)
+  assert.deepEqual(current().undo, before.undo)
+  assert.equal(context.writer.status().paused, false)
 })

@@ -1,6 +1,8 @@
-import {classifyIndexes, initializeIndex, publishIndex} from './index.mjs'
+import {checkpointIndex, classifyIndexes, initializeIndex, publishIndex, retryPublication} from './index.mjs'
 import {readGeneration, stageGeneration} from './generation.mjs'
 import {fingerprintId} from './schema.mjs'
+import {commitTransition, resolveTransition} from './transition.mjs'
+import {captureMoment, generationSnapshot} from '../host/snapshot.mjs'
 
 function slotAt(index, number, revision) {
   if (!Number.isInteger(number) || number < 1 || number > 3) throw RangeError('Choose slot 1, 2 or 3.')
@@ -65,4 +67,109 @@ export function editSlot(lock, {action, number, revision, confirmed, snapshot, n
   next.revision++
   const index = publishIndex(lock, base, next)
   return {status: 'committed', revision: index.revision, number}
+}
+
+// A retry continues exactly one suspended operation. No old retry button
+// can replay a completed load or advance the writer a second time.
+function suspended(error, resume) {
+  let used = false
+  return {status: 'uncertain', error, retry() {
+    if (used) throw Error('This recovery request was already used.')
+    used = true
+    try { return resume() }
+    catch (cause) { return suspended(cause, resume) }
+  }}
+}
+
+function reference(index, build) {
+  const key = fingerprintId(build)
+  return index.histories.find(row => row.fingerprint === key)?.current
+}
+
+// The host freezes the runner before entering and adopts only the returned
+// player. The newly committed current is the source pin. The old undo and
+// slot are still pinned by that same complete index during native restore.
+async function changePosition({lock, writer, player, open, timing}, target) {
+  const request = writer.status()
+  const barrier = await writer.submit({...request, kind: 'barrier', sequence: request.sequence + 1})
+  // Once a publication or rollback is durable, a failed directory flush
+  // during writer restart must retry only the restart. Never replay the
+  // load, replace undo a second time or restore the opposite position.
+  function release(result) {
+    function resume() {
+      writer.resumeBranch(barrier)
+      return result
+    }
+    try { return resume() }
+    catch (error) { return suspended(error, resume) }
+  }
+  let source, protectedIndex, build
+  try {
+    const base = initializeIndex(lock)
+    const frozen = captureMoment(player, timing)
+    build = frozen.build
+    source = stageGeneration(lock, frozen, reference(base, build)?.id)
+    protectedIndex = publishIndex(lock, base, checkpointIndex(base, build, source))
+  } catch (error) {
+    if (classifyIndexes(lock).uncertain) return suspended(error, () => {
+      retryPublication(lock)
+      return release({status: 'cancelled', player, error})
+    })
+    const result = release({status: 'cancelled', player, error})
+    if (result.status === 'uncertain') return result
+    throw error
+  }
+
+  function finish(status, data, frame, error) {
+    const {frameNumber, activeMs, capturedAt} = data.manifest
+    return release({status, player, frame, frameNumber, activeMs, capturedAt, error})
+  }
+  function rollback(error) {
+    player.close()
+    const data = readGeneration(lock, source)
+    const snapshot = generationSnapshot(data, source)
+    player = open()
+    const frame = player.restore(snapshot)
+    return finish('rolled-back', data, frame, error)
+  }
+
+  let data, frame
+  try {
+    data = readGeneration(lock, target)
+    const snapshot = generationSnapshot(data, target)
+    if (fingerprintId(build) !== fingerprintId(snapshot.build))
+      throw Object.assign(Error('Slot requires another emulator build.'), {code: 'EINCOMPATIBLE'})
+    frame = player.restore(snapshot)
+    const next = checkpointIndex(protectedIndex, build, target)
+    next.undo = source
+    commitTransition(lock, 'load', protectedIndex, next)
+  } catch (error) {
+    // A failed sync may mean either position is current. Until resolution
+    // the caller has no playable session and the writer admits no saves.
+    let decision
+    function recover() {
+      if (!decision) {
+        const state = classifyIndexes(lock)
+        if (state.uncertain || state.journal) {
+          const {outcome} = resolveTransition(lock)
+          if (!['completed', 'rolled-back'].includes(outcome)) throw Error('Unresolved slot change.')
+          decision = outcome
+        } else decision = 'rolled-back'
+      }
+      if (decision === 'completed') return finish(decision, data, frame)
+      return rollback(error)
+    }
+    const state = classifyIndexes(lock)
+    if (state.uncertain || state.journal) return suspended(error, recover)
+    try { return recover() }
+    catch (cause) { return suspended(cause, recover) }
+  }
+  return finish('completed', data, frame)
+}
+
+export async function loadSlot(context, {number, revision, confirmed}) {
+  const slot = slotAt(initializeIndex(context.lock), number, revision)
+  if (!slot) throw Error('Empty slot.')
+  if (confirmed !== 'load') return {status: 'confirm', action: 'load', number, revision}
+  return changePosition(context, slot.ref)
 }
