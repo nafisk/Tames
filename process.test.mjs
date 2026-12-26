@@ -139,3 +139,33 @@ test('host mute, zero-frame speed taps, focus and detach invalidate old stereo',
   assert.equal((await request('advance', {}, 190)).audio.effectiveVolume, 60)
   assert.equal((await key('detach', 191)).audio.metrics.depth, 0)
 })
+
+test('scripted play checkpoints at five active seconds, on blur and at clean close', async t => {
+  const {dir} = storageFixture(t)
+  const first = await play(t, dir)
+  await first.request('event', {type: 'presented'})
+  await first.request('key', {action: 'fastForward', down: true})
+  for (let n = 1; n <= 5; ++n) {
+    const report = await first.request('advance', {}, n * 1000)
+    assert.equal(report.saves.sequence, n === 5 ? 1 : 0)
+    assert.equal(report.status.activeMs, n * 1000)
+  }
+  const blur = await first.request('event', {type: 'blur'})
+  assert.equal(blur.saves.sequence, 2)
+  await first.request('event', {type: 'blur'})
+  assert.equal((await first.request('advance', {}, 9000)).saves.sequence, 2)
+  await first.request('event', {type: 'focus'})
+  await first.request('key', {action: 'a', down: true})
+  const last = await first.request('advance', {}, 9200)
+  assert.equal(last.status.activeMs, 5200)
+  const bytes = (await first.request('memory')).result
+  assert.equal((await first.close()).code, 0)
+  const second = await play(t, dir)
+  assert.equal(second.ready.resumed, true)
+  assert.equal(second.ready.status.frameNumber, last.status.frameNumber)
+  assert.equal(second.ready.status.activeMs, last.status.activeMs)
+  assert.equal(second.ready.status.speed, 1)
+  assert.deepEqual((await second.request('memory')).result, bytes)
+  assert.deepEqual((await second.request('advance', {}, 10)).result.frame.pixels, last.result.frame.pixels)
+  await second.close()
+})

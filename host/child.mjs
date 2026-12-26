@@ -4,41 +4,48 @@ import {inputTimeline} from '../playback.mjs'
 import {gameRunner} from './runner.mjs'
 import {lifecycle} from './lifecycle.mjs'
 import {gameAudio, stereoOutput} from './audio.mjs'
+import {checkpointService} from './checkpoints.mjs'
 
 const [session, branch] = process.argv.slice(2)
 if (!process.send || !session || !branch) throw Error('Private game channel required.')
 
-let player, lock, runner, life, timer, frame, fixture, audio
+let player, lock, runner, life, timer, frame, fixture, audio, saves
 let sequence = 0, last = 0, clock = 0, scripted = false, ended = false
 const origin = Number(process.hrtime.bigint()) / 1e6
 const now = () => scripted ? clock : Number(process.hrtime.bigint()) / 1e6 - origin
 
-function release() {
+async function release(abandon = false) {
   clearTimeout(timer)
   try {
+    await saves?.close({abandon})
+  } finally {
     try { audio?.close() } finally { player?.close() }
-  }
-  finally {
     player = undefined
     lock?.close()
     lock = undefined
   }
 }
-function stop(code = 0) {
+async function stop(code = 0) {
   if (ended) return
   ended = true
   process.exitCode = code
   setTimeout(() => process.exit(1), 1500).unref()
-  try { release() }
+  try { await release(true) }
+  catch { process.exitCode = 1 }
   finally { if (process.connected) process.disconnect() }
 }
 process.once('disconnect', () => stop())
 process.once('SIGTERM', () => stop())
 
+async function advance(until) {
+  const timing = await runner.advance(until)
+  if (!timing.paused && frame?.pixels) saves?.automatic(timing)
+}
+
 async function tick() {
   if (ended || !player) return
   try {
-    if (!runner.status().paused) await runner.advance()
+    if (!runner.status().paused) await advance()
     if (!ended && player) timer = setTimeout(tick, runner.status().paused ? 16 : 2)
   } catch { stop(1) }
 }
@@ -56,8 +63,13 @@ async function open(data) {
   } else throw Error('Unknown system.')
   if (ended) return
   const game = {system: adapter.profile.id, digest: checksum(data.rom)}
-  lock = lockGame(game, data.root)
   player = adapter.open(data.rom)
+  saves = await checkpointService(player, {session, root: data.root, game,
+    onFailure: () => life?.event('saveFailed')})
+  if (ended) return release(true)
+  if (!saves) lock = lockGame(game, data.root)
+  const resume = saves?.takeResume()
+  if (resume) frame = player.restore(resume.snapshot)
   const input = inputTimeline(adapter.profile, {controllerOrigin: data.origin,
     runnerOrigin: scripted ? 0 : origin, speedMode: data.speedMode})
   const output = stereoOutput(data.audioSink ?? (scripted ? 'silent' : 'device'))
@@ -65,6 +77,7 @@ async function open(data) {
     audio = gameAudio(player, {output, preferences: data.preferences, now})
   } catch (error) { output?.close(); throw error }
   runner = gameRunner(player, {input, now, paused: true, canStep: audio.canStep,
+    frameNumber: resume?.frameNumber, activeMs: resume?.activeMs,
     onSpeed: audio.speed, onSleep: audio.reset, onFrame(value) {
       frame = value
       audio.write(value.samples)
@@ -72,13 +85,14 @@ async function open(data) {
   life = lifecycle(runner, {resumePaused: data.resumePaused || data.purpose === 'recovery',
     resetAudio: audio.pause, control: audio.control})
   if (!scripted) timer = setTimeout(tick, 0)
-  return {game, info: player.describe()}
+  return {game, info: player.describe(), resumed: !!resume}
 }
 
 function reply(command, type, fields, done) {
   if (ended || !process.connected) return
   const {action, sequence} = command
-  process.send({session, branch, sequence, action, type, status: life?.status(), audio: audio?.status(), ...fields},
+  process.send({session, branch, sequence, action, type, status: life?.status(), audio: audio?.status(),
+    saves: saves?.status(), ...fields},
     error => error ? stop(1) : done?.())
 }
 
@@ -103,10 +117,16 @@ async function dispatch(command) {
     switch (action) {
       case 'status': break
       case 'key': result = life.key({...data, at}); break
-      case 'event': life.event(data.type, {...data, at}); break
+      case 'event': {
+        const blur = data.type === 'blur' && !life.status().reasons.includes('blur')
+        life.event(data.type, {...data, at})
+        if (blur && frame?.pixels && !life.status().reasons.includes('present'))
+          saves?.automatic(life.status(), true)
+        break
+      }
       case 'advance':
         if (!scripted) throw Error('Only scripted playback has an external clock.')
-        await runner.advance(clock)
+        await advance(clock)
         result = {frame, stats: fixture?.stats}
         break
       case 'memory':
@@ -115,14 +135,16 @@ async function dispatch(command) {
         break
       case 'close':
         life.event('detach')
-        release()
+        if (saves && frame?.pixels && !life.status().reasons.includes('present'))
+          await saves.save('detach', life.status())
+        await release()
         return reply(command, 'result', {}, () => stop())
       default: throw Error('Unsupported command.')
     }
     reply(command, 'result', {result})
   } catch (error) {
     const opening = action === 'open' && sequence === 1
-    if (opening) release()
+    if (opening) await release(true)
     reply(command, 'failure', {code: error.code ?? 'ERUNNER', message: opening ?
       'Could not open this game. Check the file, game lock and native build.' :
       'The game process could not perform this operation.', durable: false,

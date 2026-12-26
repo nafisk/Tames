@@ -94,10 +94,14 @@ function validateManifest(m, id) {
   fields(m.payloads, parts)
   for (const part of parts) {
     const p = m.payloads[part]
-    fields(p, ['encoding', 'stored', 'decoded', 'hash'])
+    const compressed = p.encoding === 'deflate' && (part === 'state' || part === 'frame')
+    fields(p, ['encoding', 'stored', 'decoded', 'hash', ...(compressed ? ['storedHash'] : [])])
     number(p.stored, 1, limits[part])
     number(p.decoded, 1, limits[part])
-    expect(p.encoding === 'raw' && p.stored === p.decoded, 'payload encoding')
+    if (compressed) {
+      expect(p.stored < p.decoded, 'compressed length')
+      hash(p.storedHash)
+    } else expect(p.encoding === 'raw' && p.stored === p.decoded, 'payload encoding')
     hash(p.hash)
   }
   expect(m.payloads.frame.decoded === m.width * m.height * 4, 'frame length')

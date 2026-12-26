@@ -11,8 +11,7 @@ const kinds = ['autosave', 'manual', 'detach', 'switch', 'barrier']
 
 // A barrier transfers the frozen position to Load, Undo or import. Only
 // resumeBranch can reopen admission, after the owner has resolved the change.
-export function saveWriter(lock, {schedule = yieldTurn} = {}) {
-  const session = randomUUID()
+export function saveWriter(lock, {schedule = yieldTurn, session = randomUUID(), compress = false} = {}) {
   let revision = initializeIndex(lock).revision
   let branch = 0, sequence = 0
   let active, queued, failed, paused, closed = false, cleanupDue = true
@@ -105,7 +104,7 @@ export function saveWriter(lock, {schedule = yieldTurn} = {}) {
     if (kind !== 'barrier') {
       job.build = {...snapshot.build}
       job.key = fingerprintId(job.build)
-      job.stage = prepareGeneration(snapshot)
+      job.stage = prepareGeneration(snapshot, compress)
     }
     sequence = order
     if (!active) run(job)
