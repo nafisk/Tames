@@ -173,6 +173,30 @@ test('a live pad keeps releases through repaints but never through an interrupti
   assert.equal(f.tap('x'),undefined)
 })
 
+test('the Home pad suspends input during blur, resize and return to Controls', () => {
+  const f=screen({owner:'menu'})
+  f.show('pad')
+  f.paint()
+  for (const event of [{type:'focus',focused:false}, size(90,30)]) {
+    f.route(event,1)
+    if (event.type==='focus') f.route({type:'focus',focused:true},2)
+    const token=f.beginPaint()
+    assert.equal(f.tap('x'),undefined)
+    f.presented(token,false)
+    f.beginPaint()
+    assert.equal(f.tap('x'),undefined)
+    f.paint()
+    assert.equal(f.tap('x').type,'pad')
+  }
+  assert.equal(f.tap('escape').owner,'pad')
+  f.beginPaint()
+  assert.equal(f.tap('x'),undefined)
+  f.show('menu')
+  f.paint()
+  f.beginPaint()
+  assert.equal(f.tap('return'),undefined)
+})
+
 test('recovering in Library preserves a fresh wake press through both Esc keys', () => {
   const f=screen()
   f.show('menu')

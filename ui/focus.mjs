@@ -135,6 +135,7 @@ export function inputFocus({owner = 'play', wake = false, source = 'legacy', res
         if (failed && stack.length===interruptedDepth) return {type: 'cancel', owner}
         const nested = stack.length > 1
         if (nested) back()
+        else if (owner === 'pad') interrupt()
         if (owner === 'pause' && current() === 'play') return {type: 'event', data: {type: 'back'}}
         return {type: 'cancel', owner}
       }

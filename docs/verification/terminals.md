@@ -31,3 +31,9 @@ node --experimental-ffi --test --test-concurrency=1 input.test.mjs pane.test.mjs
 ```
 
 The default matrix command covers the two simulated environments and the keyboard walkthroughs. For a live run, open a dedicated terminal at the target size and run `python3 fixtures/matrix-pty.py --live`. For the cross-terminal test, call the fixture’s `play` with `Relay` and the same dedicated temporary directory for a Rex and Ghostty pair. Select `previous=True` on the second run. Keep the marker file and its directory separate from personal games.
+
+## Reattachment without a blur
+
+The pane test also supplied a lone focus-in after the previous measurement had finished. It changed the pixel size from 640 × 384 to 1,280 × 768 with the grid fixed at 80 × 24. The next late focus echo did not start another probe. A real blur and return always trigger a fresh check. With no intervening input or focus transition, indistinguishable focus-in reports are coalesced. Resize, continue and explicit retry work independently.
+
+The Home pad now stops accepting input as soon as Esc leaves it. The input regression also checks a normal resize, blur, unavailable controls and a pending menu repaint.
