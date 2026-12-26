@@ -1,6 +1,9 @@
-// Libretro RetroPad IDs. The engine samples all held buttons together.
-const buttons = {z:0, backspace:2, return:3, up:4, down:5, left:6, right:7, x:8, a:10, s:11}
-export const normalFps = 16777216 / 280896
+import {gba} from './host/profile.mjs'
+import {retroPad} from './host/mgba-input.mjs'
+
+// Keep the original player on the same bindings while the new host is isolated.
+const buttons = Object.fromEntries(gba.buttons.map(name => [gba.bindings[name], retroPad([name])]))
+export const normalFps = gba.fps
 
 export function playback({fps=normalFps, start=0, now=performance.now.bind(performance), run=()=>{}}={}) {
   let frames=start, last=now(), fraction=0
@@ -16,7 +19,7 @@ export function playback({fps=normalFps, start=0, now=performance.now.bind(perfo
       for(const [name,expiry] of held) {
         if (expiry<=last) { held.delete(name); continue }
         end=Math.min(end,expiry)
-        if (Object.hasOwn(buttons,name)) pad|=1<<buttons[name]
+        if (Object.hasOwn(buttons,name)) pad|=buttons[name]
       }
       const rate=speed()
       fraction+=(end-last)*fps*rate/1000

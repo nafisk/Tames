@@ -6,7 +6,9 @@ const maxBytes = 32 * 1024 * 1024
 
 // Mirror the pinned core's cartridge probe. An unfixed homebrew header can
 // have an empty logo area. A firmware interrupt table is never a cartridge.
-function validateGba(rom) {
+export function validateGba(rom) {
+  if (!Buffer.isBuffer(rom) || rom.length < 192 || rom.length > maxBytes)
+    throw Error('Expected an uncompressed GBA ROM up to 32 MiB.')
   if (rom[3] !== 0xea || (rom[0xb2] !== 0x96 && rom.subarray(4, 0xa0).some(Boolean)))
     throw Error('Invalid GBA header. Select an uncompressed .gba game.')
   for (let offset = 2; offset < 28; offset += 4) {
