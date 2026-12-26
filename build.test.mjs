@@ -3,6 +3,7 @@ import {execFileSync} from 'node:child_process'
 import fs from 'node:fs'
 import {homedir} from 'node:os'
 import {join} from 'node:path'
+import {inflateRawSync} from 'node:zlib'
 import {test} from 'node:test'
 import {storageFixture} from './fixtures/storage.mjs'
 import {nativeBuild, openGame, restoreCheckpoint} from './mgba.mjs'
@@ -34,7 +35,9 @@ test('the active library reports the entire native fingerprint and saves it with
 
 test('every incompatible field blocks restore before any native write or deserialization', t => {
   const saved = checkpoint()
+  const ram = inflateRawSync(Buffer.from(saved.ram, 'base64'))
   const core = {gba_write_ram: t.mock.fn(() => 1), gba_restore: t.mock.fn(() => 1),
+    gba_ram_type: () => 1, gba_ram_size: () => ram.length, gba_read_ram: dst => ram.copy(dst),
     gba_seed_frame: t.mock.fn(() => 1)}
   const screen = Buffer.alloc(240 * 160 * 4)
   const build = nativeBuild()

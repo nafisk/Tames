@@ -1,7 +1,7 @@
 import {dlopen} from 'node:ffi'
 import {fileURLToPath} from 'node:url'
 import {deflateRawSync,inflateRawSync} from 'node:zlib'
-import {verifyBuild} from './native/compat.mjs'
+import {expectedBuild, verifyBuild} from './native/compat.mjs'
 import {fingerprintId} from './storage/schema.mjs'
 import {validateGba} from './identity.mjs'
 import {adapterFor} from './host/adapter.mjs'
@@ -24,7 +24,7 @@ const symbols = {
   gba_sample_rate:{arguments:[],return:'double'},
   gba_reset:{arguments:[],return:'void'}, gba_reset_audio:{arguments:[],return:'void'},
   gba_step:{arguments:['uint32','buffer','buffer','uint32'],return:'int32'},
-  gba_state_size:size, gba_ram_size:size,
+  gba_state_size:size, gba_ram_size:size, gba_ram_type:{arguments:[],return:'int32'},
   gba_save:bufferLen, gba_restore:bufferLen, gba_read_ram:bufferLen, gba_write_ram:bufferLen,
 }
 const pack=bytes=>deflateRawSync(bytes,{level:1}).toString('base64')
@@ -43,17 +43,62 @@ export function nativeBuild(path = bridge) {
   finally { lib.close() }
 }
 
+// Indexed by the signed GBASavedataType plus one. AUTODETECT describes
+// capacity only and must never be promoted to a portable flash save.
+const kinds = ['undetected', 'none', 'sram', 'flash', 'flash', 'eeprom', 'eeprom']
+const sizes = [131072, 0, 32768, 65536, 131072, 8192, 512]
+function memoryKind(type, length) {
+  if (!Number.isInteger(type) || sizes[type + 1] !== length)
+    throw Error('Unexpected cartridge memory type or size.')
+  return kinds[type + 1]
+}
+
+function readRam(core) {
+  const length = core.gba_ram_size()
+  memoryKind(core.gba_ram_type(), length)
+  const bytes = Buffer.alloc(length)
+  if (length && !core.gba_read_ram(bytes, length)) throw Error('Cannot read cartridge memory.')
+  return bytes
+}
+
+// Pinned version 11 uses a 0x61000-byte state followed by 16-byte
+// extension headers, an optional save payload and the generic RTC payload.
+// Validate the embedded copy too. Native deserialization can replace the
+// initially seeded bytes with this copy.
+function stateMemory(state, ram) {
+  const base = 0x61000
+  const start = base + (ram.length ? 48 : 32)
+  const end = start + ram.length
+  const header = (at, tag, size, offset) => state.readUInt32LE(at) === tag &&
+    state.readUInt32LE(at + 4) === size && state.readBigUInt64LE(at + 8) === BigInt(offset)
+  if (state.length !== end + 16 || state.readUInt32LE(0) !== 0x0100000b ||
+      (ram.length && !header(base, 2, ram.length, start)) || !header(start - 32, 4, 16, end) ||
+      !header(start - 16, 0, 0, 0) || !state.subarray(start, end).equals(ram))
+    throw Error('Checkpoint and cartridge memory disagree.')
+  const type = state.readInt8(0x2e0)
+  memoryKind(type, ram.length)
+  return type
+}
+
+function restoreMemory(core, state, ram) {
+  const type = stateMemory(state, ram)
+  if (!core.gba_write_ram(ram, ram.length) || !core.gba_restore(state, state.length) ||
+      core.gba_ram_type() !== type || !readRam(core).equals(ram))
+    throw Error('Could not verify restored cartridge memory. The previous checkpoint was kept.')
+}
+
 export function restoreCheckpoint(core, saved, build, screen) {
   const actual = fingerprintId(build)
   const required = Object.hasOwn(saved, 'fingerprint') ? fingerprintId(saved.fingerprint) : legacyBuild
-  if (saved.build !== build.revision || required !== actual)
+  if (actual !== fingerprintId(expectedBuild) || saved.build !== build.revision ||
+      (required !== actual && required !== legacyBuild))
     throw Error('The checkpoint requires a different mGBA build.')
   const ram=unpack(saved.ram,131072)
   const state=unpack(saved.state,4*1024*1024)
   const picture=unpack(saved.picture,screen.length)
-  if(picture.length!==screen.length || state.length===0 ||
-      (ram.length&&!core.gba_write_ram(ram,ram.length)) || !core.gba_restore(state,state.length) ||
-      !core.gba_seed_frame(picture, picture.length))
+  if (picture.length !== screen.length) throw Error('Invalid checkpoint picture.')
+  restoreMemory(core, state, ram)
+  if (!core.gba_seed_frame(picture, picture.length))
     throw Error('mGBA could not restore the session. The previous checkpoint was kept.')
   picture.copy(screen)
 }
@@ -89,7 +134,7 @@ export function openGame(rom,saved=null) {
         live()
         return {fps, width: gba.width, height: gba.height, aspect: gba.aspect,
           sampleRate: core.gba_sample_rate(), channels: 2, build, clock: false,
-          memory: core.gba_ram_size() ? 'undetected' : 'none', maxStateBytes: 0}
+          memory: memoryKind(core.gba_ram_type(), core.gba_ram_size()), maxStateBytes: 0}
       },
       step(buttons) {
         live()
@@ -113,15 +158,14 @@ export function openGame(rom,saved=null) {
       readMemory() { return this.ram() },
       ram() {
         live()
-        const b=Buffer.alloc(core.gba_ram_size())
-        if(b.length&&!core.gba_read_ram(b,b.length)) throw Error('Cannot read cartridge memory.')
-        return b
+        return readRam(core)
       },
       checkpoint() {
         live()
         const state=Buffer.alloc(core.gba_state_size())
         if(!state.length || !core.gba_save(state,state.length))throw Error('Cannot create a checkpoint.')
         const ram=this.ram()
+        if (stateMemory(state, ram) !== core.gba_ram_type()) throw Error('Cartridge changed during capture.')
         return {build:build.revision,fingerprint:build,state:pack(state),ram:pack(ram),picture:pack(screen)}
       }
     }

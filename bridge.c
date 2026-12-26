@@ -13,6 +13,7 @@ _Static_assert(RGB1555 == (int)RETRO_PIXEL_FORMAT_0RGB1555 &&
                XRGB8888 == (int)RETRO_PIXEL_FORMAT_XRGB8888, "Unexpected libretro pixel formats");
 
 extern const uint32_t GBASavestateVersion;
+extern int tames_ram_type(void);
 
 int gba_build(uint8_t *dst, unsigned capacity) {
     static const char info[] = TAMES_BUILD_JSON;
@@ -23,6 +24,7 @@ int gba_build(uint8_t *dst, unsigned capacity) {
 
 enum { WIDTH = 240, HEIGHT = 160 };
 static bool loaded, have_frame;
+static bool may_seed, may_restore;
 static atomic_bool claimed;
 static int16_t *capture;
 static size_t room, written;
@@ -130,6 +132,7 @@ int gba_open(const uint8_t *rom, unsigned len) {
         return 0;
     }
     loaded = true;
+    may_seed = may_restore = true;
     struct retro_system_av_info av = {0};
     retro_get_system_av_info(&av);
     if (av.geometry.base_width != WIDTH || av.geometry.base_height != HEIGHT) {
@@ -146,6 +149,7 @@ double gba_sample_rate(void) { return sample_rate; }
 void gba_reset_audio(void) { if (loaded) sound_close(); }
 void gba_reset(void) {
     if (!loaded) return;
+    may_seed = may_restore = false;
     keys = 0;
     have_frame = false;
     gba_reset_audio();
@@ -155,6 +159,7 @@ int gba_volume(unsigned percent) { return sound_set(sample_rate, percent); }
 
 void gba_run(unsigned count, unsigned buttons, uint32_t *out, unsigned speed) {
     if (!loaded) return;
+    may_seed = may_restore = false;
     keys = buttons;
     sound_speed(speed);
     invalid_frame = false;
@@ -189,9 +194,15 @@ int gba_save(uint8_t *dst, unsigned len) {
 }
 
 int gba_restore(const uint8_t *src, unsigned len) {
-    if (!loaded || !src || !len || !retro_unserialize(src, len)) return 0;
+    if (!loaded || !may_restore || may_seed || !src || !len) return 0;
+    may_restore = false;
+    if (!retro_unserialize(src, len)) return 0;
     have_frame = false;
     return 1;
+}
+
+int gba_ram_type(void) {
+    return loaded ? tames_ram_type() : -2;
 }
 
 unsigned gba_ram_size(void) {
@@ -208,11 +219,14 @@ int gba_read_ram(uint8_t *dst, unsigned len) {
 }
 
 int gba_write_ram(const uint8_t *src, unsigned len) {
-    /* Before first access mGBA exposes its maximum save capacity. Smaller
-       cartridges only populate the prefix; the rest stays erased (0xff). */
-    if (!src || !len || len > gba_ram_size()) return 0;
+    // The pinned libretro frontend allocates a fresh fixed-capacity mapping
+    // per open. Erase the entire mapping, including any unexposed bank.
+    enum { capacity = 128 * 1024 };
+    if (!loaded || !may_seed || (len && !src) || len > capacity || len > gba_ram_size()) return 0;
     void *ram = retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
     if (!ram) return 0;
-    memcpy(ram, src, len);
+    may_seed = false;
+    memset(ram, 0xff, capacity);
+    if (len) memcpy(ram, src, len);
     return 1;
 }
