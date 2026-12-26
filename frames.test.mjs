@@ -1,3 +1,4 @@
+import {presentToMemory} from './fixtures/presentation.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {openSync, closeSync, readFileSync} from 'node:fs'
@@ -112,7 +113,7 @@ test('real runner and view exchange only the current picture after a blocked wri
   const frames = frameDelivery(view)
   frames.bind({...runner.ready, geometry: 1})
   const options = {pane: {epoch: 1, protocol: 'blocks', state: view.ready}, video: 'Blocks', label: 'One'}
-  await runner.request('event', {type:'presented'})
+  await presentToMemory(runner)
   await runner.request('advance', {}, 40)
   process.kill(view.pid, 'SIGSTOP')
   let waiting

@@ -194,7 +194,8 @@ for (const scenario of ['detach', 'signal', 'term', 'double-term', 'view', 'runn
     const resumed = await openRunner({root: f.dir, rom: keypadRom(), scripted: true})
     t.after(() => resumed.disconnect())
     assert.equal(resumed.ready.resumed, state.saved)
-    assert.equal(resumed.ready.status.frameNumber, state.saved ? 4 : 0)
+    // One neutral boot frame plus four frames of active play.
+    assert.equal(resumed.ready.status.frameNumber, state.saved ? 5 : 0)
     await resumed.close()
   })
 }
@@ -208,7 +209,7 @@ test('killing the writer during final sync never claims success or loses the pre
   assert.equal(existsSync(join(f.dir, 'interrupt-final-checkpoint')), false)
   const next = await openRunner({root: f.dir, rom: keypadRom(), scripted: true})
   t.after(() => next.disconnect())
-  assert.equal(next.ready.status.frameNumber, 4)
+  assert.equal(next.ready.status.frameNumber, 5)
   assert.equal(next.ready.status.activeMs, 75)
   await next.close()
 })

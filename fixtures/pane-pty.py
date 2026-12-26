@@ -97,7 +97,7 @@ def report(child, scale):
                 value = json.loads(line)
                 assert value['output']['submitted']
                 print(value['epoch'], value['protocol'], value['pixels'], value['output']['method'])
-                assert value['frame'] == 0
+                assert value['frame'] == 1  # Only the neutral boot frame.
                 return value
     raise AssertionError(captured[-300:])
 

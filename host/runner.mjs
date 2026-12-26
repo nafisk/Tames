@@ -1,5 +1,6 @@
 import {setImmediate as yieldTurn} from 'node:timers/promises'
 import {timing} from './profile.mjs'
+import {coldPicture} from './startup.mjs'
 
 function instant(value) {
   if (!Number.isFinite(value) || value < 0) throw RangeError('Invalid monotonic time.')
@@ -15,7 +16,7 @@ export function gameRunner(player, {now = () => performance.now(), frameNumber =
   const {fps} = timing(player.describe())
   if (![frameNumber, activeMs].every(n => Number.isSafeInteger(n) && n >= 0) ||
       !Number.isFinite(sleepMs) || sleepMs <= 0) throw RangeError('Invalid runner timing.')
-  const initial = frameNumber
+  let initial = frameNumber, attempted = false
   let cursor = instant(now()), active = activeMs, gameMs = 0, speed = 1
   let advancing = false, epoch = 0, sleeps = 0
   const boundary = () => (frameNumber - initial + 1) * 1000 / fps
@@ -81,7 +82,17 @@ export function gameRunner(player, {now = () => performance.now(), frameNumber =
       return status()
     } finally { advancing = false }
   }
-  return Object.freeze({advance, status, setSpeed, post: event => !paused && !!input?.post(event),
+  async function boot() {
+    if (attempted || !paused || advancing || frameNumber || active || gameMs)
+      throw Error('Cold boot is unavailable.')
+    attempted = true
+    const {frame, steps} = await coldPicture(player)
+    // Count the actual core steps in snapshots without charging them as
+    // active time or forcing the scheduler to wait for them again.
+    initial = frameNumber = steps
+    return frame
+  }
+  return Object.freeze({advance, status, boot, setSpeed, post: event => !paused && !!input?.post(event),
     currentInput: at => input ? input.current(at) : Number.isFinite(at),
     pause: (time, at) => interrupt(true, time, at),
     resume: (time, at) => interrupt(false, time, at)})

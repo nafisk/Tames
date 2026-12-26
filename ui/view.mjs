@@ -36,8 +36,8 @@ export async function createView({width, height, measure}) {
         break
       case 'frame': {
         body.content = ''
-        const {session, branch, geometry, sequence} = data
-        return {...await picture.show(data), session, branch, geometry, sequence}
+        const {session, branch, geometry, sequence, ticket} = data
+        return {...await picture.show(data), session, branch, geometry, sequence, ticket}
       }
       case 'metrics': return metrics ? metrics.report().video : null
       case 'reply':
@@ -102,7 +102,7 @@ if (import.meta.main && process.send) {
       if (view) {
         await view.close()
         view = undefined
-      } else metrics = data.measure && measurements()
+      } else metrics = data.measure ? measurements() : undefined
       view = await createView({...data, measure: metrics})
       value = view.info()
     } else if (type === 'close') value = await finish()

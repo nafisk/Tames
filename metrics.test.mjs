@@ -1,3 +1,4 @@
+import {presentToMemory} from './fixtures/presentation.mjs'
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {spawnSync} from 'node:child_process'
@@ -47,7 +48,7 @@ test('hardware samples, offline PCM and disk independently confirm a measured ru
   const r = await openRunner({rom: keypadRom(), root: f.dir, measure: true,
     scripted: true, audioSink: 'offline'})
   t.after(() => r.disconnect())
-  await r.request('event', {type: 'presented'})
+  await presentToMemory(r)
   const advance = ms => r.request('advance', {}, ms)
   const first = await advance(17)
   await r.request('key', {action: 'a', down: true}, 18)
@@ -61,7 +62,7 @@ test('hardware samples, offline PCM and disk independently confirm a measured ru
   assert.equal(result.audio.drops, 0)
   assert.equal(result.audio.played, 0)
   assert.equal(result.game.steps, Math.floor(68 * r.ready.info.fps / 1000))
-  assert.deepEqual(keypadLog((await r.request('memory')).result).samples, [1, 0, 0])
+  assert.deepEqual(keypadLog((await r.request('memory')).result).samples, [0, 1, 0, 0])
   assert.equal(result.input.sample.count, 2)
   assert.ok(Math.abs(result.input.sample.maxMs - (3000 / r.ready.info.fps - 23)) < 1e-6)
   assert.equal(result.input.elapsed.maxMs, 28)
@@ -80,7 +81,7 @@ test('hardware samples, offline PCM and disk independently confirm a measured ru
   const lock = lockGame(r.ready.game, f.dir)
   t.after(() => lock.close())
   const history = initializeIndex(lock).histories[0]
-  assert.equal(readGeneration(lock, history.current).manifest.frameNumber, game.steps)
+  assert.equal(readGeneration(lock, history.current).manifest.frameNumber, 1 + game.steps)
 })
 
 test('long traces keep a bounded report and count actual save outcomes', () => {

@@ -1,3 +1,4 @@
+import {presentToMemory} from './presentation.mjs'
 // Private PTY harness. Never run against the normal save location.
 import {openRunner} from '../host/controller.mjs'
 import {openTerminal} from '../terminal.mjs'
@@ -21,7 +22,7 @@ await view.request('text', 'Test')
 if (process.argv[3] === 'measure') {
   await Promise.all([view.request('text', 'First'), view.request('text', 'Second')])
 }
-await runner.request('event', {type: 'presented'})
+await presentToMemory(runner)
 const sample = await runner.request('advance', {}, 75)
 if (['interrupt', 'double-term'].includes(process.argv[3]))
   writeFileSync(join(root, 'interrupt-final-checkpoint'), process.argv[3], {flag: 'wx'})

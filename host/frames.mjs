@@ -42,14 +42,18 @@ export function frameDelivery(view, metrics) {
       const reply = await view.request('frame', {...data,
         force: !last || data.force || last.frameNumber === data.frameNumber})
       if (token !== target) return
-      if (!sameTarget(token, reply) || reply.sequence !== data.sequence || !reply.submitted)
+      if (!sameTarget(token, reply) || reply.sequence !== data.sequence ||
+          reply.ticket !== data.ticket || reply.submitted !== true)
         throw Error('Incomplete terminal presentation.')
       last = data
       result.resolve({...reply, outcome: 'submitted'})
     } catch (error) {
       last = undefined
       result.reject(error)
-      if (token === target && data.kind !== 'ordinary') invalidate()
+      if (token === target && data.kind !== 'ordinary' && pending) {
+        pending.result.resolve(skip('stale'))
+        pending = undefined
+      }
     } finally {
       active = undefined
       if (pending) {
@@ -90,13 +94,16 @@ export function frameDelivery(view, metrics) {
     if (pulling === token || (active && kind === 'ordinary')) return skip('busy')
     pulling = token
     try {
-      const response = await runner.request('picture', {geometry: token.geometry})
-      if (!sameTarget(token, response) || !response.result) return skip('stale')
-      return offer(token, {...settings, frame: response.result, frameNumber: response.status.frameNumber}, kind)
+      const response = await runner.request('picture', {geometry: token.geometry, first: kind === 'first'})
+      if (token !== target || !sameTarget(token, response)) return skip('stale')
+      if (!response.result) return skip('empty')
+      return offer(token, {...settings, frame: response.result, ticket: response.sequence,
+        frameNumber: response.status.frameNumber}, kind)
     } finally {
       if (pulling === token) pulling = undefined
     }
   }
-  return {bind, invalidate, offer, pull, close() { stopped = true; invalidate() },
+  return {bind, invalidate, offer, pull, current: token => !!target && target === token,
+    close() { stopped = true; invalidate() },
     get depth() { return Number(!!active) + Number(!!pending) }}
 }

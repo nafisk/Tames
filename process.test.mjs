@@ -1,3 +1,4 @@
+import {presentToMemory} from './fixtures/presentation.mjs'
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {fork, spawnSync} from 'node:child_process'
@@ -32,9 +33,9 @@ test('private game process owns the lock and samples real game inputs while runn
   assert.equal(ready.info.system, 'gba')
   assert.throws(() => lockGame(ready.game, dir), {code: 'EBUSY'})
   await assert.rejects(openRunner({root: dir, rom: keypadRom()}), {code: 'EBUSY', type: 'failure'})
-  await request('event', {type: 'presented'})
+  await presentToMemory({request,ready})
   const start = await request('advance', {}, 40)
-  assert.equal(start.status.frameNumber, 2)
+  assert.equal(start.status.frameNumber, 3)
   const i = keypadLog((await request('memory')).result).count
   await Promise.all([request('key', {action: 'l', down: true}, 41),
     request('key', {action: 'l', down: false}, 46)])
@@ -85,7 +86,7 @@ test('a duplicate operation and stale session or branch never mutate game state'
 test('a lost parent channel stops the real-time runner and releases ownership', {timeout: 5000}, async t => {
   const {dir} = storageFixture(t)
   const client = await play(t, dir, {scripted: false})
-  await client.request('event', {type: 'presented'})
+  await presentToMemory(client)
   await assert.rejects(client.request('advance'), {type: 'failure'})
   await delay(150)
   const paused = await client.request('event', {type: 'menu'})
@@ -103,20 +104,20 @@ test('scripted recovery can use a test-only console without a native core', asyn
   const {request, ready} = await play(t, dir, {system: 'simulated', purpose: 'recovery',
     rom: simulated.probe('fixture.sim').rom})
   assert.equal(ready.info.snapshots, false)
-  await request('event', {type: 'presented'})
-  assert.equal((await request('advance', {}, 30)).status.frameNumber, 0)
+  await presentToMemory({request,ready})
+  assert.equal((await request('advance', {}, 30)).status.frameNumber, 2)
   assert.equal((await request('key', {action: 'jump', down: true})).result, 'consumed')
   const step = await request('advance', {}, 70)
-  assert.equal(step.status.frameNumber, 2)
+  assert.equal(step.status.frameNumber, 4)
   assert.equal(step.result.frame.buttons, 0)
   assert.equal(step.result.stats.serializationAttempts, 0)
 })
 
 test('host mute, zero-frame speed taps, focus and detach invalidate old stereo', async t => {
   const {dir} = storageFixture(t)
-  const {request} = await play(t, dir, {audioSink: 'offline', preferences: {volume: 70, muteFastForward: true}})
+  const {request,ready} = await play(t, dir, {audioSink: 'offline', preferences: {volume: 70, muteFastForward: true}})
   const key = (action, at, down = true, repeated = false) => request('key', {action, down, repeated}, at)
-  await request('event', {type: 'presented'})
+  await presentToMemory({request,ready})
   const start = await request('advance', {}, 40)
   assert.ok(start.audio.metrics.depth > 0)
   assert.equal(start.audio.effectiveVolume, 70)
@@ -146,7 +147,7 @@ test('host mute, zero-frame speed taps, focus and detach invalidate old stereo',
 test('scripted play checkpoints at five active seconds, on blur and at clean close', async t => {
   const {dir} = storageFixture(t)
   const first = await play(t, dir)
-  await first.request('event', {type: 'presented'})
+  await presentToMemory(first)
   await first.request('key', {action: 'fastForward', down: true})
   for (let n = 1; n <= 5; ++n) {
     const report = await first.request('advance', {}, n * 1000)
@@ -187,7 +188,7 @@ test('a stopped OpenTUI child cannot block controller input or a real GBA tap', 
   assert.equal(view.ready.columns, 90)
   assert.ok(view.ready.capacity > 0)
   assert.notEqual(view.pid, runner.pid)
-  await runner.request('event', {type: 'presented'})
+  await presentToMemory(runner)
   await runner.request('advance', {}, 40)
   const start = keypadLog((await runner.request('memory')).result).count
   const input = new PassThrough()

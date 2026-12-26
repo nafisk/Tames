@@ -1,3 +1,4 @@
+import {presentToMemory} from './fixtures/presentation.mjs'
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {terminalInput} from './terminal/input.mjs'
@@ -240,7 +241,7 @@ test('paused resume routes Menu and Back before consuming a single wake tap in t
   const {dir} = storageFixture(t)
   const runner = await openRunner({root: dir, rom: keypadRom(), scripted: true, resumePaused: true})
   t.after(() => runner.disconnect())
-  await runner.request('event', {type: 'presented'})
+  await presentToMemory(runner)
   const f = screen({wake: true})
   const deliver = (name, at, type) =>
     routeInput(f, key(name, type), at, {runner, ui: () => assert.fail('Leaked UI command')})

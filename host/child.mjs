@@ -6,12 +6,13 @@ import {lifecycle} from './lifecycle.mjs'
 import {gameAudio, stereoOutput} from './audio.mjs'
 import {checkpointService} from './checkpoints.mjs'
 import {measurements} from './metrics.mjs'
+import {acceptsPresentation} from './startup.mjs'
 
 const [session, branch] = process.argv.slice(2)
 if (!process.send || !session || !branch) throw Error('Private game channel required.')
 
 let player, lock, runner, life, timer, frame, fixture, audio, saves
-let metrics
+let metrics, restored = false, pendingPicture
 let sequence = 0, last = 0, clock = 0, scripted = false, ended = false
 const origin = Number(process.hrtime.bigint()) / 1e6
 const now = () => scripted ? clock : Number(process.hrtime.bigint()) / 1e6 - origin
@@ -80,7 +81,10 @@ async function open(data) {
   if (ended) return release(true)
   if (!saves) lock = lockGame(game, data.root)
   const resume = saves?.takeResume()
-  if (resume) frame = player.restore(resume.snapshot)
+  if (resume) {
+    restored = true
+    frame = player.restore(resume.snapshot)
+  }
   const input = inputTimeline(adapter.profile, {controllerOrigin: data.origin,
     onApplied: edge => metrics?.applied(edge, now()),
     runnerOrigin: scripted ? 0 : origin, speedMode: data.speedMode})
@@ -130,6 +134,12 @@ async function dispatch(command) {
       case 'status': break
       case 'picture': {
         if (!Number.isSafeInteger(data.geometry) || data.geometry < 0) throw Error('Invalid geometry.')
+        if (data.first) {
+          if (!life.status().reasons.includes('present')) throw Error('Already presented.')
+          if (!restored && !frame) frame = await runner.boot()
+          if (!frame?.pixels) throw Error('Missing picture.')
+          pendingPicture = {geometry: data.geometry, ticket: command.sequence}
+        }
         const result = frame?.pixels ? {width: frame.width, height: frame.height,
           aspect: frame.aspect, pixels: frame.pixels} : null
         return reply(command, 'result', {result, geometry: data.geometry})
@@ -137,6 +147,9 @@ async function dispatch(command) {
       case 'metrics': result = metrics?.report(audio.status().metrics); break
       case 'key': result = life.key({...data, at}); break
       case 'event': {
+        if (data.type === 'presented' && !acceptsPresentation(pendingPicture, data.receipt, session, branch))
+          throw Error('Unverified presentation.')
+        if (['presented', 'resize', 'blur', 'switch', 'detach'].includes(data.type)) pendingPicture = undefined
         const blur = data.type === 'blur' && !life.status().reasons.includes('blur')
         life.event(data.type, {...data, at})
         if (blur && frame?.pixels && !life.status().reasons.includes('present'))
