@@ -1,3 +1,5 @@
+import {presentFirst} from '../host/startup.mjs'
+import {frameDelivery} from '../host/frames.mjs'
 import {openMeasuredTerminal} from '../terminal.mjs'
 import {openRunner} from '../host/controller.mjs'
 import {keypadRom} from './keypad.mjs'
@@ -5,7 +7,6 @@ import {keypadRom} from './keypad.mjs'
 if (!process.env.TAMES_HOME || process.argv[2] !== process.env.TAMES_HOME) throw Error('Use the isolated PTY test.')
 const runner = await openRunner({root: process.argv[2], rom: keypadRom(), resumePaused: true,
   scripted: true, audioSink: 'offline'})
-await runner.request('event', {type: 'presented'})
 let at = 0
 const pixels = Uint32Array.from({length: 240*160}, (_, i) => (i*7919) | 0xff000000)
 const frame = {width: 240, height: 160, pixels, aspect: 1.5}
@@ -23,6 +24,10 @@ const owner = await openMeasuredTerminal({
       runner.request('event', {type: 'resize', columns: width, rows: height})
     },
     async report(reading) {
+      if (!at) {
+        const first = await presentFirst(runner, frameDelivery(owner.view), {pane: reading})
+        if (!first.presented || !first.status.paused || first.audio.running) throw Error('Unsafe startup.')
+      }
       const {status} = await runner.request('advance', {}, at += 100)
       const output = await owner.view.request('frame', {frame, pane: reading, frameNumber: 0,
         force: true, hideHud: true, layout: 'Fill', smooth: true})
