@@ -6,7 +6,7 @@ This is a design for the [roadmap](../ROADMAP.md). See the [README](../README.md
 
 1. Launch `tames` in a fresh install. A small home screen offers **Open game**, **Try the demo**, **Controls**, **Settings** and **Check setup**. One line says what files work and where saves live. The demo uses the original test program. The art studies remain an explicit preview.
 2. Paste a path or browse a directory. Accept spaces and conventional dropped-file quoting without executing a shell command. Import means remembering a path. Nothing gets copied or scanned unless requested. Show what a rejected file needs, keeping the picker open.
-3. Play immediately. The default is Daylight, Sharp, aspect-preserving Fit, stereo at 60%, and the familiar X/Z and A/S keys. Show a first-run hint for the menu. Press **D** to save and return to the shell with a short resume command.
+3. Play immediately. The defaults are original colors, Sharp, aspect-preserving Fit, stereo at 60%, and the familiar X/Z and A/S keys. Show a first-run hint for the menu. Press **D** to save and return to the shell with a short resume command.
 4. Launch `tames` again to continue. A long gap, different terminal or a missing screen size must not advance unattended frames during setup. `--resume-paused` always waits for a fresh press, which is consumed by the player.
 
 ### Command behavior

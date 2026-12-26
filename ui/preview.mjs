@@ -1,5 +1,4 @@
 import {createCliRenderer, TextRenderable} from '@opentui/core'
-import {styles} from '../cells.mjs'
 import {display, layouts} from '../display.mjs'
 import {playback, normalFps} from '../playback.mjs'
 
@@ -15,18 +14,14 @@ function status(width, ui, game, info, clock, focused, audioError) {
   const name=game ? 'GBA' : ui.scene ? 'Battle' : 'Field'
   const view=info.box.layout+(info.box.gridAdjusted?' (grid)':'')
   if (info.box.reason) return view+' · '+info.box.reason+'  F Size  D Detach'
-  const keys=game ? 'Arrows  X/Z A/B  A/S L/R  Enter Start  Backspace Select' : 'V Scene'
-  const base=styles[ui.style]+'  '+name
-  const hints='F Size  H HUD'+(game?'  G Video  P Filter':'')+'  D Detach'
   const sound=!game ? '' : audioError ? 'Audio off · M Retry' : ui.muted ? 'Muted · M Unmute' : 'Vol '+(ui.volume??defaultVolume)+'%'
-  const audio=game&&!audioError&&!ui.muted ? sound+'  M Mute' : sound
+  const action=game ? (clock.speed()===4?'Release Space':'Space 4×') : 'V Scene'
   const candidates=[
-    [base,info.method,view+' '+info.output,time(clock.frames),speed,audio,'1–4 Style',keys,'Space 4×',hints],
-    [base,info.method,view+' '+info.output,speed,audio,'1–4 Style',game?'Space 4×':keys,hints],
-    [base,info.method,view,speed,sound,hints],
-    [base,view,speed,sound,'F Size  D Detach'],
+    [name,time(clock.frames),speed,sound,info.method,view,info.output,action,'H Hide','D Detach'],
+    [name,speed,sound,info.method,view,action,'D Detach'],
+    [name,speed,sound,view,'D Detach'],
     [speed,sound,'D Detach'],
-    [speed,view,'D Detach'],
+    [speed,'D Detach'],
     [speed],
   ]
   for (const parts of candidates) {
@@ -36,7 +31,7 @@ function status(width, ui, game, info, clock, focused, audioError) {
   return ''
 }
 
-export function showPreview(renderer,player={ui:{style:0,scene:0},clock:playback()},live=false,waitForKey=false) {
+export function showPreview(renderer,player={ui:{scene:0},clock:playback()},live=false,waitForKey=false) {
   const {clock,ui,game}=player
   const screen=display(renderer,game)
   if (player.video === 'fast' || player.video === 'blocks') screen.nextMode()
@@ -139,14 +134,11 @@ export function showPreview(renderer,player={ui:{style:0,scene:0},clock:playback
       draw()
       return
     }
-    if(/^[1-4]$/.test(name))ui.style=Number(name)-1
-    else if(game&&name==='p'&&!key.repeated)ui.smooth=!ui.smooth
+    if(game&&name==='p'&&!key.repeated&&screen.sharp)ui.smooth=!ui.smooth
     else if(name==='f'&&!key.repeated)ui.layout=layouts[(layouts.indexOf(ui.layout??'Fit')+1)%layouts.length]
     else if(name==='h'&&!key.repeated)ui.hideHud=!ui.hideHud
     else if(game&&name==='g'&&!key.repeated)screen.nextMode()
     else if(!game&&name==='v'&&!key.repeated)ui.scene=1-ui.scene
-    else if(!game&&(name==='left'||name==='up'))ui.style=(ui.style+3)%4
-    else if(!game&&(name==='right'||name==='down'))ui.style=(ui.style+1)%4
     else {
       clock.key(key,true)
       if(name==='space')draw()

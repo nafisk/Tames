@@ -35,7 +35,7 @@ test('Scale2x clamps borders and preserves isolated detail',()=>{
   assert.equal(dot.reduce((a,b)=>a+b),4)
 })
 
-test('OpenTUI switches Scale2x on static frames for each palette and bypasses non-Sharp modes',async t=>{
+test('OpenTUI switches Scale2x on static frames and bypasses non-Sharp modes',async t=>{
   const view=await createTestRenderer({width:60,height:21})
   const {renderer}=view
   let resolution={width:480,height:336}
@@ -46,7 +46,7 @@ test('OpenTUI switches Scale2x on static frames for each palette and bypasses no
   const before=pixels.slice()
   const screen=display(renderer,{pixels})
   t.after(async()=>{screen.dispose();await view.dispose()})
-  const ui={style:0}
+  const ui={}
   async function draw(method) {
     assert.equal(screen.draw(ui,0,false).method,method)
     await view.renderOnce()
@@ -55,20 +55,16 @@ test('OpenTUI switches Scale2x on static frames for each palette and bypasses no
     return children.find(c=>c instanceof ImageRenderable)?.image?.raw()
   }
   const pixel=(raw,x,y)=>raw.data.slice((y*raw.width+x)*4,(y*raw.width+x+1)*4)
-  for(const style of [0,1,2]){
-    ui.style=style
-    const original=await draw('Kitty Sharp')
-    ui.smooth=true
-    const filtered=await draw('Kitty Sharp Scale2x')
-    assert.deepEqual([filtered.width,filtered.height],[480,320])
-    assert.deepEqual(pixel(filtered,2,2),pixel(original,2,0))
-    assert.notDeepEqual(pixel(filtered,2,2),pixel(original,2,2))
-    assert.deepEqual(pixel(filtered,3,2),pixel(original,2,2))
-    ui.smooth=false
-    assert.deepEqual((await draw('Kitty Sharp')).data,original.data)
-  }
+  const original=await draw('Kitty Sharp')
   ui.smooth=true
-  ui.style=0
+  const filtered=await draw('Kitty Sharp Scale2x')
+  assert.deepEqual([filtered.width,filtered.height],[480,320])
+  assert.deepEqual(pixel(filtered,2,2),pixel(original,2,0))
+  assert.notDeepEqual(pixel(filtered,2,2),pixel(original,2,2))
+  assert.deepEqual(pixel(filtered,3,2),pixel(original,2,2))
+  ui.smooth=false
+  assert.deepEqual((await draw('Kitty Sharp')).data,original.data)
+  ui.smooth=true
   resolution={width:960,height:672}
   const large=await draw('Kitty Sharp Scale2x')
   assert.deepEqual([large.width,large.height],[960,640])
@@ -80,9 +76,6 @@ test('OpenTUI switches Scale2x on static frames for each palette and bypasses no
   assert.equal(await draw('Blocks'),undefined)
   screen.nextMode()
   assert.equal((await draw('Kitty Sharp Scale2x')).width,960)
-  ui.style=3
-  assert.equal(await draw('Blocks'),undefined)
-  ui.style=0
   resolution=null
   assert.equal((await draw('Kitty Sharp')).width,240)
   assert.deepEqual(pixels,before)

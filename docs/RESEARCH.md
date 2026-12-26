@@ -18,7 +18,7 @@ Use `mkdtemp` or set `TAMES_HOME` to a fresh private directory for experiments. 
 
 ## Where a frame goes
 
-Run `node --experimental-ffi docs/measure.mjs` after building. The [measurement script](measure.mjs) uses the original moving-stripe program for CPU and state work, then pans the original field through OpenTUI's test renderer. The scenes differ, so do not add the rows to estimate a frame time.
+Run `node --experimental-ffi docs/measure.mjs` after building. The table records the original review. The player has since removed the recoloring and Midnight paths, so current runs omit the last row. The [measurement script](measure.mjs) uses the original moving-stripe program for CPU and state work, then pans the original field through OpenTUI's test renderer. The scenes differ, so do not add the rows to estimate a frame time.
 
 One Apple M1 Pro run with Node 26.13.0, 209 × 56 cells, 8 × 16 pixels per cell, Fit, 10 warm-up and 60 measured iterations per case. Times are milliseconds per operation.
 
@@ -33,14 +33,14 @@ One Apple M1 Pro run with Node 26.13.0, 209 × 56 cells, 8 × 16 pixels per cell
 | Blocks | 11.99 | 14.62 |
 | Midnight text | 53.93 | 76.20 |
 
-The test excludes real terminal writes, GPU presentation, speaker playback, save-file flushes and real-game workloads. It measures preparation and headless drawing. Midnight alone exceeded a 33 ms display budget in this scene. Isolate expensive rendering from the clock, then profile palette conversion, quadrant sampling and per-cell drawing. Measure the live output path before considering any core change for speed.
+The test excludes real terminal writes, GPU presentation, speaker playback, save-file flushes and real-game workloads. It measures preparation and headless drawing. Midnight alone exceeded a 33 ms display budget in this scene. Isolate expensive rendering from the clock, then profile quadrant sampling and per-cell drawing. Measure the live output path before considering any core change for speed.
 
 ## Choices that need evidence
 
 | Decision | Why now | When to revisit |
 | --- | --- | --- |
 | Keep a pinned core behind a small adapter | The current build changes [mGBA's restore flags](https://github.com/libretro/mgba/blob/0756cfb071bf1031b60777cfa02efa360a015c32/src/platform/libretro/libretro.c#L2135-L2172). Switching to an arbitrary prebuilt core could change cartridge writes after resume. | Trial a second pinned adapter once the same restore and continued-write tests pass. Require a reason to support runtime core discovery. |
-| Keep full-speed emulation independent of drawing | A fixed 60 Hz display target leaves about 16.7 ms for every frame. Headless Midnight already misses that deadline. OpenTUI's transport cost also varies between local, remote and multiplexed terminals. | Raise presentation cadence on measured, capable connections. Drop stale pictures before sacrificing sound or slowing emulation. |
+| Keep full-speed emulation independent of drawing | A fixed 60 Hz display target leaves about 16.7 ms for every frame. The former Midnight renderer missed that deadline. OpenTUI's transport cost also varies between local, remote and multiplexed terminals. | Raise presentation cadence on measured, capable connections. Drop stale pictures before sacrificing sound or slowing emulation. |
 | Preserve direct launch and familiar keys | Changing Escape and D immediately would break detach muscle memory. A paused command menu provides room for new actions without more bare keys. | Test a safer optional preset after remapping, recovery and focus handling work. |
 | Prefer a checkpoint to a background process | The player wants the game frozen between terminal sessions. Checkpoints survive a closed shell and a reboot. | Consider a server only if live handoff between simultaneous clients becomes a requirement. |
 

@@ -8,7 +8,9 @@ import {ImageRenderable, NativeImagePool} from '@opentui/core'
 import {showPreview} from './ui/preview.mjs'
 import {playback} from './playback.mjs'
 import {attach} from './player.mjs'
-import {pictureSize, viewport, uploadSize} from './display.mjs'
+import {display, pictureSize, viewport, uploadSize} from './display.mjs'
+import {gameCells} from './cells.mjs'
+import {fitCells} from './fallback.mjs'
 
 const rex={width:1672,height:896}
 const dimensions=({pixelWidth,pixelHeight})=>[pixelWidth,pixelHeight]
@@ -51,7 +53,7 @@ async function fixture(t) {
   Object.defineProperty(renderer,'capabilities',{get:()=>caps})
   const image=()=>renderer.root.getChildren().find(c=>c instanceof ImageRenderable)?.image
   const game={pixels:new Uint32Array(240*160).fill(0x123456)}
-  const player={game,ui:{style:0,scene:0},clock:playback()}
+  const player={game,ui:{scene:0},clock:playback()}
   const start=()=>showPreview(renderer,player)
   return {view,renderer,player,caps,image,start,setPixels:value=>{pixels=value}}
 }
@@ -79,6 +81,8 @@ test('all 38,400 GBA pixels reach Sharp with correct channels, opacity and neare
     view.mockInput.pressKey(key)
     await view.renderOnce()
     assert.equal(image().width,1320)
+    assert.equal(image(),source)
+    assert.equal(Object.hasOwn(player.ui, 'style'), false)
     assert.equal(image().raw().data[3],255)
   }
   view.mockInput.pressKey('g')
@@ -162,13 +166,13 @@ test('saved layout and HUD survive detach while video capabilities are negotiate
   view.mockInput.pressKey('h')
   await view.renderOnce()
   assert.deepEqual([image().width,image().height],[1672,896])
-  assert.ok(!view.captureCharFrame().includes('Daylight'))
+  assert.ok(!view.captureCharFrame().includes('D Detach'))
   view.mockInput.pressKey('g')
   view.mockInput.pressKey('d')
   await renderer.closed
   const restored=attach('--test-rom',{dir})
   try{
-    assert.deepEqual(restored.ui,{style:0,scene:0,layout:'Fill',hideHud:true})
+    assert.deepEqual(restored.ui,{scene:0,layout:'Fill',hideHud:true})
     assert.equal(restored.clock.speed(),1)
   }finally{restored.close()}
 })
@@ -219,5 +223,76 @@ test('OpenTUI receives 960 × 640 unchanged inside the padded 96 × 31 image', a
   for (const y of [0,4,5,644,645,650]) {
     const pos = y * width * 4
     assert.deepEqual([...data.slice(pos,pos+4)], y < 5 || y >= 645 ? [14,23,30,255] : [18,52,86,255])
+  }
+})
+
+function verifyNearest({data, width, height}, pixels, w, h) {
+  for (let y = 0; y < height; ++y) {
+    const row = Math.floor((2*y + 1)*h / (2*height)) * w
+    for (let x = 0; x < width; ++x) {
+      const p = pixels[row + Math.floor((2*x + 1)*w / (2*width))] & 0xffffff
+      const addr = (y * width + x) * 4
+      const rgb = data[addr] * 65536 + data[addr + 1] * 256 + data[addr + 2]
+      if (rgb !== p || data[addr + 3] !== 255)
+        assert.fail('Incorrect nearest sample at ' + [x, y] + ' in ' + [width, height])
+    }
+  }
+}
+
+test('every Sharp output pixel samples its source center for reduced, fractional and 4× sizes', async t => {
+  const {view,player,image,start,setPixels} = await fixture(t)
+  player.ui.layout = 'Fill'
+  const pixels = player.game.pixels
+  for (let i=0; i<pixels.length; ++i) pixels[i] = (i * 7919) | 0xff000000
+  const before = pixels.slice()
+  const screen = start()
+  for (const [width,height] of [[1320,880],[1032,688],[960,640],[237,143],[541,377],[541,340]]) {
+    setPixels({width,height})
+    screen.draw(true)
+    await view.renderOnce()
+    const raw = image().raw()
+    assert.deepEqual([raw.width,raw.height],[width,Math.round(height*55/56)])
+    verifyNearest(raw, pixels, 240, 160)
+  }
+  player.ui.hideHud = true
+  setPixels({width:960,height:640})
+  screen.draw(true)
+  await view.renderOnce()
+  assert.deepEqual([image().width,image().height],[960,640])
+  verifyNearest(image().raw(),pixels,240,160)
+  view.mockInput.pressKey('g')
+  view.mockInput.pressKey('p')
+  await view.renderOnce()
+  assert.equal(!!player.ui.smooth,false)
+  assert.deepEqual([image().width,image().height],[240,160])
+  verifyNearest(image().raw(), pixels, 240, 160)
+  assert.deepEqual(pixels,before)
+})
+
+test('Blocks ignores unused XRGB bytes and keeps exact colors at native cell size', () => {
+  const pixels = Uint32Array.of(0xff102030,0x12456789,0xff321abc,0x00456789,0x00ff00,0xff0000)
+  const cells = gameCells(pixels,2,3)
+  assert.deepEqual(cells[0], [['▀','#102030','#321abc'],[' ','#456789','#456789']])
+  assert.deepEqual(cells[1], [[' ','#00ff00','#00ff00'],[' ','#ff0000','#ff0000']])
+  assert.deepEqual(fitCells(cells,2,2),cells)
+  assert.throws(() => gameCells(pixels,3,3))
+})
+
+test('native Fast and Sharp use the adapter dimensions', async t => {
+  const testView = await createTestRenderer({width:80,height:25})
+  t.after(() => testView.dispose())
+  const {renderer} = testView
+  Object.defineProperty(renderer,'capabilities',{get:()=>({kitty_graphics:true})})
+  Object.defineProperty(renderer,'resolution',{get:()=>({width:640,height:500})})
+  const pixels = Uint32Array.from({length:320*240}, (_, i) => i | 0xff000000)
+  const screen = display(renderer,{pixels,width:320,height:240,aspect:4/3})
+  t.after(() => screen.dispose())
+  for (const dims of [[640,480],[320,240]]) {
+    screen.draw({},0,false)
+    await testView.renderOnce()
+    const {image} = renderer.root.getChildren().find(c => c instanceof ImageRenderable)
+    assert.deepEqual([image.width,image.height], dims)
+    verifyNearest(image.raw(),pixels,320,240)
+    screen.nextMode()
   }
 })

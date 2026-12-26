@@ -42,15 +42,15 @@ Object.defineProperty(renderer,'capabilities',{get:()=>caps})
 const screen=display(renderer,{pixels})
 let sequence=0, activeMode=0
 try {
-  for (const [label,style,smooth,mode,expected] of [
-    ['Sharp',0,false,0,'Kitty Sharp'],['Sharp + Scale2x',0,true,0,'Kitty Sharp Scale2x'],
-    ['Fast',0,false,1,'Kitty Fast'],['Blocks',0,false,2,'Blocks'],['Midnight',3,false,2,'Blocks'],
+  for (const [label,smooth,mode,expected] of [
+    ['Sharp',false,0,'Kitty Sharp'],['Sharp + Scale2x',true,0,'Kitty Sharp Scale2x'],
+    ['Fast',false,1,'Kitty Fast'],['Blocks',false,2,'Blocks'],
   ]) {
     while (activeMode<mode) {
       screen.nextMode()
       activeMode++
     }
-    const ui={style,smooth,layout:'Fit'}
+    const ui={smooth,layout:'Fit'}
     await measure(label,async i=>{
       pixels.set(frames[i%frames.length])
       const result=screen.draw(ui,++sequence,false)
