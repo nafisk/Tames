@@ -15,6 +15,7 @@ import tempfile
 import termios
 import time
 import zlib
+from fixtures.candidate import Terminal, record, command
 
 
 def resize(fd, cols, rows):
@@ -105,25 +106,17 @@ def check_frames(fd, child):
 
 def check_no_personal_history(env):
     """Exercise the real launch routes after the built-in demo detaches."""
-    for args in ([], ["--resume"], ["--resume-paused"]):
-        master, slave = pty.openpty()
-        try:
-            result = subprocess.run(
-                ["node", "--experimental-ffi", "terminal.mjs", *args],
-                cwd=Path(__file__).resolve().parent, env=env, stdin=slave, stdout=slave,
-                stderr=subprocess.PIPE, timeout=5,
-            )
-            if args:
-                assert result.returncode != 0 and b"No personal game" in result.stderr
-            else:
-                assert result.returncode == 0, result.stderr
-                assert select.select([master], [], [], 1)[0]
-                output = os.read(master, 4096)
-                assert b"Open game" in output and b"Try demo" in output
-                assert b"\x1b[?1049h" not in output
-        finally:
-            os.close(master)
-            os.close(slave)
+    with Terminal(env) as pane:
+        data = pane.wait("Try demo")
+        assert b"Open" in data
+        pane.settle()
+        pane.key("q")
+        pane.exit()
+    for name in ("tames","termgba"):
+        for option in ("--resume","--resume-paused"):
+            with Terminal(env,[option],name=name) as pane:
+                pane.exit(1)
+                assert b"No game has been played" in pane.child.stderr.read()
     print("Verified demo-only Home and explicit resume behavior.")
 
 
@@ -135,35 +128,17 @@ def check_forced_text(env):
                     "import {writeFileSync} from 'node:fs'; writeFileSync(process.argv[1],testRom())",
                     path], cwd=root, env=env, check=True)
     # The simulated terminal advertises Kitty but discards all placements.
-    for args in ([path], ["--video", "blocks", "--resume"]):
-        master, slave = pty.openpty()
-        resize(slave, 80, 24)
-        child = subprocess.Popen(["node", "--experimental-ffi", "terminal.mjs", *args],
-                                 cwd=root, env=env, stdin=slave, stdout=slave, stderr=subprocess.PIPE)
-        try:
-            captured = bytearray()
-            end = time.monotonic() + 5
-            detached = answered = False
-            while child.poll() is None and time.monotonic() < end:
-                if not select.select([master], [], [], .05)[0]:
-                    continue
-                captured.extend(os.read(master, 65536))
-                if not answered and b"\x1b[14t" in captured:
-                    os.write(master, b"\x1b_Gi=31337;OK\x1b\\\x1b[?11u\x1b[4;384;640t")
-                    answered = True
-                uploaded = re.search(rb"\x1b_G[^\x1b]*a=t,", captured)
-                if len(args) > 1:
-                    assert not uploaded
-                if not detached and answered and (uploaded if len(args) == 1 else b"Blocks" in captured):
-                    key(master, "d")
-                    detached = True
-            assert detached and child.wait(timeout=2) == 0, captured[-120:]
-        finally:
-            if child.poll() is None:
-                child.kill()
-                child.wait()
-            os.close(master)
-            os.close(slave)
+    with Terminal(env,[path]) as pane:
+        pane.wait(b"a=t,")
+        pane.settle()
+        pane.key("d")
+        pane.exit()
+    with Terminal(env,["--video","blocks","--resume"],name="termgba") as pane:
+        data=pane.wait("Blocks")
+        pane.settle()
+        assert b"a=t," not in data + pane.output
+        pane.key("d")
+        pane.exit()
     print("Verified forced Blocks resume after discarded graphics.")
 
 
@@ -175,7 +150,7 @@ def main():
         try:
             resize(slave, 209, 56)
             child = subprocess.Popen(
-                ["node", "--experimental-ffi", "terminal.mjs", "--test-rom"],
+                [command("tames"), "--test-rom"],
                 cwd=Path(__file__).resolve().parent, env=env, stdin=slave, stdout=slave, stderr=slave,
             )
             try:
@@ -190,15 +165,14 @@ def main():
             os.close(master)
             os.close(slave)
         assert not (Path(home) / "last.json").exists()
-        save = Path(home) / "demos" / "stripe-v1" / "stripe-v1.json"
-        data = json.loads(save.read_text())
-        assert data["id"] == "stripe-v1"
-        assert data["frames"] > 0 and data["game"]["state"] and data["game"]["picture"]
-        assert data["layout"] == "Fill" and data["hideHud"] is True
-        assert not Path(str(save) + ".pid").exists()
+        save, = (Path(home)/"demos"/"stripe-v1"/"games"/"gba").iterdir()
+        data = record(save)
+        assert data["frameNumber"] > 0
+        prefs = json.loads((save/"settings.json").read_bytes())["overrides"]
+        assert prefs["layout"] == "fill" and prefs["statusRow"] is False
         check_no_personal_history(env)
         assert not (Path(home) / "last.json").exists()
-        assert json.loads(save.read_text()) == data
+        assert record(save) == data
         print("Verified detach, checkpoint, lock cleanup and clean exit.")
         check_forced_text(env)
 

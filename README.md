@@ -56,6 +56,7 @@ Press **D** to save the exact game state and return to your shell. Run **tames**
 | X / Z | GBA A / B |
 | A / S | Left / right shoulder |
 | Enter / Backspace | Start / Select |
+| F1 or ? | Pause, search the menu, open Save slots, Settings or Library |
 | F | Cycle Fit, Fill and Integer |
 | H | Hide or restore the one-line status bar |
 | G | Cycle Sharp, Fast and Blocks during a game |
@@ -63,6 +64,8 @@ Press **D** to save the exact game state and return to your shell. Run **tames**
 | M | Mute or restore game audio, or retry if the output device failed |
 | − / + | Lower or raise game volume by 10 percentage points. The equals key works too. |
 | D, Ctrl+D, Q or Esc | Save and detach |
+
+Use `tames --menu` for Home and `tames library` for the game list. Add local games with **A**, search with **/** and switch views with Left and Right. **Esc** backs out of a menu. In Play, the controls above are the defaults. Pause offers a pad test and lets you change them.
 
 The player pauses on focus loss and in panes under 12 columns or 5 rows. It clears held buttons on blur, resize and detach. Rex and Ghostty support separate press and release events. Legacy terminal input uses a short timeout and depends on keyboard repeat. The player requires no external BIOS.
 
@@ -93,7 +96,7 @@ Games use their original colors, including older checkpoints. Press **G** twice 
 
 ## Try it without a game file
 
-Each built-in keeps its own progress under `demos/`. Reopen it with the same flag. Running `tames` returns to your last personal game, even if it has the same bytes as the demo. With no personal history, Tames shows the launch commands. If an older version left a demo as the last session, open your game by path once.
+Each built-in keeps its own progress under `demos/`. Reopen it with the same flag. Running `tames` returns to your last personal game, even if it has the same bytes as the demo. With no personal history, Tames shows Home.
 
 - `tames --preview` opens the original village and battle studies. V changes scenes. The clock and water animation demonstrate the controls.
 - `tames --test-rom` runs a small original GBA program on mGBA. Hold Space to accelerate the moving stripe. Hold X to turn the stripe amber. Try detaching mid-screen and reopening with `tames --test-rom`.
@@ -101,11 +104,11 @@ Each built-in keeps its own progress under `demos/`. Reopen it with the same fla
 
 ## Session storage
 
-The session stops when detached. No background server is needed. The player saves locally on clean exit and focus loss and every five seconds. Force termination may lose the last interval. Each checkpoint contains mGBA state, its last displayed frame, cartridge memory and display preferences. The player resumes at 1×, even after detaching during fast-forward.
+The session stops when detached. No background server is needed. The player saves locally on clean exit and focus loss and every five seconds of active play. Force termination may lose the last interval. Each checkpoint includes mGBA state, the picture, cartridge memory and applicable clock data. Preferences are separate. The player resumes at 1×.
 
-The default data directory is `~/Library/Application Support/termgba`. The ROM's SHA-256 digest identifies its files. Back up both the checkpoint JSON and the separate cartridge save (`.srm`). Use the in-game Save command for portable progress. The JSON is authoritative for resume. The ROM must still be available. Set `TAMES_HOME` to use a different state directory. The older `TERMGBA_HOME` still works when `TAMES_HOME` is unset or empty.
+The default data directory is `~/Library/Application Support/termgba`. The ROM's SHA-256 digest identifies its files. Keep the ROM available. For a full backup, detach first and copy the entire directory. Set `TAMES_HOME` to use a different location. The older `TERMGBA_HOME` still works when `TAMES_HOME` is unset or empty.
 
-**Missing checkpoint?** If the cartridge save survives without its matching JSON, Tames stops before starting the game. Back up the entire save directory and restore the matching checkpoint from the same backup as the cartridge save. If you have only the `.srm`, keep it safe. This version cannot import it on its own.
+**Save slots** keeps three named positions apart from automatic progress. Load protects the position you leave. Undo Load survives detach. Use Portable saves for verified Tames folders. Clock games require complete checkpoints. Recovery can inspect surviving files and copy them to a new folder. A loose `.srm` cannot establish the game identity. Keep it with its original files.
 
 ## Build and verify
 
@@ -118,6 +121,7 @@ npm run build
 npm test
 npm run test:pcm
 python3 kitty-pty.py
+python3 fixtures/candidate-pty.py
 python3 fixtures/pane-pty.py
 ```
 

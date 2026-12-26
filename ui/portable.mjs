@@ -32,13 +32,11 @@ export function portableMenu({play,state,run,back}) {
         return pathField({title:'Choose a new backup folder',description:summary,cancel:back,
           submit:destination=>decision({title:'Check the in-game save',label:'Back up and test',
             consequence:summary+' Copy current progress to '+destination+' before testing. Keep the current game paused.',
-            cancel:back,async accept(){
-              const trial=await run({action:'trial',source,destination,hash:header.ref.hash})
-              if (!trial.verified) return trial
-              return decision({title:'Replace current progress',label:'Use in-game save',
+            cancel:back,accept:()=>run({action:'trial',source,destination,hash:header.ref.hash},trial=>
+              decision({title:'Replace current progress',label:'Use in-game save',
                 consequence:summary+' '+trial.explanation,
-                cancel:()=>run({action:'cancel'}),accept:()=>run({action:'adopt',confirmed:'adopt'})})
-            }})})
+                cancel:()=>run({action:'cancel'}),accept:()=>run({action:'adopt',confirmed:'adopt'})}))
+          })})
       }})
   }
   return menu('portable',{title:'Portable saves',description:message,items,hint:'Enter Choose    Esc Back'},

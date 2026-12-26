@@ -90,8 +90,12 @@ export function slotService(lock,writer,build) {
       catch { return reject }
     }
     if (pending) return action==='retry'?pending():blocked
+    if (trial && !(action==='adopt' && confirmed==='adopt')) {
+      trial.cancel()
+      trial=undefined
+    }
     if (action==='read') return {status:'ready',...readSlots(lock,build)}
-    if (action==='cancel') { trial?.cancel(); trial=undefined; return {status:'cancelled'} }
+    if (action==='cancel') return {status:'cancelled'}
     if (revision!==writer.status().revision) {
       trial?.cancel()
       trial=undefined

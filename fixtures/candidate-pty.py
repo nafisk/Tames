@@ -1,0 +1,158 @@
+"""Exercise both checkout-local launchers with original fixtures only."""
+from candidate import ROOT, Terminal, command, environment, record, text
+from pathlib import Path
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+
+def files(root):
+    return {str(p.relative_to(root)):p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+def node(script, env, *args):
+    return subprocess.check_output(["node","--experimental-ffi","--input-type=module","-e",script,*args],
+                                   cwd=ROOT,env=env,text=True)
+
+def run(env,name,*args,checkout=ROOT):
+    result = subprocess.run([checkout/".native"/"bin"/name,*args], cwd=checkout, env=env,
+                            text=True,capture_output=True,timeout=8)
+    assert result.returncode==0 and not result.stderr, (args,result.stderr[-140:])
+    assert "\x1b" not in result.stdout
+    return result.stdout
+
+def inspect(env,name,checkout=ROOT,missing=False):
+    run(env,name,"--help",checkout=checkout)
+    run(env,name,"config","show",checkout=checkout)
+    run(env,name,"config","check",checkout=checkout)
+    listing=json.loads(run(env,name,"list","--json",checkout=checkout))
+    doctor=json.loads(run(env,name,"doctor","--json",checkout=checkout))
+    assert listing["version"]==doctor["version"]==1
+    assert doctor["build"]["status"]==("missing" if missing else "ready")
+    assert env["HOME"] not in str(doctor)+str(listing)
+    return listing["games"]
+
+def preview_and_demo(env):
+    with Terminal(env,["--preview"],name="termgba") as p:
+        p.wait("Field")
+        p.press("v")
+        p.wait("Battle")
+        p.key("d")
+        p.exit()
+    with Terminal(env,["--test-rom"]) as p:
+        p.wait(b"a=t,")
+        p.press("d")
+        p.exit()
+
+def check_missing(tmp,env,path,root):
+    folder=Path(tmp)/"without bridge"
+    folder.mkdir()
+    # A second local installation deliberately omits the native bridge.
+    paths=subprocess.check_output(["git","ls-files","-z"],cwd=ROOT).decode().split('\0')
+    for item in filter(None,paths):
+        if not item.endswith((".mjs",".js")) and item!="package.json":
+            continue
+        (folder/item).parent.mkdir(parents=True,exist_ok=True)
+        shutil.copy2(ROOT/item,folder/item)
+    (folder/"node_modules").symlink_to(ROOT/"node_modules")
+    (folder/".native"/"bin").mkdir(parents=True)
+    for tool in ("audio-probe","tty-probe","legacy-owner"):
+        shutil.copy2(ROOT/".native"/tool,folder/".native"/tool)
+    before=files(root)
+    for name in ("tames","termgba"):
+        (folder/".native"/"bin"/name).symlink_to("../../terminal.mjs")
+        assert len(inspect(env,name,folder,True))==1
+        for args in ([path],["--resume"]):
+            with Terminal(env,args,name=name,checkout=folder) as p:
+                p.exit(1)
+                assert b"npm run core" in p.child.stderr.read()
+                assert b"\x1b[?1049h" not in p.output
+        with Terminal(env,name=name,checkout=folder) as p:
+            p.wait("Check setup")
+            p.press("esc",.5)
+            p.wait("Open game")
+            p.key("q")
+            p.exit()
+    assert files(root)==before
+    print("Missing bridge · passive CLI, explicit errors, automatic setup, unchanged files")
+
+def check_upgrade(tmp,name):
+    # The fixture builds the archived v1 writer if its cache is empty.
+    setup=dict(os.environ,TMPDIR=tmp)
+    source=node("""import {createV1} from './fixtures/v1.mjs'
+        const f=await createV1({after(){}},3)
+        console.log(JSON.stringify({dir:f.dir,id:f.id,frames:f.saved.frames}))""",setup)
+    info=json.loads(source)
+    base=Path(info["dir"])
+    assert base.resolve().is_relative_to(Path(tmp).resolve())
+    env=environment(tmp)
+    env["TAMES_HOME"]=str(base)
+    original=base/(info["id"]+".json")
+    before=original.read_bytes()
+    with Terminal(env,["--resume-paused"],name=name) as p:
+        p.wait("Press a key")
+        p.press("d")
+        p.exit()
+    assert original.read_bytes()==before
+    assert record(base/"games"/"gba"/info["id"])["frameNumber"]==info["frames"]
+    print("Migrated v1 through",name,"and detached on the untouched first frame")
+
+def check(tmp):
+    env=environment(tmp)
+    root=Path(env["TAMES_HOME"])
+    path=Path(tmp)/"Local demo.gba"
+    node("""import {testRom} from './test-rom.mjs'
+         import {writeFileSync} from 'node:fs'
+         writeFileSync(process.argv[1],testRom())""",env,path)
+    digest=hashlib.sha256(path.read_bytes()).hexdigest()
+    folder=root/"games"/"gba"/digest
+    with Terminal(env,[path],name="termgba",size=(120,36)) as p:
+        p.wait("Detach")
+        for name in ("tames","termgba"):
+            entries=inspect(env,name)
+            assert len(entries)==1 and entries[0]["id"]=="gba:"+digest[:8]
+        p.press("menu")
+        p.wait("Save slots")
+        p.press("down")
+        p.press("enter")
+        p.wait("Automatic progress")
+        p.press("enter")
+        p.wait("Name slot")
+        p.send(b"\x1b[200~Pier\x1b[201~")
+        p.press("enter",.45)
+        p.wait("Pier")
+        p.press("esc")
+        p.press("esc")
+        p.wait("Resumed")
+        p.press("m",.35)
+        p.key("d")
+        p.exit()
+    saved=record(folder)
+    assert json.loads((folder/"game.json").read_bytes())["record"]["slots"][0]["name"]=="Pier"
+    assert json.loads((folder/"settings.json").read_bytes())["overrides"]["muted"]
+    personal=files(root)
+    preview_and_demo(env)
+    assert {k:v for k,v in files(root).items() if not k.startswith("demos/")}==personal
+    assert record(root/"demos"/"stripe-v1"/"games"/"gba"/digest)
+    assert (root/"demos"/"preview"/"preview.json").is_file()
+    with Terminal(env,["--resume-paused"],name="tames") as p:
+        p.wait("Press a key")
+        p.press("d")
+        p.exit()
+    current=record(folder)
+    for key in ("activeMs","frameNumber"):
+        assert current[key]==saved[key]
+    assert current["payloads"]["frame"]["hash"]==saved["payloads"]["frame"]["hash"]
+    with Terminal(env,["resume",entries[0]["id"]],name="termgba") as p:
+        p.wait("Detach")
+        p.press("d")
+        p.exit()
+    print("Both commands · active diagnostics, Pause, slot, mute, demo isolation, exact resume")
+    check_missing(tmp,env,path,root)
+    for name in ("termgba","tames"):
+        check_upgrade(tmp,name)
+
+if __name__=="__main__":
+    with tempfile.TemporaryDirectory(prefix="tames-candidate-") as tmp:
+        check(tmp)

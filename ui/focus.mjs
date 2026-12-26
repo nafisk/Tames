@@ -26,6 +26,19 @@ export function inputFocus({owner = 'play', wake = false, source = 'legacy', res
     return true
   }
   function push(name) { stack.push(name); return interrupt() }
+  // A new page replaces the previous menu. Keep the same held keys and
+  // wake latch through every screen change, including nested decisions.
+  function show(name) {
+    if (failed) {
+      stack.length=interruptedDepth
+      if (name!=='recovery') stack.push(name)
+    } else if (playing()) {
+      stack.length=1
+      if (name!=='play') stack.push('pause')
+      if (!['play','pause'].includes(name)) stack.push(name)
+    } else stack.splice(0,stack.length,name)
+    return interrupt()
+  }
   function back() {
     if (stack.length > (interruptedDepth ?? 1)) stack.pop()
     return interrupt()
@@ -89,7 +102,9 @@ export function inputFocus({owner = 'play', wake = false, source = 'legacy', res
     const send = action => ({type: 'key', data: {action, down, repeated, source: entry.source}})
     if (!visible()) {
       entry.blocked = true
-      if (focused && tiny && playing() && !failed && down && !repeated && action === 'detach')
+      // A redraw can still be awaiting its receipt when the new picture
+      // is already visible. Detach remains safe even on a stalled view.
+      if (focused && (tiny || owner==='play') && playing() && !failed && down && !repeated && action === 'detach')
         return send(action)
       return
     }
@@ -140,5 +155,5 @@ export function inputFocus({owner = 'play', wake = false, source = 'legacy', res
     back()
     return {type: 'event', data: {type: 'resume'}}
   }
-  return Object.freeze({status, presented, beginPaint, interrupt, push, back, failure, keyboard, route, resume})
+  return Object.freeze({status, presented, beginPaint, interrupt, push, show, back, failure, keyboard, route, resume})
 }

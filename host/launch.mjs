@@ -110,6 +110,7 @@ export async function launchResolved(openRunner, destination, options) {
     delivery = frameDelivery(options.view)
     const settings = preparation?.settings ?? destination.settings
     const video = videoOptions(settings, options.pane)
+    await options.beforePresent?.(runner)
     const first = await presentFirst(runner, delivery, video)
     if (!first.presented) throw Object.assign(Error('Pane changed.'), {code:'EPICTURE'})
     return {screen:first.recovery ? 'recovery' : 'game', runner, delivery, first, settings, game, entry,

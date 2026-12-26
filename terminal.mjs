@@ -58,31 +58,11 @@ async function main() {
   if (!process.stdin.isTTY || !process.stdout.isTTY)
     throw Error('Start Tames in an interactive terminal such as Rex or Ghostty.')
 
-  // Keep the original player isolated until the new session host takes over.
-  let arg
-  switch (request.kind) {
-    case 'auto': break
-    case 'home': case 'library': return console.log(help)
-    case 'demo': arg = request.demo === 'preview' ? '--preview' : '--test-rom'; break
-    case 'open': arg = request.path; break
-    case 'resume':
-      if (request.id) {
-        const {peekCatalog} = await import('./library/catalog.mjs')
-        const {resolveId} = await import('./library/query.mjs')
-        const row = resolveId(peekCatalog(), request.id)
-        if (!row.activity) throw Error('This game has no saved session.')
-        throw Error('Open the selected game from the library to resume it.')
-      }
-      arg = '--resume'
-      break
-    default: throw Error('Unknown command. Run tames --help.')
-  }
-  const {attach} = await import('./player.mjs')
-  const {launchPreview} = await import('./ui/preview.mjs')
-  const player = attach(arg)
-  if (!player) return console.log(help)
-  player.video = request.flags.video
-  await launchPreview(player, request.paused)
+  // The v1 owner check recognizes old terminal.mjs processes. Replace
+  // this launcher in place so the new controller has a distinct entry.
+  const {fileURLToPath}=await import('node:url')
+  const entry=fileURLToPath(new URL('./app.mjs',import.meta.url))
+  process.execve(process.execPath,[process.execPath,'--experimental-ffi',entry,...process.argv.slice(1)],process.env)
 }
 
 if (import.meta.main) main().catch(error => {

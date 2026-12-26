@@ -32,9 +32,11 @@ export function playSession(game,{pane,now=()=>performance.now()}={}) {
     const error=warning()
     const feedback=now()<until?note:status.speed===4?'4×':''
     const sign=wake?'Press a key to resume':feedback
-    const label=[error,sign,help,title].filter(Boolean).join('   ')
+    const label=[error,sign,video.video==='Blocks'?'Blocks':'',help,title].filter(Boolean).join('   ')
+    const shortLabel=[error,sign,video.video==='Blocks'?'Blocks':'','? Menu',keys.name('detach').split(' / ')[0]+' Detach',title]
+      .filter(Boolean).join('  ')
     return {...video,hideHud:video.hideHud && !error && !wake,force,label,
-      toast:feedback,retryKey:keys.name('video')}
+      shortLabel,toast:feedback,retryKey:keys.name('video')}
   }
   function update(reply) {
     if (reply.sequence<latest) return

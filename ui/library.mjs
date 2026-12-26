@@ -19,7 +19,7 @@ function time(frame) {
     ' · '+Math.floor(minutes/60)+'h '+minutes%60+'m played'
 }
 
-function findGame(row,root) {
+export function findGame(row,root) {
   return picker('locate',{root,back:'library',warning:'Choose the original file for '+row.id+'.',
     async onLocate(path) {
       const result = await locate(root,row.game,path)

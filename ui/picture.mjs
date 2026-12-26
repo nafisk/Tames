@@ -16,7 +16,7 @@ export function pictures(renderer, state, metrics) {
     footer.visible = blocked = false
   }
   async function show({frame, pane, video = 'Sharp', layout = 'Fit', hideHud, smooth,
-    label = '', force, frameNumber, toast, retryKey='G'}) {
+    label = '', shortLabel, force, frameNumber, toast, retryKey='G'}) {
     const {width, height, pixels, aspect} = frame
     if (!(pixels instanceof Uint32Array) || width * height !== pixels.length ||
         ![width, height].every(n => Number.isSafeInteger(n) && n > 0 && n <= 4096) ||
@@ -36,9 +36,12 @@ export function pictures(renderer, state, metrics) {
       const blockToast = hideHud && info.protocol==='blocks' && !!toast
       const feedback = [info.reason && info.method.replace('retry G','retry '+retryKey),
         info.box.reason || (info.box.gridAdjusted?'Adjusted to grid':'')].filter(Boolean).join(' · ')
-      const text = [feedback,blockToast?toast:label].filter(Boolean).join('   ') || info.method
+      const tools=cellTools(renderer.widthMethod)
+      let text = [feedback,blockToast?toast:label].filter(Boolean).join('   ') || info.method
+      if (!blockToast && shortLabel && tools.width(text)>renderer.width)
+        text=[feedback,shortLabel].filter(Boolean).join('  ')
       footer.visible = !hideHud || !!info.notice || blockToast || !!info.box.reason
-      footer.content = cellTools(renderer.widthMethod).clip(
+      footer.content = tools.clip(
         text.replace(/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/gu,''),renderer.width)
       footer.top = renderer.height - 1
       const success = !info.skipped && await submitPicture({renderer, state, before,

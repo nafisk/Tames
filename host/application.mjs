@@ -1,0 +1,238 @@
+import {home} from '../session.mjs'
+import {openMeasuredTerminal} from '../terminal.mjs'
+import {openRunner,openVerified} from './controller.mjs'
+import {resolveLaunch,launchResolved} from './launch.mjs'
+import {switchGame} from './switch.mjs'
+import {inputFocus} from '../ui/focus.mjs'
+import {paintScreen} from '../ui/screen.mjs'
+import {playSession} from '../ui/play.mjs'
+import {openMenu} from '../ui/home.mjs'
+import {navigation} from '../ui/navigation.mjs'
+
+function usage(publicMessage) {
+  throw Object.assign(Error('Launch failed.'),{publicMessage})
+}
+
+// Only the controller reads the terminal. Game edges go straight to the
+// runner, independent of the view. Menus serialize their own decisions.
+export async function runApplication(request,{root=home,measure=false,audioSink,observe}={}) {
+  const explicit=['resume','open','demo'].includes(request.kind)
+  const initial=await resolveLaunch(request,{root})
+  if (explicit && initial.error && ['open','library','home','setup'].includes(initial.screen))
+    usage(initial.message ?? 'Run tames doctor and check the game path.')
+  let owner,game,play,pane,page,interrupted,closing=false,focused=true,checking=true
+  let failed=explicit && !!initial.error,timer,padTimer,fatal,queue=Promise.resolve()
+  let focus=inputFocus({owner:'menu',resolve:()=>undefined})
+  const context=()=>({pane,runner:game?.runner,play})
+  const refresh=()=>owner.pane.refresh('retry')
+  const nav=navigation({root,flags:request.flags,context,open,refresh,
+    changed:current=>{if (current && page===current) redraw()}})
+
+  function problem(error) {
+    if (closing || fatal) return
+    if (game && error.session===game.runner.ready.session && error.saves?.failed) {
+      enqueue(()=>recover(error))
+      return
+    }
+    fatal=error
+    closing=true
+    owner?.force('controller')
+  }
+  function enqueue(operation) {
+    queue=queue.then(()=>{if (!closing) return operation()}).catch(problem)
+  }
+  function paint() {
+    if (closing || checking || !pane || !focus.status().focused) return
+    if (!page && !focus.status().tiny) return
+    const current=page
+    const model={...current?.model,playing:!!play}
+    if (!model.items) model.items=[]
+    if (pane.protocol==='blocks' || request.flags?.video==='blocks') model.aside=undefined
+    return paintScreen(owner.view,focus,model).then(result=>{
+      if (current===page) current?.painted?.(result)
+    })
+  }
+  function redraw() { paint()?.catch(problem) }
+  function frame() {
+    if (!checking && !page && play && !closing && focus.status().owner==='play')
+      play.draw().catch(problem)
+  }
+  function show(next) {
+    if (page!==next) {
+      if (page?.screen==='library' && page!==interrupted) page.close?.()
+      clearInterval(padTimer)
+      page=next
+      if (page?.owner==='pad') padTimer=setInterval(redraw,150)
+    }
+    if (next || focus.status().owner!=='play') focus.show(next ? next.owner ?? 'menu' : 'play')
+    if (next || focus.status().tiny) redraw()
+    else frame()
+  }
+  async function recover(reply) {
+    if (closing || !game || reply?.session && reply.session!==game.runner.ready.session ||
+        focus.status().failed) return
+    if (reply?.status) play.update(reply)
+    interrupted=page
+    focus.failure(true)
+    show(await nav.recovery(undefined,reply?.saves?.recovery ?? game.report,true))
+  }
+  function launchOptions(choice) {
+    return {root,pane,choice,view:owner.view,measure,audioSink,setRunner:owner.setRunner,
+      onSaveFailure:reply=>enqueue(()=>recover(reply)),
+      async beforePresent(runner) {
+        if (!focused) await runner.request('event',{type:'blur'})
+        const {columns,rows}=pane.state
+        if (columns<12 || rows<5) await runner.request('event',{type:'resize',columns,rows})
+      }}
+  }
+  async function open(next,choice) {
+    const options=launchOptions(choice)
+    if (!game) return openVerified(next,options)
+    const result=await switchGame(game,next,options)
+    if (result.runner===game.runner && result.screen==='recovery') {
+      await recover(await game.runner.request('status'))
+      return page
+    }
+    if (result.switched || !result.runner || result.screen==='recovery') return result
+    if (result.first!==game.first) {
+      game=result
+      play=playSession(game,{pane})
+      focus=play.focus
+      play.update(await game.runner.request('event',{type:'menu'}))
+    }
+    return result.failure ?? play.pause()
+  }
+  async function adopt(next) {
+    if (closing) return next.runner.disconnect()
+    try { owner.setRunner(next.runner) }
+    catch (error) { await next.runner.disconnect(); throw error }
+    await nav.dispose()
+    failed=false
+    game=next
+    play=playSession(next,{pane})
+    focus=play.focus
+    if (next.first.picture.geometry!==pane.epoch) play.resize(pane)
+    const {columns,rows}=pane.state
+    if (columns<12 || rows<5) terminal({type:'resize',columns,rows})
+    if (!focused) terminal({type:'focus',focused})
+    observe?.({owner,game,play})
+    if (next.screen==='recovery') return recover()
+    show(undefined)
+  }
+  async function close(discard=false) {
+    if (closing) return
+    closing=true
+    if (discard) owner.setRunner(undefined)
+    const result=await owner.close()
+    if (!result.closed) {
+      closing=false
+      if (result.reason==='storage') await recover(await game.runner.request('status'))
+    }
+  }
+  async function action(next) {
+    if (closing || !next) return
+    if (next.runner) return adopt(next)
+    if (next.handle) {
+      if (next.screen==='settings' || next.screen==='settings-choice') await nav.route(next,page)
+      return show(next)
+    }
+    switch (next.kind) {
+      case 'quit':
+      case 'detach': return close()
+      case 'discarded': return close(true)
+      case 'recovered':
+        play.update(next.response)
+        focus.failure(false)
+        show(interrupted)
+        interrupted=undefined
+        return
+      case 'resume': await play.resume(); return show(undefined)
+      case 'paint':
+        if (focus.status().owner!==(page.owner ?? 'menu')) focus.show(page.owner ?? 'menu')
+        return redraw()
+      case 'retry-video': await refresh(); return
+    }
+    const result=await nav.route(next,page)
+    if (result?.runner) return adopt(result)
+    if (result?.handle) return show(result)
+    if (result) return action(result)
+  }
+  function terminal(event) {
+    if (event.type==='focus') focused=event.focused
+    page?.clear?.()
+    const command=focus.route(event,game?.runner.now() ?? performance.now())
+    if (!command || !game) return
+    const current=play
+    current.dispatch(command).then(result=>{
+      if (current===play && result?.kind==='recovery') enqueue(()=>recover())
+    }).catch(problem)
+  }
+  function input(event) {
+    if (closing) return
+    if (event.type==='focus') return terminal(event)
+    if (event.key?.ctrl && event.key.name==='c' && event.key.eventType!=='release') return owner.force('SIGINT')
+    const active=play,source=page
+    const at=game?.runner.now() ?? performance.now()
+    const command=focus.route(event,at)
+    if (!command) return
+    if (command.type==='event' || command.type==='key') {
+      if (!active) return
+      active.dispatch(command,at).then(next=>{
+        if (!next || active!==play) return
+        enqueue(async()=>{
+          if (active!==play) return
+          if (next.kind==='play') {
+            if (command.type==='event' && source===page) show(undefined)
+          } else await action(next)
+        })
+      }).catch(problem)
+    } else if (source) enqueue(async()=>{
+      if (source!==page || active!==play) return
+      const intent=await source.handle(command)
+      if (intent) await action(intent)
+      else if (!focus.status().visible) show(source)
+    })
+  }
+  function invalidate(epoch,reason,{width,height}) {
+    checking=true
+    game?.delivery.invalidate()
+    terminal({type:'resize',columns:width,rows:height})
+  }
+  function report(reading) {
+    pane=reading
+    checking=false
+    focus.keyboard(pane.source,game?.runner.now() ?? performance.now())
+    play?.resize(pane)
+    redraw()
+  }
+
+  owner=await openMeasuredTerminal({onInput:input,output:{measure},pane:{invalidate,report}})
+  owner.closed.then(()=>{closing=true})
+  try {
+    await owner.measured
+    if (!closing && pane) {
+      let result=initial
+      if (initial.screen==='ready') result=await launchResolved(openRunner,initial,launchOptions())
+      else if (['home','library','setup','repair'].includes(initial.screen))
+        result=await openMenu(request,{root,pane})
+      failed=explicit && !!result.error
+      if (result.screen==='setup' && result.error && explicit) usage(result.message)
+      await action(await nav.initial(request,result))
+      timer=setInterval(frame,1000/30)
+    }
+    const status=await owner.closed
+    if (fatal) throw fatal
+    return {...status,failed}
+  } catch(error) {
+    await owner.force('startup')
+    throw error
+  } finally {
+    closing=true
+    clearInterval(timer)
+    clearInterval(padTimer)
+    game?.delivery.close()
+    if (page?.screen==='library') page.close?.()
+    if (interrupted?.screen==='library') interrupted.close?.()
+    await nav.dispose()
+  }
+}
