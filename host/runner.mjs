@@ -10,7 +10,8 @@ function instant(value) {
 // Schedule samples from their ordinal, so rounding each tick cannot discard
 // a fraction of a frame or accumulate a bias at non-integer rates.
 export function gameRunner(player, {now = () => performance.now(), frameNumber = 0, activeMs = 0,
-  paused = false, sleepMs = 1000, onFrame = () => {}, yieldStep = yieldTurn, input} = {}) {
+  paused = false, sleepMs = 1000, onFrame = () => {}, onSpeed = () => {},
+  yieldStep = yieldTurn, input} = {}) {
   const {fps} = timing(player.describe())
   if (![frameNumber, activeMs].every(n => Number.isSafeInteger(n) && n >= 0) ||
       !Number.isFinite(sleepMs) || sleepMs <= 0) throw RangeError('Invalid runner timing.')
@@ -26,17 +27,23 @@ export function gameRunner(player, {now = () => performance.now(), frameNumber =
     ++epoch
     input?.clear(cursor)
     paused = frozen
-    speed = 1
+    if (speed !== 1) {
+      speed = 1
+      onSpeed(speed, cursor)
+    }
     return status()
   }
   function setSpeed(rate) {
     if (rate !== 1 && rate !== 4) throw RangeError('Expected normal or accelerated speed.')
-    if (!paused) speed = rate
+    if (!paused && speed !== rate) {
+      speed = rate
+      onSpeed(speed, cursor)
+    }
   }
   async function advance(until = now()) {
     instant(until)
     if (advancing) throw Error('A runner tick is already in progress.')
-    if (until <= cursor) return status()
+    if (until < cursor) return status()
     if (paused) { cursor = until; return status() }
     if (until - cursor > sleepMs) {
       ++sleeps
@@ -45,16 +52,21 @@ export function gameRunner(player, {now = () => performance.now(), frameNumber =
     const branch = epoch
     advancing = true
     try {
-      while (cursor < until && branch === epoch) {
+      while (branch === epoch) {
+        input?.drain(cursor, setSpeed)
+        if (cursor >= until || branch !== epoch) break
+        const limit = Math.min(until, input?.nextChange() ?? Infinity)
         const next = boundary()
         const due = cursor + (next - gameMs) / speed
-        const step = due <= until + 1e-8
-        const end = step ? Math.min(until, due) : until
+        const step = due <= limit + 1e-8
+        const end = step ? Math.min(limit, due) : limit
         const delta = end - cursor
         active += delta
         gameMs = step ? next : gameMs + delta * speed
         cursor = end
-        if (!step) break
+        if (!step) continue
+        input?.drain(cursor, setSpeed)
+        if (branch !== epoch) break
         const frame = player.step(input?.sample(cursor, frameNumber + 1))
         ++frameNumber
         onFrame(frame, status())

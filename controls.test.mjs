@@ -142,3 +142,89 @@ test('edges received during catch-up reach the next sample and late delivery is 
   await runner.advance(100)
   deepEqual(samples.at(-1), [])
 })
+
+function speedFixture(speedMode = 'hold') {
+  const changes = [], edges = [], frames = []
+  const input = inputTimeline(gba, {speedMode, onApplied: edge => edges.push(edge)})
+  const player = {describe: () => gba, step: held => frames.push(held)}
+  const runner = gameRunner(player, {input, now: () => 0,
+    onSpeed: (rate, at) => changes.push([rate, at])})
+  const space = (at, down = true, repeated = false, source = 'kitty') =>
+    runner.post({action: 'fastForward', at, down, repeated, source})
+  return {runner, space, changes, frames, edges}
+}
+
+test('100 holds account for only their own duration while the display skips redraws', async () => {
+  const {runner, space, changes, frames} = speedFixture()
+  let gameMs = 0, draws = 0, lastDraw = 0
+  for (let i = 0; i < 100; ++i) {
+    const start = i * 100
+    const hold = [5, 1, 0, 32, 79][i % 5]
+    space(start)
+    space(start + hold, false)
+    const before = frames.length
+    if (!i) {
+      const tap = await runner.advance(5)
+      equal(tap.gameMs, 20)
+      equal(tap.speed, 1)
+    }
+    const status = await runner.advance(start + 100)
+    gameMs += 100 + 3 * hold
+    equal(Math.abs(status.gameMs - gameMs) < 1e-7, true)
+    equal(status.activeMs, start + 100)
+    equal(status.speed, 1)
+    equal(status.frameNumber, Math.floor(gameMs * gba.fps / 1000))
+    equal(frames.length > before, true)
+    if (i % 10 === 9) {
+      equal(frames.length - lastDraw > 59, true)
+      lastDraw = frames.length
+      ++draws
+    }
+  }
+  equal(draws, 10)
+  equal(changes.length, 200)
+  equal(frames.every(keys => keys.length === 0), true)
+})
+
+test('legacy repeats extend only the matching key and expiry splits a delayed tick', async () => {
+  const {runner, space, changes, edges} = speedFixture()
+  const press = (action, at, repeated = false) =>
+    runner.post({action, at, down: true, source: 'legacy', repeated})
+  press('a', 0)
+  space(10, true, false, 'legacy')
+  press('b', 20)
+  press('a', 40, true)
+  space(90, true, true, 'legacy')
+  equal((await runner.advance(239)).speed, 4)
+  equal((await runner.advance(240)).speed, 1)
+  const finish = await runner.advance(500)
+  equal(Math.abs(finish.gameMs - 1190) < 1e-7, true)
+  deepEqual(changes, [[4, 10], [1, 240]])
+  deepEqual(edges.filter(e => !e.down).map(e => [e.action, e.at]), [['b', 170], ['a', 190]])
+  equal(press('a', 600, true), false)
+  equal(space(601, true, true, 'legacy'), false)
+  equal((await runner.advance(700)).speed, 1)
+})
+
+test('toggle accepts only distinct presses and clears on interruption and sleep', async () => {
+  for (const source of ['kitty', 'legacy']) {
+    const {runner, space} = speedFixture('toggle')
+    space(1, true, false, source)
+    space(2, true, true, source)
+    space(3, true, false, source)
+    if (source === 'kitty') space(5, false)
+    equal((await runner.advance(201)).speed, 4)
+    space(210, true, false, source)
+    equal((await runner.advance(220)).speed, 1)
+    if (source === 'kitty') space(221, false)
+    space(401, true, false, source)
+    equal((await runner.advance(402)).speed, 4)
+    equal(runner.pause(403).speed, 1)
+    runner.resume(500)
+    equal(space(501, true, true, source), false)
+    equal((await runner.advance(502)).speed, 1)
+    space(503, true, false, source)
+    equal((await runner.advance(504)).speed, 4)
+    equal((await runner.advance(2000)).speed, 1)
+  }
+})
