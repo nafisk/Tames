@@ -128,6 +128,12 @@ async function dispatch(command) {
     let result
     switch (action) {
       case 'status': break
+      case 'picture': {
+        if (!Number.isSafeInteger(data.geometry) || data.geometry < 0) throw Error('Invalid geometry.')
+        const result = frame?.pixels ? {width: frame.width, height: frame.height,
+          aspect: frame.aspect, pixels: frame.pixels} : null
+        return reply(command, 'result', {result, geometry: data.geometry})
+      }
       case 'metrics': result = metrics?.report(audio.status().metrics); break
       case 'key': result = life.key({...data, at}); break
       case 'event': {
