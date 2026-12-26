@@ -1,5 +1,5 @@
 import {timing} from './profile.mjs'
-import {fingerprintId, limits} from '../data/storage/schema.mjs'
+import {fingerprintId, limits} from '../contracts/records.mjs'
 
 const checkpointActions = ['autosave', 'detach', 'slots', 'save-slot', 'load-slot', 'undo',
   'switch-rollback', 'capture', 'restore']

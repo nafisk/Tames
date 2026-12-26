@@ -4,7 +4,7 @@ import {join} from 'node:path'
 import {prepareGeneration, readGeneration} from './generation.mjs'
 import {syncDirectory} from '../files.mjs'
 import {checkpointIndex, classifyIndexes, initializeIndex, publishIndex, retryPublication} from './index.mjs'
-import {fingerprintId} from './schema.mjs'
+import {fingerprintId} from '../../contracts/records.mjs'
 import {pruneGenerations, retainGeneration} from './retention.mjs'
 
 const kinds = ['autosave', 'manual', 'detach', 'switch', 'barrier']

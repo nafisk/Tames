@@ -1,8 +1,8 @@
 import {checkpointIndex, classifyIndexes, initializeIndex, publishIndex, retryPublication} from './index.mjs'
 import {readGeneration, stageGeneration} from './generation.mjs'
-import {fingerprintId} from './schema.mjs'
+import {fingerprintId} from '../../contracts/records.mjs'
 import {commitTransition, resolveTransition} from './transition.mjs'
-import {captureMoment, generationSnapshot} from '../../runtime/snapshot.mjs'
+import {generationSnapshot, timedCapture} from '../../contracts/snapshot.mjs'
 import {publicationPending} from '../lock.mjs'
 
 function slotAt(index, number, revision) {
@@ -108,7 +108,7 @@ async function changePosition({lock, writer, player, open, timing}, operation, t
   let source, protectedIndex, build
   try {
     const base = initializeIndex(lock)
-    const frozen = captureMoment(player, timing)
+    const frozen = timedCapture(player.capture(), timing)
     build = frozen.build
     source = stageGeneration(lock, frozen, reference(base, build)?.id)
     protectedIndex = publishIndex(lock, base, checkpointIndex(base, build, source))

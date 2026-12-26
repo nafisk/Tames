@@ -1,5 +1,5 @@
 import {lockGame} from '../data/lock.mjs'
-import {checksum} from '../data/storage/schema.mjs'
+import {checksum} from '../contracts/records.mjs'
 import {inputTimeline} from './playback.mjs'
 import {gameRunner} from './runner.mjs'
 import {lifecycle} from './lifecycle.mjs'
@@ -8,7 +8,8 @@ import {checkpointService} from './checkpoints.mjs'
 import {measurements} from './metrics.mjs'
 import {acceptsPresentation} from '../app/startup.mjs'
 import {requireCapability} from '../systems/adapter.mjs'
-import {captureMoment,sealSnapshot} from './snapshot.mjs'
+import {sealSnapshot} from '../contracts/snapshot.mjs'
+import {captureMoment} from './snapshot.mjs'
 
 const [role, session, branch] = process.argv.slice(2)
 if (import.meta.main || role !== 'runner' || !process.send || !session || !branch)

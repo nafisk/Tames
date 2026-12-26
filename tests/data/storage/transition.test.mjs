@@ -198,10 +198,10 @@ test('a failed rollback sync keeps the journal and retry restores the earlier un
 import {serialize} from 'node:v8'
 import {mgba} from '../../../src/systems/mgba/mgba.mjs'
 import {clockRom} from '../../fixtures/cartridges.mjs'
-import {generationSnapshot} from '../../../src/runtime/snapshot.mjs'
+import {generationSnapshot} from '../../../src/contracts/snapshot.mjs'
 import {inspectRecovery,readRecoveryChoice} from '../../../src/data/storage/recovery.mjs'
 import {readGeneration} from '../../../src/data/storage/read.mjs'
-import {checksum} from '../../../src/data/storage/schema.mjs'
+import {checksum} from '../../../src/contracts/records.mjs'
 
 function compareMoment(actual,expected,context) {
   assert.deepEqual(Object.keys(actual).sort(),Object.keys(expected).sort())

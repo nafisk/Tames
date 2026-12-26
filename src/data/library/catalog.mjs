@@ -5,7 +5,7 @@ import {setTimeout as delay} from 'node:timers/promises'
 import {lockCatalog} from '../lock.mjs'
 import {home} from '../session.mjs'
 import {readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
-import {checkGame, checksum} from '../storage/schema.mjs'
+import {checkGame, checksum} from '../../contracts/records.mjs'
 
 const limit = 16 << 20
 const primary = 'library.json', mirror = 'library.backup.json', pending = 'catalog.pending.json'

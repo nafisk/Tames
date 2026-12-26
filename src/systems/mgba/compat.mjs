@@ -1,4 +1,4 @@
-import {checksum, fingerprintId} from '../../data/storage/schema.mjs'
+import {checksum, fingerprintId} from '../../contracts/records.mjs'
 
 export const cmakeOptions = Object.freeze([
   '-DCMAKE_BUILD_TYPE=Release', '-DSKIP_LIBRARY=ON', '-DDISABLE_DEPS=ON',

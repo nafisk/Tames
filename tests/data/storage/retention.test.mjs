@@ -9,7 +9,7 @@ import {readGeneration, stageGeneration} from '../../../src/data/storage/generat
 import {initializeIndex, publishIndex, checkpointIndex} from '../../../src/data/storage/index.mjs'
 import {pruneGenerations, retainGeneration} from '../../../src/data/storage/retention.mjs'
 import {saveWriter} from '../../../src/data/storage/writer.mjs'
-import {checksum, limits} from '../../../src/data/storage/schema.mjs'
+import {checksum, limits} from '../../../src/contracts/records.mjs'
 
 function setup(t, identity = game) {
   const io = storageFixture(t)

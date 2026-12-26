@@ -8,7 +8,7 @@ import {resolveTransition} from './storage/transition.mjs'
 import {inspectRecovery, recoveryFailure} from './storage/recovery.mjs'
 import {readGba} from '../systems/identity.mjs'
 import {ownedGame} from './lock.mjs'
-import {checkGame} from './storage/schema.mjs'
+import {checkGame} from '../contracts/records.mjs'
 
 function refuse(report) {
   throw Object.assign(Error('Check saved progress before opening.'), {code:'ERECOVERY', report})

@@ -3,11 +3,11 @@ import {join} from 'node:path'
 import {classifyIndexes,verifyReferences} from './index.mjs'
 import {checkRestoreIndexes,commitTransition,restoredIndex} from './transition.mjs'
 import {backupGame,cartridgeEvidence} from './portable.mjs'
-import {verifyRestoredMoment} from '../../runtime/snapshot.mjs'
 import {checkPrivateDirectory} from '../files.mjs'
 import {ownedGame} from '../lock.mjs'
 import {readGeneration} from './read.mjs'
-import {checksum, decodeRecord, fingerprintId, readGenerationPart} from './schema.mjs'
+import {checksum, fingerprintId} from '../../contracts/records.mjs'
+import {decodeRecord, readGenerationPart} from './schema.mjs'
 
 // The shell and menus share this vocabulary. Never use an exception's text
 // as display text: it can contain paths, escape sequences or game data.
@@ -187,11 +187,12 @@ export function recoveryOptions(lock,build) {
   return {report,earlier,cartridge,indexes:[state.current.status,state.previous.status]}
 }
 
-export function restoreEarlier(lock,{build,adapter,rom,shown,destination,confirmed}) {
+export function restoreEarlier(lock,{build,verify,shown,destination,confirmed}) {
   if (confirmed!=='restore-earlier') throw Error('Confirm the exact earlier position.')
   const {position}=checkedRestore(lock,build,shown)
   const ref=shown.earlier.ref
-  verifyRestoredMoment(adapter,rom,position,ref)
+  if (verify(position,ref)?.id !== ref.hash)
+    throw Error('Could not verify the earlier position.')
   const copy=backupGame(lock,destination)
   const {base,next}=checkedRestore(lock,build,shown)
   const result=commitTransition(lock,'restore',base,next,undefined,ref)

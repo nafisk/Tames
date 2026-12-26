@@ -1,5 +1,5 @@
 import {inflateRawSync} from 'node:zlib'
-import {checksum} from '../src/data/storage/schema.mjs'
+import {checksum} from '../src/contracts/records.mjs'
 import {validateGba} from '../src/systems/identity.mjs'
 import {starterData} from './bundle.mjs'
 

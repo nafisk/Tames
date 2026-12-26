@@ -1,6 +1,6 @@
 import {inflateRawSync} from 'node:zlib'
 import {expectedBuild} from './compat.mjs'
-import {fingerprintId} from '../../data/storage/schema.mjs'
+import {fingerprintId} from '../../contracts/records.mjs'
 
 export const maxStateBytes = 0x61000 + 48 + 131072 + 16
 // Both pre-clock builds share this serializer. Their RTC games lack the

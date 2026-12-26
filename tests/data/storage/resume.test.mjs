@@ -14,10 +14,11 @@ import {mgba} from '../../../src/systems/mgba/mgba.mjs'
 import {cartridges, cartridgeRom, clockRom} from '../../fixtures/cartridges.mjs'
 import {storageFixture} from '../../fixtures/storage.mjs'
 import {frameStream} from '../../../src/runtime/frame.mjs'
-import {captureMoment, generationSnapshot} from '../../../src/runtime/snapshot.mjs'
+import {generationSnapshot} from '../../../src/contracts/snapshot.mjs'
+import {captureMoment} from '../../../src/runtime/snapshot.mjs'
 import {lockGame} from '../../../src/data/lock.mjs'
 import {readGeneration, stageGeneration} from '../../../src/data/storage/generation.mjs'
-import {checksum} from '../../../src/data/storage/schema.mjs'
+import {checksum} from '../../../src/contracts/records.mjs'
 
 const space={source:'kitty', name:'space'}
 function temp(t){

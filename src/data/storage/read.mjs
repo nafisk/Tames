@@ -3,7 +3,8 @@ import {inflateRawSync} from 'node:zlib'
 import {join} from 'node:path'
 import {ownedGame} from '../lock.mjs'
 import {checkPrivateDirectory, readPrivate} from '../files.mjs'
-import {checkRef, checksum, decodeRecord, filenames, limits} from './schema.mjs'
+import {checkRef, checksum, filenames, limits} from '../../contracts/records.mjs'
+import {decodeRecord} from './schema.mjs'
 
 // Only called with length-checked metadata from a verified manifest.
 export function decodePart(bytes, meta, part) {

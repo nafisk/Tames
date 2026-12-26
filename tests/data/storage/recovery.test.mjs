@@ -7,8 +7,9 @@ import {build, game, capture} from '../../fixtures/records.mjs'
 import {lockGame} from '../../../src/data/lock.mjs'
 import {checkpointIndex, initializeIndex, publishIndex} from '../../../src/data/storage/index.mjs'
 import {stageGeneration} from '../../../src/data/storage/generation.mjs'
-import {checksum, encodeRecord} from '../../../src/data/storage/schema.mjs'
-import {inspectRecovery, openFailure, readRecoveryChoice, recoveryFailure} from '../../../src/data/storage/recovery.mjs'
+import {checksum} from '../../../src/contracts/records.mjs'
+import {encodeRecord} from '../../../src/data/storage/schema.mjs'
+import {inspectRecovery, openFailure, readRecoveryChoice, recoveryFailure, restoreEarlier} from '../../../src/data/storage/recovery.mjs'
 
 function setup(t, count = 2) {
   const f = storageFixture(t)
@@ -43,6 +44,24 @@ test('new, ready, missing game, no history, setup and busy have distinct actions
   assert.doesNotMatch(busy.explanation, /private|\x1b/)
   assert.equal(openFailure({code: 'EBUSY', owner: '\x1b[2J'}).owner, undefined)
   assert.throws(() => busy.actions.push('start'))
+})
+
+test('an unverified or mismatched restore cannot create a backup or publish the earlier save', t => {
+  const f = setup(t)
+  fs.unlinkSync(f.file(2, 'frame.bin'))
+  const shown = f.inspect()
+  assert.deepEqual(shown.earlier.ref, f.refs[0])
+  const before = f.snapshot()
+  for (const result of [undefined, true, {id:f.refs[1].hash}]) {
+    const verify = (position, ref) => {
+      assert.equal(position.manifest.id, f.refs[0].id)
+      assert.deepEqual(ref, f.refs[0])
+      return result
+    }
+    assert.throws(() => restoreEarlier(f.lock, {build, shown, verify, confirmed:'restore-earlier',
+      destination:join(f.root, 'backup')}), /Could not verify the earlier position/)
+    assert.deepEqual(f.snapshot(), before)
+  }
 })
 
 for (const [part, damage, reason] of [
@@ -158,7 +177,7 @@ test('only an empty private folder is harmless before the first save', t => {
 import {recoveryOptions} from '../../../src/data/storage/recovery.mjs'
 import {commitTransition,resolveTransition,restoredIndex} from '../../../src/data/storage/transition.mjs'
 import {classifyIndexes} from '../../../src/data/storage/index.mjs'
-import {limits} from '../../../src/data/storage/schema.mjs'
+import {limits} from '../../../src/contracts/records.mjs'
 
 for (const name of ['game.json','game.previous.json']) {
   test('oversized '+name+' permits no recovery writes or unreplayable journal',t=>{

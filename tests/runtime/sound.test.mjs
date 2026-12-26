@@ -138,7 +138,7 @@ test('the host routes stereo exactly once and mGBA keeps stepping after output d
 // A clean 2x converter repeats its first fresh pair before interpolating.
 test('restore suppresses only the hardware prefix and resets converter history without changing game state', async () => {
   const {mgba} = await import('../../src/systems/mgba/mgba.mjs')
-  const {sealSnapshot} = await import('../../src/runtime/snapshot.mjs')
+  const {sealSnapshot} = await import('../../src/contracts/snapshot.mjs')
   const {audioRom} = await import('../../tools/checks/audio-fixture.mjs')
   const {testRom} = await import('../../src/diagnostics/test-rom.mjs')
   for (const rom of [testRom(), audioRom()]) {
@@ -290,7 +290,7 @@ for (const [from, to, freshPairs] of [[0, 1, 1095], [3, 0, 1096]]) {
   test('a mid-block rate change retains only fresh stereo, resolution ' + from + ' to ' + to, async () => {
     const {testRom} = await import('../../src/diagnostics/test-rom.mjs')
     const {mgba} = await import('../../src/systems/mgba/mgba.mjs')
-    const {sealSnapshot} = await import('../../src/runtime/snapshot.mjs')
+    const {sealSnapshot} = await import('../../src/contracts/snapshot.mjs')
     const rom = testRom()
     const loop = [0xe3a00301, 0xe59f1004, 0xe1c018b8, 0xeafffffd, 0x200 | (from << 14)]
     loop.forEach((word, i) => rom.writeUInt32LE(word, 0xc0 + i * 4))
@@ -338,7 +338,7 @@ for (const change of ['speed', 'mute', 'pause', 'device', 'during step', 'retry'
   test(change + ' discards the queued, partial and hardware markers on both channels', async () => {
     const {mgba} = await import('../../src/systems/mgba/mgba.mjs')
     const {audioRom} = await import('../../tools/checks/audio-fixture.mjs')
-    const {sealSnapshot} = await import('../../src/runtime/snapshot.mjs')
+    const {sealSnapshot} = await import('../../src/contracts/snapshot.mjs')
     const game = mgba.open(audioRom({onsetOnly: true}))
     let audio, output, changed = false, available = true, resets = 0
     function open() {

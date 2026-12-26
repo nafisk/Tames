@@ -9,7 +9,7 @@ from candidate import command, environment, ROOT, Terminal
 SEED = """
 import {libraryEntry,updateCatalog} from './src/data/library/catalog.mjs'
 import {testRom} from './src/diagnostics/test-rom.mjs'
-import {checksum} from './src/data/storage/schema.mjs'
+import {checksum} from './src/contracts/records.mjs'
 import {join} from 'node:path'
 import fs from 'node:fs'
 const {HOME,TAMES_HOME}=process.env

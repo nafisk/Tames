@@ -4,7 +4,7 @@ import {basename, dirname, extname, join, resolve} from 'node:path'
 import {systems} from '../../systems/profile.mjs'
 import {checkPrivateDirectory, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
 import {privateDirectory} from '../lock.mjs'
-import {checkGame} from '../storage/schema.mjs'
+import {checkGame} from '../../contracts/records.mjs'
 
 function profileFor(system) {
   const profile = systems.find(item => item.id === system)
