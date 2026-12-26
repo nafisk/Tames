@@ -5,6 +5,7 @@ function samePicture(a, b) {
   if (!a || a.kind !== 'ordinary' || b.kind !== 'ordinary' || b.force) return false
   const x = a.frame, y = b.frame
   return a.layout === b.layout && a.hideHud === b.hideHud && a.video === b.video &&
+    a.toast === b.toast && a.retryKey === b.retryKey &&
     a.smooth === b.smooth && a.label === b.label && x.width === y.width && x.height === y.height &&
     x.aspect === y.aspect && bytes(x.pixels).equals(bytes(y.pixels))
 }
@@ -97,7 +98,9 @@ export function frameDelivery(view, metrics) {
       const response = await runner.request('picture', {geometry: token.geometry, first: kind === 'first'})
       if (token !== target || !sameTarget(token, response)) return skip('stale')
       if (!response.result) return skip('empty')
-      return offer(token, {...settings, frame: response.result, ticket: response.sequence,
+      const {observe,...options}=settings
+      observe?.(response)
+      return offer(token, {...options, frame: response.result, ticket: response.sequence,
         frameNumber: response.status.frameNumber}, kind)
     } finally {
       if (pulling === token) pulling = undefined

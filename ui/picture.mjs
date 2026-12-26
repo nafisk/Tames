@@ -1,6 +1,8 @@
 import {TextRenderable} from '@opentui/core'
 import {display, videoModes, layouts} from '../display.mjs'
 import {submitPicture} from '../terminal/video.mjs'
+import {cellTools} from './layout.mjs'
+import {overlay} from './feedback.mjs'
 
 export function pictures(renderer, state, metrics) {
   const footer = new TextRenderable(renderer, {
@@ -14,7 +16,7 @@ export function pictures(renderer, state, metrics) {
     footer.visible = blocked = false
   }
   async function show({frame, pane, video = 'Sharp', layout = 'Fit', hideHud, smooth,
-    label = '', force, frameNumber}) {
+    label = '', force, frameNumber, toast, retryKey='G'}) {
     const {width, height, pixels, aspect} = frame
     if (!(pixels instanceof Uint32Array) || width * height !== pixels.length ||
         ![width, height].every(n => Number.isSafeInteger(n) && n > 0 && n <= 4096) ||
@@ -23,17 +25,21 @@ export function pictures(renderer, state, metrics) {
       throw Error('Invalid picture.')
     if (width !== game?.width || height !== game?.height || aspect !== game?.aspect) {
       clear()
-      game = {width, height, pixels, aspect}
+      game = {width, height, pixels:pixels.slice(), aspect}
       screen = display(renderer, game)
     } else game.pixels.set(pixels)
+    if (hideHud && toast && video!=='Blocks') overlay(game,toast)
     for (let attempt = 0; attempt < 2; ++attempt) {
       const before = state()
       const target = blocked ? {...pane, protocol: 'blocks', reason: 'Upload failed'} : pane
       const info = screen.draw({layout, video, smooth}, frameNumber, hideHud, force || attempt, target)
-      const line = (info.reason ? info.method : label || info.method)
-        .replace(/[\p{Cc}\p{Bidi_Control}]/gu, '').slice(0, renderer.width)
-      footer.visible = !hideHud || !!info.notice
-      footer.content = line
+      const blockToast = hideHud && info.protocol==='blocks' && !!toast
+      const feedback = [info.reason && info.method.replace('retry G','retry '+retryKey),
+        info.box.reason || (info.box.gridAdjusted?'Adjusted to grid':'')].filter(Boolean).join(' · ')
+      const text = [feedback,blockToast?toast:label].filter(Boolean).join('   ') || info.method
+      footer.visible = !hideHud || !!info.notice || blockToast || !!info.box.reason
+      footer.content = cellTools(renderer.widthMethod).clip(
+        text.replace(/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/gu,''),renderer.width)
       footer.top = renderer.height - 1
       const success = !info.skipped && await submitPicture({renderer, state, before,
         failed: () => info.protocol !== 'blocks' && screen.failed})

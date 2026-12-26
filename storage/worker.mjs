@@ -12,7 +12,7 @@ import {saveWriter} from './writer.mjs'
 import {generationSnapshot} from '../host/snapshot.mjs'
 
 const {game, build, root = home, session, route} = workerData
-let lock, writer, launch, published
+let lock, writer, launch, published, preferences
 function status() {
   return {...writer.status(), uncertain: publicationPending(lock) || !!published,
     launchCommitted: ['target','recorded','library-failed'].includes(published?.status)}
@@ -29,6 +29,7 @@ async function open() {
   if (route) {
     const {prepareLaunch} = await import('./launch.mjs')
     launch = await prepareLaunch(lock, build, route)
+    preferences = launch.preferences
   }
   const report = inspectRecovery(lock, build)
   if (!['new', 'ready'].includes(report.reason)) throw Object.assign(Error('Recovery required.'), {code: 'ERECOVERY'})
@@ -62,6 +63,14 @@ try {
         result = published
         published = undefined
         launch = undefined
+      } else if (op === 'preference' && preferences && !launch) {
+        // Invalid input is a settings error, never a failed checkpoint.
+        try {
+          const {field,value}=request
+          if (!['video','layout','smooth','statusRow','volume','muted'].includes(field))
+            throw Error('Unknown shortcut.')
+          result = preferences.edit('game',field,value)
+        } catch { result = {rejected:true} }
       } else if (op === 'copy') {
         result = exportFrozen(lock, request.snapshot, request.destination)
       } else if (op === 'return') {
