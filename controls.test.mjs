@@ -7,6 +7,10 @@ import {gba} from './host/profile.mjs'
 import {gameRunner} from './host/runner.mjs'
 import {keypadRom, keypadLog} from './fixtures/keypad.mjs'
 import {testRom} from './test-rom.mjs'
+import {terminalInput} from './terminal/input.mjs'
+import {inputFocus} from './ui/focus.mjs'
+import {bindings} from './ui/bindings.mjs'
+import {simulated} from './fixtures/console.mjs'
 
 // Reuse the fixture's cartridge header. This ARM loop copies the active-low
 // KEYINPUT register to SRAM, so the test reads exactly what a game sees.
@@ -60,7 +64,7 @@ test('Kitty key presses and releases reach all ten GBA buttons through mGBA',t=>
 // Expected bit order comes from the hardware register captured by the
 // fixture, independently of the adapter's libretro bit translation.
 const physical = ['x', 'z', 'backspace', 'return', 'right', 'left', 'up', 'down', 's', 'a']
-async function sweep(bindings) {
+async function sweep(map) {
   const player = mgba.open(keypadRom())
   try {
     player.step()
@@ -69,28 +73,64 @@ async function sweep(bindings) {
     const dt = 1000 / player.describe().fps
     const input = inputTimeline(gba, {controllerOrigin: 7000, runnerOrigin: 6000})
     const runner = gameRunner(player, {input, now: () => 1000})
+    const keys=bindings({actual:{bindings:map}})
+    const focus=inputFocus({source:'kitty',resolve:keys.resolve})
+    focus.presented(focus.status().epoch)
+    const codes=[120,122,127,13,'C','D','A','B',115,97]
+    let receipt=0
+    const parser=terminalInput(event=>{
+      const command=focus.route(event,receipt)
+      equal(command.type,'key')
+      equal(runner.post({...command.data,at:receipt}),true)
+    })
+    function report(bit,at,type) {
+      receipt=at
+      const code=codes[bit]
+      parser.push(Buffer.from(typeof code==='number'?
+        '\x1b['+code+';1:'+type+'u':'\x1b[1;1:'+type+code))
+    }
     const expected = []
-    for (const [bit, key] of physical.entries()) {
-      const action = Object.keys(bindings).find(name => bindings[name] === key)
+    for (const bit of physical.keys()) {
       for (let ms = 0; ms <= 16; ms++) {
         const at = expected.length * dt + ms
-        runner.post({action, at, down: true})
-        runner.post({action, at: at + 5, down: false})
+        report(bit,at,1)
+        report(bit,at+5,3)
         expected.push(1 << bit, 0)
         await runner.advance(1000 + expected.length * dt)
       }
     }
+    parser.reset()
     const {samples} = keypadLog(player.readMemory())
-    return {expected, actual: samples.slice(start)}
+    return {expected, actual: samples.slice(start),late:input.status().late}
   } finally { player.close() }
 }
 
-test('the hardware register sees every 5 ms tap at offsets 0–16 ms for all ten keys', async () => {
+test('the hardware register sees every 5 ms tap at offsets 0–16 ms for all ten keys', async t => {
   const normal = await sweep(gba.bindings)
   deepEqual(normal.actual, normal.expected)
+  t.diagnostic('Kitty reports · '+normal.actual.length+' hardware samples, '+normal.late+' edges at or behind the last sampled boundary')
   const swapped = await sweep({...gba.bindings, l: 's', r: 'a'})
   throws(() => deepEqual(swapped.actual, swapped.expected))
   equal(swapped.actual[8 * 34], 512)
+})
+
+test('a release-less terminal extends a held button from the active console profile',()=>{
+  const map=bindings({actual:{bindings:simulated.bindings}})
+  const focus=inputFocus({source:'legacy',profile:simulated,resolve:map.resolve})
+  focus.presented(focus.status().epoch)
+  const input=inputTimeline(simulated)
+  for (const [at,repeated] of [[0,false],[120,true]]) {
+    const event={type:'key',key:{name:'j',eventType:'press'}}
+    const edge=focus.route(event,at).data
+    equal(edge.action,'jump')
+    equal(edge.repeated,repeated)
+    input.post({...edge,at})
+    deepEqual(input.sample(at+10,at?2:1),['jump'])
+  }
+  input.drain(269,()=>{})
+  deepEqual(input.sample(269,3),['jump'])
+  input.drain(270,()=>{})
+  deepEqual(input.sample(270,4),[])
 })
 
 test('repeat, chords and separate taps are sampled once per button per frame', async t => {
