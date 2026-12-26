@@ -16,6 +16,7 @@ const bufferLen = {arguments:['buffer','uint32'],return:'int32'}
 const size = {arguments:[],return:'uint32'}
 const symbols = {
   gba_build:bufferLen,
+  gba_frame_status:{arguments:[],return:'int32'}, gba_seed_frame:bufferLen,
   gba_open:bufferLen, gba_close:{arguments:[],return:'void'},
   gba_run:{arguments:['uint32','uint32','buffer','uint32'],return:'void'},
   gba_volume:{arguments:['uint32'],return:'int32'}, sound_played:size,
@@ -51,7 +52,8 @@ export function restoreCheckpoint(core, saved, build, screen) {
   const state=unpack(saved.state,4*1024*1024)
   const picture=unpack(saved.picture,screen.length)
   if(picture.length!==screen.length || state.length===0 ||
-      (ram.length&&!core.gba_write_ram(ram,ram.length)) || !core.gba_restore(state,state.length))
+      (ram.length&&!core.gba_write_ram(ram,ram.length)) || !core.gba_restore(state,state.length) ||
+      !core.gba_seed_frame(picture, picture.length))
     throw Error('mGBA could not restore the session. The previous checkpoint was kept.')
   picture.copy(screen)
 }
@@ -94,7 +96,11 @@ export function openGame(rom,saved=null) {
         const audio = Buffer.alloc(4096 * 4)
         const count = core.gba_step(retroPad(buttons), screen, audio, audio.length / 4)
         if (count < 0) throw Error('Unexpected stereo sample count')
-        return {pixels: pixels.slice(), samples: new Int16Array(audio.buffer, audio.byteOffset, count * 2)}
+        const status = core.gba_frame_status()
+        if (status < 0) throw Error('Invalid software video frame')
+        return {pixels: status ? pixels.slice() : null, duplicate: status === 2,
+          width: gba.width, height: gba.height, aspect: gba.aspect,
+          samples: new Int16Array(audio.buffer, audio.byteOffset, count * 2)}
       },
       resetAudio() { live(); core.gba_reset_audio() },
       reset() { live(); core.gba_reset(); screen.fill(0) },

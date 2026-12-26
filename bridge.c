@@ -6,6 +6,11 @@
 #include "libretro.h"
 #include "sound.h"
 #include "build-info.h"
+#include "native/frame.h"
+
+_Static_assert(RGB1555 == (int)RETRO_PIXEL_FORMAT_0RGB1555 &&
+               RGB565 == (int)RETRO_PIXEL_FORMAT_RGB565 &&
+               XRGB8888 == (int)RETRO_PIXEL_FORMAT_XRGB8888, "Unexpected libretro pixel formats");
 
 extern const uint32_t GBASavestateVersion;
 
@@ -24,16 +29,14 @@ static size_t room, written;
 static bool overflow;
 static unsigned keys;
 static double fps, sample_rate;
-static enum retro_pixel_format format;
-static uint32_t frame[HEIGHT][WIDTH];
+static enum software_format format;
+static uint32_t frame[HEIGHT * WIDTH];
+static bool fresh, invalid_frame;
 
 static bool environment(unsigned cmd, void *data) {
     switch (cmd) {
     case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT:
-        format = *(const enum retro_pixel_format *)data;
-        return format == RETRO_PIXEL_FORMAT_RGB565 ||
-               format == RETRO_PIXEL_FORMAT_0RGB1555 ||
-               format == RETRO_PIXEL_FORMAT_XRGB8888;
+        return data && accept_format(&format, *(const enum retro_pixel_format *)data);
     case RETRO_ENVIRONMENT_GET_CAN_DUPE:
         *(bool *)data = true;
         return true;
@@ -44,37 +47,30 @@ static bool environment(unsigned cmd, void *data) {
     }
 }
 
-static uint32_t expand5(unsigned n) {
-    return (n << 3) | (n >> 2);
+static void video(const void *data, unsigned width, unsigned height, size_t pitch) {
+    // NULL repeats the last successful callback. There is no picture until
+    // the first real callback or an explicitly restored frame.
+    if (!data) return;
+    if (width != WIDTH || height != HEIGHT || data == RETRO_HW_FRAME_BUFFER_VALID ||
+        !copy_software_frame(frame, WIDTH * HEIGHT, data, SIZE_MAX, format, width, height, pitch)) {
+        invalid_frame = true;
+        return;
+    }
+    fresh = have_frame = true;
 }
 
-static void video(const void *data, unsigned width, unsigned height, size_t pitch) {
-    /* A NULL callback repeats the previous image. The core owns data only
-       for the duration of the callback, and its stride can exceed 240. */
-    bool wide = format == RETRO_PIXEL_FORMAT_XRGB8888;
-    bool rgb565 = format == RETRO_PIXEL_FORMAT_RGB565;
-    if (!data || data == RETRO_HW_FRAME_BUFFER_VALID ||
-        width != WIDTH || height != HEIGHT || pitch < WIDTH * (wide ? 4u : 2u))
-        return;
-    for (unsigned y = 0; y < HEIGHT; ++y) {
-        const uint8_t *row = (const uint8_t *)data + y * pitch;
-        for (unsigned x = 0; x < WIDTH; ++x) {
-            if (wide) {
-                uint32_t p;
-                memcpy(&p, row + 4*x, sizeof p);
-                frame[y][x] = p & 0xffffffu;
-            } else {
-                uint16_t p;
-                memcpy(&p, row + 2*x, sizeof p);
-                unsigned r = (p >> (rgb565 ? 11 : 10)) & 31;
-                unsigned g = (p >> 5) & (rgb565 ? 63 : 31);
-                unsigned b = p & 31;
-                g = rgb565 ? ((g << 2) | (g >> 4)) : expand5(g);
-                frame[y][x] = (expand5(r) << 16) | (g << 8) | expand5(b);
-            }
-        }
-    }
+int gba_frame_status(void) {
+    if (!loaded || invalid_frame) return -1;
+    return !have_frame ? 0 : fresh ? 1 : 2;
+}
+
+int gba_seed_frame(const uint8_t *src, unsigned length) {
+    if (!loaded || !src || length != sizeof(frame)) return 0;
+    memcpy(frame, src, length);
+    for (size_t i = 0; i < WIDTH * HEIGHT; ++i) frame[i] |= 0xff000000u;
+    fresh = invalid_frame = false;
     have_frame = true;
+    return 1;
 }
 
 static size_t batch(const int16_t *samples, size_t count) {
@@ -118,7 +114,8 @@ int gba_open(const uint8_t *rom, unsigned len) {
     // Even a second JS module or worker can map this same library.
     // Only a successful open owns the matching close.
     if (atomic_exchange(&claimed, true)) return -1;
-    format = RETRO_PIXEL_FORMAT_0RGB1555;
+    format = RGB1555;
+    have_frame = fresh = invalid_frame = false;
     retro_set_environment(environment);
     retro_set_video_refresh(video);
     retro_set_audio_sample(audio);
@@ -160,8 +157,14 @@ void gba_run(unsigned count, unsigned buttons, uint32_t *out, unsigned speed) {
     if (!loaded) return;
     keys = buttons;
     sound_speed(speed);
-    for (unsigned i = 0; i < count; ++i) retro_run();
-    if (out && have_frame) memcpy(out, frame, sizeof frame);
+    invalid_frame = false;
+    for (unsigned i = 0; i < count; ++i) {
+        fresh = false;
+        retro_run();
+    }
+    // The original v1 player and its on-disk pictures use 0x00RRGGBB.
+    if (out && have_frame)
+        for (size_t i = 0; i < WIDTH * HEIGHT; ++i) out[i] = frame[i] & 0xffffffu;
 }
 
 int gba_step(unsigned buttons, uint32_t *out, int16_t *samples, unsigned capacity) {
@@ -170,7 +173,8 @@ int gba_step(unsigned buttons, uint32_t *out, int16_t *samples, unsigned capacit
     written = 0;
     overflow = false;
     capture = samples;
-    gba_run(1, buttons, out, 1);
+    gba_run(1, buttons, NULL, 1);
+    if (have_frame && !invalid_frame) memcpy(out, frame, sizeof frame);
     capture = NULL;
     return overflow || written > INT_MAX ? -1 : (int)written;
 }

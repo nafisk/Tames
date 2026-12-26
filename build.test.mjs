@@ -34,7 +34,8 @@ test('the active library reports the entire native fingerprint and saves it with
 
 test('every incompatible field blocks restore before any native write or deserialization', t => {
   const saved = checkpoint()
-  const core = {gba_write_ram: t.mock.fn(() => 1), gba_restore: t.mock.fn(() => 1)}
+  const core = {gba_write_ram: t.mock.fn(() => 1), gba_restore: t.mock.fn(() => 1),
+    gba_seed_frame: t.mock.fn(() => 1)}
   const screen = Buffer.alloc(240 * 160 * 4)
   const build = nativeBuild()
   for (const [field, value] of Object.entries({
@@ -53,6 +54,7 @@ test('every incompatible field blocks restore before any native write or deseria
   assert.throws(() => restoreCheckpoint(core, {...saved, fingerprint: null}, build, screen))
   assert.equal(core.gba_write_ram.mock.callCount(), 0)
   assert.equal(core.gba_restore.mock.callCount(), 0)
+  assert.equal(core.gba_seed_frame.mock.callCount(), 0)
   restoreCheckpoint(core, saved, build, screen)
   assert.equal(core.gba_restore.mock.callCount(), 1)
 })
