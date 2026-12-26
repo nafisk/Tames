@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {EventEmitter} from 'node:events'
 import {execFileSync} from 'node:child_process'
 import {storageFixture} from '../fixtures/storage.mjs'
+import {inspectAudio} from '../../src/app/probe.mjs'
 import {measurePane} from '../../src/terminal/pane.mjs'
 import {openMeasuredTerminal} from '../../src/terminal/session.mjs'
 import {launchPreview} from '../../src/diagnostics/preview.mjs'
@@ -73,7 +74,7 @@ test('resize invalidates at once and only probes the latest size after a stalled
   } finally {pane.stop()}
 })
 
-test('only the preview controller loads scene data, and the preview screen is a pure model', t => {
+function importTrace(t) {
   const {root, env, snapshot} = storageFixture(t)
   // Fresh graphs keep module caching in one path from hiding edges in the other.
   function trace(...entries) {
@@ -94,6 +95,30 @@ test('only the preview controller loads scene data, and the preview screen is a 
       process.stdout.write(JSON.stringify([...seen]))
     `, source, ...entries], {cwd:root, env, encoding:'utf8', timeout:10000}))
   }
+  return {trace, snapshot}
+}
+
+test('opening the byte-only session module does not initialize keyboard or renderer bindings', t => {
+  const {trace, snapshot} = importTrace(t)
+  const imports = trace('terminal/session.mjs')
+  assert.ok(imports.includes('app/supervisor.mjs'))
+  for (const path of ['terminal/input.mjs', 'terminal/view/view.mjs', '@opentui/core', 'node:ffi'])
+    assert.ok(!imports.includes(path), path)
+  assert.deepEqual(snapshot(), [])
+})
+
+test('pane and presenter imports do not start an app, emulator or runtime session', t => {
+  const {trace, snapshot} = importTrace(t)
+  const imports = trace('terminal/pane.mjs', 'terminal/view/view.mjs')
+  assert.ok(imports.includes('contracts/metrics.mjs'))
+  assert.ok(imports.includes('terminal/view/writer.mjs'))
+  assert.deepEqual(imports.filter(name => /^(app|runtime|data|systems|diagnostics)\//.test(name)), [])
+  assert.deepEqual(trace('contracts/metrics.mjs'), ['contracts/metrics.mjs'])
+  assert.deepEqual(snapshot(), [])
+})
+
+test('only the preview controller loads scene data, and the preview screen is a pure model', t => {
+  const {trace, snapshot} = importTrace(t)
   const play = trace('app/application.mjs', 'terminal/view/view.mjs')
   const preview = trace('diagnostics/preview.mjs')
   for (const path of ['terminal/session.mjs', 'app/view-channel.mjs']) {
@@ -155,6 +180,27 @@ function terminalFixture(request, raw = false) {
   }
   return {options, input, restored}
 }
+
+test('an unavailable audio device does not prevent a pane report, and no probe means untested', async () => {
+  let calls = 0
+  for (const supplied of [false, true]) {
+    const {options, restored} = terminalFixture(async type => type === 'info' ? {columns:120,rows:41} : undefined)
+    delete options.pane.audio
+    if (supplied) options.pane.audio = () => inspectAudio({run:async () => {
+      ++calls
+      return {status:'ok', output:'no-output\n'}
+    }})
+    const owner = await openMeasuredTerminal(options)
+    try {
+      const report = await owner.measured
+      assert.equal(report.audio.status, supplied ? 'no-output' : 'untested')
+      assert.equal(report.state.columns, 120)
+      assert.equal(report.state.rows, 41)
+      assert.equal(calls, Number(supplied))
+    } finally { await owner.close() }
+    restored()
+  }
+})
 
 test('measurement failures release the keyboard, raw mode, pane and signal listeners', async () => {
   for (const raw of [false, true]) {

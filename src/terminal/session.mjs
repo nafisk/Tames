@@ -1,6 +1,5 @@
 import {openView} from '../app/view-channel.mjs'
 import {supervise} from '../app/supervisor.mjs'
-import {terminalInput} from './input.mjs'
 import {terminalProbes} from './probes.mjs'
 import {measurePane} from './pane.mjs'
 
@@ -19,6 +18,8 @@ export async function openTerminal({createView = openView, ...options}) {
 // Live screens share one keyboard owner. Pending probe replies are never
 // forwarded as input, even on the pause menu or during a slow repaint.
 export async function openMeasuredTerminal({onInput, pane: options = {}, ...config}) {
+  // A byte-only session never needs OpenTUI's keyboard parser or its FFI.
+  const {terminalInput} = await import('./input.mjs')
   const probes = terminalProbes()
   let pane, focused = true, canRecheck = true
   const input = terminalInput(event => {

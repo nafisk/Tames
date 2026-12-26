@@ -1,5 +1,4 @@
 import {terminalProbes, graphicsProbe} from './probes.mjs'
-import {inspectAudio} from '../app/probe.mjs'
 
 // Accessing stdout installs Node's SIGWINCH size refresh. Do this before
 // our listener so even the first resize sees the new dimensions.
@@ -10,7 +9,7 @@ const terminalSize = output => () => ({width: output.columns, height: output.row
 // schedules at most one follow-up check against the newest geometry.
 export function measurePane({view, probes = terminalProbes(), events = process,
   size = terminalSize(process.stdout),
-  audio = inspectAudio, invalidate = () => {}, report = () => {}, failure = () => {},
+  audio = () => ({status:'untested'}), invalidate = () => {}, report = () => {}, failure = () => {},
   startup, waitMs = 310}) {
   let epoch = 0, checking, pending, stopped = false, recreate = false, latest
   let starting
