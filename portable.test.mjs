@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import fs from 'node:fs'
 import {join} from 'node:path'
-import {cartridgeRom, clockRom} from './fixtures/cartridges.mjs'
+import {cartridges, cartridgeRom, clockRom} from './fixtures/cartridges.mjs'
 import {storageFixture} from './fixtures/storage.mjs'
 import {captureMoment, generationSnapshot} from './host/snapshot.mjs'
 import {mgba} from './mgba.mjs'
@@ -219,8 +219,9 @@ test('trial and cancellation preserve the entire game. Backup failure prevents t
   assert.deepEqual(f.snapshot(), before)
 })
 
-test('the adopted copy survives another in-game write and reopening. Preview pixels do not alias it', t => {
-  const f = sample(t)
+for (const {id,size} of cartridges.filter(device=>device.size)) test(id +
+    ' adoption survives another in-game write and reopening without aliasing preview pixels', t => {
+  const f = sample(t,id)
   const pending = trial(f, removeState(f))
   const expected = Buffer.from(pending.frame)
   pending.frame.fill(0)
@@ -234,6 +235,7 @@ test('the adopted copy survives another in-game write and reopening. Preview pix
   let ref = initializeIndex(f.lock).histories[0].current
   const data = readGeneration(f.lock, ref)
   assert.deepEqual(data.payloads.frame, expected)
+  assert.equal(data.payloads.battery.length,size)
   const player = mgba.open(f.rom)
   try {
     player.restore(generationSnapshot(data, ref))
@@ -250,7 +252,9 @@ test('the adopted copy survives another in-game write and reopening. Preview pix
   const restored = mgba.open(f.rom)
   try {
     restored.restore(generationSnapshot(readGeneration(f.lock, ref), ref))
-    assert.equal(restored.readMemory()[1], 0x18)
+    const expectedMemory=Buffer.from(data.payloads.battery)
+    expectedMemory[1]=0x18
+    assert.deepEqual(restored.readMemory(),expectedMemory)
   } finally { restored.close() }
   assert.deepEqual(fs.readFileSync(original), f.moment.payloads.battery)
 })
