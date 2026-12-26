@@ -43,6 +43,7 @@ export function playSession(game, {pane, now = () => performance.now(), videoFor
       id:sequence => session + '-' + sequence,
       bind:geometry => delivery.bind({session, branch, geometry}),
       pull:options => delivery.pull(runner, options),
+      isCurrentPicture:receipt => delivery.isCurrentPicture(receipt),
       invalidate:() => delivery.invalidate()
     }
   })

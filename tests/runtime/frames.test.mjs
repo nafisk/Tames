@@ -1,4 +1,4 @@
-import {presentToMemory} from '../fixtures/presentation.mjs'
+import {memoryPaint, presentToMemory} from '../fixtures/presentation.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {openSync, closeSync, readFileSync} from 'node:fs'
@@ -11,15 +11,14 @@ import {keypadRom} from '../fixtures/keypad.mjs'
 
 const identity = {session: 'one', branch: 'a', geometry: 1}
 function picture(n, epoch=1, color=n) {
-  return {frameNumber: n, pane: {epoch}, frame: {width: 1, height: 1, aspect: 1, pixels: Uint32Array.of(color)}}
+  return {ticket: n, frameNumber: n, pane: {epoch}, frame: {width: 1, height: 1, aspect: 1, pixels: Uint32Array.of(color)}}
 }
 function slow() {
   const calls = [], metrics = measurements()
   const queue = frameDelivery({request(name, data) {
     assert.equal(name, 'frame')
-    const {session, branch, geometry, sequence} = data
     const ack = Promise.withResolvers()
-    calls.push({data, finish: overrides => ack.resolve({session, branch, geometry, sequence, submitted: true, ...overrides})})
+    calls.push({data, finish: overrides => ack.resolve({...memoryPaint(data), ...overrides})})
     return ack.promise
   }}, metrics)
   return {calls, queue, metrics}

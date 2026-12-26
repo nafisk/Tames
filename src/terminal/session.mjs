@@ -45,7 +45,7 @@ export async function openMeasuredTerminal({onInput, pane: options = {}, ...conf
   })
   // Claim raw input before OpenTUI emits any queries. Otherwise early
   // responses can be echoed, missed or mistaken for the next measurement.
-  const output = {...config.output, deferred: true}
+  const output = {...config.output, deferred: true, currentPane: () => focused ? pane?.current : undefined}
   const owner = await openTerminal({...config, output, probes, onBytes: input.push})
   function failure() { return owner.force('measurement') }
   owner.closed.then(() => { pane?.stop(); input.reset() })

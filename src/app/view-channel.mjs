@@ -2,7 +2,7 @@ import {fork} from 'node:child_process'
 
 // fd 1 belongs to OpenTUI. Only commands, replies and acknowledgments
 // cross this IPC channel. No terminal bytes flow back through the parent.
-export async function openView({fd = 1, width = 80, height = 24, measure = false, deferred = false} = {}) {
+export async function openView({fd = 1, width = 80, height = 24, measure = false, deferred = false, currentPane} = {}) {
   const child = fork(new URL('../terminal/view/view.mjs', import.meta.url), [], {
     stdio: ['ignore', fd, 'ignore', 'ipc'], execArgv: ['--experimental-ffi'],
     serialization: 'advanced'
@@ -30,13 +30,15 @@ export async function openView({fd = 1, width = 80, height = 24, measure = false
     if (!op) return
     pending.delete(message.sequence)
     if (op.picture) --pictures
-    if (message.ok) op.resolve(op.metrics && message.value ? {...message.value, peakPending: peak} : message.value)
+    if (message.action !== op.action) op.reject(Error('Unexpected view reply.'))
+    else if (message.ok === true) op.resolve(op.metrics && message.value ? {...message.value, peakPending: peak} : message.value)
     else op.reject(Error('Terminal output failed.'))
   })
   async function request(type, data) {
     if (closing || !child.connected) throw Error('View is closed.')
     if (pending.size >= 32) throw Error('View is busy.')
     const op = Promise.withResolvers(), id = ++sequence
+    op.action = type
     op.ordinary = type === 'cells' || type === 'frame' && data?.kind === 'ordinary'
     op.metrics = type === 'metrics'
     if (measure && (type === 'text' || type === 'frame' || type === 'screen')) {
@@ -63,6 +65,10 @@ export async function openView({fd = 1, width = 80, height = 24, measure = false
   try {
     const ready = deferred ? null : await request('start', {width, height, measure})
     return Object.freeze({ready, pid: child.pid, request, close, closed: exit.promise, disconnect: stop,
+      // An unmeasured standalone view has no revision owner. A measured
+      // view in transition must reject even a same-size delayed paint.
+      get paneRevision() { return currentPane ? currentPane()?.epoch ?? null : undefined },
+      get paneState() { return currentPane?.()?.state },
       waitForFrame() {
         return Promise.all([...pending.values()].filter(op => op.ordinary).map(op => op.promise))
       },

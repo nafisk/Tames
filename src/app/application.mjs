@@ -26,6 +26,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     usage(initial.message ?? 'Run tames doctor and check the game path.')
   let owner,game,play,pane,page,interrupted,question,closing=false,focused=true,checking=true,returningHome=false
   let failed=explicit && !!initial.error,timer,padTimer,fatal,queue=Promise.resolve()
+  let waitingForPane
   let focus=inputFocus({owner:'menu',resolve:()=>undefined})
   const context=()=>({pane,runner:game?.runner,play})
   const refresh=()=>owner.pane.refresh('retry')
@@ -46,7 +47,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     queue=queue.then(()=>{if (!closing) return operation()}).catch(problem)
   }
   function paint() {
-    if (closing || checking || !pane || !focus.status().focused) return
+    if (closing || checking || !pane || !focus.status().focused || waitingForPane && !focus.status().tiny) return
     if (!page && !focus.status().tiny) return
     const current=page
     const model={...current?.model,playing:!!play}
@@ -98,9 +99,23 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
       question=undefined
     }
   }
+  function usablePane() {
+    return !checking && focused && pane?.state.columns>=12 && pane.state.rows>=5
+  }
+  function rollbackPane() {
+    focus.interrupt()
+    if (closing) return
+    if (usablePane()) return pane
+    waitingForPane=Promise.withResolvers()
+    return waitingForPane.promise
+  }
+  function finishWait(reading) {
+    waitingForPane?.resolve(reading)
+    waitingForPane=undefined
+  }
   function launchOptions(choice) {
     return {root,pane,choice,view:owner.view,measure,audioSink,scripted,resolve,setRunner:owner.setRunner,
-      confirmLeave,onSaveFailure:reply=>enqueue(()=>recover(reply)),
+      confirmLeave,rollbackPane,onSaveFailure:reply=>enqueue(()=>recover(reply)),
       async beforePresent(runner) {
         if (!focused) await runner.request('event',{type:'blur'})
         const {columns,rows}=pane.state
@@ -123,9 +138,12 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     }
     if (result.switched || !result.runner || result.screen==='recovery') return result
     if (result.first!==game.first) {
+      const {tiny}=focus.status()
       game=result
       play=playSession(game,{pane})
       focus=play.focus
+      if (!focused) terminal({type:'focus',focused})
+      if (tiny) terminal({type:'resize',columns:0,rows:0})
       play.update(await game.runner.request('event',{type:'menu'}))
     }
     return result.failure ?? play.pause()
@@ -291,11 +309,12 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     checking=false
     focus.keyboard(pane.source,game?.runner.now() ?? performance.now())
     play?.resize(pane)
+    if (waitingForPane && usablePane()) return finishWait(pane)
     redraw()
   }
 
   owner=await openMeasuredTerminal({onInput:input,output:{measure},pane:{audio:inspectAudio,invalidate,report}})
-  owner.closed.then(()=>{closing=true;question?.answer.resolve(false)})
+  owner.closed.then(()=>{closing=true;finishWait();question?.answer.resolve(false)})
   try {
     await owner.measured
     if (!closing && pane) {

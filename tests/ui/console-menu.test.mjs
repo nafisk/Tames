@@ -1,3 +1,4 @@
+import {memoryPaint} from '../fixtures/presentation.mjs'
 import {test} from 'node:test'
 import {libraryPages} from '../../src/app/library.mjs'
 import assert from 'node:assert/strict'
@@ -381,8 +382,7 @@ test('Per-game sessions stay independent and Save & return home vs Save & detach
   const night = starterById('night-circuit')
   const view = {async request(type, req) {
     assert.equal(type, 'frame')
-    const {session, branch, geometry, sequence, ticket} = req
-    return {session, branch, geometry, sequence, ticket, submitted: true}
+    return memoryPaint(req)
   }}
   const opts = {root: f.dir, pane: {epoch: 1}, view, audioSink: 'silent', scripted: true}
 

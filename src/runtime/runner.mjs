@@ -1,6 +1,6 @@
 import {setImmediate as yieldTurn} from 'node:timers/promises'
 import {timing} from '../systems/profile.mjs'
-import {coldPicture} from '../app/startup.mjs'
+import {coldPicture} from './frame.mjs'
 
 function instant(value) {
   if (!Number.isFinite(value) || value < 0) throw RangeError('Invalid monotonic time.')

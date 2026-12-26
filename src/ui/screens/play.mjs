@@ -10,7 +10,8 @@ export function playScreen({title, info, snapshots, resumed, first, warning:game
   const exit=snapshots?'Detach':'Leave'
   const focus=inputFocus({source:pane.source,wake:status.reasons.includes('wake'),
     profile:info,resolve:key=>keys.resolve(key)})
-  focus.presented(focus.status().epoch)
+  if (first.presented && output.geometry===pane.epoch && frames.isCurrentPicture(output))
+    focus.presented(output.epoch)
   function flash(text,duration=1400) { note=text; until=now()+duration }
   if (resumed) flash('Resumed')
   function warning() {
@@ -49,8 +50,8 @@ export function playScreen({title, info, snapshots, resumed, first, warning:game
   async function draw() {
     if (focus.status().owner!=='play' || !focus.status().focused || focus.status().tiny) return
     const epoch=focus.status().epoch
-    const result=await frames.pull({...picture(),observe:update})
-    if (result.submitted && epoch===focus.status().epoch) {
+    const result=await frames.pull({...picture(),epoch,observe:update})
+    if (result.submitted && epoch===focus.status().epoch && frames.isCurrentPicture(result)) {
       force=false
       output=result
       focus.presented(epoch)

@@ -11,6 +11,7 @@ import {storageFixture} from '../fixtures/storage.mjs'
 import {openView} from '../../src/app/controller.mjs'
 import {layout,cellTools,screenText} from '../../src/ui/layouts/layout.mjs'
 import {inputFocus} from '../../src/ui/controls/focus.mjs'
+import {memoryPaint} from '../fixtures/presentation.mjs'
 import {paintScreen} from '../../src/ui/screen.mjs'
 
 const {openMenu} = libraryPages
@@ -152,7 +153,7 @@ function paintHarness() {
   const calls = []
   const view = {request(_,data) {
     const job = Promise.withResolvers()
-    calls.push({finish:(fields={}) => job.resolve({epoch:data.epoch,submitted:true,accepts:true,...fields})})
+    calls.push({finish:(fields={}) => job.resolve({...memoryPaint(data),...fields})})
     return job.promise
   }}
   const paint = () => paintScreen(view,focus,library)
@@ -519,6 +520,7 @@ test('a remapped detach chord changes help and wake input, with Ctrl+D and Cmd+D
     }}}
   for (const key of [{name:'x',shift:true},{name:'d',ctrl:true},{name:'d',meta:true}]) {
     const session=playSession(game,{pane:{source:'kitty'}})
+    session.focus.presented(session.focus.status().epoch)
     assert.match(session.picture().label,/Shift\+X \/ Ctrl\+D Detach/)
     assert.equal((await session.input({type:'key',key})).kind,'detach')
   }

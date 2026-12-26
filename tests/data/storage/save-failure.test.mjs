@@ -1,3 +1,4 @@
+import {memoryPaint} from '../../fixtures/presentation.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -31,8 +32,7 @@ function setup(t) {
     const result = await openVerified(parseCommand([path],'tames'), {root:f.dir, scripted:true, audioSink,
       pane:{epoch:1}, onSaveFailure:frozen.resolve, view:{async request(_, msg) {
         during?.()
-        const {session, branch, geometry, sequence, ticket} = msg
-        return {session, branch, geometry, sequence, ticket, submitted:true}
+        return memoryPaint(msg)
       }}})
     assert.ok(result.runner, result.screen + ' ' + result.message)
     t.after(() => result.runner.disconnect())
@@ -200,9 +200,8 @@ test('a 4× detach supersedes an older autosave, then both launcher routes resum
       const frames = []
       const next = await openVerified(parseCommand(['--resume-paused'],launcher), {root:f.dir,
         scripted:true,audioSink:'silent',pane:{epoch:1},view:{async request(_,msg) {
-          const {frame,session,branch,geometry,sequence,ticket} = msg
-          frames.push(frame.pixels)
-          return {session,branch,geometry,sequence,ticket,submitted:true}
+          frames.push(msg.frame.pixels)
+          return memoryPaint(msg)
         }}})
       assert.equal(next.screen,'game',next.message)
       t.after(() => next.runner.disconnect())
@@ -248,6 +247,37 @@ test('a failed source sync cancels the reservation and leaves recovery with the 
   assert.deepEqual(retry.status.reasons,['menu','wake'])
   assert.equal(retry.status.frameNumber,before.status.frameNumber)
   await source.runner.close()
+})
+
+test('recovering a failed detach cannot present a deferred rollback',async t => {
+  const {testRom} = await import('../../../src/diagnostics/test-rom.mjs')
+  const {presentFirst} = await import('../../../src/app/startup.mjs')
+  const f = setup(t)
+  const source = await f.open()
+  const original = source.runner
+  const path = join(f.root,'other.gba')
+  fs.writeFileSync(path,testRom())
+  const runner = {...original,async request(action,...args) {
+    const reply = await original.request(action,...args)
+    if (action==='park') {
+      await original.request('event',{type:'resize',columns:8,rows:4})
+      throw Error('Lost park reply.')
+    }
+    return reply
+  }}
+  const restored = await switchGame({...source,runner},{kind:'open',path},{
+    root:f.dir,pane:{epoch:1},scripted:true,view:{request:()=>assert.fail('Unexpected write')}})
+  assert.equal(restored.first.deferred,true)
+  f.fail('stage')
+  await assert.rejects(original.close())
+  const recovered = await original.request('recover',{action:'resume-1x'})
+  assert.deepEqual(recovered.status.reasons,['present','wake','tiny'])
+  assert.deepEqual(recovered.activity,source.first.activity)
+  await original.request('event',{type:'resize',columns:80,rows:24})
+  const first = await presentFirst(original,source.delivery,{pane:{epoch:2}})
+  assert.deepEqual(first.status.reasons,['wake'])
+  await original.close()
+  assert.equal(original.receipt.outcome,'committed')
 })
 
 test('discarding a failed initial stage permits a clean open when nothing survived', async t => {

@@ -5,6 +5,7 @@ import {join} from 'node:path'
 import {createHash} from 'node:crypto'
 import {keypadRom,keypadLog} from '../fixtures/keypad.mjs'
 import {simulated} from '../fixtures/console.mjs'
+import {memoryPaint} from '../fixtures/presentation.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
 import {gba,systems} from '../../src/systems/profile.mjs'
 import {openVerified,openView} from '../../src/app/controller.mjs'
@@ -90,12 +91,12 @@ async function replay(t,terminal) {
   }
   const frames=[]
   const view={async request(type,message) {
-    if (type==='screen') return real?real.request(type,message):
-      {epoch:message.epoch,submitted:true,accepts:true}
-    assert.equal(type,'frame')
-    const {session,branch,geometry,sequence,ticket,frame}=message
-    frames.push([frame.width,frame.height,frame.aspect,hash(frame.pixels)])
-    return real?real.request(type,message):{session,branch,geometry,sequence,ticket,submitted:true}
+    if (type!=='screen') {
+      assert.equal(type,'frame')
+      const {frame}=message
+      frames.push([frame.width,frame.height,frame.aspect,hash(frame.pixels)])
+    }
+    return real?real.request(type,message):memoryPaint(message)
   }}
   const pane={epoch:1,protocol:'blocks',source:'kitty',state:real?.ready ?? {columns:100,rows:32}}
   const opts={root:dir,pane,view,audioSink:'silent',scripted:true}
