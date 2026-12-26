@@ -42,6 +42,8 @@ def read_terminal(scale, delay=False):
             if delay:
                 time.sleep(0.05)
             h, w = (384*scale, 640*scale) if isinstance(scale, int) else (1280, 1920)
+            if scale == "home":
+                h, w = 896, 1672
             os.write(master, f"\x1b[4;{h};{w}t".encode())
         elif kind == b"?u":
             os.write(master, b"\x1b[?11u")
@@ -95,11 +97,38 @@ def report(child, scale):
                 line = child.stderr.readline()
                 assert line.startswith(b"{"), (line, child.poll(), captured[-300:])
                 value = json.loads(line)
+                if scale == "home":
+                    assert value["submitted"] and value["visible"] and value["art"], value
+                    return value
                 assert value['output']['submitted']
                 print(value['epoch'], value['protocol'], value['pixels'], value['output']['method'])
                 assert value['frame'] == 1  # Only the neutral boot frame.
                 return value
     raise AssertionError(captured[-300:])
+
+if "--home" in sys.argv:
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 56, 209, 1672, 896))
+    with tempfile.TemporaryDirectory() as root:
+        env = dict(os.environ, TAMES_HOME=root, NODE_NO_WARNINGS="1")
+        env.pop("NO_COLOR", None)
+        with subprocess.Popen(["node", "--experimental-ffi", "fixtures/home.mjs", root],
+                              env=env, stdin=slave, stdout=slave, stderr=subprocess.PIPE) as child:
+            try:
+                first = report(child, "home")
+                os.write(master, b"\x1b[B")
+                second = report(child, "home")
+                assert second["selectedRow"] > first["selectedRow"]
+                os.write(master, b"q")
+                assert child.wait(timeout=5) == 0
+            finally:
+                if child.poll() is None:
+                    child.kill()
+        while select.select([master], [], [], 0)[0]:
+            read_terminal(0)
+        assert captured.count(b"a=t,") >= 3 and captured.count(b"a=p,") >= 4
+        assert termios.tcgetattr(slave) == saved
+        print("Home, handheld, logo, moving traveler and terminal cleanup OK")
+    sys.exit(0)
 
 for mode in ("foreground", "claimed", "pipe", "json", "background", "deny", "silent"):
     doctor(mode)

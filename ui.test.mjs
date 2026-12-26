@@ -153,3 +153,92 @@ test('a burst of resizes submits only the current screen after a stalled repaint
   assert.equal(results.at(-1).visible,true)
   assert.equal(tap('return').owner,'confirm')
 })
+
+import {openMenu,repairMenu} from './ui/home.mjs'
+import {checkSetup} from './ui/setup.mjs'
+import {parseCommand} from './cli.mjs'
+import {imageBox} from './ui/illustrations.mjs'
+import {homeArt} from './ui/home-art.mjs'
+import {expectedBuild} from './native/compat.mjs'
+import {libraryEntry,updateCatalog} from './library/catalog.mjs'
+import {hideGame} from './library/activity.mjs'
+import {game as identity} from './fixtures/records.mjs'
+
+const press = (page,name) => page.handle({type:'ui',key:{name}})
+const cancel = page => page.handle({type:'cancel'})
+
+test('Home and empty Library remain navigable without a build or writing anything',async t => {
+  const f = storageFixture(t)
+  const options = {root:f.dir,inspect:async()=>({status:'missing'}),
+    reconcile:()=>assert.fail('must not migrate')}
+  for (const args of [[],['--menu']]) {
+    const page = await openMenu(parseCommand(args),options)
+    assert.equal(page.screen,'home')
+    assert.equal(page.model.subtitle,'Games for your Terminal')
+    assert.deepEqual(page.model.items.map(item=>item.label),['Open game','Try demo','Settings','Check setup'])
+    assert.deepEqual(press(page,'/'),{kind:'search',view:'library'})
+    assert.equal(press(page,'return').kind,'open')
+    press(page,'down')
+    assert.deepEqual(press(page,'return'),parseCommand(['--test-rom']))
+    press(page,'end')
+    assert.equal(press(page,'return').kind,'setup')
+    assert.equal(cancel(page).kind,'quit')
+  }
+  const list = await openMenu(parseCommand(['library']),options)
+  assert.deepEqual(list.model.items.map(item=>item.label),['Add games','Try demo'])
+  assert.equal(cancel(list).kind,'home')
+  const failed = await openMenu(parseCommand(['--resume']),options)
+  assert.equal(failed.error,true)
+  assert.match(failed.message,/npm run core/)
+  assert.deepEqual(f.snapshot(),[])
+  await updateCatalog(f.dir,data=>{data.entries.push(libraryEntry(identity,'/a.gba',1))})
+  const before = f.snapshot()
+  assert.ok((await openMenu({kind:'home'},options)).model.items.some(item=>item.id==='library'))
+  assert.equal((await openMenu({kind:'library'},options)).catalog.entries.length,1)
+  assert.deepEqual(f.snapshot(),before)
+  await hideGame(f.dir,identity)
+  assert.ok(!(await openMenu({kind:'home'},options)).model.items.some(item=>item.id==='library'))
+})
+
+test('Check setup uses the live terminal and device readings, displays fixes and returns to its caller',async t => {
+  const f = storageFixture(t), calls = []
+  const pane = {pixels:{width:1672,height:896},audio:{status:'no-output'},releases:'unsupported',
+    graphics:'kitty',focus:'supported'}
+  const page = await checkSetup({root:f.dir,pane,back:'recovery',probes:{run:async (command,args) => {
+    calls.push(command)
+    return {status:'ok',output:JSON.stringify(expectedBuild)}
+  }}})
+  assert.deepEqual(calls,[process.execPath])
+  assert.equal(page.report.audio.status,'no-output')
+  assert.equal(page.report.focus.status,'supported')
+  assert.equal(page.model.items[3].action,'1672 × 896')
+  press(page,'end')
+  const text = layout(page.model,{columns:64,rows:20}).plain.join(' ').replace(/\s+/g,' ')
+  assert.match(text,/Choose an output device in System Settings and retry sound\./)
+  press(page,'up')
+  assert.match(page.model.description,/repeat controls/)
+  assert.equal(press(page,'return').kind,'retry-setup')
+  assert.equal(cancel(page).kind,'recovery')
+  assert.equal(cancel(repairMenu('recovery')).kind,'recovery')
+  assert.deepEqual(f.snapshot(),[])
+})
+
+test('the wide menu uses local village and traveler artwork, retaining the text arrow',async t => {
+  const f = storageFixture(t)
+  const pane = {columns:209,rows:56,protocol:'kitty',pixels:{width:1672,height:896}}
+  const page = await openMenu({kind:'home'},{root:f.dir,pane,inspect:async()=>({status:'missing'})})
+  const first = layout(page.model,pane)
+  assert.match(first.plain[first.selectedRow],/> Open game/)
+  assert.ok(new Set(homeArt.handheld.pixels).size>150)
+  for (const [id,area] of Object.entries(first.art)) {
+    const {left,top,width,height} = imageBox(homeArt[id],area,pane)
+    assert.ok(left>=0 && top>=0 && left+width<=pane.columns && top+height<=pane.rows)
+  }
+  press(page,'down')
+  const next = layout(page.model,pane)
+  assert.ok(next.art.traveler.y > first.art.traveler.y)
+  assert.equal(next.art.traveler.y+1,next.selectedRow)
+  const small = layout(page.model,{columns:80,rows:24})
+  assert.equal(small.art,undefined)
+  assert.match(small.plain.join(' '),/Tames.*Games for your Terminal.*> Try demo/)
+})
