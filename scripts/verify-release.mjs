@@ -6,6 +6,7 @@ import {join, resolve} from 'node:path'
 import {expectedBuild} from '../native/compat.mjs'
 import {verifyNativeInputs} from '../native/inputs.mjs'
 import {suiteInventory} from './suites.mjs'
+import {sourcePath} from './verify-layout.mjs'
 
 const root=resolve(import.meta.dirname,'..')
 let scratch, home, source
@@ -36,9 +37,7 @@ function check(label, command, ...args) {
 function inspectFiles() {
   const files=run(source,'git','ls-files','-z').split('\0').filter(Boolean)
   for (const file of files) {
-    if (!/^(?:\.node-version|\.gitignore|package(?:-lock)?\.json|.+\.(?:[ch]|m?js|md|html|py|sh))$/.test(file)
-      || /(^|\/)(?:\.env|\.native|node_modules|roms|bios|saves)(?:[./]|$)/i.test(file))
-      throw new Failure('unexpected source file')
+    if (!sourcePath(file)) throw new Failure('unexpected source file')
     const path=join(source,file)
     if (!fs.lstatSync(path).isFile()) throw new Failure('unexpected link or special file')
     const data=fs.readFileSync(path)
@@ -79,6 +78,7 @@ try {
   verifyNativeInputs(source)
   stage='suite inventory'
   const {smoke,serial,parallel}=suiteInventory(source)
+  check('source layout','node','scripts/verify-layout.mjs')
   check('npm ci offline','npm','ci','--offline','--ignore-scripts','--no-audit','--no-fund')
   check('original OpenTUI scenes','node','--experimental-ffi',smoke)
   check('npm run build','npm','run','build')
