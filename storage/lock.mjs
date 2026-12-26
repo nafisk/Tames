@@ -95,6 +95,10 @@ function acquire(dir, name) {
   }
 }
 
+export function lockMigration(root = home) {
+  return acquire(privateDirectory(root), 'migration.lock')
+}
+
 export function lockGame({system, digest}, root = home) {
   if (typeof system !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/.test(system) || typeof digest !== 'string' ||
       !/^[0-9a-f]{64}$/.test(digest)) throw Error('Invalid game identity')

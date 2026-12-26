@@ -32,8 +32,11 @@ cmake -S "$srcdir" -B .native/core -DCMAKE_BUILD_TYPE=Release \
 cmake --build .native/core --target mgba_libretro --parallel 6
 # An older player may still have its dylib mapped while an update builds.
 target=".native/bridge.$$.dylib"
-trap 'rm -f "$target"' EXIT
+probe=".native/legacy-owner.$$"
+trap 'rm -f "$target" "$probe"' EXIT
+cc -std=c11 -O2 -Wall -Wextra -Werror storage/legacy-owner.c -o "$probe"
 cc -std=c11 -dynamiclib -O3 -Wall -Wextra -Werror -I"$srcdir/src/platform/libretro" \
   bridge.c sound.c .native/core/mgba_libretro.a -framework CoreFoundation \
   -framework AudioToolbox -framework AudioUnit -o "$target"
+mv -f "$probe" .native/legacy-owner
 mv -f "$target" .native/bridge.dylib
