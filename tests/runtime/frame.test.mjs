@@ -12,7 +12,8 @@ test('native frame converter checks pitch, format negotiation, channels, buffer 
   const {root} = storageFixture(t)
   const binary = join(root, 'check-video')
   execFileSync('cc', ['-std=c11', '-Wall', '-Wextra', '-Werror',
-    join(import.meta.dirname, '../../native/frame-test.c'), '-o', binary])
+    '-I' + join(import.meta.dirname, '../../native/mgba'),
+    join(import.meta.dirname, '../native/frame-test.c'), '-o', binary])
   execFileSync(binary)
 })
 

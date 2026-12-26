@@ -3,14 +3,14 @@ import {lstatSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {abi3Inputs, bridgeFlags, bridgeFrameworks, coreSettings, expectedBuild,
-  patchBattery, patchRestore} from './compat.mjs'
+  patchBattery, patchRestore} from '../native/compat.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 
 // Keys are stable compiler inputs. Values alone follow the source layout.
 export const abi3Files = Object.freeze({
-  'bridge.c': 'bridge.c', 'native/frame.h': 'native/frame.h',
-  'sound.c': 'sound.c', 'sound.h': 'sound.h'
+  'bridge.c': 'native/mgba/bridge.c', 'native/frame.h': 'native/mgba/frame.h',
+  'sound.c': 'native/audio/sound.c', 'sound.h': 'native/audio/sound.h'
 })
 
 export function inputDigest(inputs) {

@@ -10,9 +10,9 @@ trap 'rm -rf -- "$stage"' EXIT
 trap 'exit 1' INT TERM HUP
 export SDKROOT="${SDKROOT:-$(xcrun --sdk macosx --show-sdk-path)}"
 # Keep audio inspection available even if the emulator build fails.
-if [ "${1-}" != --audio-probe ]; then node --experimental-ffi native/inputs.mjs; fi
-cc -std=c11 -O2 -Wall -Wextra -Werror audio-probe.c -framework CoreAudio -o "$stage/audio-probe"
-cc -std=c11 -O2 -Wall -Wextra -Werror terminal/tty-probe.c -o "$stage/tty-probe"
+if [ "${1-}" != --audio-probe ]; then node --experimental-ffi scripts/inputs.mjs; fi
+cc -std=c11 -O2 -Wall -Wextra -Werror native/audio/audio-probe.c -framework CoreAudio -o "$stage/audio-probe"
+cc -std=c11 -O2 -Wall -Wextra -Werror native/macos/tty-probe.c -o "$stage/tty-probe"
 mv -f "$stage/audio-probe" .native/audio-probe
 mv -f "$stage/tty-probe" .native/tty-probe
 if [ "${1-}" = --audio-probe ]; then exit 0; fi
@@ -26,10 +26,10 @@ if [ "$(git -C "$src" rev-parse HEAD)" != "$rev" ]; then
   echo "Expected mGBA $rev at $src. Leaving existing checkout alone." >&2
   exit 1
 fi
-node native/build.mjs "$src" "$stage" "$PWD/.native"
+node scripts/build.mjs "$src" "$stage" "$PWD/.native"
 target="$stage/bridge.dylib"
 probe="$stage/legacy-owner"
-cc -std=c11 -O2 -Wall -Wextra -Werror storage/legacy-owner.c -o "$probe"
+cc -std=c11 -O2 -Wall -Wextra -Werror native/macos/legacy-owner.c -o "$probe"
 node --experimental-ffi --input-type=module -e 'import {nativeBuild} from "./mgba.mjs"; console.log(JSON.stringify(nativeBuild(process.argv[1])))' "$target"
 # Both launcher names stay local to this source release. A build in a
 # second checkout never replaces a command on the current PATH.
