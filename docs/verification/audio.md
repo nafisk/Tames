@@ -62,7 +62,7 @@ Build the [candidate](candidate.md) first. The offline checks use the real mGBA 
 ```sh
 npm run core
 npm run test:pcm
-node --experimental-ffi --test --test-concurrency=1 sound.test.mjs process.test.mjs legacy.test.mjs
+node --experimental-ffi --test --test-concurrency=1 tests/runtime/sound.test.mjs tests/app/process.test.mjs tests/data/upgrade/legacy.test.mjs
 ```
 
 On a Mac with a working default output, run the following separately. The first command uses the executable built by `test:pcm`. The last command emits a brief quiet marker, prevents idle sleep for the duration and uses a temporary save directory.

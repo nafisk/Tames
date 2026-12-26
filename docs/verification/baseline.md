@@ -4,7 +4,7 @@ Use [93782b6](https://github.com/nafisk/Tames/commit/93782b61f4d8bbf9ed053a74699
 
 ## Generate fixtures for migration tests
 
-From the current source tree, run `node --experimental-ffi --test v1.test.mjs`. Keep the pinned Tames commit in local Git history and the mGBA checkout in the location below. The first run builds a private copy of the old writer and bridge in `.native`. The generator uses only local Git objects. It creates each game and its saves inside a temporary directory and removes them after the test.
+From the current source tree, run `node --experimental-ffi --test tests/data/upgrade/v1.test.mjs`. Keep the pinned Tames commit in local Git history and the mGBA checkout in the location below. The first run builds a private copy of the old writer and bridge in `.native`. The generator uses only local Git objects. It creates each game and its saves inside a temporary directory and removes them after the test.
 
 For each historical style the test compares a restored session with uninterrupted play. It checks the saved picture, the fixture's response to the next six inputs, the cartridge bytes after a new write and the result of reopening a second time.
 

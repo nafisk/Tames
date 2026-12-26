@@ -48,46 +48,46 @@ The normal test awaited each draw and counted skips in the view. Stress counts a
 
 | ID | Observed result | Evidence |
 | --- | --- | --- |
-| A1 | Home offered the demo, local open, settings and setup before the first game. Library appeared with visible titles. | [Home tests](../../ui.test.mjs) |
+| A1 | Home offered the demo, local open, settings and setup before the first game. Library appeared with visible titles. | [Home tests](../../tests/ui/ui.test.mjs) |
 | A2 | Preview and demo left a byte-identical personal cartridge and its resume target alone. | [Launcher exercise](candidate.md) |
-| A3 | Content and size checks rejected changed files. Quoted paths, spaces and leading dashes reached the intended game. Registration waited for the first picture. | [File checks](../../identity.test.mjs), [CLI](../../cli.test.mjs), [launch](../../launch.test.mjs) |
-| A4 | Invalid arguments and ambiguous prefixes failed before play. The picker kept rejected paths available for editing. | [Commands](../../cli.test.mjs), [picker](../../picker.test.mjs) |
-| A5 | Menu and Library opened without advancing a game. Empty views kept Add and Try demo reachable. Search started from Home. | [Screens](../../ui.test.mjs), [walkthrough](../../fixtures/pane-pty.py) |
+| A3 | Content and size checks rejected changed files. Quoted paths, spaces and leading dashes reached the intended game. Registration waited for the first picture. | [File checks](../../tests/systems/identity.test.mjs), [CLI](../../tests/app/cli.test.mjs), [launch](../../tests/app/launch.test.mjs) |
+| A4 | Invalid arguments and ambiguous prefixes failed before play. The picker kept rejected paths available for editing. | [Commands](../../tests/app/cli.test.mjs), [picker](../../tests/ui/picker.test.mjs) |
+| A5 | Menu and Library opened without advancing a game. Empty views kept Add and Try demo reachable. Search started from Home. | [Screens](../../tests/ui/ui.test.mjs), [walkthrough](../../fixtures/pane-pty.py) |
 | L1 | A single folder preview counted two new titles, a duplicate, an unsupported file and a skipped directory. | [Library rehearsal](library.md) |
 | L2 | Cancel preserved the original catalog. Confirm selected the first addition without starting a worker or setting a resume target. | [Import trace](library.md) |
-| L3 | The single-system list preserved favorites, ordering, selection and scroll through filtering and restart. | [Library tests](../../library.test.mjs) |
-| L4 | A late preview could not replace the selected picture. Titles without saves used a static preview. | [Selection tests](../../library.test.mjs) |
-| L5 | Moving an identical file kept the position. A different replacement failed the full-file check. | [Locate tests](../../library.test.mjs), [identity](../../identity.test.mjs) |
+| L3 | The single-system list preserved favorites, ordering, selection and scroll through filtering and restart. | [Library tests](../../tests/data/library.test.mjs) |
+| L4 | A late preview could not replace the selected picture. Titles without saves used a static preview. | [Selection tests](../../tests/data/library.test.mjs) |
+| L5 | Moving an identical file kept the position. A different replacement failed the full-file check. | [Locate tests](../../tests/data/library.test.mjs), [identity](../../tests/systems/identity.test.mjs) |
 | L6 | Hiding the last target returned to Home. Adding the same bytes restored access to the saved game. | [Hide and restore](library.md), [upgrade](upgrade.md) |
-| L7 | Failed switches kept the source recoverable. Retry and Return to play both preserved the pause and wake rules. | [Switch tests](../../switch.test.mjs), [failed saves](storage.md) |
-| L8 | Two titles shared a name. Short IDs distinguished entries and previews exposed the five launch actions. | [Search](library.md), [actions](../../library.test.mjs) |
+| L7 | Failed switches kept the source recoverable. Retry and Return to play both preserved the pause and wake rules. | [Switch tests](../../tests/app/switch.test.mjs), [failed saves](storage.md) |
+| L8 | Two titles shared a name. Short IDs distinguished entries and previews exposed the five launch actions. | [Search](library.md), [actions](../../tests/data/library.test.mjs) |
 
 ## Detach and resume
 
 | ID | Observed result | Evidence |
 | --- | --- | --- |
 | R1 | D committed the frozen frame and released the worker and lock, even with a blocked terminal. | [Stalled output](timing.md), [launcher exercise](candidate.md) |
-| R2 | Reopening through the other name or a unique ID restored the first picture, memory and play time with neutral input at 1×. | [Resume](../../resume.test.mjs), [launcher exercise](candidate.md), [GBA traces](gba.md) |
-| R3 | Paused startup consumed the first wake press. Menu and detach worked without advancing the frame. | [Input tests](../../input.test.mjs), [pane exercise](terminals.md) |
-| R4 | Blur during an 11 × 4 resize cleared buttons and speed. Every pause had to clear before play could continue. Sleep time was excluded. | [Terminal matrix](terminals.md), [lifecycle](../../lifecycle.test.mjs) |
-| R5 | Each minute of active play produced 12 autosaves. Focus and exit saves took priority over stale pending work. | [Timing](timing.md), [writer](../../writer.test.mjs), [lifecycle](../../lifecycle.test.mjs) |
-| R6 | The cartridge clock tracked elapsed time through a gap, a detach and accelerated play. | [Clock traces](gba.md), [clock tests](../../clock.test.mjs) |
-| R7 | A missing target opened Locate. Broken data and missing builds led to recovery and setup without launching a substitute. | [Launch tests](../../launch.test.mjs), [launcher exercise](candidate.md) |
+| R2 | Reopening through the other name or a unique ID restored the first picture, memory and play time with neutral input at 1×. | [Resume](../../tests/data/storage/resume.test.mjs), [launcher exercise](candidate.md), [GBA traces](gba.md) |
+| R3 | Paused startup consumed the first wake press. Menu and detach worked without advancing the frame. | [Input tests](../../tests/terminal/input.test.mjs), [pane exercise](terminals.md) |
+| R4 | Blur during an 11 × 4 resize cleared buttons and speed. Every pause had to clear before play could continue. Sleep time was excluded. | [Terminal matrix](terminals.md), [lifecycle](../../tests/runtime/lifecycle.test.mjs) |
+| R5 | Each minute of active play produced 12 autosaves. Focus and exit saves took priority over stale pending work. | [Timing](timing.md), [writer](../../tests/data/storage/writer.test.mjs), [lifecycle](../../tests/runtime/lifecycle.test.mjs) |
+| R6 | The cartridge clock tracked elapsed time through a gap, a detach and accelerated play. | [Clock traces](gba.md), [clock tests](../../tests/systems/clock.test.mjs) |
+| R7 | A missing target opened Locate. Broken data and missing builds led to recovery and setup without launching a substitute. | [Launch tests](../../tests/app/launch.test.mjs), [launcher exercise](candidate.md) |
 
 ## Keeping progress safe
 
 | ID | Observed result | Evidence |
 | --- | --- | --- |
 | S1 | Interrupted writes reopened a complete position with matching picture, flash and clock, or reported no first save. The predecessor remained available. | [Crash matrix](storage.md) |
-| S2 | Current and legacy contenders failed to evict a live owner. A fresh process could reopen after a crash. | [Ownership](storage.md), [locks](../../lock.test.mjs) |
-| S3 | Missing, corrupt, mismatched and incompatible checkpoints blocked blind restore and a blank start over surviving data. | [Recovery](../../recovery.test.mjs), [compatibility](upgrade.md) |
-| S4 | Unknown ownership, ambiguous memory and missing clock data restricted a file to preservation or cancellation. | [Cartridge tests](gba.md), [copy tests](../../portable.test.mjs) |
+| S2 | Current and legacy contenders failed to evict a live owner. A fresh process could reopen after a crash. | [Ownership](storage.md), [locks](../../tests/data/lock.test.mjs) |
+| S3 | Missing, corrupt, mismatched and incompatible checkpoints blocked blind restore and a blank start over surviving data. | [Recovery](../../tests/data/storage/recovery.test.mjs), [compatibility](upgrade.md) |
+| S4 | Unknown ownership, ambiguous memory and missing clock data restricted a file to preservation or cancellation. | [Cartridge tests](gba.md), [copy tests](../../tests/data/storage/portable.test.mjs) |
 | S5 | A restore that reported success with different bytes failed before play resumed. | [GBA traces](gba.md) |
-| S6 | A failed save held the frame and lock. Retry, verified copy, return and confirmed exit were tested. | [Failure paths](../../save-failure.test.mjs), [disk full](storage.md) |
-| S7 | A failed catalog write warned separately from saving. Verified paths remained usable and repair respected hidden entries. | [Catalog failure](library.md), [launch](../../launch.test.mjs) |
-| S8 | An archived player’s saves and preferences migrated. Old filters were dropped. Rollback against a copy preserved newer progress. | [Upgrade](upgrade.md), [v1 reader](../../v1.test.mjs) |
-| S9 | Losing both indexes stopped cleanup and replay. Locked copies and undo survived recovery. | [Index loss](storage.md), [retention](../../retention.test.mjs) |
-| S10 | Two processes kept independent games. Delayed updates did not replace the newest launch target. | [Catalog ordering](../../catalog.test.mjs), [concurrency](library.md) |
+| S6 | A failed save held the frame and lock. Retry, verified copy, return and confirmed exit were tested. | [Failure paths](../../tests/data/storage/save-failure.test.mjs), [disk full](storage.md) |
+| S7 | A failed catalog write warned separately from saving. Verified paths remained usable and repair respected hidden entries. | [Catalog failure](library.md), [launch](../../tests/app/launch.test.mjs) |
+| S8 | An archived player’s saves and preferences migrated. Old filters were dropped. Rollback against a copy preserved newer progress. | [Upgrade](upgrade.md), [v1 reader](../../tests/data/upgrade/v1.test.mjs) |
+| S9 | Losing both indexes stopped cleanup and replay. Locked copies and undo survived recovery. | [Index loss](storage.md), [retention](../../tests/data/storage/retention.test.mjs) |
+| S10 | Two processes kept independent games. Delayed updates did not replace the newest launch target. | [Catalog ordering](../../tests/data/catalog.test.mjs), [concurrency](library.md) |
 | S11 | A verified cartridge trial used a copy. Cancel left the original intact. An adopted game accepted another write and reopened. | [Cartridge recovery](gba.md) |
 | S12 | Interrupted conversions retried without replacing newer progress. Conflicts preserved both originals. | [Retry paths](upgrade.md) |
 
@@ -95,58 +95,58 @@ The normal test awaited each draw and counted skips in the view. Stress counts a
 
 | ID | Observed result | Evidence |
 | --- | --- | --- |
-| M1 | Three named slots retained independent timestamps, pictures and locks through autosaves and a restart. | [Slots](../../slots.test.mjs) |
-| M2 | Unlock, delete and replace were separate decisions. A stale dialog could not change a slot. | [Slot decisions](../../slots.test.mjs), [retention](storage.md) |
-| M3 | Load protected the frozen position. A failed second load kept the earlier undo point through recovery. | [Load tests](../../slots.test.mjs), [journal recovery](storage.md) |
-| M4 | Import checked the game and kept a backup. Export verified the copy and refused occupied destinations. Clock-dependent recovery required a full checkpoint. | [Copy tests](../../portable.test.mjs), [GBA traces](gba.md) |
-| M5 | Undo after detach restored the upper flash bank, clock, latch and exact picture. Injected failures left both positions recoverable. | [Undo tests](../../slots.test.mjs) |
+| M1 | Three named slots retained independent timestamps, pictures and locks through autosaves and a restart. | [Slots](../../tests/data/storage/slots.test.mjs) |
+| M2 | Unlock, delete and replace were separate decisions. A stale dialog could not change a slot. | [Slot decisions](../../tests/data/storage/slots.test.mjs), [retention](storage.md) |
+| M3 | Load protected the frozen position. A failed second load kept the earlier undo point through recovery. | [Load tests](../../tests/data/storage/slots.test.mjs), [journal recovery](storage.md) |
+| M4 | Import checked the game and kept a backup. Export verified the copy and refused occupied destinations. Clock-dependent recovery required a full checkpoint. | [Copy tests](../../tests/data/storage/portable.test.mjs), [GBA traces](gba.md) |
+| M5 | Undo after detach restored the upper flash bank, clock, latch and exact picture. Injected failures left both positions recoverable. | [Undo tests](../../tests/data/storage/slots.test.mjs) |
 
 ## Controls
 
 | ID | Observed result | Evidence |
 | --- | --- | --- |
-| K1 | The game recorded taps followed by release samples. Consecutive taps, simultaneous holds and repeats matched expectations. | [Keypad traces](timing.md), [controls](../../controls.test.mjs) |
-| K2 | A 5 ms Space hold advanced 20 ms of game time. Pausing, resizing, switching and detaching cleared speed and held inputs. | [Speed traces](timing.md), [lifecycle](../../lifecycle.test.mjs) |
-| K3 | Pause stopped play. Search and Esc navigated the menu while other pause causes remained in force. | [Pause tests](../../input.test.mjs), [menu exercise](terminals.md) |
-| K4 | Paste, captured keys and held opening presses stayed out of gameplay. Hidden controls could not confirm actions. | [Focus tests](../../input.test.mjs) |
-| K5 | Remapping offered swap or cancel, kept menu access and showed A and L together on the test pad. | [Bindings](../../bindings.test.mjs), [pad exercise](terminals.md) |
+| K1 | The game recorded taps followed by release samples. Consecutive taps, simultaneous holds and repeats matched expectations. | [Keypad traces](timing.md), [controls](../../tests/ui/controls.test.mjs) |
+| K2 | A 5 ms Space hold advanced 20 ms of game time. Pausing, resizing, switching and detaching cleared speed and held inputs. | [Speed traces](timing.md), [lifecycle](../../tests/runtime/lifecycle.test.mjs) |
+| K3 | Pause stopped play. Search and Esc navigated the menu while other pause causes remained in force. | [Pause tests](../../tests/terminal/input.test.mjs), [menu exercise](terminals.md) |
+| K4 | Paste, captured keys and held opening presses stayed out of gameplay. Hidden controls could not confirm actions. | [Focus tests](../../tests/terminal/input.test.mjs) |
+| K5 | Remapping offered swap or cancel, kept menu access and showed A and L together on the test pad. | [Bindings](../../tests/ui/bindings.test.mjs), [pad exercise](terminals.md) |
 | K6 | A terminal without releases showed the repeat notice. Each hold expired independently after 150 ms. The optional toggle ignored repeats. | [Fallback input](timing.md), [terminal matrix](terminals.md) |
 
 ## Picture, sound and settings
 
 | ID | Observed result | Evidence |
 | --- | --- | --- |
-| V1 | Sharp, Fit and original colors were the defaults. The decoded image preserved the full 240 × 160 source. | [Display tests](../../display.test.mjs), [pixel checks](display.md) |
-| V2 | Fit, Fill and Integer produced the expected rectangles. Missing or insufficient pixel space gave an explained fallback. | [Sizing](display.md), [geometry tests](../../display.test.mjs) |
-| V3 | H reclaimed the status row. A hidden row used bounded feedback without changing the picture size. | [Output sizes](display.md), [feedback](../../ui.test.mjs) |
-| V4 | Resizing and changing pixel density at a fixed cell count refreshed dimensions. Reattachment rechecked capabilities and discarded stale replies. | [Reattachment](terminals.md), [pane tests](../../pane.test.mjs) |
+| V1 | Sharp, Fit and original colors were the defaults. The decoded image preserved the full 240 × 160 source. | [Display tests](../../tests/terminal/display.test.mjs), [pixel checks](display.md) |
+| V2 | Fit, Fill and Integer produced the expected rectangles. Missing or insufficient pixel space gave an explained fallback. | [Sizing](display.md), [geometry tests](../../tests/terminal/display.test.mjs) |
+| V3 | H reclaimed the status row. A hidden row used bounded feedback without changing the picture size. | [Output sizes](display.md), [feedback](../../tests/ui/ui.test.mjs) |
+| V4 | Resizing and changing pixel density at a fixed cell count refreshed dimensions. Reattachment rechecked capabilities and discarded stale replies. | [Reattachment](terminals.md), [pane tests](../../tests/terminal/pane.test.mjs) |
 | V5 | Oversized Sixel used Blocks with a retry option. A forced Blocks resume emitted no Kitty upload. | [Fallback](display.md) |
-| V6 | Compact text captures kept focus and actions readable with long names. Clipped confirmation text prevented approval. | [OpenTUI captures](../../ui.test.mjs) |
-| V7 | Sharp, Fast and Blocks produced distinct outputs. Smoothing changed the expected diagonal corners only when enabled. | [Decoded transfers](display.md), [smoothing tests](../../scale2x.test.mjs) |
-| H1 | Stereo playback reached Core Audio. Tests checked 60% at startup, mute and ten-point changes. The reference run left system volume unchanged. | [Audio tests](../../sound.test.mjs), [reference output](audio.md) |
+| V6 | Compact text captures kept focus and actions readable with long names. Clipped confirmation text prevented approval. | [OpenTUI captures](../../tests/ui/ui.test.mjs) |
+| V7 | Sharp, Fast and Blocks produced distinct outputs. Smoothing changed the expected diagonal corners only when enabled. | [Decoded transfers](display.md), [smoothing tests](../../tests/terminal/scale2x.test.mjs) |
+| H1 | Stereo playback reached Core Audio. Tests checked 60% at startup, mute and ten-point changes. The reference run left system volume unchanged. | [Audio tests](../../tests/runtime/sound.test.mjs), [reference output](audio.md) |
 | H2 | Old markers including partial samples disappeared across transitions. Tests covered accelerated playback and optional silence. Device changes were injected. | [Stereo transitions](audio.md) |
-| H3 | A failed reopen kept the game running silently. M retried with a fresh stream and the existing volume. | [Recovery](audio.md), [control tests](../../sound.test.mjs) |
-| C1 | Renaming a game preserved its overrides. Reset removed only the selected field. Settings used the current picture dimensions. | [Settings tests](../../settings.test.mjs), [pane exercise](terminals.md) |
-| C2 | Per-field precedence worked across six layers. Fallbacks and active fast-forward stayed out of the stored settings. | [Resolution tests](../../settings.test.mjs) |
-| C3 | Invalid controls prompted a choice. Temporary mute preserved the bad file and reset backed it up byte for byte. Invalid config checks failed. | [Settings exercise](terminals.md), [CLI](../../cli.test.mjs) |
+| H3 | A failed reopen kept the game running silently. M retried with a fresh stream and the existing volume. | [Recovery](audio.md), [control tests](../../tests/runtime/sound.test.mjs) |
+| C1 | Renaming a game preserved its overrides. Reset removed only the selected field. Settings used the current picture dimensions. | [Settings tests](../../tests/data/settings.test.mjs), [pane exercise](terminals.md) |
+| C2 | Per-field precedence worked across six layers. Fallbacks and active fast-forward stayed out of the stored settings. | [Resolution tests](../../tests/data/settings.test.mjs) |
+| C3 | Invalid controls prompted a choice. Temporary mute preserved the bad file and reset backed it up byte for byte. Invalid config checks failed. | [Settings exercise](terminals.md), [CLI](../../tests/app/cli.test.mjs) |
 
 ## Installation and diagnostics
 
 | ID | Observed result | Evidence |
 | --- | --- | --- |
-| D1 | **Open.** A source build and failed-update recovery passed on a provisioned Mac. The first installation on a clean Mac remains unverified. | [Installation rehearsal](upgrade.md), [build checks](../../build.test.mjs) |
-| D2 | Help, list, doctor and configuration commands worked during play and under redirection without taking the lock. | [Launcher exercise](candidate.md), [commands](../../cli.test.mjs) |
-| D3 | JSON inspection checked versioned output, safe fields and separate diagnostics, including a missing or broken core. | [CLI tests](../../cli.test.mjs), [probe tests](../../doctor.test.mjs) |
+| D1 | **Open.** A source build and failed-update recovery passed on a provisioned Mac. The first installation on a clean Mac remains unverified. | [Installation rehearsal](upgrade.md), [build checks](../../tests/build/build.test.mjs) |
+| D2 | Help, list, doctor and configuration commands worked during play and under redirection without taking the lock. | [Launcher exercise](candidate.md), [commands](../../tests/app/cli.test.mjs) |
+| D3 | JSON inspection checked versioned output, safe fields and separate diagnostics, including a missing or broken core. | [CLI tests](../../tests/app/cli.test.mjs), [probe tests](../../tests/app/doctor.test.mjs) |
 | D4 | The installed game, library, demo, settings and resume flows ran with network access denied. Initial dependency acquisition can use the network. | [Isolated checks](../../scripts/verify-release.mjs), [launcher exercise](candidate.md) |
 | D5 | Handled exits restored terminal attributes and released workers. Abrupt exits reopened verified progress. An unreadable output channel can prevent final screen cleanup. | [Terminal matrix](terminals.md), [stalls](timing.md), [crashes](storage.md) |
-| D6 | Setup showed measured build, save, terminal and audio results with fixes. Esc returned to the caller. | [Diagnostics](../../doctor.test.mjs), [setup screen](../../ui.test.mjs) |
+| D6 | Setup showed measured build, save, terminal and audio results with fixes. Esc returned to the caller. | [Diagnostics](../../tests/app/doctor.test.mjs), [setup screen](../../tests/ui/ui.test.mjs) |
 | D7 | A missing bridge left menus and diagnostics usable. Explicit play failed and automatic resume opened setup without changing saves. | [Missing-core exercise](candidate.md) |
 
 ## Release checks
 
 | ID | Observed result | Evidence |
 | --- | --- | --- |
-| T1 | 198 process kills across first save, later save and undo each had two reopens. Real APFS exhaustion preserved the prior save. Corruption and writer races were tested separately. | [Failure matrix](storage.md), [recovery](../../recovery.test.mjs) |
+| T1 | 198 process kills across first save, later save and undo each had two reopens. Real APFS exhaustion preserved the prior save. Corruption and writer races were tested separately. | [Failure matrix](storage.md), [recovery](../../tests/data/storage/recovery.test.mjs) |
 | T2 | Reopened pictures, inputs and memory matched uninterrupted play for no battery, two EEPROM sizes, SRAM, both flash sizes, both large banks and clock changes. | [Cartridge matrix](gba.md) |
 | T3 | Ten buttons at 17 offsets, each with a 5 ms tap and a release, produced 340 matching readings. | [Keypad sweep](timing.md) |
 | T4 | Independent 60-second runs counted 3,589 and 14,360 frames. Both were within 0.02% of target. | [Final measurements](#final-measurements), [method](timing.md) |
@@ -159,8 +159,8 @@ The normal test awaited each draw and counted skips in the view. Stress counts a
 | T11 | Before rounding, a 1,200 × 720 pane yielded 1,032 × 688 Fit, 1,200 × 688 Fill and 960 × 640 Integer. Hiding the row yielded 1,080 × 720 Fit. | [Geometry](display.md) |
 | T12 | A verified standalone cartridge survived another write and reopen. Wrong-game, uncertain and incomplete clock cases were refused. Cancel preserved originals. | [Cartridge trials](gba.md) |
 | T13 | The delayed run handled 100 Space holds. Scripted checks covered short taps, blur, the 150 ms timeout and toggle mode. | [Final measurements](#final-measurements), [input timing](timing.md) |
-| T14 | Stale stereo markers disappeared from both channels after partial blocks and queued output. Four injected notifications exercised the registered listener on live streams. | [Marker results](audio.md), [transition tests](../../sound.test.mjs) |
+| T14 | Stale stereo markers disappeared from both channels after partial blocks and queued output. Four injected notifications exercised the registered listener on live streams. | [Marker results](audio.md), [transition tests](../../tests/runtime/sound.test.mjs) |
 | T15 | The decoder matched all 38,400 whole-scale squares, every fractional Sharp pixel and the unchanged Fast source. Blocks preserved native foreground and background colors. | [Decoded pictures](display.md) |
 | T16 | The private 320 × 240 console ran 306 interactive frames at 60 Hz with 153,000 stereo pairs at 30 kHz. Padding, repeated frames, aspect changes and unavailable actions passed. | [Host exercise](host.md) |
 | T17 | 10,000 fixed-size autosaves retained the locked copy. Sampled logical size peaked at 6,308 bytes against the fixture’s 870,304-byte bound. | [Storage pressure](storage.md) |
-| T18 | Both migration paths survived nine interruption boundaries and two retries. Newer play stayed intact and conflicting originals were preserved. | [Migration exercise](upgrade.md), [legacy tests](../../legacy.test.mjs) |
+| T18 | Both migration paths survived nine interruption boundaries and two retries. Newer play stayed intact and conflicting originals were preserved. | [Migration exercise](upgrade.md), [legacy tests](../../tests/data/upgrade/legacy.test.mjs) |

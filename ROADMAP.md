@@ -22,7 +22,7 @@ Keep mGBA for GBA emulation and OpenTUI for the interface. Extract a small reusa
 
 A **checkpoint** captures an exact moment and depends on a compatible core. A **cartridge save** stores the game's own saved progress. Losing one must never silently replace the other. The [failure reproduction](docs/RESEARCH.md#findings-from-the-player) uses the original test ROM.
 
-**Shipped** — [The missing-checkpoint guard](player.mjs) now stops a blank launch when a cartridge file survives. The [regression test](resume.test.mjs) covers direct launch and resume. Importing that file by itself remains future work.
+**Shipped** [The missing-checkpoint guard](player.mjs) now stops a blank launch when a cartridge file survives. The [regression test](tests/data/storage/resume.test.mjs) covers direct launch and resume. Importing that file by itself remains future work.
 
 1. **Prevent overwrite.** Before loading a state, validate its identity, sizes and compatible build. Preserve the previous resume target on failure. Keep test and art sessions out of the last real game pointer.
 2. **Make a checkpoint one transaction.** In [session.mjs](session.mjs), take an OS-held single-writer lock per game. Store immutable generations containing core state, display frame and cartridge data. Record the system, ROM digest, core revision, local patch ID, state schema, relevant options, frame count, lengths and checksums. Flush all files before publishing the manifest, then update recents. Keep the previous good generation. Protect the original version 1 files until restore, readback and a subsequent in-game write succeed.

@@ -19,8 +19,8 @@ A separate pseudo-terminal run exercised the real application menu queue. Esc ca
 Use the [candidate prerequisites and isolated home](candidate.md).
 
 ```sh
-node --experimental-ffi --test --test-concurrency=1 switch.test.mjs launch.test.mjs save-failure.test.mjs
-node --experimental-ffi --test host.test.mjs adapter.test.mjs process.test.mjs runner.test.mjs frames.test.mjs input.test.mjs bindings.test.mjs ui.test.mjs
+node --experimental-ffi --test --test-concurrency=1 tests/app/switch.test.mjs tests/app/launch.test.mjs tests/data/storage/save-failure.test.mjs
+node --experimental-ffi --test tests/app/host.test.mjs tests/systems/adapter.test.mjs tests/app/process.test.mjs tests/runtime/runner.test.mjs tests/runtime/frames.test.mjs tests/terminal/input.test.mjs tests/ui/bindings.test.mjs tests/ui/ui.test.mjs
 python3 fixtures/host-pty.py
 python3 fixtures/candidate-pty.py
 ```

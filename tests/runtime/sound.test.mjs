@@ -1,0 +1,428 @@
+import {test} from 'node:test'
+import {strict as assert} from 'node:assert'
+import {join} from 'node:path'
+import {tmpdir} from 'node:os'
+import {mkdtempSync,rmSync} from 'node:fs'
+import {createTestRenderer} from '@opentui/core/testing'
+import {parseKeypress} from '@opentui/core'
+import {attach} from '../../player.mjs'
+import {playback} from '../../playback.mjs'
+import {showPreview} from '../../ui/preview.mjs'
+
+test('fast-forward sends the exact speed for each emulated interval, including raw timeout',()=>{
+  let now=0
+  const rates=[]
+  const clock=playback({fps:60,now:()=>now,run:(count,mask,rate)=>rates.push([count,rate])})
+  now=100
+  clock.key({source:'raw',name:'space'},true)
+  now=200
+  clock.tick()
+  now=300
+  clock.tick()
+  assert.deepEqual(rates,[[6,1],[24,4],[12,4],[3,1]])
+})
+
+test('game volume, focus, mute and Scale2x survive resize and resume without changing system volume',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'termgba-audio-'))
+  t.after(()=>rmSync(dir,{force:true,recursive:true}))
+  const v=await createTestRenderer({width:209,height:56,kittyKeyboard:true})
+  t.after(()=>v.dispose())
+  const {renderer}=v
+  Object.defineProperty(renderer,'resolution',{get:()=>({width:1672,height:896})})
+  Object.defineProperty(renderer,'capabilities',{get:()=>({kitty_graphics:true})})
+  const app=attach('--test-rom',{dir})
+  const levels=[]
+  let failure=-1
+  // Only the device is mocked. All ROM input and saves go to the real core.
+  app.game.setVolume=level=>{levels.push(level);return failure}
+  showPreview(renderer,app,true)
+  const press=(char,event=1)=>renderer.keyInput.emit('keypress',
+      parseKeypress('\x1b['+char.charCodeAt(0)+';1:'+event+'u',{useKittyKeyboard:true}))
+  await v.renderOnce()
+  assert.match(v.captureCharFrame(),/Audio off .* M Retry/)
+  failure=0
+  press('m')
+  await v.renderOnce()
+  assert.match(v.captureCharFrame(),/Vol 60%/)
+  press('=')
+  press('-')
+  press('-')
+  press('m')
+  press('m',2)
+  renderer.emit('blur')
+  renderer.emit('focus')
+  assert.deepEqual(levels,[60,60,70,60,50,0])
+  press('m')
+  renderer.emit('blur')
+  renderer.emit('focus')
+  v.resize(8,3)
+  v.resize(209,56)
+  assert.deepEqual(levels.slice(6),[50,0,50,0,50])
+  press('p')
+  press('p',2)
+  press('m')
+  await v.renderOnce()
+  assert.match(v.captureCharFrame(),/Scale2x/)
+  assert.match(v.captureCharFrame(),/Muted/)
+  press('d')
+  await renderer.closed
+  const restored=attach('--test-rom',{dir})
+  try{
+    assert.equal(restored.ui.volume,50)
+    assert.equal(restored.ui.muted,true)
+    assert.equal(restored.ui.smooth,true)
+    assert.throws(()=>restored.game.setVolume(101),/volume/)
+    assert.throws(()=>restored.game.setVolume(-1),/volume/)
+    assert.throws(()=>restored.game.setVolume(NaN),/volume/)
+  }finally{restored.close()}
+})
+
+test('a paused restore waits through focus and resize and consumes the wake key',async t=>{
+  const v=await createTestRenderer({width:121,height:43,kittyKeyboard:true})
+  t.after(()=>v.dispose())
+  let now=0
+  const levels=[]
+  const game={pixels:new Uint32Array(240*160),setVolume:value=>{levels.push(value);return 0}}
+  const clock=playback({start:95,now:()=>now})
+  const p={ui:{hideHud:true},game,clock}
+  showPreview(v.renderer,p,true,true)
+  now+=1000
+  v.renderer.emit('blur')
+  v.renderer.emit('focus')
+  v.resize(140,51)
+  v.renderer.keyInput.emit('keyrelease',{name:'space',source:'kitty'})
+  await v.renderOnce()
+  assert.match(v.captureCharFrame(),/Press any key/)
+  assert.deepEqual(levels,[])
+  assert.equal(clock.frames,95)
+  v.mockInput.pressKey('space')
+  assert.deepEqual(levels,[60])
+  assert.equal(clock.speed(),1)
+  assert.equal(clock.frames,95)
+  v.mockInput.pressKey('d')
+  await v.renderer.closed
+})
+
+test('the host routes stereo exactly once and mGBA keeps stepping after output disconnects', async () => {
+  const {dlopen} = await import('node:ffi')
+  const {mgba} = await import('../../mgba.mjs')
+  const {audioRom} = await import('../../audio-fixture.mjs')
+  const size = {arguments: [], return: 'uint32'}
+  const {lib, functions: sink} = dlopen(join(import.meta.dirname, '../../.native/bridge.dylib'), {
+    sound_configure: {arguments: ['uint32', 'double', 'uint32'], return: 'int32'},
+    sound_submit: {arguments: ['buffer', 'uint32'], return: 'int32'},
+    sound_depth: size, sound_underruns: size, sound_drops: size
+  })
+  const game = mgba.open(audioRom())
+  try {
+    const {sampleRate} = game.describe()
+    assert.equal(sink.sound_configure(1, sampleRate, 100), 0)
+    for (let i = 0; i < 3; i++) game.step()
+    const {samples, pixels} = game.step()
+    assert.ok(samples.some(sample => sample !== 0))
+    assert.equal(sink.sound_depth(), 0)
+    const bytes = Buffer.from(samples.buffer, samples.byteOffset, samples.byteLength)
+    assert.equal(sink.sound_submit(bytes, bytes.length), 0)
+    assert.equal(sink.sound_depth(), samples.length / 2)
+    assert.equal(sink.sound_configure(0, sampleRate, 0), 0)
+    for (let i = 0; i < 8; ++i) game.step()
+    const fresh = game.step()
+    assert.notDeepEqual(fresh.pixels, pixels)
+    assert.ok(fresh.samples.length > 0)
+    assert.equal(sink.sound_depth() + sink.sound_drops() + sink.sound_underruns(), 0)
+  } finally { game.close(); lib.close() }
+})
+
+// mGBA serializer v11 stores the partially rendered block at 0x390.
+// Force one old stereo pair into the first half of a 32,768 Hz block.
+// A clean 2x converter repeats its first fresh pair before interpolating.
+test('restore suppresses only the hardware prefix and resets converter history without changing game state', async () => {
+  const {mgba} = await import('../../mgba.mjs')
+  const {sealSnapshot} = await import('../../host/snapshot.mjs')
+  const {audioRom} = await import('../../audio-fixture.mjs')
+  const {testRom} = await import('../../test-rom.mjs')
+  for (const rom of [testRom(), audioRom()]) {
+    const game = mgba.open(rom)
+    try {
+      game.step()
+      game.step()
+      const baseline = game.capture()
+      const clean = baseline.payloads.state
+      assert.equal(clean.readUInt16LE(0x488) >>> 14, 0)
+      assert.equal(clean[0x1e4] & 15, 0)
+      game.restore(baseline)
+      const expected = game.step()
+      const next = game.step()
+      const state = Buffer.from(clean)
+      state[0x1e4] |= 1
+      state.writeInt16LE(27001, 0x390)
+      state.writeInt16LE(-18003, 0x392)
+      const marked = sealSnapshot({...baseline, payloads: {...baseline.payloads, state}})
+      for (const resets of [0, 1, 2]) {
+        game.restore(marked)
+        const before = game.capture()
+        assert.equal(before.payloads.state[0x1e4] & 15, 1)
+        for (let i = 0; i < resets; ++i) game.resetAudio()
+        assert.deepEqual(game.capture(), before)
+        const fresh = game.step()
+        const reference = expected.samples.slice(4)
+        reference.set(reference.subarray(2, 4))
+        assert.equal(fresh.samples.length, reference.length)
+        assert.deepEqual(fresh.samples, reference)
+        assert.deepEqual(fresh.pixels, expected.pixels)
+        assert.deepEqual(game.step().samples, next.samples)
+      }
+    } finally { game.close() }
+  }
+})
+
+test('a full hardware reset starts with the same stereo as cold boot', async () => {
+  const {mgba} = await import('../../mgba.mjs')
+  const {audioRom} = await import('../../audio-fixture.mjs')
+  const game = mgba.open(audioRom())
+  try {
+    const cold = game.step().samples
+    game.step()
+    game.reset()
+    assert.deepEqual(game.step().samples, cold)
+  } finally { game.close() }
+})
+
+import {gameAudio, stereoOutput} from '../../host/audio.mjs'
+import {storageFixture} from '../../fixtures/storage.mjs'
+import {openSettings} from '../../settings.mjs'
+import {simulated} from '../../fixtures/console.mjs'
+import {readFileSync, writeFileSync} from 'node:fs'
+
+const audioPlayer = {describe: () => simulated, resetAudio() {}}
+
+test('offline host applies volume and 4× to both channels and forgets stale groups', () => {
+  const output = stereoOutput('offline')
+  const audio = gameAudio(audioPlayer, {output})
+  const pairs = new Int16Array(3000)
+  for (let i = 0; i < pairs.length; i += 2) { pairs[i] = 1000; pairs[i + 1] = -500 }
+  try {
+    assert.equal(audio.status().volume, 60)
+    audio.pause(false)
+    audio.write(pairs)
+    assert.deepEqual([...output.read(1).pcm], [600, -300])
+    assert.equal(audio.action('mute').muted, true)
+    assert.equal(audio.status().metrics.depth, 0)
+    assert.deepEqual([...output.read(1).pcm], [0, 0])
+    assert.equal(audio.action('mute').effectiveVolume, 60)
+    for (let i = 0; i < 6; ++i) audio.action('louder')
+    assert.equal(audio.status().volume, 100)
+    audio.speed(4)
+    audio.write(Int16Array.of(4, -8, 12, -16))
+    audio.write(Int16Array.of(20, -24, 28, -32))
+    for (let i = 0; i < 4; ++i) audio.write(pairs)
+    assert.deepEqual([...output.read(1).pcm], [16, -20])
+    audio.write(pairs.subarray(0, 6))
+    audio.speed(1)
+    audio.speed(4)
+    audio.speed(1)
+    assert.equal(audio.status().metrics.depth, 0)
+    audio.write(pairs)
+    assert.deepEqual([...output.read(1).pcm], [1000, -500])
+    for (let i = 0; i < 11; ++i) audio.action('quieter')
+    assert.equal(audio.status().volume, 0)
+    assert.equal(audio.action('mute').effectiveVolume, 10)
+    audio.pause(true)
+    audio.write(pairs)
+    assert.equal(audio.status().metrics.depth, 0)
+    assert.equal(audio.status().metrics.underruns, 0)
+  } finally { audio.close() }
+})
+
+test('device failure and stalled callbacks fall back to silence until a deliberate M retry', () => {
+  let time = 0, online = false, room = 1000, attempts = 0
+  const levels = []
+  const output = {start(rate, level, speed) {
+    attempts++
+    levels.push([rate, level, speed])
+    return online
+  }, stop() {}, metrics() {}, close() {}, room: () => room, write: () => online, gain: () => online}
+  const audio = gameAudio(audioPlayer, {output, now: () => time})
+  audio.pause(false)
+  assert.equal(audio.canStep(), true)
+  assert.match(audio.status().message, /Audio off .* M Retry/)
+  online = true
+  for (let i = 0; i < 100; ++i) assert.equal(audio.canStep(), true)
+  assert.equal(attempts, 1)
+  assert.equal(audio.action('mute').effectiveVolume, 60)
+  room = 0
+  assert.equal(audio.canStep(), false)
+  time = 300
+  assert.equal(audio.canStep(), true)
+  assert.equal(audio.status().failed, true)
+  room = 1000
+  assert.equal(audio.action('mute').failed, false)
+  online = false
+  audio.write(new Int16Array(2))
+  assert.equal(audio.status().failed, true)
+  online = true
+  assert.equal(audio.action('mute').effectiveVolume, 60)
+  assert.deepEqual(levels, Array(4).fill([30000, 60, 1]))
+  audio.close()
+})
+
+test('last-good recovery preserves stored gain and keeps edits temporary', t => {
+  const {dir} = storageFixture(t)
+  const saved = openSettings({root: dir})
+  saved.edit('user', 'volume', 70)
+  const path = join(dir, 'config.json')
+  writeFileSync(path, '{broken')
+  const settings = openSettings({root: dir})
+  assert.throws(() => gameAudio(audioPlayer, {settings}), /fallback/)
+  settings.choose('last-good')
+  const audio = gameAudio(audioPlayer, {settings, scope: 'user'})
+  assert.equal(audio.status().volume, 70)
+  assert.equal(audio.action('quieter').volume, 60)
+  assert.equal(audio.status().temporary, true)
+  assert.equal(readFileSync(path, 'utf8'), '{broken')
+  audio.close()
+})
+
+// This original ARM loop writes r1 to SOUNDBIAS every few cycles. Change
+// that register in a v11 snapshot so the first write after restore changes
+// rate before the next 1024-cycle block reaches the converter.
+for (const [from, to, freshPairs] of [[0, 1, 1095], [3, 0, 1096]]) {
+  test('a mid-block rate change retains only fresh stereo, resolution ' + from + ' to ' + to, async () => {
+    const {testRom} = await import('../../test-rom.mjs')
+    const {mgba} = await import('../../mgba.mjs')
+    const {sealSnapshot} = await import('../../host/snapshot.mjs')
+    const rom = testRom()
+    const loop = [0xe3a00301, 0xe59f1004, 0xe1c018b8, 0xeafffffd, 0x200 | (from << 14)]
+    loop.forEach((word, i) => rom.writeUInt32LE(word, 0xc0 + i * 4))
+    const game = mgba.open(rom)
+    try {
+      game.step()
+      game.step()
+      const snapshot = game.capture()
+      const state = snapshot.payloads.state
+      assert.equal(state.readUInt16LE(0x488) >>> 14, from)
+      assert.equal(state[0x1e4] & 15, from === 3 ? 5 : 0)
+      state.writeUInt32LE(0x200 | (to << 14), 0x24)
+      for (let i = 0; i < 16; ++i) {
+        state.writeInt16LE(22000 + i, 0x390 + i * 4)
+        state.writeInt16LE(-17000 - i, 0x392 + i * 4)
+      }
+      game.restore(sealSnapshot(snapshot))
+      const {samples} = game.step()
+      assert.equal(game.capture().payloads.state.readUInt16LE(0x488) >>> 14, to)
+      assert.equal(samples.some(value => value !== 0), false)
+      assert.equal(samples.length, freshPairs * 2)
+    } finally { game.close() }
+  })
+}
+
+test('endurance fixture produces a short stereo marker followed by silence', async () => {
+  const {mgba} = await import('../../mgba.mjs')
+  const {audioRom} = await import('../../audio-fixture.mjs')
+  const game = mgba.open(audioRom({onsetOnly: true}))
+  try {
+    let distinct = false
+    for (let n = 0; n < 125; ++n) {
+      const {samples} = game.step()
+      assert.ok(samples.length)
+      for (let i = 0; i < samples.length; i += 2) {
+        if (samples[i] > 100 && samples[i + 1] > 100 && samples[i] !== samples[i + 1]) distinct = true
+      }
+      if (n >= 30) assert.ok(samples.every(value => !value))
+    }
+    assert.ok(distinct)
+  } finally { game.close() }
+})
+
+for (const change of ['speed', 'mute', 'pause', 'device', 'during step', 'retry', 'detach', 'restore']) {
+  test(change + ' discards the queued, partial and hardware markers on both channels', async () => {
+    const {mgba} = await import('../../mgba.mjs')
+    const {audioRom} = await import('../../audio-fixture.mjs')
+    const {sealSnapshot} = await import('../../host/snapshot.mjs')
+    const game = mgba.open(audioRom({onsetOnly: true}))
+    let audio, output, changed = false, available = true, resets = 0
+    function open() {
+      output = stereoOutput('offline')
+      const start = output.start
+      output.changed = () => changed
+      output.start = (...args) => {
+        changed = false
+        return available && start(...args)
+      }
+      audio = gameAudio({describe: () => game.describe(), resetAudio() {
+        ++resets
+        game.resetAudio()
+      }}, {output, preferences: {volume: 100}})
+      audio.pause(false)
+    }
+    try {
+      game.step()
+      game.step()
+      const clean = game.capture()
+      game.restore(clean)
+      const reference = game.step().samples.slice(4)
+      reference.set(reference.subarray(2, 4))
+      const state = Buffer.from(clean.payloads.state)
+      assert.equal(state.readUInt16LE(0x488) >>> 14, 0) // 32,768 Hz
+      assert.equal(state[0x1e4] & 15, 0)
+      state[0x1e4] |= 1
+      state.writeInt16LE(27001, 0x390)
+      state.writeInt16LE(-18003, 0x392)
+      const marked = sealSnapshot({...clean, payloads: {...clean.payloads, state}})
+      game.restore(marked)
+      open()
+      audio.speed(4)
+      // One queued pair and three quarters of the next group.
+      const old = Int16Array.from({length: 14}, (_, i) => i % 2 ? -21400 : 14100)
+      audio.write(old)
+      assert.equal(audio.status().metrics.depth, 1)
+      const before = game.capture()
+      assert.equal(before.payloads.state[0x1e4] & 15, 1)
+      const previous = resets
+      switch (change) {
+        case 'speed': audio.speed(1); break
+        case 'mute': audio.action('mute'); audio.action('mute'); break
+        case 'pause': audio.pause(true); audio.pause(false); break
+        case 'device': changed = true; assert.ok(audio.canStep()); break
+        case 'during step': changed = true; audio.write(old); break
+        case 'retry':
+          available = false
+          changed = true
+          assert.ok(audio.canStep())
+          assert.match(audio.status().message, /M Retry/)
+          assert.ok(audio.canStep())
+          available = true
+          assert.equal(audio.action('mute').effectiveVolume, 100)
+          break
+        case 'detach':
+          audio.close()
+          game.restore(before)
+          open()
+          break
+        case 'restore':
+          audio.pause(true)
+          game.restore(before)
+          audio.pause(false)
+          break
+      }
+      assert.ok(resets > previous, 'transition must reset upstream before any fresh samples')
+      assert.ok(audio.canStep())
+      assert.equal(audio.status().metrics.depth, 0)
+      assert.deepEqual([...output.read(1).pcm], [0, 0])
+      assert.deepEqual(game.capture(), before)
+      const fresh = game.step().samples
+      assert.deepEqual(fresh, reference)
+      // The first complete output pair must be exact, even at 4x.
+      const factor = audio.status().speed
+      const marker = new Int16Array(2 * factor)
+      for (let i = 0; i < marker.length; i += 2) marker.set([-1568, 3724], i)
+      audio.write(marker)
+      for (let i = 0; i < factor; ++i) audio.write(new Int16Array(2 * 3276))
+      const {frames, pcm} = output.read(3277)
+      assert.equal(frames, 3277)
+      assert.deepEqual([...pcm.subarray(0, 2)], [-1568, 3724])
+      assert.ok(pcm.subarray(2).every(n => n === 0))
+      assert.equal(audio.status().metrics.underruns + audio.status().metrics.drops, 0)
+    } finally { audio?.close(); game.close() }
+  })
+}
