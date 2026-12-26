@@ -1,4 +1,4 @@
-import {existsSync,readFileSync,statSync} from 'node:fs'
+import {existsSync,lstatSync,readFileSync,statSync} from 'node:fs'
 import {createHash} from 'node:crypto'
 import {join,resolve} from 'node:path'
 import {atomic,home,openSession} from './session.mjs'
@@ -26,7 +26,11 @@ export function attach(arg,{dir=home,now}={}) {
   let game
   try {
     const saved=file.read()
+    const ramPath=join(dir,id+'.srm')
     if(rom) {
+      // A cold boot would replace the only surviving cartridge save on autosave.
+      if(!saved && lstatSync(ramPath,{throwIfNoEntry:false}))
+        throw Error('Missing checkpoint. Kept the cartridge save at '+ramPath+'. Back it up and restore the matching .json file before reopening this game.')
       if(saved&&!saved.game)throw Error('Missing game data. Previous checkpoint kept.')
       game=openGame(rom,saved?.game)
     }
@@ -37,7 +41,6 @@ export function attach(arg,{dir=home,now}={}) {
     if (saved?.smooth===true) ui.smooth=true
     if (saved?.muted===true) ui.muted=true
     if (Number.isInteger(saved?.volume) && saved.volume>0 && saved.volume<=100) ui.volume=saved.volume
-    const ramPath=join(dir,id+'.srm')
     let lastRam
     function save(){
       const snapshot=game?.checkpoint()

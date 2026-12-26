@@ -86,6 +86,8 @@ The session stops when detached. No background server is needed. The player save
 
 The default data directory is `~/Library/Application Support/termgba`. The ROM's SHA-256 digest identifies its files. Back up both the checkpoint JSON and the separate cartridge save (`.srm`). Use the in-game Save command for portable progress. The JSON is authoritative for resume. The ROM must still be available. Set `TERMGBA_HOME` to use a different state directory.
 
+**Missing checkpoint?** If the cartridge save survives without its matching JSON, TermGBA stops before starting the game. Back up the entire save directory and restore the matching checkpoint from the same backup as the cartridge save. If you have only the `.srm`, keep it safe. This version cannot import it on its own.
+
 ## Build and verify
 
 TermGBA uses Node’s experimental FFI. After the quick start, run these checks from the repository root. The pseudo-terminal test needs Python 3.

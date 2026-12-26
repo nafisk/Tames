@@ -87,6 +87,41 @@ test('a checkpoint cannot be clobbered by a second writer or invalid input',t=>{
   assert.ok(!existsSync(file+'.pid'))
 })
 
+test('a missing checkpoint blocks direct launch and resume without replacing cartridge data',t=>{
+  const dir=temp(t)
+  const path=join(dir,'Fixture file.gba')
+  writeFileSync(path,testRom())
+  let now=0
+  const opts={dir,now:()=>now}
+  const p=attach(path,opts)
+  try {
+    now=100
+    p.clock.tick()
+    p.save()
+  } finally { p.close() }
+  const file=join(dir,p.id+'.json')
+  const ramPath=join(dir,p.id+'.srm')
+  const last=join(dir,'last.json')
+  const checkpoint=readFileSync(file)
+  const ram=readFileSync(ramPath)
+  const previous=readFileSync(last)
+  assert.ok(ram[0]>0)
+  rmSync(file)
+
+  for(const arg of [path,undefined,'--resume']) {
+    assert.throws(()=>attach(arg,opts).close(),/Missing checkpoint.*\.srm/)
+    assert.ok(!existsSync(file))
+    assert.ok(!existsSync(file+'.pid'))
+    assert.deepEqual(readFileSync(ramPath),ram)
+    assert.deepEqual(readFileSync(last),previous)
+  }
+
+  writeFileSync(file,checkpoint)
+  const restored=attach(undefined,opts)
+  try { assert.deepEqual(restored.game.ram(),ram) }
+  finally { restored.close() }
+})
+
 test('real mGBA runs at 1×/4×/1×, restores frames, input and cartridge data across multiple restarts', t=>{
   const dir=temp(t)
   const romPath=join(dir,'Fixture file.gba')
