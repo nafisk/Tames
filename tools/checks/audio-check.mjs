@@ -4,7 +4,7 @@ import {strict as assert} from 'node:assert'
 import {setTimeout as delay} from 'node:timers/promises'
 import {openGame} from '../../src/systems/mgba/mgba.mjs'
 import {audioRom} from './audio-fixture.mjs'
-import {playback} from '../../playback.mjs'
+import {playback} from '../../src/runtime/playback.mjs'
 
 if (process.argv.includes('--endurance')) {
   const {endurance}=await import('../../tests/fixtures/audio-endurance.mjs')

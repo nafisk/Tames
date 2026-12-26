@@ -1,6 +1,6 @@
 // An in-memory test system. It is never registered as a playable console.
 import {adapterFor} from '../../src/systems/adapter.mjs'
-import {frameStream} from '../../host/frame.mjs'
+import {frameStream} from '../../src/runtime/frame.mjs'
 import {systemProfile} from '../../src/systems/profile.mjs'
 import {checksum} from '../../src/data/storage/schema.mjs'
 

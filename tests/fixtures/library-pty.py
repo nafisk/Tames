@@ -52,8 +52,10 @@ def check(home,name):
         import fs from 'node:fs'
         import {join} from 'node:path'
         const entry=process.argv[1] ?? ''
-        if (/\\/(host\\/child|host\\/probe|ui\\/view)\\.mjs$/.test(entry))
-          fs.appendFileSync(join(process.env.HOME,'processes'),entry.split('/').slice(-2).join('/')+'\\n')
+        const role=entry.endsWith('/src/app/v1-entry.mjs') ? process.argv[2] :
+          entry.endsWith('/src/app/probe.mjs') ? 'probe' :
+          entry.endsWith('/ui/view.mjs') ? 'view' : null
+        if (role) fs.appendFileSync(join(process.env.HOME,'processes'),role+'\\n')
     """)
     env['NODE_OPTIONS']='--import='+guard.as_uri()
     def listing():
@@ -105,7 +107,7 @@ def check(home,name):
     assert catalog()['target'] is None and not any(g['played'] for g in after)
     assert not (data/'games').exists() and hashes()==original
     traces=(home/'processes').read_text().splitlines()
-    assert 'host/probe.mjs' in traces and 'host/child.mjs' not in traces, traces
+    assert {'controller','probe','view'}.issubset(traces) and 'runner' not in traces, traces
     print(name,'· 1000 titles, one hidden, two added, zero game workers',flush=True)
 
 for name in ('tames','termgba'):

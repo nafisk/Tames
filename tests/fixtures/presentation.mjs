@@ -1,5 +1,5 @@
-import {frameDelivery} from '../../host/frames.mjs'
-import {presentFirst} from '../../host/startup.mjs'
+import {frameDelivery} from '../../src/runtime/frames.mjs'
+import {presentFirst} from '../../src/app/startup.mjs'
 
 // Headless tests use a memory sink with the same receipt contract. The
 // separate PTY checks exercise actual OpenTUI writer completion.

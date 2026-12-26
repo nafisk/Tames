@@ -1,9 +1,9 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {lifecycle} from '../../host/lifecycle.mjs'
-import {gameRunner} from '../../host/runner.mjs'
+import {lifecycle} from '../../src/runtime/lifecycle.mjs'
+import {gameRunner} from '../../src/runtime/runner.mjs'
 import {gba} from '../../src/systems/profile.mjs'
-import {inputTimeline} from '../../playback.mjs'
+import {inputTimeline} from '../../src/runtime/playback.mjs'
 
 const tiny = {columns: 11, rows: 12}, normal = {columns: 12, rows: 5}
 
@@ -168,8 +168,8 @@ import {existsSync} from 'node:fs'
 import {join} from 'node:path'
 import {storageFixture} from '../fixtures/storage.mjs'
 import {keypadRom} from '../fixtures/keypad.mjs'
-import {openRunner} from '../../host/controller.mjs'
-import {supervise} from '../../host/supervisor.mjs'
+import {openRunner} from '../../src/app/controller.mjs'
+import {supervise} from '../../src/app/supervisor.mjs'
 
 function terminalCase(f, scenario) {
   const fixture = name => join(import.meta.dirname, '../fixtures', name)

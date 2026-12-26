@@ -37,7 +37,7 @@ function observeIPC(view) {
 }
 
 async function run() {
-  const {runApplication}=await import('../../host/application.mjs')
+  const {runApplication}=await import('../../src/app/application.mjs')
   const {readGeneration}=await import('../../src/data/storage/generation.mjs')
   const {initializeIndex}=await import('../../src/data/storage/index.mjs')
   const {lockGame}=await import('../../src/data/lock.mjs')
@@ -88,4 +88,5 @@ async function run() {
 
 if (import.meta.main) await run()
 else if (process.send && process.argv[1]?.endsWith('/ui/view.mjs')) observeIPC(true)
-else if (process.send && process.argv[1]?.endsWith('/host/child.mjs')) observeIPC(false)
+else if (process.send && process.argv[1]?.endsWith('/src/app/v1-entry.mjs') && process.argv[2]==='runner')
+  observeIPC(false)

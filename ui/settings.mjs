@@ -1,6 +1,6 @@
 import {openSettings} from '../src/data/settings.mjs'
 import {viewport} from '../host/geometry.mjs'
-import {videoOptions} from '../host/launch.mjs'
+import {videoOptions} from '../src/app/launch.mjs'
 import {preflight} from '../terminal/video.mjs'
 import {bindings} from './bindings.mjs'
 import {controls, controlMap} from './controls.mjs'

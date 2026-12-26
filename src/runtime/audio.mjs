@@ -1,6 +1,6 @@
 import {dlopen} from 'node:ffi'
 import {join} from 'node:path'
-import {resolveSettings} from '../src/data/settings.mjs'
+import {resolveSettings} from '../data/settings.mjs'
 
 // Only the runner loads this module. The simulated console and the GBA
 // share the same stereo output, independent of their native sample rates.
@@ -9,7 +9,7 @@ export function stereoOutput(kind = 'device') {
   if (!['device', 'offline'].includes(kind)) throw RangeError('Unknown sound output.')
   const sink = kind === 'device' ? 2 : 1
   const size = {arguments: [], return: 'uint32'}
-  const {lib, functions: f} = dlopen(join(import.meta.dirname, '..', '.native/bridge.dylib'), {
+  const {lib, functions: f} = dlopen(join(import.meta.dirname, '../../.native/bridge.dylib'), {
     sound_start: {arguments: ['uint32', 'double', 'uint32', 'uint32'], return: 'int32'},
     sound_configure: {arguments: ['uint32', 'double', 'uint32'], return: 'int32'},
     sound_close: {arguments: [], return: 'void'},

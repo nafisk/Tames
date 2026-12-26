@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {gameRunner} from '../../host/runner.mjs'
+import {gameRunner} from '../../src/runtime/runner.mjs'
 import {gba} from '../../src/systems/profile.mjs'
 import {simulated, testConsole} from '../fixtures/console.mjs'
 import {clockRom} from '../fixtures/cartridges.mjs'

@@ -5,10 +5,10 @@ import {clockRom, cartridgeRom} from '../fixtures/cartridges.mjs'
 import {mgba, openGame, restoreCheckpoint} from '../../src/systems/mgba/mgba.mjs'
 import {randomUUID} from 'node:crypto'
 import {storageFixture} from '../fixtures/storage.mjs'
-import {gameRunner} from '../../host/runner.mjs'
-import {inputTimeline} from '../../playback.mjs'
-import {checkpointService} from '../../host/checkpoints.mjs'
-import {captureMoment,sealSnapshot} from '../../host/snapshot.mjs'
+import {gameRunner} from '../../src/runtime/runner.mjs'
+import {inputTimeline} from '../../src/runtime/playback.mjs'
+import {checkpointService} from '../../src/runtime/checkpoints.mjs'
+import {captureMoment,sealSnapshot} from '../../src/runtime/snapshot.mjs'
 
 const unpack = value => inflateRawSync(Buffer.from(value, 'base64'))
 const pack = bytes => deflateRawSync(bytes).toString('base64')

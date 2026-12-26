@@ -6,14 +6,14 @@ import {storageFixture, snapshot} from '../fixtures/storage.mjs'
 import {createV1} from '../fixtures/v1.mjs'
 import {keypadRom} from '../fixtures/keypad.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
-import {openVerified} from '../../host/controller.mjs'
-import {reconcileLibrary} from '../../host/reconcile.mjs'
+import {openVerified} from '../../src/app/controller.mjs'
+import {reconcileLibrary} from '../../src/app/reconcile.mjs'
 import {hideGame} from '../../src/data/library/activity.mjs'
 import {browse} from '../../src/data/library/query.mjs'
 import {peekCatalog, gameKey} from '../../src/data/library/catalog.mjs'
 import {lockGame} from '../../src/data/lock.mjs'
 import {readGba} from '../../src/systems/identity.mjs'
-import {parseCommand} from '../../cli.mjs'
+import {parseCommand} from '../../src/app/cli.mjs'
 
 function fixture(t, original) {
   const f = original ?? storageFixture(t)

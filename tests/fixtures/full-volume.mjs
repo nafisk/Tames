@@ -8,7 +8,7 @@ import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {mgba} from '../../src/systems/mgba/mgba.mjs'
 import {clockRom} from './cartridges.mjs'
-import {checkpointService} from '../../host/checkpoints.mjs'
+import {checkpointService} from '../../src/runtime/checkpoints.mjs'
 
 const folder=fs.mkdtempSync(join(tmpdir(),'tames-full-'))
 const image=join(folder,'storage.dmg'),mount=join(folder,'volume')

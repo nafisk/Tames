@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import {dirname,extname,join,resolve} from 'node:path'
-import {openVerified} from '../host/controller.mjs'
+import {openVerified} from '../src/app/controller.mjs'
 import {pastedPath} from '../src/data/library/import.mjs'
 import {menu} from './menu.mjs'
 import {reviewAdd} from './import.mjs'

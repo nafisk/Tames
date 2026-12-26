@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
-import {openRunner} from '../../host/controller.mjs'
+import {openRunner} from '../../src/app/controller.mjs'
 import {presentToMemory} from './presentation.mjs'
 import {audioRom} from '../../tools/checks/audio-fixture.mjs'
 

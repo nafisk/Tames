@@ -32,7 +32,7 @@ if (!isMainThread) {
 }
 
 export async function runWorker(root,stop) {
-  const {checkpointService}=await import('../../host/checkpoints.mjs')
+  const {checkpointService}=await import('../../src/runtime/checkpoints.mjs')
   const {rom,snapshot,timing}=deserialize(fs.readFileSync(join(process.cwd(),'position')))
   const player={describe:()=>({snapshots:true,build:snapshot.build}),capture:()=>snapshot}
   const service=await checkpointService(player,{game:snapshot.game,root,session:randomUUID(),

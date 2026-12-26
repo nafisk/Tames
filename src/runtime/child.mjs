@@ -1,17 +1,18 @@
-import {lockGame} from '../src/data/lock.mjs'
-import {checksum} from '../src/data/storage/schema.mjs'
-import {inputTimeline} from '../playback.mjs'
+import {lockGame} from '../data/lock.mjs'
+import {checksum} from '../data/storage/schema.mjs'
+import {inputTimeline} from './playback.mjs'
 import {gameRunner} from './runner.mjs'
 import {lifecycle} from './lifecycle.mjs'
 import {gameAudio, stereoOutput} from './audio.mjs'
 import {checkpointService} from './checkpoints.mjs'
 import {measurements} from './metrics.mjs'
-import {acceptsPresentation} from './startup.mjs'
-import {requireCapability} from '../src/systems/adapter.mjs'
+import {acceptsPresentation} from '../app/startup.mjs'
+import {requireCapability} from '../systems/adapter.mjs'
 import {captureMoment,sealSnapshot} from './snapshot.mjs'
 
-const [session, branch] = process.argv.slice(2)
-if (!process.send || !session || !branch) throw Error('Private game channel required.')
+const [role, session, branch] = process.argv.slice(2)
+if (import.meta.main || role !== 'runner' || !process.send || !session || !branch)
+  throw Error('Private game channel required.')
 
 let player, lock, runner, life, timer, frame, fixture, audio, saves, input
 let metrics, restored = false, pendingPicture, activity, finalReceipt
@@ -70,10 +71,10 @@ async function open(data) {
   scripted = data.scripted === true
   let adapter
   if (data.system === 'simulated' && scripted) {
-    fixture = (await import('../tests/fixtures/console.mjs')).testConsole()
+    fixture = (await import('../../tests/fixtures/console.mjs')).testConsole()
     adapter = fixture.adapter
   } else if (!data.system || data.system === 'gba') {
-    adapter = (await import('../src/systems/mgba/mgba.mjs')).mgba
+    adapter = (await import('../systems/mgba/mgba.mjs')).mgba
   } else throw Error('Unknown system.')
   if (ended) return
   const game = {system: adapter.profile.id, digest: checksum(data.rom)}
@@ -87,7 +88,7 @@ async function open(data) {
   if (data.route) {
     // Legacy verification may open a temporary core. It must finish and
     // close before the live core acquires the native instance.
-    const {nativeBuild} = await import('../src/systems/mgba/mgba.mjs')
+    const {nativeBuild} = await import('../systems/mgba/mgba.mjs')
     const build = nativeBuild()
     saves = await checkpointService(null, {...storage, build, route:data.route, standby:data.standby})
     if (ended) return release(true)

@@ -1,7 +1,7 @@
 import {accessSync, constants, lstatSync, statSync} from 'node:fs'
 import {dirname, resolve} from 'node:path'
-import {storageRoot} from './src/data/session.mjs'
-import {inspectBuild, inspectAudio} from './host/probe.mjs'
+import {storageRoot} from '../data/session.mjs'
+import {inspectBuild, inspectAudio} from './probe.mjs'
 
 function storage(env, path) {
   const location = path !== storageRoot(env) ? 'Custom save folder'

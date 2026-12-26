@@ -1,6 +1,6 @@
 import {spawn} from 'node:child_process'
 import {fileURLToPath} from 'node:url'
-import {verifyBuild} from '../src/systems/mgba/compat.mjs'
+import {verifyBuild} from '../systems/mgba/compat.mjs'
 
 const local = path => fileURLToPath(new URL(path, import.meta.url))
 
@@ -29,7 +29,7 @@ export function capture(command, args, timeout = 2000) {
   })
 }
 
-export async function inspectBuild({bridge = local('../.native/bridge.dylib'), run = capture} = {}) {
+export async function inspectBuild({bridge = local('../../.native/bridge.dylib'), run = capture} = {}) {
   const result = await run(process.execPath, ['--experimental-ffi', local('./probe.mjs'), bridge])
   if (result.status !== 'ok') return {status: result.status}
   try {
@@ -38,7 +38,7 @@ export async function inspectBuild({bridge = local('../.native/bridge.dylib'), r
   } catch { return {status: 'incompatible'} }
 }
 
-export async function inspectAudio({audio = local('../.native/audio-probe'), run = capture} = {}) {
+export async function inspectAudio({audio = local('../../.native/audio-probe'), run = capture} = {}) {
   const result = await run(audio, [])
   if (result.status !== 'ok') return {status: result.status}
   const word = result.output.trim()
@@ -51,7 +51,7 @@ if (import.meta.main) {
   if (!existsSync(path)) process.exitCode = 2
   else {
     try {
-      const {nativeBuild} = await import('../src/systems/mgba/mgba.mjs')
+      const {nativeBuild} = await import('../systems/mgba/mgba.mjs')
       process.stdout.write(JSON.stringify(nativeBuild(path)))
     } catch { process.exitCode = 1 }
   }

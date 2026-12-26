@@ -1,18 +1,18 @@
 import {fork} from 'node:child_process'
 import {dirname} from 'node:path'
-import {readGba} from '../src/systems/identity.mjs'
-import {expectedBuild} from '../src/systems/mgba/compat.mjs'
-import {lockGame} from '../src/data/lock.mjs'
-import {beginMigration,verifyBarrier,checkLegacyInputs,legacyInputs} from '../src/data/upgrade/legacy.mjs'
-import {classifyIndexes} from '../src/data/storage/index.mjs'
-import {recoveryOptions,restoreEarlier} from '../src/data/storage/recovery.mjs'
-import {backupGame,prepareAdoption} from '../src/data/storage/portable.mjs'
-import {checkGame} from '../src/data/storage/schema.mjs'
+import {readGba} from '../systems/identity.mjs'
+import {expectedBuild} from '../systems/mgba/compat.mjs'
+import {lockGame} from '../data/lock.mjs'
+import {beginMigration,verifyBarrier,checkLegacyInputs,legacyInputs} from '../data/upgrade/legacy.mjs'
+import {classifyIndexes} from '../data/storage/index.mjs'
+import {recoveryOptions,restoreEarlier} from '../data/storage/recovery.mjs'
+import {backupGame,prepareAdoption} from '../data/storage/portable.mjs'
+import {checkGame} from '../data/storage/schema.mjs'
 
 // The controller never opens a core or stores recovery bytes. A single
 // short-lived child owns the game until confirmation or cancellation.
 export function recoveryOwner(root,entry,{inspectOnly=false}={}) {
-  const child=fork(new URL(import.meta.url),[],{execArgv:['--experimental-ffi'],
+  const child=fork(new URL('./v1-entry.mjs',import.meta.url),['recovery'],{execArgv:['--experimental-ffi'],
     stdio:['ignore','ignore','ignore','ipc'],serialization:'advanced'})
   let pending,closed=false
   const exit=Promise.withResolvers()
@@ -47,7 +47,7 @@ export function recoveryOwner(root,entry,{inspectOnly=false}={}) {
   return {ready,request,close}
 }
 
-if (import.meta.main && process.send) {
+export function startRecovery() {
   let lock,game,path,details,trial,inspectOnly
   function file() {
     const data=readGba(path)
@@ -82,13 +82,13 @@ if (import.meta.main && process.send) {
     if (op==='cancel') { trial?.cancel(); trial=undefined; return }
     if (op==='restore' && details.earlier) {
       guard()
-      const {mgba,nativeBuild}=await import('../src/systems/mgba/mgba.mjs')
+      const {mgba,nativeBuild}=await import('../systems/mgba/mgba.mjs')
       return restoreEarlier(lock,{adapter:mgba,build:nativeBuild(),rom:file(),shown:details.report,
         destination:data.destination,confirmed:data.confirmed})
     }
     if (op==='trial' && details.cartridge?.eligible && !trial) {
       guard()
-      const {mgba}=await import('../src/systems/mgba/mgba.mjs')
+      const {mgba}=await import('../systems/mgba/mgba.mjs')
       const result=prepareAdoption(lock,{adapter:mgba,rom:file(),source:details.cartridge.ref,backup:data.destination})
       if (!result.verified) return result
       trial=result

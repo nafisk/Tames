@@ -1,14 +1,16 @@
 """Exercise a snapshot-free game, return Home, resume and locate a missing game."""
-from candidate import Terminal, environment, ROOT, text
+from candidate import Terminal, command, environment, ROOT, text
 from pathlib import Path
+import json
+import os
 import subprocess
 import tempfile
 
 # Only this fixture supplies the initial destination. Subsequent requests
 # use the normal picker, reservation, supervisor and launch code.
 entry="""
-import {runApplication} from './host/application.mjs'
-import {resolveLaunch} from './host/launch.mjs'
+import {runApplication} from './src/app/application.mjs'
+import {resolveLaunch} from './src/app/launch.mjs'
 import {resolveSettings} from './src/data/settings.mjs'
 import {simulated} from './tests/fixtures/console.mjs'
 const resolve=(request,options)=>request.kind!=='fixture'?resolveLaunch(request,options):{
@@ -17,6 +19,60 @@ const resolve=(request,options)=>request.kind!=='fixture'?resolveLaunch(request,
 const result=await runApplication({kind:'fixture'},{resolve,scripted:true,audioSink:'silent'})
 if (!result.clean || result.failed) process.exitCode=1
 """
+
+def check_entries(home):
+    env=environment(home)
+    trace=home/"writers"
+    observer=home/"observe.mjs"
+    observer.write_text(r"""
+        import {appendFileSync} from 'node:fs'
+        import {join} from 'node:path'
+        import {isMainThread} from 'node:worker_threads'
+        const [,script,role,...args]=process.argv
+        if (isMainThread && script?.endsWith('/v1-entry.mjs')) {
+            const row=[process.pid,script,role,...(role==='controller'?args:[])]
+            appendFileSync(join(process.env.HOME,'writers'),JSON.stringify(row)+'\n')
+        }
+    """)
+    env["NODE_OPTIONS"]="--import="+observer.as_uri()
+    path=home/"-Bridge test.gba"
+    subprocess.run(["node","--input-type=module","-e",
+        "import {testRom} from './src/diagnostics/test-rom.mjs';import fs from 'node:fs';fs.writeFileSync(process.argv[1],testRom())",
+        path],cwd=ROOT,env=env,check=True)
+    writer=str(ROOT/"src/app/v1-entry.mjs")
+    for exe in (command("tames"),command("termgba"),str(ROOT/"terminal.mjs")):
+        if exe!=str(ROOT/"terminal.mjs"):
+            assert os.readlink(exe)=="../../terminal.mjs"
+        args=["--",path.name]
+        trace.write_text("")
+        with Terminal(env,args,executable=exe,checkout=home) as p:
+            p.wait("Detach")
+            p.press("ctrl+d")
+            p.exit()
+        rows=[json.loads(line) for line in trace.read_text().splitlines()]
+        assert [p.child.pid,writer,"controller",exe,*args] in rows
+        assert any(row[1:]==[writer,"runner"] for row in rows)
+
+    trace.write_text("")
+    with Terminal(env,["--menu"],executable=command("tames"),checkout=home) as p:
+        p.wait("Select console")
+        p.press("q")
+        p.exit()
+    rows=[json.loads(line) for line in trace.read_text().splitlines()]
+    assert [p.child.pid,writer,"controller",command("tames"),"--menu"] in rows
+    assert not any(row[2]=="runner" for row in rows)
+    subprocess.run(["node","--experimental-ffi","--input-type=module","-e","""
+        import {reconcileLibrary} from './src/app/reconcile.mjs'
+        import {recoveryOwner} from './src/app/recovery.mjs'
+        import {readGba} from './src/systems/identity.mjs'
+        const root=process.env.TAMES_HOME, path=process.argv[1]
+        await reconcileLibrary(root)
+        const owner=recoveryOwner(root,{game:readGba(path).identity,path},{inspectOnly:true})
+        try { await owner.ready } finally { await owner.close() }
+    """,path],cwd=ROOT,env=env,check=True)
+    rows=[json.loads(line) for line in trace.read_text().splitlines()]
+    assert {row[2] for row in rows if row[1]==writer}=={"controller","recovery","reconcile"}
+    print("Verified writer roles, launcher PID, relative dash path and process group exit")
 
 def check(home):
     env=environment(home)
@@ -104,5 +160,7 @@ def check(home):
     print("OpenTUI · cancel, confirmed return-home, GBA resume, missing Locate, confirmed exit")
 
 if __name__=="__main__":
+    with tempfile.TemporaryDirectory(prefix="tames entry ") as tmp:
+        check_entries(Path(tmp).resolve())
     with tempfile.TemporaryDirectory(prefix="tames-host-") as tmp:
         check(tmp)
