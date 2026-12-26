@@ -3,7 +3,7 @@
 import {execFileSync} from 'node:child_process'
 import {join} from 'node:path'
 
-const flatRevision = '93782b61f4d8bbf9ed053a74699d96744f434d23'
+export const flatRevision = '93782b61f4d8bbf9ed053a74699d96744f434d23'
 const flatTree = 'e329b95aed138c4f7f3c52cafa8aa0e0e57abe3e'
 const threeSlotRevision = 'e75ec539aab16c718b8a94acbe549ba86bb66b87'
 const threeSlotTree = '3546655f2e5198bff3f2ddf497139325b78a85e3'

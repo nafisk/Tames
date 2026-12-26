@@ -5,8 +5,8 @@ import {existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync} f
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {pathToFileURL} from 'node:url'
+import {flatRevision as revision} from '../scripts/history.mjs'
 
-const revision = '93782b61f4d8bbf9ed053a74699d96744f434d23'
 const root = join(import.meta.dirname, '..')
 const cache = join(root, '.native', 'v1-' + revision)
 const files = ['player.mjs', 'mgba.mjs', 'test-rom.mjs', 'playback.mjs', 'session.mjs',
