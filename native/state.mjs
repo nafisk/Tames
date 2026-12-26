@@ -10,7 +10,8 @@ const typedBuild = 'd4b716c01abbd033bb0a80f20f7237b203d8c5fda923c2c082634bafadda
 
 // Deliberately pin the tested destination. Bumping the native ABI alone
 // must never authorize converting an old save to an untested destination.
-const legacyDestination = 'c6cebfec53a4fceaa19ee7d03f3770e6f6f8834d18dd40cb99030d2be50f2f34'
+const clockBuild = 'c6cebfec53a4fceaa19ee7d03f3770e6f6f8834d18dd40cb99030d2be50f2f34'
+const legacyDestination = '9f51a210513b703dac299ea033120e6cc2b1a48e7946c20a823c2b0b02674fc3'
 
 function unpack(encoded, limit) {
   if (typeof encoded !== 'string' || !encoded.length || encoded.length > 4 * Math.ceil((limit + 1024) / 3))
@@ -77,9 +78,10 @@ export function validateState(state, ram, clock, expectedKind) {
 export function decodeCheckpoint(saved, build) {
   const actual = fingerprintId(build)
   const required = Object.hasOwn(saved, 'fingerprint') ? fingerprintId(saved.fingerprint) : legacyBuild
+  const testedSource = required === clockBuild ||
+    ([legacyBuild, typedBuild].includes(required) && saved.clock == null)
   if (actual !== fingerprintId(expectedBuild) || saved.build !== build.revision ||
-      (required !== actual && (actual !== legacyDestination ||
-        ![legacyBuild, typedBuild].includes(required) || saved.clock != null)))
+      (required !== actual && (actual !== legacyDestination || !testedSource)))
     throw Error('The checkpoint requires a different mGBA build.')
   const ram=unpack(saved.ram,131072)
   const state=unpack(saved.state,maxStateBytes)
