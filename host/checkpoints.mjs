@@ -7,11 +7,11 @@ function storageError(code) {
 
 // Coalesce on the producing side. A worker blocked in fsync cannot drain
 // messages, so posting every snapshot there would create an unbounded queue.
-export async function checkpointService(player, {root, game, session, onFailure, metrics,
+export async function checkpointService(player, {root, game, session, onFailure, metrics, route, build,
   launch = workerData => new Worker(new URL('../storage/worker.mjs', import.meta.url), {workerData})}) {
-  const info = player.describe()
-  if (!info.snapshots) return null
-  const worker = launch({root, game, session, build: info.build})
+  if (!route && !player.describe().snapshots) return null
+  const worker = launch({root, game, session, build: route ? build : player.describe().build, route})
+  let preparation, presented = !route
   const ready = Promise.withResolvers(), joined = Promise.withResolvers()
   let state, active, queued, failed, closing = false, exited = false
   let nextSave, sequence = 0, serial = 0
@@ -55,7 +55,9 @@ export async function checkpointService(player, {root, game, session, onFailure,
   worker.on('message', message => {
     if (!state) {
       if (!message.ready || message.status?.session !== session)
-        return fail(storageError(message.error ?? 'EWORKER'))
+        return fail(Object.assign(storageError(message.error ?? 'EWORKER'),
+          {owner:message.owner, report:message.report, settings:message.settings}))
+      preparation = message.launch
       state = message.status
       nextSave = (message.resume?.activeMs ?? 0) + 5000
       ready.resolve(message.resume)
@@ -95,9 +97,21 @@ export async function checkpointService(player, {root, game, session, onFailure,
     throw error
   }
 
+  async function publish(timing) {
+    if (!preparation || presented || active || failed || closing || !player)
+      throw storageError('EORDER')
+    const snapshot = preparation.initial ? captureMoment(player, {
+      frameNumber:timing.frameNumber, activeMs:timing.activeMs, capturedAt:Date.now()}) : undefined
+    const job = {op:'present', kind:'present', id:++serial, receipt:snapshot, reply:Promise.withResolvers()}
+    send(job)
+    const result = await job.reply.promise
+    presented = true
+    return result
+  }
+
   function save(kind, timing) {
     if (!['autosave', 'manual', 'barrier', 'switch', 'detach'].includes(kind) ||
-        closing || failed || state.closed || state.paused ||
+        !presented || closing || failed || state.closed || state.paused ||
         (active && active.kind !== 'autosave') || (queued && queued.kind !== 'autosave'))
       return Promise.reject(storageError('EORDER'))
     const started = metrics && performance.now()
@@ -165,6 +179,11 @@ export async function checkpointService(player, {root, game, session, onFailure,
     resume = undefined
     return initial
   }
-  return Object.freeze({status, takeResume, save, automatic, close, retry: () => operation('retry'),
+  function attach(core) {
+    if (player || !preparation || !core.describe().snapshots) throw storageError('EORDER')
+    player = core
+  }
+  return Object.freeze({status, takeResume, save, automatic, close, preparation, attach, publish,
+    retry: () => operation('retry'),
     resumeBranch: (receipt, timing) => operation('resume', receipt, timing?.activeMs)})
 }

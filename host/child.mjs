@@ -12,7 +12,7 @@ const [session, branch] = process.argv.slice(2)
 if (!process.send || !session || !branch) throw Error('Private game channel required.')
 
 let player, lock, runner, life, timer, frame, fixture, audio, saves
-let metrics, restored = false, pendingPicture
+let metrics, restored = false, pendingPicture, activity
 let sequence = 0, last = 0, clock = 0, scripted = false, ended = false
 const origin = Number(process.hrtime.bigint()) / 1e6
 const now = () => scripted ? clock : Number(process.hrtime.bigint()) / 1e6 - origin
@@ -74,10 +74,21 @@ async function open(data) {
   } else throw Error('Unknown system.')
   if (ended) return
   const game = {system: adapter.profile.id, digest: checksum(data.rom)}
-  player = adapter.open(data.rom)
   if (data.measure) metrics = measurements()
-  saves = await checkpointService(player, {session, root: data.root, game, metrics,
-    onFailure: () => life?.event('saveFailed')})
+  const storage = {session, root: data.root, game, metrics, onFailure: () => life?.event('saveFailed')}
+  if (data.route) {
+    // Legacy verification may open a temporary core. It must finish and
+    // close before the live core acquires the native instance.
+    const {nativeBuild} = await import('../mgba.mjs')
+    const build = nativeBuild()
+    saves = await checkpointService(null, {...storage, build, route:data.route})
+    if (ended) return release(true)
+    player = adapter.open(data.rom)
+    saves.attach(player)
+  } else {
+    player = adapter.open(data.rom)
+    saves = await checkpointService(player, storage)
+  }
   if (ended) return release(true)
   if (!saves) lock = lockGame(game, data.root)
   const resume = saves?.takeResume()
@@ -85,12 +96,13 @@ async function open(data) {
     restored = true
     frame = player.restore(resume.snapshot)
   }
+  const settings = saves?.preparation?.settings.actual
   const input = inputTimeline(adapter.profile, {controllerOrigin: data.origin,
     onApplied: edge => metrics?.applied(edge, now()),
-    runnerOrigin: scripted ? 0 : origin, speedMode: data.speedMode})
+    runnerOrigin: scripted ? 0 : origin, speedMode: settings?.speedMode ?? data.speedMode})
   const output = stereoOutput(data.audioSink ?? (scripted ? 'silent' : 'device'))
   try {
-    audio = gameAudio(player, {output, preferences: data.preferences, now})
+    audio = gameAudio(player, {output, preferences: settings ?? data.preferences, now})
   } catch (error) { output?.close(); throw error }
   runner = gameRunner(player, {input, now, paused: true, canStep: audio.canStep, metrics,
     frameNumber: resume?.frameNumber, activeMs: resume?.activeMs,
@@ -101,14 +113,14 @@ async function open(data) {
   life = lifecycle(runner, {resumePaused: data.resumePaused || data.purpose === 'recovery',
     resetAudio: audio.pause, control: audio.control})
   if (!scripted) timer = setTimeout(tick, 0)
-  return {game, info: player.describe(), resumed: !!resume}
+  return {game, info: player.describe(), resumed: !!resume, preparation: saves?.preparation}
 }
 
 function reply(command, type, fields, done) {
   if (ended || !process.connected) return
   const {action, sequence} = command
   process.send({session, branch, sequence, action, type, status: life?.status(), audio: audio?.status(),
-    saves: saves?.status(), ...fields},
+    saves: saves?.status(), activity, ...fields},
     error => error ? stop(1) : done?.())
 }
 
@@ -149,6 +161,8 @@ async function dispatch(command) {
       case 'event': {
         if (data.type === 'presented' && !acceptsPresentation(pendingPicture, data.receipt, session, branch))
           throw Error('Unverified presentation.')
+        if (data.type === 'presented' && saves?.preparation)
+          activity = await saves.publish(life.status())
         if (['presented', 'resize', 'blur', 'switch', 'detach'].includes(data.type)) pendingPicture = undefined
         const blur = data.type === 'blur' && !life.status().reasons.includes('blur')
         life.event(data.type, {...data, at})
@@ -181,7 +195,8 @@ async function dispatch(command) {
   } catch (error) {
     const opening = action === 'open' && sequence === 1
     if (opening) await release(true)
-    reply(command, 'failure', {code: error.code ?? 'ERUNNER', message: opening ?
+    reply(command, 'failure', {code: error.code ?? 'ERUNNER', owner:error.owner, report:error.report,
+      settings:error.settings, message: opening ?
       'Could not open this game. Check the file, game lock and native build.' :
       'The game process could not perform this operation.', durable: false,
       actions: opening ? ['cancel'] : ['status', 'close']}, opening ? () => stop(1) : undefined)

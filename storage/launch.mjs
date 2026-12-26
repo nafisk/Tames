@@ -1,0 +1,69 @@
+import {openSettings} from '../settings.mjs'
+import {dirname} from 'node:path'
+import {gameKey, readCatalog} from '../library/catalog.mjs'
+import {reserveLaunch, reservePath, finishLaunch} from '../library/activity.mjs'
+import {classifyIndexes} from './index.mjs'
+import {resolveTransition} from './transition.mjs'
+import {inspectRecovery, recoveryFailure} from './recovery.mjs'
+import {readGba} from '../identity.mjs'
+import {ownedGame} from './lock.mjs'
+import {checkGame} from './schema.mjs'
+
+function refuse(report) {
+  throw Object.assign(Error('Check saved progress before opening.'), {code:'ERECOVERY', report})
+}
+
+// The worker already holds the game lock. Re-read identity here so a
+// replaced file between selection and acquisition never reaches migration.
+export async function prepareLaunch(lock, build, route) {
+  const game = ownedGame(lock)
+  let file
+  if (!route.demo) {
+    file = readGba(route.path)
+    checkGame(file.identity, game)
+  }
+  const indexes = classifyIndexes(lock)
+  if (indexes.readOnly) refuse(recoveryFailure('lost-indexes'))
+  if (indexes.journal) {
+    try { resolveTransition(lock) }
+    catch { refuse(recoveryFailure('uncertain')) }
+  }
+  if (file) {
+    const {convertLegacy} = await import('./migrate.mjs')
+    let known
+    try {
+      const catalog = await readCatalog(dirname(dirname(dirname(lock.dir))))
+      known = catalog.entries.find(row => gameKey(row.game) === gameKey(game))?.legacy
+    } catch (error) {
+      if (!route.direct || !['ECATALOG','EACCES','EPERM','EROFS','EIO','ENOSPC','EBUSY'].includes(error.code))
+        throw error
+    }
+    try { convertLegacy(lock, file.rom, known) }
+    catch (error) {
+      if (error.code === 'EBUSY') throw error
+      refuse(recoveryFailure(error.code === 'EUNCERTAIN' ? 'uncertain' : 'conflict'))
+    }
+  }
+  const report = inspectRecovery(lock, build)
+  if (!['new','ready'].includes(report.reason)) refuse(report)
+  if (route.resume && report.reason !== 'ready') refuse(recoveryFailure('missing-checkpoint'))
+  const preferences = openSettings({lock, flags: route.flags})
+  let settings = preferences.describe()
+  if (settings.needsChoice) {
+    if (!route.choice) throw Object.assign(Error('Choose fallback settings.'), {code:'ESETTINGS', settings})
+    settings = preferences.choose(route.choice)
+  }
+  const ticket = route.direct ? await reservePath(lock, file, build) :
+    await reserveLaunch(lock, {demo: route.demo, fresh: report.reason === 'new'})
+  const initial = !!ticket && !ticket.unlisted && report.reason === 'new'
+  const details = {settings, initial, warning: ticket?.explanation}
+  async function publish(snapshot) {
+    if (file) checkGame(readGba(file.location).identity, game)
+    const result = await finishLaunch(lock, ticket, {presented:true, path:file?.location,
+      playedAt:Date.now(), initial:snapshot})
+    if (result.status === 'library-failed') return {status:result.status, durable:true,
+      explanation:'Game saved. The library needs repair. Reopen by file path.'}
+    return result
+  }
+  return {details, preferences, publish}
+}

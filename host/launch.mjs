@@ -1,0 +1,116 @@
+import {existsSync} from 'node:fs'
+import {join} from 'node:path'
+import {home} from '../session.mjs'
+import {readGba} from '../identity.mjs'
+import {testRom} from '../test-rom.mjs'
+import {gameKey, peekCatalog, readCatalog} from '../library/catalog.mjs'
+import {resolveId} from '../library/query.mjs'
+import {privateDirectory} from '../storage/lock.mjs'
+import {checkGame} from '../storage/schema.mjs'
+import {openFailure, recoveryFailure} from '../storage/recovery.mjs'
+import {reconcileLibrary} from './reconcile.mjs'
+import {inspectBuild} from './probe.mjs'
+import {frameDelivery} from './frames.mjs'
+import {presentFirst} from './startup.mjs'
+
+function unavailable(request, report) {
+  return {screen: 'setup', error: request.kind !== 'auto', report,
+    message:'Emulator unavailable. Run npm run core from the Tames checkout.'}
+}
+function recovery(error, entry) {
+  if (error.code === 'ESETTINGS') return {screen:'settings-choice', settings:error.settings, entry}
+  if (error.code === 'ECATALOG') return {screen:'repair', error:true}
+  const report = error.report ?? (error.code === 'EMISSINGCHECKPOINT' ? recoveryFailure('missing-checkpoint')
+    : error.code === 'EIDENTITY' || error.code === 'ENOENT' || error.code === 'EBUSY'
+      ? openFailure(error) : recoveryFailure('uncertain'))
+  return {screen:entry && ['missing-game','wrong-game'].includes(report.reason) ? 'locate' : 'recovery',
+    report, entry, error:true, message:report.explanation}
+}
+
+export async function resolveLaunch(request, {root = home, inspect = inspectBuild, choice} = {}) {
+  const {kind, flags = {}} = request
+  if (kind === 'home' || kind === 'library') return {screen:kind}
+  if (kind === 'demo' && request.demo === 'preview') return {screen:'preview'}
+  const direct = kind === 'open', demo = kind === 'demo'
+  if (!direct && !demo && kind !== 'auto' && kind !== 'resume' && kind !== 'play')
+    throw Error('Not a launch command.')
+  if (demo && request.demo !== 'stripe-v1') throw Error('Unknown demo.')
+  let entry, file, build
+  try {
+    if (!direct && !demo) {
+      const old = existsSync(join(root, 'last.json')) ||
+        (existsSync(join(root, 'rollback', 'original.pid')) && existsSync(join(root, 'rollback', 'last.json')))
+      // No writes (including catalog recovery) before the installation
+      // check. A new Home is usable even without an emulator installed.
+      if (kind === 'auto' && !old && !existsSync(join(root, 'catalog.pending.json')) &&
+          !peekCatalog(root).target) return {screen:'home'}
+      build = await inspect()
+      if (build.status !== 'ready') return unavailable(request, build)
+      let catalog = await readCatalog(root)
+      if (old && !catalog.legacyPointer && !catalog.target) {
+        const results = await reconcileLibrary(root)
+        catalog = await readCatalog(root)
+        if (!catalog.target && !catalog.legacyPointer && !request.id) {
+          const original = results.find(row => row.last)
+          if (original?.status === 'locate')
+            return recovery({code:'ENOENT'}, catalog.entries.find(row => gameKey(row.game) === gameKey(original.game)))
+          if (original?.status === 'recover' || results.some(row => row.status === 'invalid-pointer'))
+            return recovery({code:original?.code ?? 'ERECOVERY'})
+        }
+      }
+      if (request.id) {
+        try { entry = resolveId(catalog, request.id) }
+        catch { return {screen:'library', error:true, message:'Use one visible ID from tames list.'} }
+      } else entry = catalog.entries.find(row => !row.hidden && gameKey(row.game) === catalog.target?.key)
+      if (!entry || kind !== 'play' && !entry.activity) {
+        if (kind === 'auto') return {screen:'home'}
+        const report = recoveryFailure('no-history', {operation:'resume', durability:'none'})
+        return {screen:'home', error:true, report, message:report.explanation}
+      }
+      if (!entry.path) return recovery({code:'ENOENT'}, entry)
+    }
+    if (!demo) {
+      try { file = readGba(direct ? request.path : entry.path) }
+      catch (error) {
+        if (entry) return recovery({code:error.code === 'ENOENT' ? 'ENOENT' : 'EIDENTITY'}, entry)
+        return {screen:'open', error:true, message:'Choose a readable, uncompressed .gba game up to 32 MiB.'}
+      }
+      if (entry) checkGame(file.identity, entry.game)
+    }
+    build ??= await inspect()
+    if (build.status !== 'ready') return unavailable(request, build)
+    return {screen:'ready', entry, root:demo ? privateDirectory(root, 'demos', 'stripe-v1') : root,
+      rom: demo ? testRom() : file.rom, resumePaused: !!request.paused,
+      route: {direct, demo, resume:!!entry?.activity, path:file?.location, choice, flags}}
+  } catch (error) { return recovery(error, entry) }
+}
+
+const capital = value => value[0].toUpperCase() + value.slice(1)
+export function videoOptions(settings, pane) {
+  const {video, layout, smooth, statusRow} = settings.requested
+  return {video:capital(video), layout:capital(layout), smooth, hideHud:!statusRow, pane}
+}
+
+export async function launchSession(openRunner, request, options) {
+  const destination = await resolveLaunch(request, options)
+  if (destination.screen !== 'ready') return destination
+  const {root, rom, resumePaused, route, entry} = destination
+  let runner, delivery
+  try {
+    runner = await openRunner({root, rom, resumePaused, route, scripted:options.scripted,
+      measure:options.measure, audioSink:options.audioSink})
+    const {preparation, game} = runner.ready
+    delivery = frameDelivery(options.view)
+    const settings = preparation.settings
+    const video = videoOptions(settings, options.pane)
+    const first = await presentFirst(runner, delivery, video)
+    if (!first.presented) throw Object.assign(Error('Pane changed.'), {code:'EPICTURE'})
+    return {screen:'game', runner, delivery, first, settings, game, entry, path:route.path, demo:route.demo,
+      warning: first.activity?.explanation ?? preparation.warning}
+  } catch (error) {
+    delivery?.close()
+    await runner?.disconnect()
+    if (error.code === 'EPICTURE') return {screen:'setup', error:true, message:error.message}
+    return recovery(error, entry)
+  }
+}
