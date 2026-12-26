@@ -22,7 +22,7 @@ fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
 os.tcsetpgrp(slave, os.getpgrp())
 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 640, 384))
 saved = termios.tcgetattr(slave)
-query = re.compile(rb"\x1b_G(?=[^\x1b]*a=q)[^\x1b]*?i=(\d+)[^\x1b]*\x1b\\|\x1b\[(14t|\?u|\?1004\$p|c)")
+query = re.compile(rb"\x1b_G(?=[^\x1b]*a=q)[^\x1b]*?i=(\d+)[^\x1b]*\x1b\\|\x1b\[(14t|\?u|\?1004\$p|\?1004h|c)")
 captured = bytearray()
 pending = bytearray()
 
@@ -40,6 +40,9 @@ def read_terminal(scale, delay=False):
                 continue
             reply = b"EINVAL:refused" if scale == "deny" else b"OK"
             os.write(master, b"\x1b_Gi=" + image + b";" + reply + b"\x1b\\")
+        elif kind == b"?1004h":
+            # Ghostty 1.4 reports current focus on enable, even on re-enable.
+            os.write(master, b"\x1b[I")
         elif kind == b"14t":
             if delay:
                 time.sleep(0.05)
@@ -160,9 +163,12 @@ with tempfile.TemporaryDirectory() as root:
             os.write(master, b"g")
             assert report(child, 1)["protocol"] == "kitty"
             os.kill(child.pid, signal.SIGCONT)
-            assert report(child, 1)["source"] == "kitty"
-            os.write(master, b"\x1b[I")
-            assert report(child, 1)["audio"]["status"] in ("available", "no-output")
+            continued = report(child, 1)
+            assert continued["source"] == "kitty"
+            os.write(master, b"\x1b[O\x1b[O\x1b[I\x1b[I")
+            returned = report(child, 1)
+            assert returned["epoch"] == continued["epoch"] + 1
+            assert returned["audio"]["status"] in ("available", "no-output")
             for mode in ("deny", "sixel", "large"):
                 mark = len(captured)
                 os.write(master, b"r")
