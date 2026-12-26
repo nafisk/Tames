@@ -3,7 +3,10 @@ import assert from 'node:assert/strict'
 import {fork, spawnSync} from 'node:child_process'
 import {once} from 'node:events'
 import {setTimeout as delay} from 'node:timers/promises'
-import {openRunner, matchesReply} from './host/controller.mjs'
+import {openRunner, matchesReply, openView, claimKeyboard} from './host/controller.mjs'
+import {closeSync, openSync, readFileSync} from 'node:fs'
+import {join} from 'node:path'
+import {PassThrough} from 'node:stream'
 import {storageFixture} from './fixtures/storage.mjs'
 import {keypadRom, keypadLog} from './fixtures/keypad.mjs'
 import {simulated} from './fixtures/console.mjs'
@@ -168,4 +171,64 @@ test('scripted play checkpoints at five active seconds, on blur and at clean clo
   assert.deepEqual((await second.request('memory')).result, bytes)
   assert.deepEqual((await second.request('advance', {}, 10)).result.frame.pixels, last.result.frame.pixels)
   await second.close()
+})
+
+test('a stopped OpenTUI child cannot block controller input or a real GBA tap', {timeout: 12000}, async t => {
+  const {root, dir} = storageFixture(t)
+  const runner = await play(t, dir)
+  const output = join(root, 'screen')
+  const fd = openSync(output, 'w')
+  const view = await openView({fd, width: 90, height: 27})
+  closeSync(fd)
+  t.after(() => view.disconnect())
+  assert.equal(view.ready.direct, true)
+  assert.equal(view.ready.physicalInput, false)
+  assert.equal(view.ready.controlled, true)
+  assert.equal(view.ready.columns, 90)
+  assert.ok(view.ready.capacity > 0)
+  assert.notEqual(view.pid, runner.pid)
+  await runner.request('event', {type: 'presented'})
+  await runner.request('advance', {}, 40)
+  const start = keypadLog((await runner.request('memory')).result).count
+  const input = new PassThrough()
+  const modes = [], sent = []
+  input.isTTY = true
+  input.setRawMode = value => { modes.push(value); input.isRaw = value }
+  const restore = claimKeyboard(input, bytes => {
+    sent.push(runner.request('key', {action: 'l', down: bytes[0] === 1}, bytes[0] === 1 ? 41 : 46))
+  })
+  assert.throws(() => claimKeyboard(input, () => {}), /already in use/)
+  assert.equal(input.listenerCount('data'), 1)
+  const parentWrites = t.mock.method(process.stdout, 'write')
+  let acknowledged = false, paint
+  process.kill(view.pid, 'SIGSTOP')
+  try {
+    paint = view.request('text', 'screen054').then(() => { acknowledged = true })
+    input.write(Buffer.from([1]))
+    input.write(Buffer.from([0]))
+    await Promise.all(sent)
+    await runner.request('advance', {}, 80)
+    const samples = keypadLog((await runner.request('memory')).result).samples
+    assert.deepEqual(samples.slice(start), [512, 0])
+    assert.equal(acknowledged, false)
+  } finally {
+    process.kill(view.pid, 'SIGCONT')
+    restore()
+    restore()
+  }
+  assert.deepEqual(modes, [true, false])
+  assert.equal(input.listenerCount('data'), 0)
+  await paint
+  const info = await view.request('reply', Buffer.from('\x1b[4;432;720t'))
+  assert.deepEqual(info.pixels, {width: 720, height: 432})
+  await assert.rejects(view.request('reply', Buffer.from('D')))
+  await view.request('control', Buffer.from('\x1b[?1004$p'))
+  assert.equal((await view.close()).code, 0)
+  assert.equal(parentWrites.mock.callCount(), 0)
+  parentWrites.mock.restore()
+  const bytes = readFileSync(output, 'utf8')
+  assert.match(bytes, /screen054/)
+  assert.ok(bytes.lastIndexOf('\x1b[?1004$p') > bytes.indexOf('screen054'))
+  assert.ok(bytes.includes('\x1b[?1049h') && bytes.includes('\x1b[?1049l'))
+  await runner.close()
 })

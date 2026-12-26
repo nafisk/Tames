@@ -1,0 +1,81 @@
+import {PassThrough} from 'node:stream'
+import {createCliRenderer, NativeSession, TextRenderable} from '@opentui/core'
+
+export async function createView({width, height}) {
+  const replies = new PassThrough()
+  const writer = new NativeSession(process.stdout, {closeTimeoutMs: 400})
+  const renderer = await createCliRenderer({
+    width, height, stdin: replies, stdout: process.stdout, nativeSession: writer,
+    bufferedOutput: 'stdout', screenMode: 'alternate-screen', backgroundColor: '#0e171e',
+    kittyImageTransport: 'zlib', consoleMode: 'disabled', externalOutputMode: 'passthrough',
+    useMouse: false, exitSignals: [], exitOnCtrlC: false,
+    useKittyKeyboard: {disambiguate: false, alternateKeys: false}
+  })
+  const body = new TextRenderable(renderer, {wrapMode: 'none'})
+  renderer.root.add(body)
+  function info() {
+    return {columns: renderer.width, rows: renderer.height, pixels: renderer.resolution,
+      capacity: Number(writer.maxAtomicWriteBytes), direct: writer.usesOutput(process.stdout),
+      physicalInput: !!process.stdin.isTTY, controlled: renderer.stdin === replies}
+  }
+  async function run(type, data) {
+    switch (type) {
+      case 'reply':
+        if (!Buffer.isBuffer(data) || data.length > 8192 || data[0] !== 27)
+          throw Error('Invalid terminal reply.')
+        replies.write(data)
+        return info()
+      case 'text':
+        if (typeof data !== 'string' || data.length > 65536) throw Error('Invalid view text.')
+        body.content = data.replace(/[\p{Cc}\p{Bidi_Control}]/gu, char => char === '\n' ? char : '')
+        break
+      case 'resize': renderer.resize(data.width, data.height); break
+      case 'control':
+        if (!Buffer.isBuffer(data) || data.length > 4096 || data[0] !== 27)
+          throw Error('Invalid terminal control.')
+        if (!writer.write(data)) {
+          await writer.idle()
+          if (!writer.write(data)) throw Error('Output is busy.')
+        }
+        await writer.idle()
+        return info()
+      default: throw Error('Unknown view operation.')
+    }
+    renderer.requestRender()
+    await renderer.idle()
+    return info()
+  }
+  async function close() {
+    renderer.destroy()
+    try { await renderer.closed }
+    finally { replies.destroy() }
+  }
+  return {info, run, close}
+}
+
+if (import.meta.main && process.send) {
+  let view, closing, queue = Promise.resolve()
+  async function finish() {
+    if (closing) return closing
+    closing = Promise.resolve().then(() => view?.close())
+    return closing
+  }
+  async function handle({sequence, type, data}) {
+    let value
+    if (type === 'start' && !view) {
+      view = await createView(data)
+      value = view.info()
+    } else if (type === 'close') await finish()
+    else value = await view.run(type, data)
+    if (process.connected) process.send({sequence, ok: true, value})
+  }
+  process.on('message', message => {
+    queue = queue.then(() => handle(message)).catch(() => {
+      if (process.connected) process.send({sequence: message.sequence, ok: false})
+    })
+  })
+  process.once('disconnect', () => {
+    const deadline = setTimeout(() => process.exit(1), 1100)
+    queue.then(finish).catch(() => { process.exitCode = 1 }).finally(() => clearTimeout(deadline))
+  })
+}
