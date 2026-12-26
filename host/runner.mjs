@@ -11,7 +11,7 @@ function instant(value) {
 // a fraction of a frame or accumulate a bias at non-integer rates.
 export function gameRunner(player, {now = () => performance.now(), frameNumber = 0, activeMs = 0,
   paused = false, sleepMs = 1000, onFrame = () => {}, onSpeed = () => {},
-  yieldStep = yieldTurn, input} = {}) {
+  yieldStep = yieldTurn, canStep = () => true, input} = {}) {
   const {fps} = timing(player.describe())
   if (![frameNumber, activeMs].every(n => Number.isSafeInteger(n) && n >= 0) ||
       !Number.isFinite(sleepMs) || sleepMs <= 0) throw RangeError('Invalid runner timing.')
@@ -59,6 +59,9 @@ export function gameRunner(player, {now = () => performance.now(), frameNumber =
         const next = boundary()
         const due = cursor + (next - gameMs) / speed
         const step = due <= limit + 1e-8
+        // Leave this interval outstanding until the audio consumer has
+        // room for another burst. Never discard a fraction of a game step.
+        if (step && !canStep(speed)) break
         const end = step ? Math.min(limit, due) : limit
         const delta = end - cursor
         active += delta

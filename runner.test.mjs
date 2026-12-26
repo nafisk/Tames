@@ -80,3 +80,20 @@ test('mGBA follows civil time across accelerated frames and a long sleep', async
   assert.equal(latch(), BigInt(Math.floor((start + now) / 1000)))
   assert.equal(clock.status().activeMs, 600)
 })
+
+test('audio capacity limits each burst without changing the outstanding game interval', async () => {
+  for (const rate of [1, 4]) {
+    let space = 3
+    const player = {describe: () => gba, step: () => { assert.ok(space > 0); --space }}
+    const clock = gameRunner(player, {now: () => 0, canStep: speed => speed === rate && space > 0})
+    clock.setSpeed(rate)
+    const partial = await clock.advance(150)
+    assert.equal(partial.frameNumber, 3)
+    assert.deepEqual(await clock.advance(150), partial)
+    space = 50
+    const complete = await clock.advance(150)
+    assert.equal(complete.activeMs, 150)
+    assert.equal(complete.frameNumber, Math.floor(.15 * gba.fps * rate))
+    assert.ok(Math.abs(complete.gameMs - 150 * rate) < 1e-8)
+  }
+})
