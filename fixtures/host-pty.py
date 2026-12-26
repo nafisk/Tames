@@ -1,5 +1,5 @@
-"""Drive the real menu queue while a snapshot-free switch owns two locks."""
-from candidate import Terminal, environment, ROOT
+"""Exercise a snapshot-free game, return Home, resume and locate a missing game."""
+from candidate import Terminal, environment, ROOT, text
 from pathlib import Path
 import subprocess
 import tempfile
@@ -28,6 +28,12 @@ def check(home):
         p.wait("Detach")
         p.press("ctrl+d")
         p.exit()
+
+    def wait_for_missing(p):
+        # The async preview replaces Resume with Locate. OpenTUI can
+        # reuse the final "e" instead of sending it a second time.
+        page = text(p.wait("Locat"))
+        assert "Bridge" in page and ("Locate" in page or "Resume" in page), page[-160:]
 
     def session():
         return Terminal(env,["--experimental-ffi","--input-type=module","-e",entry],
@@ -73,12 +79,11 @@ def check(home):
         p.press("enter")
         p.wait("Game Boy Advance")
         p.press("enter")
-        p.wait("Bridge")
-        p.settle(.4)
+        wait_for_missing(p)
         p.press("enter")
         p.wait("Choose the original file")
         p.press("esc")
-        p.wait("Bridge")
+        wait_for_missing(p)
         p.press("esc")
         p.wait("Select console")
         p.press("esc")
