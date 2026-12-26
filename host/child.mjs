@@ -225,7 +225,8 @@ async function dispatch(command) {
       case 'key': {
         if (data.action === 'detach' && data.down) requireCapability(player.describe(), 'detach')
         result = saves?.status().failed ? 'paused' : life.key({...data, at})
-        if (result==='control' && saves?.preparation && data.down && !data.repeated) {
+        if (result==='control' && saves?.preparation && data.down && !data.repeated &&
+            !(data.action==='video' && data.retry===true)) {
           const settings = await shortcut(data.action)
           return reply(command,'result',{result,settings})
         }

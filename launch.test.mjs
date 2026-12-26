@@ -689,3 +689,28 @@ test('cartridge trial requires a separate review after backup and can be cancell
   assert.equal(restored.runner.ready.resumed,true)
   await finish(restored)
 })
+
+test('retrying a video fallback never saves the downgrade or cycles away from the requested mode',async t=>{
+  const f=fixture(t)
+  const result=await f.run([f.path])
+  check(result)
+  const {tap,play}=playFixture(result)
+  play.output.reason='Upload failed'
+  play.output.protocol='blocks'
+  for (let i=0;i<2;i++) {
+    assert.equal((await tap('g')).kind,'retry-video')
+    assert.equal(play.settings.requested.video,'sharp')
+    assert.equal(fs.existsSync(join(f.dir,'games','gba',f.game.digest,'settings.json')),false)
+  }
+  play.output.reason=''
+  await tap('g')
+  assert.equal(play.settings.requested.video,'fast')
+  play.output.reason='Graphics unconfirmed'
+  await tap('g')
+  assert.equal(play.settings.requested.video,'fast')
+  await finish(result)
+  const resumed=await f.run(['--resume'])
+  check(resumed)
+  assert.equal(resumed.settings.requested.video,'fast')
+  await finish(resumed)
+})
