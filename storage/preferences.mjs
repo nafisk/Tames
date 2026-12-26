@@ -1,0 +1,112 @@
+import fs from 'node:fs'
+import {randomUUID} from 'node:crypto'
+import {dirname, join} from 'node:path'
+import {readPrivate, renameExclusive, syncDirectory, writeNew} from './files.mjs'
+import {checksum} from './schema.mjs'
+
+const limit = 64 * 1024
+function read(path) {
+  try {
+    const bytes = readPrivate(path, limit)
+    const writable = !!(fs.lstatSync(path).mode & 0o200)
+    return {path, bytes, writable, hash: checksum(bytes)}
+  } catch (error) {
+    if (error.code === 'ENOENT') return {path, bytes: null, hash: null, writable: true}
+    return {path, hash: 'unreadable', writable: false}
+  }
+}
+
+export function preferenceFiles(dir, name) {
+  const main = read(join(dir, name + '.json'))
+  const good = read(join(dir, name + '.last-good.json'))
+  const directory = fs.lstatSync(dir, {throwIfNoEntry: false})
+  const writable = !directory || (directory.isDirectory() && directory.uid === process.getuid() &&
+    (directory.mode & 0o222) === 0o200)
+  return {dir, main, good, writable: writable && main.writable && good.writable,
+    stamp: [main.hash, good.hash].join(':')}
+}
+
+function unchanged(file) {
+  const current = read(file.path)
+  if (!current.writable || current.hash !== file.hash)
+    throw Object.assign(Error('Settings changed. Reload before saving.'), {code: 'ESTALE'})
+}
+
+function verify(path, bytes) {
+  if (!readPrivate(path, limit).equals(bytes)) throw Error('Could not verify the settings copy.')
+}
+
+function encode(overrides, backup) {
+  const data = {version: 1, overrides}
+  if (backup) data.checksum = checksum(JSON.stringify(overrides))
+  const bytes = Buffer.from(JSON.stringify(data, null, 2) + '\n')
+  if (bytes.length > limit) throw Error('Settings are too large.')
+  return bytes
+}
+
+export function decodePreferences(bytes, backup) {
+  if (!bytes) throw Error('No readable settings.')
+  const data = JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(bytes))
+  if (data?.version !== 1 || !Object.hasOwn(data, 'overrides') ||
+      Object.keys(data).length !== (backup ? 3 : 2) ||
+      (backup && data.checksum !== checksum(JSON.stringify(data.overrides))))
+    throw Error('Invalid settings version or checksum.')
+  return data.overrides
+}
+
+function replace(file, bytes) {
+  const dir = dirname(file.path)
+  const temp = join(dir, '.settings-' + randomUUID())
+  try {
+    writeNew(temp, bytes)
+    verify(temp, bytes)
+    unchanged(file)
+    if (file.bytes) fs.renameSync(temp, file.path)
+    else renameExclusive(temp, file.path)
+    syncDirectory(dir)
+    verify(file.path, bytes)
+  } finally {
+    try { fs.unlinkSync(temp) }
+    catch (error) { if (error.code !== 'ENOENT') throw error }
+  }
+}
+
+// Hold settings.lock across the compare-and-replace. A partial pair must
+// never be reported as a successful change. Roll back only our own bytes.
+export function storePreferences(files, overrides) {
+  if (!files.writable) throw Error('Settings are read-only.')
+  const writes = [[files.good, encode(overrides, true)], [files.main, encode(overrides, false)]]
+  const touched = []
+  try {
+    for (const [file, bytes] of writes) {
+      unchanged(file)
+      if (file.bytes?.equals(bytes)) continue
+      touched.push([file, bytes])
+      replace(file, bytes)
+    }
+  } catch (error) {
+    for (const [file, bytes] of touched.reverse()) {
+      const current = read(file.path)
+      if (!current.bytes?.equals(bytes)) continue
+      if (file.bytes) replace(current, file.bytes)
+      else { fs.unlinkSync(file.path); syncDirectory(files.dir) }
+    }
+    throw error
+  }
+}
+
+export function backupPreferences(files) {
+  const destination = join(files.dir, 'settings-backup-' + randomUUID())
+  fs.mkdirSync(destination, {mode: 0o700})
+  for (const [name, file] of [['settings.json', files.main], ['last-good.json', files.good]]) {
+    if (file.bytes === null) continue
+    if (!file.bytes) throw Error('Cannot back up unreadable settings.')
+    const path = join(destination, name)
+    writeNew(path, file.bytes)
+    verify(path, file.bytes)
+    unchanged(file)
+  }
+  syncDirectory(destination)
+  syncDirectory(files.dir)
+  return destination
+}

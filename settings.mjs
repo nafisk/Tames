@@ -1,4 +1,11 @@
 import {gba} from './host/profile.mjs'
+import fs from 'node:fs'
+import {dirname, join, resolve} from 'node:path'
+import {home} from './session.mjs'
+import {initializeIndex} from './storage/index.mjs'
+import {lockSettings, ownedGame} from './storage/lock.mjs'
+import {checkGame} from './storage/schema.mjs'
+import {backupPreferences, decodePreferences, preferenceFiles, storePreferences} from './storage/preferences.mjs'
 
 const hostKeys = Object.freeze({
   fastForward: 'space', mute: 'm', quieter: '-', louder: '+', layout: 'f', video: 'g',
@@ -122,4 +129,127 @@ export function resolveSettings(layers = {}, capabilities = {}, profile = gba) {
     fallback('layout', 'fit', 'Integer needs measured pane pixels and room for a full-size image.')
   if (capabilities.audio === false) fallback('muted', true, 'Audio output unavailable. Retry audio.')
   return {requested, actual, source, reasons}
+}
+
+function inspectScope(files, scope, previous, profile) {
+  const errors = []
+  function decode(file, backup) {
+    if (file.bytes === null) return null
+    try {
+      const values = validateSettings(decodePreferences(file.bytes, backup), profile, scope)
+      resolveSettings({...previous, [scope]: values}, {}, profile)
+      return values
+    } catch (error) {
+      errors.push({scope, field: error.field ?? (backup ? 'last-good' : 'file'), code: 'invalid'})
+      return null
+    }
+  }
+  const main = decode(files.main, false)
+  const good = decode(files.good, true)
+  if (files.main.bytes === null && good) errors.push({scope, field: 'file', code: 'missing'})
+  if (!files.writable) errors.push({scope, field: 'file', code: 'read-only'})
+  return {files, errors, main, good}
+}
+
+// Loading and config check are passive. Only explicit scoped edits take
+// a settings lock. Game writes additionally need the live game owner.
+export function openSettings({root, lock, game, flags = {}, capabilities = {}, profile = gba} = {}) {
+  if (lock) {
+    const owner = ownedGame(lock)
+    if (game) checkGame(game, owner)
+    game = owner
+    const location = dirname(dirname(dirname(lock.dir)))
+    if (root && fs.realpathSync(root) !== location) throw Error('Different settings root.')
+    root = location
+  }
+  if (game) checkGame(game)
+  root = resolve(root ?? home)
+  if (fs.lstatSync(root, {throwIfNoEntry: false})?.isDirectory()) root = fs.realpathSync(root)
+  const scopeFiles = scope => {
+    if (scope === 'user') return preferenceFiles(root, 'config')
+    if (scope === 'game' && game)
+      return preferenceFiles(join(root, 'games', game.system, game.digest), 'settings')
+    throw Error('Unknown or unavailable settings scope.')
+  }
+  const scopes = game ? ['user', 'game'] : ['user']
+  let loaded, errors, layers, temporary, accepted
+  function load() {
+    loaded = {}
+    errors = []
+    layers = {}
+    temporary = {}
+    for (const scope of scopes) {
+      const state = inspectScope(scopeFiles(scope), scope, layers, profile)
+      loaded[scope] = state
+      errors.push(...state.errors)
+      layers[scope] = state.main ?? state.good ?? {}
+    }
+    accepted = errors.length === 0
+    return describe()
+  }
+  function describe() {
+    return {...resolveSettings({...layers, flags, temporary}, capabilities, profile),
+      errors: structuredClone(errors), temporaryOnly: !!errors.length, needsChoice: !accepted,
+      lastGood: scopes.filter(scope => loaded[scope].good !== null)}
+  }
+  function choose(choice) {
+    if (!errors.length) throw Error('No settings recovery is pending.')
+    if (choice === 'defaults') layers = {}
+    else if (choice === 'last-good') {
+      layers = {}
+      for (const scope of scopes) layers[scope] = loaded[scope].main ?? loaded[scope].good ?? {}
+    } else throw Error('Expected safe defaults or last-good settings.')
+    accepted = true
+    return describe()
+  }
+  function write(scope, overrides, reset) {
+    if (scope === 'game') {
+      if (!lock) throw Error('Game ownership required for settings.')
+      initializeIndex(lock)
+    }
+    const owner = lockSettings(root)
+    try {
+      for (const key of scopes) {
+        const current = scopeFiles(key)
+        if (current.stamp !== loaded[key].files.stamp || (!reset && !current.writable))
+          throw Object.assign(Error('Settings changed or became read-only.'), {code: 'ESTALE'})
+      }
+      const files = scopeFiles(scope)
+      const backup = reset ? backupPreferences(files) : null
+      owner.assertHeld()
+      storePreferences(files, overrides)
+      return backup
+    } finally { owner.close() }
+  }
+  function edit(scope, field, value) {
+    if (!scopes.includes(scope)) throw Error('Unknown settings scope.')
+    if (!accepted) throw Error('Choose fallback controls before editing.')
+    const changes = editOverride(layers[scope] ?? {}, field, value, profile)
+    const next = {...layers, [scope]: changes}
+    resolveSettings({...next, flags, temporary}, capabilities, profile)
+    if (!errors.length) {
+      try {
+        write(scope, changes, false)
+        loaded[scope] = inspectScope(scopeFiles(scope), scope, next, profile)
+        layers = next
+        return describe()
+      } catch (error) {
+        errors.push({scope, field, code: error.code === 'ESTALE' ? 'changed' : 'write-failed'})
+      }
+    }
+    // A failure in either scope makes even the other scope's hotkeys
+    // session-only. Never write the fallback map into an override.
+    const preview = editOverride(temporary, field, value, profile)
+    resolveSettings({...layers, flags, temporary: preview}, capabilities, profile)
+    temporary = preview
+    return describe()
+  }
+  function reset(scope, {confirmed = false} = {}) {
+    if (!scopes.includes(scope)) throw Error('Unknown settings scope.')
+    if (!confirmed) return {status: 'cancelled'}
+    const backup = write(scope, {}, true)
+    return {status: 'reset', backup, settings: load()}
+  }
+  load()
+  return Object.freeze({describe, choose, edit, reset, reload: load})
 }
