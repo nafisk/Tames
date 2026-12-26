@@ -2,7 +2,11 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {spawnSync} from 'node:child_process'
 import {join} from 'node:path'
-import {symlinkSync, writeFileSync} from 'node:fs'
+import {chmodSync, existsSync, symlinkSync, writeFileSync} from 'node:fs'
+import {libraryEntry, updateCatalog} from './library/catalog.mjs'
+import {inspectCommand} from './inspection.mjs'
+import {openRunner} from './host/controller.mjs'
+import {keypadRom} from './fixtures/keypad.mjs'
 import {parseCommand} from './cli.mjs'
 import {storageFixture} from './fixtures/storage.mjs'
 
@@ -76,4 +80,113 @@ test('invalid invocations and help work with only the parser installed and no FF
       assert.deepEqual(f.snapshot(), before)
     }
   }
+})
+
+function shell(f, args, {mode, env = f.env, status = 0} = {}) {
+  const cmd = [process.execPath, join(import.meta.dirname, 'terminal.mjs'), ...args]
+  if (mode) cmd.unshift('python3', join(import.meta.dirname, 'fixtures/inspection-pty.py'), mode)
+  const {status: code, stdout, stderr, error} = spawnSync(cmd[0], cmd.slice(1), {
+    cwd: f.root, encoding: 'utf8', env, timeout: 10000})
+  assert.ifError(error)
+  assert.equal(code, status, stderr)
+  assert.doesNotMatch(stdout + stderr, /SECRET|tames-io-|\/Users\/|\/var\/|Error:|[\x1b\x9b\u202e]|[a-f0-9]{64}/)
+  if (status === 0) assert.equal(stderr, '')
+  else assert.ok(stderr.trim())
+  return {stdout, stderr}
+}
+
+test('list and doctor produce single passive documents on pipes, foreground and background TTYs', async t => {
+  const f = storageFixture(t)
+  const runner = await openRunner({root: f.dir, rom: keypadRom(), scripted: true, audioSink: 'silent'})
+  t.after(() => runner.disconnect())
+  const game = i => ({system: 'gba', digest: '12345678' + String(i).repeat(56)})
+  await updateCatalog(f.dir, data => {
+    for (const [i, title] of [null, 'Luna\x1b\n\u202e', 'Hidden SECRET', '/Users/SECRET/private'].entries()) {
+      const row = libraryEntry(game(i), join(f.root, 'SECRET ' + i + '.gba'), 1)
+      row.title = title
+      if (i === 2) row.hidden = true
+      if (i === 1) {
+        row.activity = {order: 1, playedAt: 123456789}
+        data.nextOrder++
+      }
+      data.entries.push(row)
+    }
+  })
+  const before = f.snapshot()
+  for (const mode of [undefined, 'foreground', 'background']) {
+    for (const kind of ['doctor', 'list']) {
+      const {stdout} = shell(f, [kind, '--json'], {mode})
+      assert.equal(stdout.trim().split('\n').length, 1)
+      const doc = JSON.parse(stdout)
+      assert.equal(doc.version, 1)
+      if (kind === 'list') {
+        assert.equal(doc.games.length, 3)
+        assert.deepEqual(doc.games[0], {id: 'gba:123456781', title: 'Luna', played: true})
+        assert.equal(new Set(doc.games.map(g => g.id)).size, 3)
+      } else {
+        assert.equal(doc.releases.status, 'untested')
+        assert.equal(doc.storage.location, 'TAMES_HOME')
+      }
+    }
+  }
+  assert.match(shell(f, ['doctor']).stdout, /untested/)
+  assert.match(shell(f, ['list']).stdout, /Luna/)
+  assert.match(shell(f, ['--help']).stdout, /doctor/)
+  assert.deepEqual(f.snapshot(), before)
+  assert.equal((await runner.request('status')).status.frameNumber, 0)
+  await runner.close()
+})
+
+test('inspection excludes raw probe errors and damaged catalog data', async t => {
+  const f = storageFixture(t)
+  const probes = {run: async (_, args) => {
+    if (args.length) throw Error('SECRET OS message')
+    return {status: 'ok', output: 'SECRET device\x1b'}
+  }}
+  const response = await inspectCommand(parseCommand(['doctor', '--json']), {env: f.env, probes})
+  assert.doesNotMatch(response.out, /SECRET/)
+  assert.equal(JSON.parse(response.out).audio.status, 'failed')
+  const missing = await inspectCommand(parseCommand(['doctor', '--json']),
+    {env: f.env, probes: {bridge: join(f.root, 'SECRET')}})
+  assert.equal(JSON.parse(missing.out).build.status, 'missing')
+  writeFileSync(join(f.dir, 'library.json'), 'SECRET', {mode: 0o600})
+  const before = f.snapshot()
+  assert.deepEqual(JSON.parse(shell(f, ['list', '--json'], {status: 1}).stdout), {version: 1, ok: false})
+  assert.deepEqual(f.snapshot(), before)
+})
+
+test('config shows typed values and sources, redacts invalid fields and never repairs on read', t => {
+  const f = storageFixture(t)
+  const path = join(f.dir, 'config.json')
+  for (const overrides of [{volume: 37}, {volume: 999}, {'SECRET\x1b': true}]) {
+    writeFileSync(path, JSON.stringify({version: 1, overrides}), {mode: 0o600})
+    const before = f.snapshot()
+    const status = overrides.volume === 37 ? 0 : 1
+    const {stdout, stderr} = shell(f, ['config', 'show'], {status})
+    if (!status) {
+      assert.match(stdout, /volume\s+37 \(user\)/)
+      assert.match(stdout, /bindings.a\s+x \(console\)/)
+    } else {
+      assert.equal(stdout, '')
+      assert.match(stderr, /volume|unknown setting/)
+    }
+    shell(f, ['config', 'check'], {status})
+    assert.deepEqual(f.snapshot(), before)
+  }
+})
+
+test('first run handles macOS aliases while refusing a linked root and an unwritable parent', t => {
+  const f = storageFixture(t)
+  const path = join(f.dir, 'new', 'storage')
+  const env = {...f.env, TAMES_HOME: path}
+  assert.match(shell(f, ['config', 'show'], {env}).stdout, /volume\s+60 \(built-in\)/)
+  shell(f, ['config', 'check'], {env})
+  assert.equal(existsSync(path), false)
+  chmodSync(f.dir, 0o500)
+  try { shell(f, ['config', 'check'], {env, status: 1}) }
+  finally { chmodSync(f.dir, 0o700) }
+  const link = join(f.root, 'link')
+  symlinkSync(f.dir, link)
+  shell(f, ['config', 'check'], {env: {...f.env, TAMES_HOME: link}, status: 1})
+  assert.deepEqual(f.snapshot(), [])
 })

@@ -16,11 +16,24 @@ function read(path) {
   }
 }
 
+function canCreate(dir) {
+  try {
+    let parent = dirname(dir)
+    while (!fs.lstatSync(parent, {throwIfNoEntry: false})) {
+      if (parent === dirname(parent)) return false
+      parent = dirname(parent)
+    }
+    if (!fs.lstatSync(parent).isDirectory()) return false
+    fs.accessSync(parent, fs.constants.W_OK | fs.constants.X_OK)
+    return true
+  } catch { return false }
+}
+
 export function preferenceFiles(dir, name) {
   const main = read(join(dir, name + '.json'))
   const good = read(join(dir, name + '.last-good.json'))
   const directory = fs.lstatSync(dir, {throwIfNoEntry: false})
-  const writable = !directory || (directory.isDirectory() && directory.uid === process.getuid() &&
+  const writable = !directory ? canCreate(dir) : (directory.isDirectory() && directory.uid === process.getuid() &&
     (directory.mode & 0o222) === 0o200)
   return {dir, main, good, writable: writable && main.writable && good.writable,
     stamp: [main.hash, good.hash].join(':')}

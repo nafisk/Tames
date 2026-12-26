@@ -1,7 +1,7 @@
 import {gba} from './host/profile.mjs'
 import fs from 'node:fs'
 import {isDeepStrictEqual} from 'node:util'
-import {dirname, join, resolve} from 'node:path'
+import {dirname, join, relative, resolve} from 'node:path'
 import {home} from './session.mjs'
 import {initializeIndex} from './storage/index.mjs'
 import {lockSettings, ownedGame} from './storage/lock.mjs'
@@ -152,6 +152,20 @@ function inspectScope(files, scope, previous, profile) {
   return {files, errors, main, good}
 }
 
+// On macOS /var itself is an alias. Resolve the existing parent even on
+// first use, without creating folders or following a link at the root.
+function settingsRoot(path) {
+  const root = resolve(path)
+  let parent = root
+  while (!fs.lstatSync(parent, {throwIfNoEntry: false})) {
+    if (dirname(parent) === parent) throw Error('No settings directory.')
+    parent = dirname(parent)
+  }
+  if (!fs.lstatSync(parent).isDirectory() &&
+      !(parent !== root && (parent === '/tmp' || parent === '/var'))) return root
+  return join(fs.realpathSync(parent), relative(parent, root))
+}
+
 // Loading and config check are passive. Only explicit scoped edits take
 // a settings lock. Game writes additionally need the live game owner.
 export function openSettings({root, lock, game, flags = {}, capabilities = {}, profile = gba} = {}) {
@@ -164,8 +178,7 @@ export function openSettings({root, lock, game, flags = {}, capabilities = {}, p
     root = location
   }
   if (game) checkGame(game)
-  root = resolve(root ?? home)
-  if (fs.lstatSync(root, {throwIfNoEntry: false})?.isDirectory()) root = fs.realpathSync(root)
+  root = settingsRoot(root ?? home)
   const scopeFiles = scope => {
     if (scope === 'user') return preferenceFiles(root, 'config')
     if (scope === 'game' && game)
