@@ -8,25 +8,58 @@ const W = 240, H = 160
 export const layouts = ['Fit', 'Fill', 'Integer']
 export const videoModes = ['Sharp', 'Fast', 'Blocks']
 
-// A terminal places images on whole cells. Use its actual pixel geometry,
-// including after a zoom or split, and assume 2:1 only until it replies.
-export function viewport(cols, rows, resolution, layout='Fit', hideHud=false) {
+// Aspect is the adapter's display width / height. For a non-square
+// pixel system, Fit uses that ratio and Integer needs whole pixels on
+// both axes. Keep the ideal rectangle distinct from the cell allocation.
+export function pictureSize(w, h, layout = 'Fit', source = {}) {
+  const {width = W, height = H, aspect = width / height} = source
+  if (![w, h, width, height, aspect].every(n => Number.isFinite(n) && n > 0) ||
+      !Number.isInteger(width) || !Number.isInteger(height) || !layouts.includes(layout))
+    throw RangeError('Invalid picture geometry.')
+  if (layout === 'Fill') return {width: w, height: h, layout}
+  const fitted = Math.min(w / aspect, h)
+  let reason
+  if (layout === 'Integer') {
+    const zoom = Math.floor(fitted / height + 1e-9)
+    const horizontal = zoom * height * aspect / width
+    if (zoom < 1 || horizontal < 1) reason = 'Integer needs room for a full frame.'
+    else if (Math.abs(horizontal - Math.round(horizontal)) > 1e-8)
+      reason = 'Integer cannot preserve this pixel aspect.'
+    else return {layout, width: width * Math.round(horizontal), height: height * zoom, zoom}
+  }
+  return {layout: 'Fit', width: fitted * aspect, height: fitted, reason}
+}
+
+export function viewport(cols, rows, resolution, layout='Fit', hideHud=false, source={}, canPad=true) {
+  if (![cols, rows].every(n => Number.isSafeInteger(n) && n > 0)) throw RangeError('Invalid pane.')
   const available = Math.max(1, rows - (hideHud ? 0 : 1))
-  const measured = resolution?.width > 0 && resolution.height > 0
+  const measured = Number.isSafeInteger(resolution?.width) && resolution.width >= cols &&
+    Number.isSafeInteger(resolution.height) && resolution.height >= rows
   const cw = measured ? resolution.width / cols : 1
   const ch = measured ? resolution.height / rows : 2
-  let width = cols, height = available
-  if (layout !== 'Fill') {
-    let scale = Math.min(cols * cw / W, available * ch / H)
-    if (layout === 'Integer' && measured && scale >= 1) scale = Math.floor(scale)
-    width = Math.max(1, Math.round(W * scale / cw))
-    height = Math.max(1, Math.round(H * scale / ch))
+  let reason
+  if (layout === 'Integer') {
+    if (!measured) reason = 'Integer needs measured pane pixels.'
+    else if (!Number.isInteger(cw) || !Number.isInteger(ch))
+      reason = 'Integer needs a stable whole-pixel grid.'
+    else if (!canPad) reason = 'Integer needs exact pixel placement.'
   }
+  const ideal = pictureSize(cols * cw, available * ch, reason ? 'Fit' : layout, source)
+  const integer = ideal.layout === 'Integer'
+  const round = integer ? Math.ceil : Math.round
+  const width = Math.min(cols, Math.max(1, round(ideal.width / cw)))
+  const height = Math.min(available, Math.max(1, round(ideal.height / ch)))
+  const pixelWidth = measured ? Math.round(width * cw) : 0
+  const pixelHeight = measured ? Math.round(height * ch) : 0
+  const dx = integer ? pixelWidth - ideal.width : 0
+  const dy = integer ? pixelHeight - ideal.height : 0
+  const padding = dx || dy ? {left: Math.floor(dx/2), right: Math.ceil(dx/2),
+    top: Math.floor(dy/2), bottom: Math.ceil(dy/2)} : null
   return {
-    width, height,
-    left: Math.floor((cols - width) / 2), top: Math.floor((available - height) / 2),
-    pixelWidth: measured ? Math.round(width * cw) : 0,
-    pixelHeight: measured ? Math.round(height * ch) : 0,
+    width, height, left: Math.floor((cols - width) / 2), top: Math.floor((available - height) / 2),
+    pixelWidth, pixelHeight, contentWidth: pixelWidth - dx, contentHeight: pixelHeight - dy, padding,
+    layout: ideal.layout, reason: reason ?? ideal.reason, zoom: ideal.zoom,
+    gridAdjusted: measured && (pixelWidth !== Math.round(ideal.width) || pixelHeight !== Math.round(ideal.height))
   }
 }
 
@@ -66,7 +99,7 @@ export function display(renderer, game) {
     }
     renderer.root.add(surface)
   }
-  function publish(style, size, smooth) {
+  function publish(style, size, smooth, padding) {
     const width = smooth ? W*2 : W, height = smooth ? H*2 : H
     if (pool?.width !== width) {
       dispose()
@@ -85,31 +118,37 @@ export function display(renderer, game) {
     // mGBA's XRGB8888 has an unused high byte. Supply opaque alpha explicitly.
     const frame = pool.publishPixels(pixels, {format:'bgra8', alpha:'opaque'})
     if (!frame) return false // The renderer still holds every slot. Try the latest frame next tick.
-    let scaled
+    let scaled, padded
     try {
       if (size.width !== width || size.height !== height)
         scaled = frame.resize({...size, kernel:'nearest'})
-      surface.source = scaled ?? frame
+      if (padding)
+        padded = (scaled ?? frame).extend({...padding, background:[14,23,30,255]})
+      surface.source = padded ?? scaled ?? frame
       return true
     } finally {
+      padded?.dispose()
       scaled?.dispose()
       frame.dispose()
     }
   }
   function draw(ui, frames, hideHud, force=false) {
     const {width:cols, height:rows, resolution, capabilities} = renderer
-    const box = viewport(cols, rows, resolution, ui.layout, hideHud)
-    const {left, top, width, height, pixelWidth, pixelHeight} = box
     const video = videoModes[mode]
     // Midnight deliberately uses terminal characters. Keep text previews on
     // the same path as their original gallery, even in graphical terminals.
     const protocol = game && ui.style !== 3 && !failed && video !== 'Blocks'
-      ? resolveImageRenderProtocol('auto', capabilities, pixelWidth > 0 && pixelHeight > 0) : 'blocks'
+      ? resolveImageRenderProtocol('auto', capabilities, resolution?.width > 0 && resolution.height > 0) : 'blocks'
     const graphics = protocol !== 'blocks'
+    const canPad = graphics && video === 'Sharp'
+    let box = viewport(cols, rows, resolution, ui.layout, hideHud, game ?? {}, canPad)
+    if (box.layout === 'Integer' && box.pixelWidth * box.pixelHeight > 1_500_000)
+      box = viewport(cols, rows, resolution, ui.layout, hideHud, game, false)
+    const {left, top, width, height, pixelWidth, pixelHeight, contentWidth, contentHeight} = box
     // Avoid decimating Scale2x back to 1× on tiny panes or while probing.
     const smooth = !!ui.smooth && graphics && video === 'Sharp' && pixelWidth > W && pixelHeight > H
     const geometry = [width,height,left,top,protocol].join('/')
-    const key = [geometry,pixelWidth,pixelHeight,ui.style,ui.scene,video,smooth].join('/')
+    const key = [geometry,pixelWidth,pixelHeight,contentWidth,contentHeight,ui.style,ui.scene,video,smooth].join('/')
     const frame = game ? frames : Math.floor(frames/12)
     const changed = force || key !== last?.key
     const redraw = changed || skipped || (last?.frame !== frame && (!game || !source.equals(previous)))
@@ -117,7 +156,8 @@ export function display(renderer, game) {
       if (graphics) {
         try {
           if (last?.geometry !== geometry) replace({left,top,width,height}, true)
-          skipped = !publish(ui.style, uploadSize(box, video), smooth)
+          const size = box.padding ? {width:contentWidth,height:contentHeight} : uploadSize(box, video)
+          skipped = !publish(ui.style, size, smooth, box.padding)
         } catch {
           // A failed allocation or protocol switch must not take the emulator down.
           failed = true
@@ -133,7 +173,7 @@ export function display(renderer, game) {
       if (game && !skipped) source.copy(previous)
     }
     last = {geometry, key, frame}
-    const output = graphics && pixelWidth ? pixelWidth+'×'+pixelHeight : width+'×'+height+' cells'
+    const output = graphics && pixelWidth ? contentWidth+'×'+contentHeight : width+'×'+height+' cells'
     const method = graphics ? (protocol === 'kitty' ? 'Kitty' : 'Sixel')+' '+video+(smooth?' Scale2x':'') : failed ? 'Blocks (retry G)' : 'Blocks'
     return {method, output, protocol, box}
   }

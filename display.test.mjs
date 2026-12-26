@@ -8,7 +8,7 @@ import {ImageRenderable, NativeImagePool} from '@opentui/core'
 import {showPreview} from './ui/preview.mjs'
 import {playback} from './playback.mjs'
 import {attach} from './player.mjs'
-import {viewport, uploadSize} from './display.mjs'
+import {pictureSize, viewport, uploadSize} from './display.mjs'
 
 const rex={width:1672,height:896}
 const dimensions=({pixelWidth,pixelHeight})=>[pixelWidth,pixelHeight]
@@ -20,9 +20,8 @@ test('the measured Rex pane supports 3:2 fit, edge-to-edge stretch and whole pix
   assert.deepEqual(size('Fill'),[1672,880])
   assert.deepEqual(size('Fill',true),[1672,896])
   assert.deepEqual(size('Integer'),[1200,800])
-  assert.deepEqual(viewport(209,56,rex,'Fit'),{
-    left:22,top:0,width:165,height:55,pixelWidth:1320,pixelHeight:880,
-  })
+  const fit = viewport(209,56,rex,'Fit')
+  assert.deepEqual([fit.left, fit.top, fit.width, fit.height], [22,0,165,55])
   assert.deepEqual(dimensions(viewport(120,60,{width:1200,height:1200},'Fit')),[1200,800])
   assert.equal(viewport(90,30,null).width,87)
 })
@@ -172,4 +171,53 @@ test('saved layout and HUD survive detach while video capabilities are negotiate
     assert.deepEqual(restored.ui,{style:0,scene:0,layout:'Fill',hideHud:true})
     assert.equal(restored.clock.speed(),1)
   }finally{restored.close()}
+})
+
+test('picture size before rounding follows the reference pane and adapter aspect', () => {
+  const size = (mode, row = 32, frame) => {
+    const result = pictureSize(1200, 720 - row, mode, frame)
+    return [Math.round(result.width), Math.round(result.height)]
+  }
+  assert.deepEqual(size('Fit'), [1032,688])
+  assert.deepEqual(size('Fill'), [1200,688])
+  assert.deepEqual(size('Integer'), [960,640])
+  assert.deepEqual(size('Fit',0), [1080,720])
+  assert.deepEqual(size('Fit',0,{width:320,height:240,aspect:4/3}), [960,720])
+  const wide = {width:160,height:160,aspect:2}
+  assert.deepEqual(size('Fit',0,wide), [1200,600])
+  assert.deepEqual(size('Integer',0,wide), [960,480])
+  assert.equal(pictureSize(900,700,'Integer',{width:256,height:240,aspect:4/3}).layout,'Fit')
+  assert.throws(() => pictureSize(100, 100, 'Fit', {height: 0}))
+})
+
+test('Integer keeps the entire raster and names the reason for a fallback', () => {
+  const pixels = {width:1200, height:714}
+  const box = viewport(120,34,pixels,'Integer')
+  assert.deepEqual([box.left,box.top,box.width,box.height], [12,1,96,31])
+  assert.deepEqual([box.zoom,box.contentWidth,box.contentHeight], [4,960,640])
+  assert.deepEqual(box.padding, {left:0,right:0,top:5,bottom:6})
+  assert.equal(box.gridAdjusted,true)
+  for (const [cols,rows,geometry,canPad] of [[80,24,null,true],[20,10,{width:160,height:160},true],
+    [120,34,pixels,false],[120,34,{width:1199,height:714},true]]) {
+    const fallback = viewport(cols,rows,geometry,'Integer',false,{},canPad)
+    assert.equal(fallback.layout,'Fit')
+    assert.ok(fallback.reason)
+    assert.deepEqual(dimensions(fallback), dimensions(viewport(cols,rows,geometry,'Fit')))
+  }
+})
+
+test('OpenTUI receives 960 × 640 unchanged inside the padded 96 × 31 image', async t => {
+  const {view,player,setPixels,start,image} = await fixture(t)
+  view.resize(120,34)
+  setPixels({width:1200,height:714})
+  player.ui.layout = 'Integer'
+  const screen = start()
+  await view.renderOnce()
+  assert.equal(screen.draw().output,'960×640')
+  const {data,width,height} = image().raw()
+  assert.deepEqual([width,height],[960,651])
+  for (const y of [0,4,5,644,645,650]) {
+    const pos = y * width * 4
+    assert.deepEqual([...data.slice(pos,pos+4)], y < 5 || y >= 645 ? [14,23,30,255] : [18,52,86,255])
+  }
 })

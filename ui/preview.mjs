@@ -13,7 +13,8 @@ const defaultVolume=60
 function status(width, ui, game, info, clock, focused, audioError) {
   const speed=focused ? clock.speed()+'×' : 'Paused'
   const name=game ? 'GBA' : ui.scene ? 'Battle' : 'Field'
-  const view=ui.layout ?? 'Fit'
+  const view=info.box.layout+(info.box.gridAdjusted?' (grid)':'')
+  if (info.box.reason) return view+' · '+info.box.reason+'  F Size  D Detach'
   const keys=game ? 'Arrows  X/Z A/B  A/S L/R  Enter Start  Backspace Select' : 'V Scene'
   const base=styles[ui.style]+'  '+name
   const hints='F Size  H HUD'+(game?'  G Video  P Filter':'')+'  D Detach'
