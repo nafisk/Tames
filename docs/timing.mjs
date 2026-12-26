@@ -72,6 +72,12 @@ export async function measurePlay() {
     assert.equal((await runner.close()).code,0)
     assert.ok(runner.receipt)
     assert.equal((await view.close()).code,0)
+    const {input,saves}=runner.measurements
+    const video=view.measurements
+    assert.ok(video.bytes>0 && video.submitted>0 && video.peakPending<=1)
+    assert.ok(saves.peakPending<=1 && saves.failed===0 && saves.committed.count>0)
+    console.log(JSON.stringify({video,peakSaves:saves.peakPending,
+      inputMaxMs:input.elapsed.maxMs,saveMaxMs:saves.committed.maxMs}))
   } finally {
     delivery?.close()
     await runner?.disconnect()
