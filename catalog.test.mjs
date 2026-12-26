@@ -379,3 +379,25 @@ test('rebuilding history skips damaged activity, keeps the target and advances b
     assert.equal((await libraryStatus(dir)).entries.length, 1)
   } finally { a.close(); b.close() }
 })
+
+test('a pending edit preserves every original when the other copy cannot be reconciled', async t => {
+  for (const fault of ['damaged', 'missing', 'diverged', 'first']) {
+    const f = fault === 'first' ? storageFixture(t) : await catalogFixture(t)
+    const writer = f.writer({scenario: 'catalog', text: fault === 'first' ? 'create' : 'a-hide',
+      operation: 'fsyncSync', occurrence: 2})
+    assert.equal((await writer.next()).occurrence, 2)
+    await writer.kill()
+    const backup = join(f.dir, 'library.backup.json')
+    if (fault === 'missing') fs.unlinkSync(backup)
+    else if (fault === 'diverged') {
+      const other = storageFixture(t)
+      await updateCatalog(other.dir, data => { data.entries.push(entry('c')) })
+      fs.copyFileSync(join(other.dir, 'library.json'), backup)
+    } else fs.writeFileSync(backup, 'broken', {mode: 0o600})
+    const before = f.snapshot()
+    await assert.rejects(readCatalog(f.dir), {code: 'ECATALOG'})
+    assert.deepEqual(f.snapshot(), before)
+    await assert.rejects(updateCatalog(f.dir, () => {}), {code: 'ECATALOG'})
+    assert.deepEqual(f.snapshot(), before)
+  }
+})

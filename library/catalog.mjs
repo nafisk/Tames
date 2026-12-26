@@ -130,17 +130,20 @@ function complete(lock, candidate, repairing = false) {
   const {dir} = lock
   const {bytes, record} = candidate
   requireValid(same(inspect(dir, pending), bytes))
+  // A pending operation alone cannot authorize overwriting a conflicting
+  // pair. Check both parents before even marking a new library initialized.
+  const copies = [inspect(dir, primary), inspect(dir, mirror)]
+  for (const copy of copies) {
+    if (same(copy, bytes)) continue
+    requireValid(copy.status === 'missing' ? repairing || record.revision === 1 :
+      copy.status === 'valid' && copy.record.revision + 1 === record.revision &&
+      checksum(copy.bytes) === record.parent)
+  }
   syncDirectory(dir)
   lock.initialize()
   if (record.revision === 1) syncDirectory(dirname(dir))
-  for (const name of [primary, mirror]) {
-    const copy = inspect(dir, name)
-    if (!same(copy, bytes)) {
-      requireValid(copy.status === 'missing' ? repairing || record.revision === 1 :
-        copy.status === 'valid' && copy.record.revision + 1 === record.revision &&
-        checksum(copy.bytes) === record.parent)
-      install(lock, name, bytes, copy.bytes)
-    }
+  for (const copy of copies) {
+    if (!same(copy, bytes)) install(lock, copy.name, bytes, copy.bytes)
     // A visible rename from a killed writer still needs this barrier.
     syncDirectory(dir)
   }
