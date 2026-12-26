@@ -181,3 +181,73 @@ export function cartridgeRom(id) {
     ${code.data ?? ''}
   `, id === 'none' ? 'AI2E' : 'TM03')
 }
+
+// BLJJ selects 64 KiB flash + RTC in the pinned hardware table. Leave
+// 0xC4..0xC9 free for GPIO and read seven BCD bytes via the serial pins.
+// EWRAM holds what the cartridge actually read, independently of RTC1.
+export function clockRom() {
+  return assembleRom(`
+    mov r8, #0x04000000
+    nop
+    nop
+    mov r9, #0x0e000000
+    mov r10, #0x06000000
+    ${parallel(65536).boot}
+    ldr r11, =0x080000c4
+    ldr r0, =0x403
+    strh r0, [r8]
+    mov r0, #1
+    strh r0, [r11, #4]
+    ${sampleKeys}
+    tst r6, #1
+    beq 2f
+    ${program(1, '#0x3c')}
+  2: tst r6, #2
+    beq 3f
+    ${bank(1)}
+    ${bank(0)}
+  3: mov r0, #7
+    strh r0, [r11, #2]
+    mov r0, #1
+    strh r0, [r11]
+    mov r0, #5
+    strh r0, [r11]
+    mov r1, #0xa6
+    mov r2, #8
+  .Lsend:
+    and r0, r1, #1
+    mov r1, r1, lsr #1
+    mov r0, r0, lsl #1
+    orr r0, r0, #4
+    strh r0, [r11]
+    orr r0, r0, #1
+    strh r0, [r11]
+    subs r2, r2, #1
+    bne .Lsend
+    mov r0, #5
+    strh r0, [r11, #2]
+    mov r4, #0x02000000
+    mov r5, #7
+  .Lbyte:
+    mov r1, #0
+    mov r2, #8
+  .Lreceive:
+    mov r0, #4
+    strh r0, [r11]
+    ldrh r3, [r11]
+    and r3, r3, #2
+    mov r1, r1, lsr #1
+    orr r1, r1, r3, lsl #6
+    mov r0, #5
+    strh r0, [r11]
+    subs r2, r2, #1
+    bne .Lreceive
+    strb r1, [r4], #1
+    subs r5, r5, #1
+    bne .Lbyte
+    mov r0, #1
+    strh r0, [r11]
+    strh r1, [r10]
+    b .Lframe
+  `, 'BLJJ')
+}

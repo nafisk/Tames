@@ -136,6 +136,7 @@ test('apparent native success with wrong bytes, type or length never permits pla
     const core = {
       gba_write_ram(bytes) { calls.push('seed'); assert.deepEqual(bytes, ram); return 1 },
       gba_restore() { calls.push('restore'); return 1 },
+      gba_get_clock: () => 0,
       gba_ram_size: () => fault === 'length' ? 65536 : 131072,
       gba_ram_type: () => fault === 'type' ? -1 : 3,
       gba_read_ram(dst) {

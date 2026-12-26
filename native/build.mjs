@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import {execFileSync} from 'node:child_process'
 import {join} from 'node:path'
 import {checksum, fingerprintId} from '../storage/schema.mjs'
-import {cmakeOptions, expectedBuild, patchRestore} from './compat.mjs'
+import {cmakeOptions, expectedBuild, patchBattery, patchRestore} from './compat.mjs'
 
 export function verifyCache(dir, key) {
   if (!fs.lstatSync(dir, {throwIfNoEntry: false})?.isDirectory()) return false
@@ -31,6 +31,8 @@ export function prepareCore(source, stage, native) {
   run('tar', 'xf', archive, '-C', src)
   const libretro = join(src, 'src/platform/libretro/libretro.c')
   fs.writeFileSync(libretro, patchRestore(fs.readFileSync(libretro, 'utf8')))
+  const battery = join(src, 'src/gba/savedata.c')
+  fs.writeFileSync(battery, patchBattery(fs.readFileSync(battery, 'utf8')))
   const build = {...expectedBuild, patch: checksum(fs.readFileSync(libretro))}
   const key = fingerprintId(build)
   const cache = join(native, 'core-' + key)
