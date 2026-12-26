@@ -25,6 +25,7 @@ export function readSlots(lock, build) {
   const index = state.current.index
   const history = index.histories.find(item => item.fingerprint === fingerprintId(build))
   return {revision: index.revision, automatic: history ? preview(lock, history.current) : null,
+    undo: index.undo ? preview(lock, index.undo) : null,
     slots: index.slots.map((slot, i) => slot ?
       {number: i + 1, name: slot.name, locked: slot.locked, ...preview(lock, slot.ref)} :
       {number: i + 1, name: '', locked: false, ref: null})}
@@ -89,7 +90,7 @@ function reference(index, build) {
 // The host freezes the runner before entering and adopts only the returned
 // player. The newly committed current is the source pin. The old undo and
 // slot are still pinned by that same complete index during native restore.
-async function changePosition({lock, writer, player, open, timing}, target) {
+async function changePosition({lock, writer, player, open, timing}, operation, target) {
   const request = writer.status()
   const barrier = await writer.submit({...request, kind: 'barrier', sequence: request.sequence + 1})
   // Once a publication or rollback is durable, a failed directory flush
@@ -141,8 +142,8 @@ async function changePosition({lock, writer, player, open, timing}, target) {
       throw Object.assign(Error('Slot requires another emulator build.'), {code: 'EINCOMPATIBLE'})
     frame = player.restore(snapshot)
     const next = checkpointIndex(protectedIndex, build, target)
-    next.undo = source
-    commitTransition(lock, 'load', protectedIndex, next)
+    next.undo = operation === 'load' ? source : null
+    commitTransition(lock, operation, protectedIndex, next)
   } catch (error) {
     // A failed sync may mean either position is current. Until resolution
     // the caller has no playable session and the writer admits no saves.
@@ -171,5 +172,23 @@ export async function loadSlot(context, {number, revision, confirmed}) {
   const slot = slotAt(initializeIndex(context.lock), number, revision)
   if (!slot) throw Error('Empty slot.')
   if (confirmed !== 'load') return {status: 'confirm', action: 'load', number, revision}
-  return changePosition(context, slot.ref)
+  return changePosition(context, 'load', slot.ref)
+}
+
+function indexWithUndo(lock, revision) {
+  const index = initializeIndex(lock)
+  if (index.revision !== revision || !index.undo)
+    throw Object.assign(Error('Undo is no longer available. Review the current saves.'), {code: 'ESTALE'})
+  return index
+}
+
+export async function undoLoad(context, {revision}) {
+  return changePosition(context, 'undo', indexWithUndo(context.lock, revision).undo)
+}
+
+// Dismissal is a separate explicit choice. It changes no checkpoint and
+// cannot clear an undo created after the user opened the menu.
+export function dismissUndo(lock, {revision}) {
+  const index = indexWithUndo(lock, revision)
+  return publishIndex(lock, index, {...index, revision: revision + 1, undo: null})
 }
