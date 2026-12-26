@@ -5,6 +5,10 @@ import {test} from 'node:test'
 import {storageFixture} from './fixtures/storage.mjs'
 import {libraryEntry, readCatalog, updateCatalog} from './library/catalog.mjs'
 import {lockGame} from './storage/lock.mjs'
+import {reserveLaunch, finishLaunch, hideGame} from './library/activity.mjs'
+import {capture} from './fixtures/records.mjs'
+import {checkpointIndex, initializeIndex, publishIndex} from './storage/index.mjs'
+import {stageGeneration} from './storage/generation.mjs'
 
 const game = letter => ({system: 'gba', digest: letter.repeat(64)})
 const entry = letter => libraryEntry(game(letter), '/fixtures/' + letter + '.gba', 1)
@@ -136,4 +140,107 @@ test('malformed changes and stale revisions cannot advance either copy', async t
     await assert.rejects(updateCatalog(f.dir, edit))
   }
   assert.deepEqual(f.snapshot(), before)
+})
+
+function launch(letter, time = 100) {
+  return {presented: true, path: '/new/' + letter + '.gba', playedAt: time,
+    initial: {...capture(), game: game(letter)}}
+}
+
+test('delayed 10 cannot reclaim a cleared target after 11 is hidden, even with 12 outstanding', async t => {
+  const {dir} = await catalogFixture(t)
+  await updateCatalog(dir, data => { data.nextOrder = 10 })
+  const a = lockGame(game('a'), dir), b = lockGame(game('b'), dir)
+  try {
+    const slow = await reserveLaunch(a)
+    const fast = await reserveLaunch(b)
+    assert.deepEqual([slow.order, fast.order], [10, 11])
+    assert.equal((await readCatalog(dir)).target, null)
+    assert.equal((await finishLaunch(b, fast, launch('b'))).status, 'target')
+    assert.equal((await readCatalog(dir)).target.order, 11)
+    const inFlight = await reserveLaunch(b)
+    const hidden = await hideGame(dir, game('b'))
+    assert.equal(hidden.cleared, 12)
+    assert.equal(hidden.target, null)
+    assert.equal((await finishLaunch(a, slow, launch('a'))).status, 'recorded')
+    assert.equal((await finishLaunch(b, inFlight, launch('b'))).status, 'stale')
+    const catalog = await readCatalog(dir)
+    assert.equal(catalog.target, null)
+    assert.ok(catalog.entries[1].hidden)
+    assert.equal(initializeIndex(a).activity.order, 10)
+    assert.equal(initializeIndex(b).activity.order, 12)
+    await assert.rejects(reserveLaunch(b), {code: 'EHIDDEN'})
+    const next = await reserveLaunch(a)
+    assert.equal(next.order, 13)
+    assert.equal((await finishLaunch(a, next, launch('a', 5))).status, 'target')
+    assert.deepEqual((await readCatalog(dir)).target, {key: next.key, order: 13})
+    await assert.rejects(finishLaunch(a, next, launch('a')), /consumed/)
+  } finally { a.close(); b.close() }
+})
+
+test('failed presentations and demos never publish paths or progress', async t => {
+  const f = storageFixture(t)
+  const before = f.snapshot()
+  const demo = await reserveLaunch(null, {demo: true})
+  assert.equal((await finishLaunch(null, demo, launch('a'))).status, 'demo')
+  assert.deepEqual(f.snapshot(), before)
+  const lock = lockGame(game('a'), f.dir)
+  try {
+    const ticket = await reserveLaunch(lock, {direct: true})
+    const result = await finishLaunch(lock, ticket, {...launch('a'), presented: false})
+    assert.equal(result.status, 'cancelled')
+    assert.deepEqual(fs.readdirSync(lock.dir), ['session.lock'])
+    const catalog = await readCatalog(f.dir)
+    assert.deepEqual(catalog.entries, [])
+    assert.equal(catalog.target, null)
+    const direct = await reserveLaunch(lock, {direct: true})
+    await finishLaunch(lock, direct, launch('a'))
+    const row = (await readCatalog(f.dir)).entries[0]
+    assert.equal(row.path, '/new/a.gba')
+    assert.equal(row.activity.order, direct.order)
+    assert.equal(initializeIndex(lock).histories.length, 1)
+  } finally { lock.close() }
+})
+
+test('only explicit opens may unhide, and neither old reservations nor saves reorder play', async t => {
+  const {dir} = await catalogFixture(t)
+  const a = lockGame(game('a'), dir), b = lockGame(game('b'), dir)
+  try {
+    const first = await reserveLaunch(a)
+    const second = await reserveLaunch(b)
+    await finishLaunch(b, second, launch('b', 10))
+    await finishLaunch(a, first, launch('a', 2000))
+    const base = initializeIndex(a)
+    const later = stageGeneration(a, capture(2), base.histories[0].current.id)
+    publishIndex(a, base, checkpointIndex(base, capture().build, later))
+    assert.equal((await readCatalog(dir)).target.order, second.order)
+    const beforeHide = await reserveLaunch(a, {direct: true})
+    await hideGame(dir, game('a'))
+    assert.equal((await finishLaunch(a, beforeHide, launch('a'))).status, 'stale')
+    assert.ok((await readCatalog(dir)).entries[0].hidden)
+    const visible = await reserveLaunch(a, {direct: true})
+    assert.equal((await finishLaunch(a, visible, launch('a'))).status, 'target')
+    const catalog = await readCatalog(dir)
+    assert.equal(catalog.entries[0].hidden, false)
+    assert.equal(catalog.target.order, visible.order)
+    assert.equal(initializeIndex(a).histories[0].current.id, later.id)
+  } finally { a.close(); b.close() }
+})
+
+test('a library failure after a real open preserves the committed game and original mirror', async t => {
+  const {dir} = await catalogFixture(t)
+  const a = lockGame(game('a'), dir)
+  try {
+    const ticket = await reserveLaunch(a)
+    const mirror = join(dir, 'library.backup.json')
+    const before = fs.readFileSync(mirror)
+    fs.writeFileSync(join(dir, 'library.json'), 'bad')
+    const result = await finishLaunch(a, ticket, launch('a'))
+    assert.equal(result.status, 'library-failed')
+    assert.equal(result.durable, true)
+    assert.deepEqual(fs.readFileSync(mirror), before)
+    const index = initializeIndex(a)
+    assert.equal(index.activity.order, ticket.order)
+    assert.equal(index.histories.length, 1)
+  } finally { a.close() }
 })
