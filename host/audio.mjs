@@ -134,6 +134,13 @@ export function gameAudio(player, {output, settings, scope = 'game', preferences
     return true
   }
   return Object.freeze({action, status, control, lost, canStep, write, reset,
+    configure(values) {
+      if (!paused) throw Error('Pause before editing audio.')
+      volume=values.volume
+      muted=values.muted
+      muteFastForward=values.muteFastForward
+      if (volume>0) previous=volume
+    },
     speed(rate) {
       if (![1, 4].includes(rate)) throw RangeError('Invalid playback speed.')
       if (speed !== rate) { speed = rate; reset() }

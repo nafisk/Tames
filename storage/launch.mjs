@@ -63,11 +63,16 @@ export async function prepareLaunch(lock, build, route) {
   if (!['new','ready'].includes(report.reason)) refuse(report)
   if (route.resume && report.reason !== 'ready') refuse(recoveryFailure('missing-checkpoint'))
   const preferences = openSettings({lock, flags: route.flags})
-  let settings = preferences.describe()
-  if (settings.needsChoice) {
-    if (!route.choice) throw Object.assign(Error('Choose fallback settings.'), {code:'ESETTINGS', settings})
-    settings = preferences.choose(route.choice)
+  let settings = preferences.review()
+  if (settings.needsChoice && route.choice) {
+    try {
+      if (typeof route.choice==='string') settings=preferences.choose(route.choice)
+      else if (route.choice.op==='reset' && route.choice.game===gameKey(game))
+        settings=preferences.command(route.choice)
+    } catch { settings={...preferences.review(),resetFailed:true} }
   }
+  if (settings.needsChoice) throw Object.assign(Error('Choose fallback settings.'),
+    {code:'ESETTINGS',settings:{...settings,game:gameKey(game)}})
   const ticket = route.direct ? await reservePath(lock, file, build) :
     await reserveLaunch(lock, {demo: route.demo, fresh: report.reason === 'new'})
   const initial = !!ticket && !ticket.unlisted && report.reason === 'new'

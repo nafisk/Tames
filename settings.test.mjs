@@ -220,3 +220,103 @@ test('only explicit values persist, and config inspection is passive', t => {
   assert.deepEqual(JSON.parse(fs.readFileSync(f.gameFile)).overrides, {})
   assert.equal(f.session.describe().source.smooth, 'built-in')
 })
+
+import {settingsMenu,previewSettings} from './ui/settings.mjs'
+import {padTest} from './ui/controls.mjs'
+import {layout} from './ui/layout.mjs'
+import {inputFocus} from './ui/focus.mjs'
+import {bindings} from './ui/bindings.mjs'
+
+const keypress=(page,name,flags={})=>page.handle({type:'ui',key:{name,...flags}})
+function pick(page,id,name='return') {
+  const index=page.model.items.findIndex(item=>item.id===id)
+  assert.ok(index>=0,id)
+  keypress(page,'home')
+  for (let i=0;i<index;++i) keypress(page,'down')
+  return keypress(page,name)
+}
+
+test('Home settings explain downgrades and reset only the selected value',async t=>{
+  const {dir}=storageFixture(t)
+  let page=await settingsMenu({root:dir})
+  assert.match(page.preview.caption,/240×160.*cells/)
+  assert.equal(page.preview.actual.video,'blocks')
+  assert.equal(page.report.requested.video,'sharp')
+  assert.ok(page.preview.reasons.video)
+  page=await pick(page,'volume','right')
+  page=await pick(page,'speedMode')
+  assert.equal(page.report.actual.volume,70)
+  assert.equal(page.report.actual.speedMode,'toggle')
+  page=await pick(page,'volume','backspace')
+  assert.equal(page.report.actual.volume,60)
+  assert.deepEqual(JSON.parse(fs.readFileSync(join(dir,'config.json'))).overrides,{speedMode:'toggle'})
+  const report=resolveSettings({game:{layout:'integer',statusRow:false}})
+  const result=previewSettings(report,{state:{columns:120,rows:40,capacity:8323072,
+    pixels:{width:960,height:640}},protocol:'kitty'})
+  assert.equal(result.size,'960×640')
+  assert.equal(result.box.zoom,4)
+  assert.equal(result.actual.layout,'integer')
+})
+
+for (const scope of ['user','game']) test('invalid '+scope+' prompts show controls and back up only by confirmation',async t=>{
+  const f=preferences(t)
+  const file=scope==='game'?f.gameFile:f.user
+  fs.writeFileSync(file,JSON.stringify({version:1,overrides:{bindings:{a:'d'}}}))
+  const snapshot=f.snapshot()
+  const page=await settingsMenu({preferences:openSettings({lock:f.lock}),scope})
+  assert.equal(page.screen,'settings-choice')
+  const view=layout(page.model,{columns:80,rows:24})
+  assert.ok(view.accepts)
+  const words=view.plain.join(' ').replace(/\s+/g,' ')
+  assert.match(words,/bindings.a/)
+  assert.match(words,/F1 \/ \?/)
+  assert.match(words,/A X/)
+  assert.equal(page.handle({type:'cancel'}).kind,'home')
+  assert.equal(pick(pick(page,'reset'),'cancel').kind,'settings-choice')
+  assert.deepEqual(f.snapshot(),snapshot)
+  const fallback=await pick(page,'last-good')
+  assert.equal(fallback.report.actual.volume,70)
+  const temporary=await pick(fallback,'volume','right')
+  assert.equal(temporary.report.actual.volume,80)
+  assert.match(temporary.model.warning,/Temporary/)
+  assert.deepEqual(f.snapshot(),snapshot)
+  const recovered=await pick(pick(temporary,'reset-'+scope),'reset')
+  assert.equal(recovered.report.temporaryOnly,false)
+  assert.equal(recovered.report.actual.volume,scope==='user'?60:70)
+  assert.ok(f.snapshot().some(([path,data])=>path.includes('backup') && data?.toString().includes('"a":"d"')))
+})
+
+test('capture previews both sides of a swap and tests the new keys without sending them to a game',async t=>{
+  const {dir}=storageFixture(t)
+  const page=await settingsMenu({root:dir})
+  let list=page.controls()
+  const capture=pick(list,'a')
+  keypress(capture,'?')
+  assert.match(capture.model.warning,/Reserved/)
+  const prompt=keypress(capture,'d')
+  assert.equal(prompt.screen,'swap')
+  assert.equal(pick(prompt,'cancel').kind,'controls')
+  assert.equal(fs.existsSync(join(dir,'config.json')),false)
+  list=await pick(keypress(pick(list,'a'),'d'),'swap')
+  assert.match(list.model.items.find(row=>row.id==='detach').action,/X.*Esc/)
+  list=await keypress(pick(list,'b'),'w',{ctrl:true})
+  const report=openSettings({root:dir}).review()
+  assert.equal(report.actual.bindings.b,'ctrl+w')
+  const pad=pick(list,'pad')
+  const focus=inputFocus({owner:'pad',source:'kitty',resolve:bindings(report).resolve})
+  focus.presented(focus.status().epoch)
+  const send=(name,eventType='press',ctrl=false)=>pad.handle(focus.route({type:'key',key:{name,eventType,ctrl}},0))
+  send('w','press',true)
+  send('d')
+  assert.deepEqual(pad.model.items.map(item=>item.label),['B (ctrl+w)','A (d)'])
+  send('d','release')
+  send('w','release')
+  send('w')
+  assert.match(pad.model.items[0].label,/Unassigned/)
+  assert.equal(send('escape').kind,'controls')
+  let now=0
+  const legacy=padTest(report,{legacy:true,now:()=>now})
+  legacy.handle({type:'pad',key:{name:'d'},down:true})
+  now=150
+  assert.equal(legacy.model.items[0].label,'Press a button')
+})

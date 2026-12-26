@@ -183,11 +183,11 @@ export async function checkpointService(player, {root, game, session, onFailure,
 
   // Commands from the runner are ordered. Let publications already in
   // flight finish before the owner touches a preference file.
-  async function preference(field,value) {
+  async function preference(receipt) {
     while (active) await active.reply.promise
     if (!presented || !preparation || closing || exited || failed || state.closed || state.paused)
       throw storageError('EORDER')
-    const job = {op:'preference',id:++serial,kind:'preference',receipt:{field,value},
+    const job = {op:'preference',id:++serial,kind:'preference',receipt,
       reply:Promise.withResolvers()}
     send(job)
     const result = await job.reply.promise
