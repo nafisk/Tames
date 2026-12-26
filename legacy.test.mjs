@@ -374,6 +374,8 @@ test('the v1 decoder rejects incompatible, conflicting, overlong and clock-incom
     patch: '5bed1136cf041ce9fb1b0c05528518634f9cef44c92225e0ca89776977d6027b'}
   const upgraded = decode(record => { record.game.fingerprint = previous })
   assert.equal(upgraded.snapshot.build.abi, 3)
+  const firstAudio = {...nativeBuild(), patch: '6553e2b09a96ff818384af56d7ebd5e8feaa1a3ae0436b3f582aa04c7474fae1'}
+  assert.deepEqual(decode(record => { record.game.fingerprint = firstAudio }).snapshot.build, nativeBuild())
   assert.throws(() => decode(record => { record.game.fingerprint = {...previous, patch: '0'.repeat(64)} }),
     /different/)
   assert.throws(() => decode(record => { record.game.ram += '!' }), /base64/)

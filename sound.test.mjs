@@ -282,3 +282,36 @@ test('last-good recovery preserves stored gain and keeps edits temporary', t => 
   assert.equal(readFileSync(path, 'utf8'), '{broken')
   audio.close()
 })
+
+// This original ARM loop writes r1 to SOUNDBIAS every few cycles. Change
+// that register in a v11 snapshot so the first write after restore changes
+// rate before the next 1024-cycle block reaches the converter.
+for (const [from, to, freshPairs] of [[0, 1, 1095], [3, 0, 1096]]) {
+  test('a mid-block rate change retains only fresh stereo, resolution ' + from + ' to ' + to, async () => {
+    const {testRom} = await import('./test-rom.mjs')
+    const {mgba} = await import('./mgba.mjs')
+    const {sealSnapshot} = await import('./host/snapshot.mjs')
+    const rom = testRom()
+    const loop = [0xe3a00301, 0xe59f1004, 0xe1c018b8, 0xeafffffd, 0x200 | (from << 14)]
+    loop.forEach((word, i) => rom.writeUInt32LE(word, 0xc0 + i * 4))
+    const game = mgba.open(rom)
+    try {
+      game.step()
+      game.step()
+      const snapshot = game.capture()
+      const state = snapshot.payloads.state
+      assert.equal(state.readUInt16LE(0x488) >>> 14, from)
+      assert.equal(state[0x1e4] & 15, from === 3 ? 5 : 0)
+      state.writeUInt32LE(0x200 | (to << 14), 0x24)
+      for (let i = 0; i < 16; ++i) {
+        state.writeInt16LE(22000 + i, 0x390 + i * 4)
+        state.writeInt16LE(-17000 - i, 0x392 + i * 4)
+      }
+      game.restore(sealSnapshot(snapshot))
+      const {samples} = game.step()
+      assert.equal(game.capture().payloads.state.readUInt16LE(0x488) >>> 14, to)
+      assert.equal(samples.some(value => value !== 0), false)
+      assert.equal(samples.length, freshPairs * 2)
+    } finally { game.close() }
+  })
+}
