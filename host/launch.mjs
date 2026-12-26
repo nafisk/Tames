@@ -6,7 +6,7 @@ import {testRom} from '../test-rom.mjs'
 import {gameKey, peekCatalog, readCatalog} from '../library/catalog.mjs'
 import {resolveId} from '../library/query.mjs'
 import {privateDirectory} from '../storage/lock.mjs'
-import {checkGame} from '../storage/schema.mjs'
+import {checkGame,checksum} from '../storage/schema.mjs'
 import {openFailure, recoveryFailure} from '../storage/recovery.mjs'
 import {reconcileLibrary} from './reconcile.mjs'
 import {inspectBuild} from './probe.mjs'
@@ -20,7 +20,8 @@ function unavailable(request, report) {
 function recovery(error, entry) {
   if (error.code === 'ESETTINGS') return {screen:'settings-choice', settings:error.settings, entry}
   if (error.code === 'ECATALOG') return {screen:'repair', error:true}
-  const report = error.report ?? (error.code === 'EMISSINGCHECKPOINT' ? recoveryFailure('missing-checkpoint')
+  const report = error.report ?? (error.code === 'EMEMORY' ? recoveryFailure('memory-mismatch')
+    : error.code === 'EMISSINGCHECKPOINT' ? recoveryFailure('missing-checkpoint')
     : error.code === 'EIDENTITY' || error.code === 'ENOENT' || error.code === 'EBUSY'
       ? openFailure(error) : recoveryFailure('uncertain'))
   return {screen:entry && ['missing-game','wrong-game'].includes(report.reason) ? 'locate' : 'recovery',
@@ -118,6 +119,16 @@ export async function launchResolved(openRunner, destination, options) {
     delivery?.close()
     await runner?.disconnect()
     if (error.code === 'EPICTURE') return {screen:'setup', error:true, message:error.message}
-    return recovery(error, entry)
+    // Only a catalog row is a valid target for Locate. A failed direct
+    // launch still needs its identity to inspect or copy surviving files.
+    const failure=recovery(error,entry)
+    if (!entry && route?.path && failure.screen==='recovery') {
+      failure.entry={game:{system:system ?? 'gba',digest:checksum(rom)},path:route.path}
+      if (failure.report.reason==='missing-game') {
+        failure.report=recoveryFailure('conflict')
+        failure.message=failure.report.explanation
+      }
+    }
+    return failure
   }
 }

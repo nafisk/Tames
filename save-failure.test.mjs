@@ -262,3 +262,52 @@ test('discarding a failed initial stage permits a clean open when nothing surviv
   assert.equal(next.first.activity.status,'target')
   await next.runner.close()
 })
+
+import {recoveryMenu} from './ui/recovery.mjs'
+import {inputFocus} from './ui/focus.mjs'
+
+test('failed detach offers recovery with field paste, escape, explicit discard and fresh retry',async t=>{
+  const f=setup(t)
+  const {runner}=await f.open()
+  await runner.request('advance',{},90)
+  f.fail('stage')
+  await assert.rejects(runner.close())
+  const {saves}=await runner.request('status')
+  const page=await recoveryMenu({report:saves.recovery,runner})
+  const focus=inputFocus({source:'kitty',resolve:()=>{}})
+  focus.failure(true)
+  const paint=()=>focus.presented(focus.status().epoch)
+  const press=(name,eventType='press')=>focus.route({type:'key',key:{name,eventType}},0)
+  function tap(name) {
+    const command=press(name)
+    press(name,'release')
+    return command
+  }
+  function choose(id) {
+    paint()
+    page.handle(tap('home'))
+    const index=page.model.items.findIndex(item=>item.id===id)
+    assert.ok(index>=0)
+    for (let i=0;i<index;i++) page.handle(tap('down'))
+    return page.handle(tap('return'))
+  }
+  const field=await choose('copy')
+  focus.push(field.owner)
+  paint()
+  const path=join(f.root,'emergency')
+  await field.handle(focus.route({type:'paste',text:path},0))
+  await field.handle(tap('return'))
+  assert.ok(readBackup(path).manifest)
+  focus.back()
+  const confirm=await choose('confirm-exit')
+  focus.push(confirm.owner)
+  assert.equal(press('return'),undefined)
+  paint()
+  assert.equal(press('return','repeat'),undefined)
+  press('return','release')
+  assert.equal((await confirm.handle(tap('escape'))).screen,'recovery')
+  assert.ok((await runner.request('status')).saves.failed)
+  const result=await choose('retry')
+  assert.ok(['detach','recovered'].includes(result.kind))
+  assert.equal((await runner.close()).code,0)
+})

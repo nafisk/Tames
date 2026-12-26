@@ -58,11 +58,11 @@ function advisoryOwner(path) {
   }
 }
 
-function acquire(dir, name) {
+function acquire(dir, name, inspect = false) {
   if (process.platform !== 'darwin') throw Error('Tames storage requires macOS')
   const path = join(dir, name)
   const populated = () => name === 'session.lock' && readdirSync(dir).some(entry => entry !== name)
-  const existing = populated() || (name === 'catalog.lock' &&
+  const existing = inspect || populated() || (name === 'catalog.lock' &&
     ['library.json', 'library.backup.json', 'catalog.pending.json'].some(file =>
       lstatSync(join(dir, file), {throwIfNoEntry: false})))
   let fd
@@ -91,7 +91,7 @@ function acquire(dir, name) {
   try {
     checkFile(fd, path)
     // An inspection-only restart must leave even the PID bytes untouched.
-    if (name !== 'catalog.lock' && !populated()) writeOwner()
+    if (!inspect && name !== 'catalog.lock' && !populated()) writeOwner()
   } catch (error) {
     closeSync(fd)
     throw error
@@ -128,8 +128,8 @@ function acquire(dir, name) {
   }
 }
 
-export function lockMigration(root = home) {
-  return acquire(privateDirectory(root), 'migration.lock')
+export function lockMigration(root = home,inspect=false) {
+  return acquire(privateDirectory(root), 'migration.lock',inspect)
 }
 
 export function lockCatalog(root = home) {

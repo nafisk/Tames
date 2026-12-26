@@ -8,7 +8,8 @@ const modifiers = new Set(['shift', 'ctrl', 'control', 'alt', 'meta', 'super', '
 export function inputFocus({owner = 'play', wake = false, source = 'legacy', resolve, profile = gba} = {}) {
   const stack = [owner], held = new Map()
   let epoch = 1, painted = 0, focused = true, tiny = false, failed = false, accepts = true
-  const current = () => failed ? 'recovery' : stack.at(-1)
+  let interruptedDepth
+  const current = () => failed && stack.length===interruptedDepth ? 'recovery' : stack.at(-1)
   const playing = () => stack[0] === 'play'
   const visible = () => focused && !tiny && painted === epoch
   const status = () => ({epoch, owner: current(), visible: visible(), wake, focused, tiny, failed})
@@ -26,11 +27,16 @@ export function inputFocus({owner = 'play', wake = false, source = 'legacy', res
   }
   function push(name) { stack.push(name); return interrupt() }
   function back() {
-    if (stack.length > 1) stack.pop()
+    if (stack.length > (interruptedDepth ?? 1)) stack.pop()
     return interrupt()
   }
   function failure(value) {
-    if (failed !== value) { failed = value; interrupt() }
+    if (failed !== value) {
+      if (value) interruptedDepth=stack.length
+      else { stack.length=interruptedDepth; interruptedDepth=undefined }
+      failed=value
+      interrupt()
+    }
     return epoch
   }
   function keyboard(next, at) {
@@ -99,7 +105,7 @@ export function inputFocus({owner = 'play', wake = false, source = 'legacy', res
         !['return','enter','escape','tab'].includes(id)
       if (!down || (repeated && !edit && (!scroll.has(id) || !['pause', 'menu', 'recovery'].includes(owner)))) return
       if (id === 'escape' && !key.ctrl && !key.shift && !key.meta) {
-        if (failed) return {type: 'cancel', owner}
+        if (failed && stack.length===interruptedDepth) return {type: 'cancel', owner}
         const nested = stack.length > 1
         if (nested) back()
         if (owner === 'pause' && current() === 'play') return {type: 'event', data: {type: 'back'}}

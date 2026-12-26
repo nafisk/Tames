@@ -592,3 +592,100 @@ test('game reset before launch checks the exact reviewed settings before backing
   await finish(fresh)
   assert.ok(f.snapshot().some(([path,bytes])=>path.includes('backup')&&bytes?.toString()==='updated'))
 })
+
+import {recoveryMenu} from './ui/recovery.mjs'
+import {classifyIndexes} from './storage/index.mjs'
+import {readGeneration} from './storage/generation.mjs'
+import {cartridgeRom} from './fixtures/cartridges.mjs'
+
+async function damagedGame(t,damage) {
+  const f=fixture(t)
+  fs.writeFileSync(f.path,cartridgeRom('sram'))
+  const game=readGba(f.path).identity
+  for (const ms of [380,420]) {
+    const result=await f.run([f.path],{audioSink:'silent'})
+    check(result)
+    await result.runner.request('advance',{},ms)
+    await finish(result)
+  }
+  const lock=lockGame(game,f.dir)
+  let earlier
+  try {
+    const history=classifyIndexes(lock).current.index.histories[0]
+    earlier=readGeneration(lock,history.previous)
+    if (damage==='both' || damage==='primary') fs.unlinkSync(join(lock.dir,'game.json'))
+    if (damage==='both') fs.unlinkSync(join(lock.dir,'game.previous.json'))
+    if (damage==='state') fs.unlinkSync(join(lock.dir,'generations',history.current.id,'state.bin'))
+  } finally { lock.close() }
+  const failure=await f.run([f.path])
+  assert.equal(failure.screen,'recovery')
+  const menu=await recoveryMenu({...failure,root:f.dir})
+  t.after(menu.close)
+  return {...f,game,menu,earlier}
+}
+
+async function pathPrompt(menu,id,path) {
+  const field=await chooseItem(menu,id)
+  assert.equal(field.owner,'field')
+  await field.handle({type:'paste',text:path})
+  return field.handle({type:'ui',key:{name:'return'}})
+}
+
+for (const damage of ['state','primary']) test('Recovery restores the precise earlier save after '+damage+' loss',async t=>{
+  const f=await damagedGame(t,damage)
+  const destination=join(f.root,'kept')
+  const before=f.snapshot()
+  const prompt=await pathPrompt(f.menu,'restore-earlier',destination)
+  assert.match(prompt.model.consequence,/Checkpoint from/)
+  assert.throws(()=>lockGame(f.game,f.dir),{code:'EBUSY'})
+  const again=await chooseItem(prompt,'cancel')
+  assert.ok(!fs.existsSync(destination))
+  assert.deepEqual(f.snapshot(),before)
+  const confirm=await pathPrompt(again,'restore-earlier',destination)
+  const replay=await chooseItem(confirm,'accept')
+  assert.equal(replay.kind,'retry',replay.model?.warning)
+  assert.ok(fs.existsSync(join(destination,'backup.json')))
+  const lock=lockGame(f.game,f.dir)
+  try {
+    const base=classifyIndexes(lock).current.index
+    assert.deepEqual(base.pins,[replay.ref])
+    assert.deepEqual(readGeneration(lock,replay.ref),f.earlier)
+  } finally { lock.close() }
+  const resumed=await f.run(['--resume-paused'])
+  check(resumed)
+  assert.equal(resumed.first.status.frameNumber,f.earlier.manifest.frameNumber)
+  assert.equal(resumed.first.status.activeMs,f.earlier.manifest.activeMs)
+  assert.deepEqual(Buffer.from(f.pictures.at(-1).pixels.buffer),f.earlier.payloads.frame)
+  assert.deepEqual((await resumed.runner.request('memory')).result,f.earlier.payloads.battery)
+  await finish(resumed)
+})
+
+test('Recovery offers only inspection and a new copy after both indexes are lost',async t=>{
+  const f=await damagedGame(t,'both')
+  assert.deepEqual(f.menu.model.items.map(item=>item.id),['inspect','copy','cancel'])
+  const before=f.snapshot()
+  const page=await pathPrompt(f.menu,'copy',join(f.root,'raw backup'))
+  assert.match(page.model.warning,/unverified/)
+  assert.deepEqual(f.snapshot(),before)
+  const info=await chooseItem(page,'inspect')
+  assert.match(info.model.description,/Index missing/)
+  await f.menu.close()
+})
+
+test('cartridge trial requires a separate review after backup and can be cancelled and repeated',async t=>{
+  const f=await damagedGame(t,'state')
+  const before=f.snapshot()
+  const confirm=await pathPrompt(f.menu,'trial',join(f.root,'first copy'))
+  assert.equal(confirm.owner,'confirm',confirm.model.warning)
+  assert.match(confirm.model.consequence,/last in-game save/)
+  assert.match(confirm.model.consequence,/32768 bytes/)
+  const back=await chooseItem(confirm,'cancel')
+  assert.deepEqual(f.snapshot(),before)
+  const retry=await pathPrompt(back,'trial',join(f.root,'second copy'))
+  const result=await chooseItem(retry,'accept')
+  assert.equal(result.kind,'retry',result.model?.warning)
+  const restored=await f.run(['--resume-paused'])
+  check(restored)
+  assert.equal(restored.runner.ready.resumed,true)
+  await finish(restored)
+})
