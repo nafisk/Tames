@@ -1,0 +1,126 @@
+import {basename, extname} from 'node:path'
+import {systems} from '../host/profile.mjs'
+import {checkGame} from '../storage/schema.mjs'
+import {gameKey, peekCatalog, updateCatalog} from './catalog.mjs'
+
+const collate = new Intl.Collator('en', {numeric: true, sensitivity: 'base'})
+const fold = text => text.normalize('NFKC').toLowerCase()
+export const views = Object.freeze(['library', 'favorites', 'recent', 'alphabetical'])
+
+function shared(a, b) {
+  if (!b || a.system !== b.system) return 0
+  let length = 0
+  while (length < a.digest.length && a.digest[length] === b.digest[length]) length++
+  return length
+}
+
+// Only adjacent keys in digest order can demand the longest prefix.
+// Compute once across the entire visible library, before filtering a view.
+function visible(catalog) {
+  const entries = catalog.entries.filter(row => !row.hidden)
+  entries.sort((a, b) => {
+    const x = gameKey(a.game), y = gameKey(b.game)
+    return x < y ? -1 : x > y ? 1 : 0
+  })
+  return entries.map((row, i) => {
+    const {game} = row
+    const length = Math.max(8, 1 + shared(game, entries[i - 1]?.game),
+      1 + shared(game, entries[i + 1]?.game))
+    const id = game.system + ':' + game.digest.slice(0, length)
+    const name = row.title ?? basename(row.path, extname(row.path))
+    const label = name.replace(/[\p{Cc}\p{Bidi_Control}]/gu, '').trim() || id
+    return {...row, key: gameKey(game), label, id}
+  })
+}
+
+export function resolveId(catalog, input) {
+  const parts = typeof input === 'string' && /^([a-z][a-z0-9-]{0,31}):([0-9a-f]{8,64})$/.exec(input)
+  if (!parts) throw Object.assign(Error('Use a system and at least eight digest digits.'), {code: 'EINVAL'})
+  const matches = visible(catalog).filter(row =>
+    row.game.system === parts[1] && row.game.digest.startsWith(parts[2]))
+  if (!matches.length) throw Object.assign(Error('No visible game matches this ID.'), {code: 'ENOENT'})
+  if (matches.length !== 1) throw Object.assign(Error('Ambiguous ID. Use more digits.'), {code: 'EAMBIGUOUS'})
+  return matches[0]
+}
+
+export function browse(catalog, {view = 'library', search = '', system, previousIndex = 0, pageSize = 12} = {}) {
+  if (!views.includes(view) || !Number.isSafeInteger(pageSize) || pageSize < 1 ||
+      !Number.isSafeInteger(previousIndex)) throw Error('Invalid library view.')
+  const all = visible(catalog)
+  const consoles = [...new Set(all.map(row => row.game.system))]
+  const needle = fold(search.trim())
+  const rows = all.filter(row => (!system || row.game.system === system) &&
+    (view !== 'favorites' || row.favorite) && (view !== 'recent' || row.activity) &&
+    (!needle || fold(row.label).includes(needle) || row.id.includes(needle)))
+  rows.sort((a, b) => {
+    const byOrder = (b.activity?.order ?? 0) - (a.activity?.order ?? 0)
+    return (view !== 'alphabetical' && byOrder) || collate.compare(a.label, b.label) ||
+      collate.compare(a.id, b.id)
+  })
+  const remembered = catalog.views[view]
+  const known = rows.findIndex(row => row.key === remembered?.selected)
+  const index = known >= 0 ? known : Math.min(Math.max(0, previousIndex), rows.length - 1)
+  const scroll = Math.max(0, Math.min(Math.max(remembered?.scroll ?? 0, index - pageSize + 1),
+    index, rows.length - pageSize))
+  return {rows, index, selected: rows[index]?.key ?? null, scroll,
+    systems: consoles, showConsolePicker: consoles.length > 1}
+}
+
+function visibleEntry(data, key) {
+  const row = data.entries.find(entry => !entry.hidden && gameKey(entry.game) === key)
+  if (!row) throw Object.assign(Error('The selected game is no longer visible.'), {code: 'ESTALE'})
+  return row
+}
+
+export function favorite(root, game, value) {
+  checkGame(game)
+  if (typeof value !== 'boolean') throw TypeError('Expected a favorite setting.')
+  return updateCatalog(root, data => {
+    const row = visibleEntry(data, gameKey(game))
+    if (row.favorite === value) return false
+    row.favorite = value
+  })
+}
+
+export function rememberView(root, view, selected, scroll) {
+  if (!views.includes(view) || !Number.isSafeInteger(scroll) || scroll < 0) throw Error('Invalid view position.')
+  return updateCatalog(root, data => {
+    if (selected !== null) {
+      const row = visibleEntry(data, selected)
+      if ((view === 'favorites' && !row.favorite) || (view === 'recent' && !row.activity))
+        throw Object.assign(Error('This game left the view.'), {code: 'ESTALE'})
+    }
+    if (data.views[view]?.selected === selected && data.views[view].scroll === scroll) return false
+    data.views[view] = {selected, scroll}
+  })
+}
+
+// Used on deliberate selection, never from the browse loop.
+export function rowAction(row, {available = true, recovery} = {}) {
+  const system = systems.find(item => item.id === row.game.system)
+  if (!system) return 'Check setup'
+  try { checkGame(system.probe(row.path).identity, row.game) }
+  catch { return 'Locate' }
+  if (!available) return 'Check setup'
+  if (recovery?.reason === 'ready') return 'Resume'
+  if (recovery?.reason === 'new') return 'Play'
+  return 'Recover'
+}
+
+export async function locate(root, game, path) {
+  checkGame(game)
+  const key = gameKey(game)
+  const before = visibleEntry(peekCatalog(root), key)
+  const system = systems.find(item => item.id === game.system)
+  if (!system) return {status: 'unsupported', actions: ['cancel']}
+  const file = system.probe(path)
+  if (gameKey(file.identity) !== key) return {status: 'mismatch', actions: ['add', 'cancel']}
+  await updateCatalog(root, data => {
+    const row = visibleEntry(data, key)
+    if (row.visibility !== before.visibility || row.path !== before.path)
+      throw Object.assign(Error('Library location changed. Choose the game again.'), {code: 'ESTALE'})
+    if (row.path === file.location) return false
+    row.path = file.location
+  })
+  return {status: 'located', key}
+}

@@ -4,7 +4,13 @@ import {join} from 'node:path'
 import {test} from 'node:test'
 import {testRom} from './test-rom.mjs'
 import {storageFixture, snapshot} from './fixtures/storage.mjs'
-import {gameKey, readCatalog, updateCatalog} from './library/catalog.mjs'
+import {gameKey, libraryEntry, peekCatalog, readCatalog, updateCatalog} from './library/catalog.mjs'
+import {browse, favorite, locate, rememberView, resolveId, rowAction} from './library/query.mjs'
+import {lockGame} from './storage/lock.mjs'
+import {capture} from './fixtures/records.mjs'
+import {stageGeneration} from './storage/generation.mjs'
+import {initializeIndex, publishIndex, checkpointIndex} from './storage/index.mjs'
+import {checksum} from './storage/schema.mjs'
 import {hideGame} from './library/activity.mjs'
 import {pastedPath, previewAdd} from './library/import.mjs'
 import {readGba} from './identity.mjs'
@@ -125,4 +131,120 @@ test('a dropped path stays text and links or new files cannot broaden the select
   await assert.rejects(replacement.confirm(), /folder changed/)
   assert.equal((await add(folder)).counts.skipped, 1)
   assert.equal((await readCatalog(dir)).entries.length, 1)
+})
+
+test('a thousand local titles browse without game files, a running core or a recent cache', async t => {
+  const {dir} = collection(t)
+  await updateCatalog(dir, data => {
+    data.nextOrder = 4
+    data.entries = Array.from({length: 1000}, (_, i) => {
+      const game = {system: 'gba', digest: checksum('game-' + i)}
+      const row = libraryEntry(game, '/never-opened/' + i + '/Title ' + (i % 998) + '.gba', 1)
+      if (i >= 995 && i < 998) row.activity = {order: i - 994, playedAt: 1000 - i}
+      return row
+    })
+  })
+  const catalog = peekCatalog(dir)
+  const {rows, showConsolePicker} = browse(catalog)
+  assert.equal(rows.length, 1000)
+  assert.equal(showConsolePicker, false)
+  assert.deepEqual(rows.slice(0, 4).map(row => row.label), ['Title 997', 'Title 996', 'Title 995', 'Title 0'])
+  assert.equal(new Set(rows.map(row => row.id)).size, 1000)
+  assert.ok(rows.every(row => /^gba:[a-f0-9]{8,64}$/.test(row.id)))
+  assert.equal(browse(catalog, {view: 'alphabetical'}).rows[0].label, 'Title 0')
+  assert.equal(browse(catalog, {view: 'recent'}).rows.length, 3)
+  assert.equal(browse(catalog, {view: 'recent', search: 'title 9'}).rows.length, 3)
+  assert.equal(browse(catalog, {search: 'TITLE 0'}).rows.length, 2)
+  assert.equal(browse(catalog, {search: 'unknown title'}).selected, null)
+  await favorite(dir, rows[45].game, true)
+  await rememberView(dir, 'library', rows[45].key, 40)
+  await rememberView(dir, 'favorites', rows[45].key, 0)
+  await rememberView(dir, 'recent', rows[1].key, 1)
+  const next = peekCatalog(dir)
+  assert.equal(browse(next).selected, rows[45].key)
+  assert.equal(browse(next).scroll, 40)
+  assert.equal(browse(next, {view: 'recent'}).selected, rows[1].key)
+  assert.equal(browse(next, {view: 'favorites'}).rows.length, 1)
+  assert.equal(browse(next, {view: 'favorites', search: 'unrelated'}).selected, null)
+  await hideGame(dir, rows[45].game)
+  const removed = browse(peekCatalog(dir), {previousIndex: 45})
+  assert.equal(removed.selected, rows[46].key)
+  assert.equal(removed.index, 45)
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['catalog.lock', 'library.backup.json', 'library.json'])
+})
+
+test('IDs extend only for visible collisions, independently of the current search or view', async t => {
+  const {dir} = collection(t)
+  const prefix = 'd00df00d'
+  const games = ['ab1', 'ab2', 'ab10'].map(suffix =>
+    ({system: 'gba', digest: (prefix + suffix).padEnd(64, 'e')}))
+  const catalog = await updateCatalog(dir, data => {
+    data.entries = games.map((game, i) => libraryEntry(game, '/fixture/' + i + '.gba', 1))
+    data.entries[2].hidden = true
+    data.entries[0].favorite = true
+  })
+  const [one, two] = browse(catalog).rows
+  assert.equal(one.id, 'gba:' + prefix + 'ab1')
+  assert.equal(two.id, 'gba:' + prefix + 'ab2')
+  assert.equal(browse(catalog, {view: 'favorites'}).rows[0].id, one.id)
+  assert.deepEqual(resolveId(catalog, one.id).game, games[0])
+  assert.deepEqual(resolveId(catalog, 'gba:' + games[1].digest).game, games[1])
+  assert.throws(() => resolveId(catalog, 'gba:' + prefix), {code: 'EAMBIGUOUS'})
+  assert.throws(() => resolveId(catalog, 'gba:' + games[2].digest), {code: 'ENOENT'})
+  for (const id of ['gba:1234567', prefix, 'gba:1234567g', one.id + '\n'])
+    assert.throws(() => resolveId(catalog, id), {code: 'EINVAL'})
+  await hideGame(dir, games[1])
+  assert.equal(browse(peekCatalog(dir)).rows[0].id, 'gba:' + prefix)
+  assert.deepEqual(resolveId(peekCatalog(dir), 'gba:' + prefix).game, games[0])
+})
+
+test('locate requires the same bytes, survives removal and keeps a saved position', async t => {
+  const {dir, folder, put, add} = collection(t)
+  const path = put('Old.gba')
+  const wrong = put('Other.gba', 7)
+  await (await add(path)).confirm()
+  const row = browse(peekCatalog(dir)).rows[0]
+  const {game} = row
+  const lock = lockGame(game, dir)
+  let ref
+  try {
+    const base = initializeIndex(lock)
+    const position = capture(25)
+    ref = stageGeneration(lock, position)
+    publishIndex(lock, base, checkpointIndex(base, position.build, ref))
+  } finally { lock.close() }
+  assert.equal(rowAction(row, {available: false}), 'Check setup')
+  assert.equal(rowAction(row, {recovery: {reason: 'ready'}}), 'Resume')
+  assert.equal(rowAction(row, {recovery: {reason: 'new'}}), 'Play')
+  assert.equal(rowAction(row, {recovery: {reason: 'damaged-checkpoint'}}), 'Recover')
+  const moved = join(folder, 'Moved.gba')
+  fs.renameSync(path, moved)
+  assert.equal(rowAction(row), 'Locate')
+  assert.deepEqual(await locate(dir, game, wrong), {status: 'mismatch', actions: ['add', 'cancel']})
+  assert.equal(resolveId(peekCatalog(dir), row.id).path, path)
+  assert.equal((await locate(dir, game, moved)).status, 'located')
+  assert.equal(resolveId(peekCatalog(dir), row.id).path, moved)
+  await favorite(dir, game, true)
+  await hideGame(dir, game)
+  assert.throws(() => resolveId(peekCatalog(dir), row.id), {code: 'ENOENT'})
+  await (await add(moved)).confirm()
+  assert.equal(resolveId(peekCatalog(dir), row.id).favorite, true)
+  const reopened = lockGame(game, dir)
+  try { assert.deepEqual(initializeIndex(reopened).histories[0].current, ref) }
+  finally { reopened.close() }
+})
+
+test('a passive browse or cancelled add never creates the library or replays a pending update', async t => {
+  const f = collection(t)
+  const missing = join(f.dir, 'missing')
+  assert.deepEqual(browse(peekCatalog(missing)).rows, [])
+  assert.ok(!fs.existsSync(missing))
+  await (await f.add(f.put('Initial.gba'))).cancel()
+  assert.deepEqual(fs.readdirSync(f.dir), [])
+  await (await f.add('Initial.gba')).confirm()
+  const primary = join(f.dir, 'library.json')
+  const pending = join(f.dir, 'catalog.pending.json')
+  fs.copyFileSync(primary, pending)
+  assert.throws(() => peekCatalog(f.dir), {code: 'ECATALOG'})
+  assert.ok(fs.existsSync(pending))
 })

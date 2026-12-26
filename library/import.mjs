@@ -3,7 +3,7 @@ import {homedir} from 'node:os'
 import {extname, join, resolve} from 'node:path'
 import {systems} from '../host/profile.mjs'
 import {home} from '../session.mjs'
-import {gameKey, libraryEntry, readCatalog, updateCatalog} from './catalog.mjs'
+import {gameKey, libraryEntry, peekCatalog, updateCatalog} from './catalog.mjs'
 
 // A dropped path is text. Only strip a matching outer quote pair or
 // Finder's backslash escapes. Never evaluate variables or substitutions.
@@ -114,6 +114,6 @@ export async function previewAdd(input, {root = home, cwd} = {}) {
   const paths = folder ? fs.readdirSync(path).sort().map(name => join(path, name)) : [path]
   checkFolder(folder)
   const files = paths.map(stage)
-  const catalog = await readCatalog(root)
+  const catalog = peekCatalog(root)
   return preview(root, input, folder, classify(files, catalog))
 }
