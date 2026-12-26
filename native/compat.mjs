@@ -8,13 +8,20 @@ export const cmakeOptions = Object.freeze([
 
 const batteryPatch = '1380565eb817d387e52eeb5c0b304536817a6779d8e8913330a0b45d6ff28c43'
 
+export const coreSettings = Object.freeze({cmakeOptions, bios: 'internal', coreOptions: 'defaults',
+  batteryPatch, clock: 'RTC1:offset-i64le:last-latch-i64le'})
+export const bridgeFlags = Object.freeze(['-std=c11', '-dynamiclib', '-O3', '-Wall', '-Wextra', '-Werror'])
+export const bridgeFrameworks = Object.freeze(['CoreFoundation', 'AudioToolbox', 'AudioUnit', 'CoreAudio'])
+
+// Reviewed separately from the save identity. A source move must preserve both.
+export const abi3Inputs = '133e2e81286dd4dac679dbfe65bdb5521179b9df64b5044c6e8a528068706722'
+
 // Fingerprint both translation units and the cartridge clock wire format.
 export const expectedBuild = Object.freeze({
   adapter: 'mgba', revision: '0756cfb071bf1031b60777cfa02efa360a015c32',
   patch: 'dab354b21956a6f5ec3f4db58730a6b5d594597239056138de5869285fb7144c',
   abi: 3, serialization: 11,
-  options: checksum(JSON.stringify({cmakeOptions, bios: 'internal', coreOptions: 'defaults',
-    batteryPatch, clock: 'RTC1:offset-i64le:last-latch-i64le'}))
+  options: checksum(JSON.stringify(coreSettings))
 })
 
 // Only in the private adapter build. Native file trailers would write
