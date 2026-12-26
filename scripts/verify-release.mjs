@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import {homedir, tmpdir} from 'node:os'
 import {join, resolve} from 'node:path'
 import {expectedBuild} from '../native/compat.mjs'
+import {suiteInventory} from './suites.mjs'
 
 const root=resolve(import.meta.dirname,'..')
 let scratch, home, source
@@ -48,21 +49,6 @@ function inspectFiles() {
   console.log(files.length+' tracked text files')
 }
 
-// Use explicit files so a changed npm glob cannot silently lose a suite.
-// The v1 process detector must run apart from concurrent CLI tests.
-function suites() {
-  const serial='legacy migration launch save-failure switch host console-menu'.split(' ')
-  const required=('adapter bindings build cartridge catalog cli clock controls demo display doctor '+
-    'fallback frame frames identity input library lifecycle lock metrics pane picker portable process '+
-    'recovery resume retention runner scale2x schema settings slots sound startup storage transition '+
-    'ui v1 video writer').split(' ')
-  const files=fs.readdirSync(source).filter(name=>name.endsWith('.test.mjs'))
-  const isolated=serial.map(name=>name+'.test.mjs')
-  if (![...serial,...required].every(name=>files.includes(name+'.test.mjs')))
-    throw new Failure('missing required test file')
-  return [isolated,files.filter(name=>!isolated.includes(name))]
-}
-
 function count(label,command,...args) {
   const tests=check(label,command,...args)
   const passed=Number(tests.match(/(?:ℹ|#) pass (\d+)/)?.[1])
@@ -88,9 +74,10 @@ try {
   run(root,'git','clone','--quiet','--local','--no-hardlinks','--no-checkout','--',root,source)
   run(source,'git','checkout','--quiet','--detach',revision)
   inspectFiles()
-  const [serial,other]=suites()
+  stage='suite inventory'
+  const {smoke,serial,parallel}=suiteInventory(source)
   check('npm ci offline','npm','ci','--offline','--ignore-scripts','--no-audit','--no-fund')
-  check('original OpenTUI scenes','node','--experimental-ffi','test.mjs')
+  check('original OpenTUI scenes','node','--experimental-ffi',smoke)
   check('npm run build','npm','run','build')
   check('npm run core','npm','run','core')
   for (const name of ['tames','termgba']) {
@@ -100,8 +87,8 @@ try {
   }
   const node=['node','--experimental-ffi','--test','--test-reporter=tap']
   const first=count('legacy and launch tests',...node,'--test-concurrency=1',...serial)
-  const rest=count('remaining root tests',...node,...other)
-  console.log((first+rest)+' tests passed across '+(serial.length+other.length)+' files')
+  const rest=count('remaining tests',...node,...parallel)
+  console.log((first+rest)+' tests passed across '+(serial.length+parallel.length)+' files')
   count('npm run test:install','npm','run','test:install')
   check('npm run test:pcm','npm','run','test:pcm')
   for (const script of ['kitty-pty.py','fixtures/host-pty.py','fixtures/pane-pty.py',
