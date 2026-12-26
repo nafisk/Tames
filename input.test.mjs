@@ -277,3 +277,16 @@ test('normal resize never adds wake and loss of keyboard support expires quarant
   assert.equal(f.resume().data.type, 'resume')
   assert.equal(f.status().wake, false)
 })
+
+test('a new measurement expires unanswered probes even if nobody polled the previous result', () => {
+  for (const reply of ['', '\x1b[?3u']) {
+    const probes = terminalProbes({keyboard: 10, focus: 20, pixels: 30})
+    probes.begin(0)
+    if (reply) probes.observe(reply, 2)
+    assert.throws(() => probes.begin(29))
+    assert.equal(probes.begin(30).toString(), '\x1b[?u\x1b[?1004$p\x1b[14t')
+    assert.equal(probes.result(31).source, 'legacy')
+    assert.deepEqual(probes.result(31).pending, ['keyboard', 'focus', 'pixels'])
+    assert.equal(probes.shutdown().toString(), '\x1b[<u')
+  }
+})
