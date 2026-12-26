@@ -7,7 +7,7 @@ const modifiers = new Set(['shift', 'ctrl', 'control', 'alt', 'meta', 'super', '
 
 export function inputFocus({owner = 'play', wake = false, source = 'legacy', resolve, profile = gba} = {}) {
   const stack = [owner], held = new Map()
-  let epoch = 1, painted = 0, focused = true, tiny = false, failed = false
+  let epoch = 1, painted = 0, focused = true, tiny = false, failed = false, accepts = true
   const current = () => failed ? 'recovery' : stack.at(-1)
   const playing = () => stack[0] === 'play'
   const visible = () => focused && !tiny && painted === epoch
@@ -17,9 +17,11 @@ export function inputFocus({owner = 'play', wake = false, source = 'legacy', res
     for (const entry of held.values()) entry.blocked = true
     return epoch
   }
-  function presented(token) {
+  function beginPaint() { return ++epoch }
+  function presented(token, allow = true) {
     if (token !== epoch || tiny || !focused) return false
     painted = token
+    accepts = allow
     return true
   }
   function push(name) { stack.push(name); return interrupt() }
@@ -58,7 +60,7 @@ export function inputFocus({owner = 'play', wake = false, source = 'legacy', res
     if (event.type === 'focus' || event.type === 'resize') return terminal(event)
     const owner = current()
     if (event.type === 'paste') {
-      if (visible() && owner === 'field') return {type: 'paste', owner, text: event.text}
+      if (visible() && accepts && owner === 'field') return {type: 'paste', owner, text: event.text}
       return
     }
     if (event.type !== 'key') return
@@ -85,6 +87,7 @@ export function inputFocus({owner = 'play', wake = false, source = 'legacy', res
         return send(action)
       return
     }
+    if (!accepts && (id !== 'escape' || owner === 'play')) return
     if (owner !== 'play') {
       if (owner === 'pad' && id !== 'escape') {
         if (!repeated) return {type: 'pad', owner, key, down, action}
@@ -123,5 +126,5 @@ export function inputFocus({owner = 'play', wake = false, source = 'legacy', res
     back()
     return {type: 'event', data: {type: 'resume'}}
   }
-  return Object.freeze({status, presented, interrupt, push, back, failure, keyboard, route, resume})
+  return Object.freeze({status, presented, beginPaint, interrupt, push, back, failure, keyboard, route, resume})
 }

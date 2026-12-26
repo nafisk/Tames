@@ -38,7 +38,7 @@ export async function openView({fd = 1, width = 80, height = 24, measure = false
     if (pending.size >= 32) throw Error('View is busy.')
     const op = Promise.withResolvers(), id = ++sequence
     op.metrics = type === 'metrics'
-    if (measure && (type === 'text' || type === 'frame')) {
+    if (measure && (type === 'text' || type === 'frame' || type === 'screen')) {
       op.picture = true
       peak = Math.max(peak, ++pictures - 1)
     }
