@@ -1,0 +1,34 @@
+// Private PTY harness. Never run against the normal save location.
+import {openRunner} from '../host/controller.mjs'
+import {openTerminal} from '../terminal.mjs'
+import {terminalProbes} from '../terminal/probes.mjs'
+import {keypadRom} from './keypad.mjs'
+import {lockGame} from '../storage/lock.mjs'
+import {writeFileSync} from 'node:fs'
+import {join} from 'node:path'
+
+const root = process.argv[2]
+if (!root || root !== process.env.TAMES_HOME || !process.stdin.isTTY) throw Error('Fixture root and TTY required.')
+function report(data) { process.stderr.write(JSON.stringify(data) + '\n') }
+const runner = await openRunner({root, rom: keypadRom(), scripted: true, audioSink: 'offline'})
+const probes = terminalProbes()
+const owner = await openTerminal({runner, probes, onBytes(bytes) {
+  if (bytes.includes(100)) owner.close()
+}})
+const {view} = owner
+await view.request('control', probes.begin(0))
+await view.request('text', 'Test')
+await runner.request('event', {type: 'presented'})
+const sample = await runner.request('advance', {}, 75)
+if (process.argv[3] === 'interrupt')
+  writeFileSync(join(root, 'interrupt-final-checkpoint'), '', {flag: 'wx'})
+report({view: view.pid, runner: runner.pid, frame: sample.status.frameNumber, raw: process.stdin.isRaw})
+const result = await owner.closed
+lockGame(runner.ready.game, root).close()
+// macOS revokes the slave when its controlling process exits. Let the
+// parent inspect termios before relinquishing the foreground session.
+await new Promise(resolve => {
+  const guard = setTimeout(resolve, 3000)
+  process.once('SIGUSR2', () => { clearTimeout(guard); resolve() })
+  report({...result, raw: !!process.stdin.isRaw})
+})

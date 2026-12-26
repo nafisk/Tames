@@ -30,12 +30,18 @@ async function stop(code = 0) {
   ended = true
   process.exitCode = code
   setTimeout(() => process.exit(1), 1500).unref()
+  if (player) life?.event('detach')
   try { await release(true) }
   catch { process.exitCode = 1 }
   finally { if (process.connected) process.disconnect() }
 }
 process.once('disconnect', () => stop())
-process.once('SIGTERM', () => stop())
+// The foreground controller owns the final save for process-group signals.
+for (const signal of ['SIGHUP', 'SIGINT', 'SIGQUIT']) process.on(signal, () => {})
+process.once('SIGTERM', () => {
+  // Allow the parent's matching TERM to reach the ordered close first.
+  setTimeout(() => { if (!life?.status().reasons.includes('shutdown')) stop(1) }, 500).unref()
+})
 
 async function advance(until) {
   const timing = await runner.advance(until)
@@ -133,12 +139,16 @@ async function dispatch(command) {
         if (!scripted) throw Error('Only scripted playback exposes raw memory.')
         result = player.readMemory()
         break
-      case 'close':
+      case 'close': {
         life.event('detach')
-        if (saves && frame?.pixels && !life.status().reasons.includes('present'))
-          await saves.save('detach', life.status())
+        let receipt
+        if (saves && frame?.pixels && !life.status().reasons.includes('present')) {
+          receipt = await saves.save('detach', life.status())
+          if (receipt.outcome !== 'committed') throw Error('Unconfirmed detach.')
+        }
         await release()
-        return reply(command, 'result', {}, () => stop())
+        return reply(command, 'result', {receipt}, () => stop())
+      }
       default: throw Error('Unsupported command.')
     }
     reply(command, 'result', {result})

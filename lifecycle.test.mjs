@@ -160,3 +160,81 @@ test('late pre-presentation or pre-recovery keys cannot wake, detach or open a m
     assert.equal(session.status().frameNumber, 0)
   }
 })
+
+import {spawnSync} from 'node:child_process'
+import {EventEmitter} from 'node:events'
+import {PassThrough} from 'node:stream'
+import {existsSync} from 'node:fs'
+import {join} from 'node:path'
+import {storageFixture} from './fixtures/storage.mjs'
+import {keypadRom} from './fixtures/keypad.mjs'
+import {openRunner} from './host/controller.mjs'
+import {supervise} from './host/supervisor.mjs'
+
+function terminalCase(f, scenario) {
+  const fixture = name => join(import.meta.dirname, 'fixtures', name)
+  const result = spawnSync('python3', [fixture('shutdown-pty.py'), process.execPath,
+    fixture('supervised.mjs'), f.dir, scenario],
+    {encoding: 'utf8', env: f.env, cwd: f.root, timeout: 25000})
+  assert.ifError(result.error)
+  assert.equal(result.status, 0, result.stderr)
+  const state = JSON.parse(result.stdout)
+  assert.equal(state.closed, true)
+  if (scenario !== 'hangup') assert.equal(state.raw, false)
+  return state
+}
+
+for (const scenario of ['detach', 'signal', 'term', 'view', 'runner', 'hangup']) {
+  test('foreground PTY leaves no orphan or duplicate mode changes on ' + scenario, async t => {
+    const f = storageFixture(t)
+    const state = terminalCase(f, scenario)
+    assert.equal(state.saved, scenario !== 'runner')
+    if (scenario !== 'hangup') assert.equal(state.clean, !['runner', 'view'].includes(scenario))
+    const resumed = await openRunner({root: f.dir, rom: keypadRom(), scripted: true})
+    t.after(() => resumed.disconnect())
+    assert.equal(resumed.ready.resumed, state.saved)
+    assert.equal(resumed.ready.status.frameNumber, state.saved ? 4 : 0)
+    await resumed.close()
+  })
+}
+
+test('killing the writer during final sync never claims success or loses the previous save', async t => {
+  const f = storageFixture(t)
+  assert.equal(terminalCase(f, 'detach').saved, true)
+  const interrupted = terminalCase(f, 'interrupt')
+  assert.equal(interrupted.saved, false)
+  assert.equal(interrupted.clean, false)
+  assert.equal(existsSync(join(f.dir, 'interrupt-final-checkpoint')), false)
+  const next = await openRunner({root: f.dir, rom: keypadRom(), scripted: true})
+  t.after(() => next.disconnect())
+  assert.equal(next.ready.status.frameNumber, 4)
+  assert.equal(next.ready.status.activeMs, 75)
+  await next.close()
+})
+
+test('a refused detach retains raw input and the session until retry or bounded hangup', async () => {
+  const input = new PassThrough(), events = new EventEmitter()
+  input.isTTY = true
+  input.setRawMode = raw => { input.isRaw = raw }
+  const stopped = Promise.withResolvers(), exited = Promise.withResolvers()
+  let attempts = 0, stops = 0, received = 0
+  const runner = {closed: stopped.promise, async close() {
+    if (!attempts++) throw Object.assign(Error(), {type: 'failure', action: 'close'})
+    return stopped.promise
+  }, disconnect() { stops++; stopped.resolve({code: 1}) }}
+  const view = {closed: exited.promise, async close() { exited.resolve({code: 0}); return exited.promise }}
+  const owner = supervise({input, events, runner, view, graceMs: 20, onBytes() { received++ }})
+  assert.deepEqual(await owner.close(), {closed: false, saved: false, reason: 'storage'})
+  assert.equal(input.isRaw, true)
+  input.write('x')
+  assert.equal(received, 1)
+  const retry = owner.close()
+  events.emit('SIGHUP', 'SIGHUP')
+  events.emit('SIGINT', 'SIGINT')
+  assert.equal(await retry, await owner.closed)
+  assert.equal((await retry).saved, false)
+  assert.equal(stops, 1)
+  assert.equal(attempts, 2)
+  assert.equal(input.isRaw, false)
+  assert.equal(events.listenerCount('SIGINT'), 0)
+})

@@ -1,0 +1,89 @@
+"""A private foreground terminal for signal and process-loss checks."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import pty
+import select
+import signal
+import struct
+import subprocess
+import sys
+import termios
+
+node, fixture, root, case = sys.argv[1:]
+master, slave = pty.openpty()
+fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 80, 640, 384))
+before = termios.tcgetattr(slave)
+os.set_blocking(master, False)
+data = bytearray()
+
+
+def drain():
+    while True:
+        try:
+            chunk = os.read(master, 16384)
+        except BlockingIOError:
+            return
+        if not chunk:
+            return
+        data.extend(chunk)
+
+
+def attach():
+    os.setsid()
+    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+
+def line():
+    for _ in range(120):
+        readers = [child.stderr]
+        if master >= 0:
+            readers.append(master)
+        active = select.select(readers, [], [], 0.1)[0]
+        if master in active:
+            drain()
+        if child.stderr in active:
+            line = child.stderr.readline()
+            assert line.startswith(b'{'), line
+            return json.loads(line)
+    raise AssertionError('timeout')
+
+
+if case == 'interrupt':
+    os.environ['NODE_OPTIONS'] = '--import=' + Path(fixture).with_name('cut-detach.mjs').as_uri()
+with subprocess.Popen([node, fixture, root, case], stdin=slave, stdout=slave,
+                      stderr=subprocess.PIPE, preexec_fn=attach, bufsize=0) as child:
+    try:
+        ready = line()
+        assert ready['raw'] and ready['frame'] > 0
+        if case in ('runner', 'view'):
+            os.kill(ready[case], signal.SIGKILL)
+        elif case == 'hangup':
+            os.close(master)
+            master = -1
+        elif case == 'signal':
+            os.killpg(child.pid, signal.SIGINT)
+        elif case == 'term':
+            os.killpg(child.pid, signal.SIGTERM)
+        elif case in ('detach', 'interrupt'):
+            os.write(master, b'dd')
+        result = line()
+        for name in ('view', 'runner'):
+            try:
+                os.kill(ready[name], 0)
+                raise AssertionError('orphan ' + name)
+            except ProcessLookupError:
+                pass
+        if case != 'hangup':
+            assert termios.tcgetattr(slave)[3] == before[3]
+            drain()
+            for seq in [b'\x1b[>11u', b'\x1b[<u', b'\x1b[?1049h', b'\x1b[?1049l']:
+                assert data.count(seq) == 1, (seq, data.count(seq), data[-180:])
+            assert b'\x1b[?25h' in data
+        os.kill(child.pid, signal.SIGUSR2)
+        assert child.wait(timeout=6) == 0
+        print(json.dumps(result))
+    finally:
+        if child.poll() is None:
+            os.killpg(child.pid, signal.SIGKILL)
