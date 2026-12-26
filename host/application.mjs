@@ -64,7 +64,11 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
       if (page?.screen==='library' && page!==interrupted) page.close?.()
       clearInterval(padTimer)
       page=next
-      if (page?.owner==='pad') padTimer=setInterval(redraw,150)
+      // Never let the expiry timer supersede an unacknowledged first
+      // picture or the first repaint after a resize or focus change.
+      if (page?.owner==='pad') padTimer=setInterval(()=>{
+        if (focus.status().visible) redraw()
+      },150)
     }
     if (next || focus.status().owner!=='play') focus.show(next ? next.owner ?? 'menu' : 'play')
     if (next || focus.status().tiny) redraw()

@@ -18,7 +18,14 @@ export function inputFocus({owner = 'play', wake = false, source = 'legacy', res
     for (const entry of held.values()) entry.blocked = true
     return epoch
   }
-  function beginPaint() { return ++epoch }
+  function beginPaint() {
+    // The pad redraws while keys are down. Keep its already visible test
+    // active through a repaint so a release cannot leave a stuck button.
+    const testing = current()==='pad' && visible() && accepts
+    ++epoch
+    if (testing) painted=epoch
+    return epoch
+  }
   function presented(token, allow = true) {
     if (token !== epoch || tiny || !focused) return false
     painted = token

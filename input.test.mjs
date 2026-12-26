@@ -148,6 +148,31 @@ function screen(options = {}) {
   return {...f, send, tap, paint}
 }
 
+test('a live pad keeps releases through repaints but never through an interruption', () => {
+  const f=screen()
+  f.push('pad')
+  f.beginPaint()
+  assert.equal(f.tap('x'),undefined)
+  f.paint()
+  assert.equal(f.send('x').type,'pad')
+  const old=f.beginPaint()
+  assert.equal(f.send('up').down,true)
+  f.beginPaint()
+  assert.equal(f.presented(old),false)
+  assert.equal(f.send('x','release').down,false)
+  assert.equal(f.send('up','release').down,false)
+  f.route(size(11,4),10)
+  f.beginPaint()
+  assert.equal(f.tap('x'),undefined)
+  f.route(size(),20)
+  f.beginPaint()
+  assert.equal(f.tap('x'),undefined)
+  f.paint()
+  assert.equal(f.tap('escape').owner,'pad')
+  f.beginPaint()
+  assert.equal(f.tap('x'),undefined)
+})
+
 test('recovering in Library preserves a fresh wake press through both Esc keys', () => {
   const f=screen()
   f.show('menu')
