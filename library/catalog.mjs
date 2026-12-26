@@ -3,6 +3,7 @@ import {randomUUID} from 'node:crypto'
 import {dirname, isAbsolute, join} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
 import {lockCatalog} from '../storage/lock.mjs'
+import {home} from '../session.mjs'
 import {readPrivate, renameExclusive, syncDirectory, writeNew} from '../storage/files.mjs'
 import {checkGame, checksum} from '../storage/schema.mjs'
 
@@ -168,6 +169,23 @@ function current(lock) {
 
 export function readCatalog(root) {
   return locked(root, lock => current(lock).record)
+}
+
+// list and ID resolution must never create a root or replay a pending
+// change. Read a matching pair and reject a concurrent transition.
+export function peekCatalog(root = home) {
+  const stat = fs.lstatSync(root, {throwIfNoEntry: false})
+  if (!stat) return empty()
+  requireValid(stat.isDirectory() && stat.uid === process.getuid() && !(stat.mode & 0o022))
+  const dir = fs.realpathSync(root)
+  requireValid(inspect(dir, pending).status === 'missing')
+  const a = inspect(dir, primary), b = inspect(dir, mirror)
+  const marker = fs.lstatSync(join(dir, 'catalog.lock'), {throwIfNoEntry: false})
+  requireValid(inspect(dir, pending).status === 'missing')
+  if (a.status === 'missing' && b.status === 'missing' && !marker?.size) return empty()
+  requireValid(marker?.isFile() && marker.size && marker.nlink === 1 && marker.uid === process.getuid() &&
+    a.status === 'valid' && same(b, a.bytes))
+  return a.record
 }
 
 // Edits are synchronous in-memory merges against the latest revision.
