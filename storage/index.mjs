@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import {randomUUID} from 'node:crypto'
 import {dirname, join} from 'node:path'
-import {ownedGame, protectPublication} from './lock.mjs'
+import {ownedGame, protectPublication, publicationPending} from './lock.mjs'
 import {readPrivate, renameExclusive, syncDirectory, writeNew} from './files.mjs'
 import {decodeRecord, emptyIndex, encodeRecord, fingerprintId, limits} from './schema.mjs'
 import {readGeneration} from './read.mjs'
@@ -29,7 +29,7 @@ export function classifyIndexes(lock) {
   const names = fs.readdirSync(lock.dir)
   const empty = names.every(name => name === 'session.lock')
   const journal = names.includes('transition.json')
-  const uncertain = pending.has(lock)
+  const uncertain = publicationPending(lock)
   const usable = current.status === 'valid' || previous.status === 'valid'
   const revision = current.index?.revision
   // A kill between replacing the two indexes can leave two identical copies.
@@ -74,6 +74,7 @@ export function initializeIndex(lock) {
     state = classifyIndexes(lock)
   }
   if (!state.writable) throw Error('Resolve the pending save or inspect the indexes before saving.')
+  lock.recordOwner()
   const index = state.current.index
   if (index.revision === 0) {
     // Redo every required sync on retry, even if the rename is visible.
@@ -129,7 +130,10 @@ function matches(copy, bytes) {
   return bytes ? copy.status === 'valid' && copy.bytes.equals(bytes) : copy.status === 'missing'
 }
 
-function replace(lock, name, expected, bytes) {
+export function replaceIndex(lock, name, expected, bytes) {
+  if (!publicationPending(lock) || ![primary, fallback].includes(name))
+    throw Error('Expected an active index publication')
+  decodeRecord(bytes, 'index', ownedGame(lock))
   const dest = join(lock.dir, name)
   const temp = join(lock.dir, '.index-' + randomUUID())
   try {
@@ -177,10 +181,10 @@ export function retryPublication(lock) {
   if (!matches(state.previous, expectedFallback)) {
     if (visible || !expectedFallback || !matches(state.previous, prior))
       throw Error('Previous save changed. Preserve both copies.')
-    replace(lock, fallback, prior, base)
+    replaceIndex(lock, fallback, prior, base)
   }
   if (expectedFallback) syncDirectory(lock.dir)
-  if (!visible) replace(lock, primary, base, next)
+  if (!visible) replaceIndex(lock, primary, base, next)
   // Even if the rename is already visible on retry, this flush is mandatory.
   syncDirectory(lock.dir)
   const confirmed = classifyIndexes(lock)
