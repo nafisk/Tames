@@ -5,11 +5,13 @@ import {gameRunner} from './runner.mjs'
 import {lifecycle} from './lifecycle.mjs'
 import {gameAudio, stereoOutput} from './audio.mjs'
 import {checkpointService} from './checkpoints.mjs'
+import {measurements} from './metrics.mjs'
 
 const [session, branch] = process.argv.slice(2)
 if (!process.send || !session || !branch) throw Error('Private game channel required.')
 
 let player, lock, runner, life, timer, frame, fixture, audio, saves
+let metrics
 let sequence = 0, last = 0, clock = 0, scripted = false, ended = false
 const origin = Number(process.hrtime.bigint()) / 1e6
 const now = () => scripted ? clock : Number(process.hrtime.bigint()) / 1e6 - origin
@@ -70,19 +72,21 @@ async function open(data) {
   if (ended) return
   const game = {system: adapter.profile.id, digest: checksum(data.rom)}
   player = adapter.open(data.rom)
-  saves = await checkpointService(player, {session, root: data.root, game,
+  if (data.measure) metrics = measurements()
+  saves = await checkpointService(player, {session, root: data.root, game, metrics,
     onFailure: () => life?.event('saveFailed')})
   if (ended) return release(true)
   if (!saves) lock = lockGame(game, data.root)
   const resume = saves?.takeResume()
   if (resume) frame = player.restore(resume.snapshot)
   const input = inputTimeline(adapter.profile, {controllerOrigin: data.origin,
+    onApplied: edge => metrics?.applied(edge, now()),
     runnerOrigin: scripted ? 0 : origin, speedMode: data.speedMode})
   const output = stereoOutput(data.audioSink ?? (scripted ? 'silent' : 'device'))
   try {
     audio = gameAudio(player, {output, preferences: data.preferences, now})
   } catch (error) { output?.close(); throw error }
-  runner = gameRunner(player, {input, now, paused: true, canStep: audio.canStep,
+  runner = gameRunner(player, {input, now, paused: true, canStep: audio.canStep, metrics,
     frameNumber: resume?.frameNumber, activeMs: resume?.activeMs,
     onSpeed: audio.speed, onSleep: audio.reset, onFrame(value) {
       frame = value
@@ -122,6 +126,7 @@ async function dispatch(command) {
     let result
     switch (action) {
       case 'status': break
+      case 'metrics': result = metrics?.report(audio.status().metrics); break
       case 'key': result = life.key({...data, at}); break
       case 'event': {
         const blur = data.type === 'blur' && !life.status().reasons.includes('blur')
@@ -147,7 +152,7 @@ async function dispatch(command) {
           if (receipt.outcome !== 'committed') throw Error('Unconfirmed detach.')
         }
         await release()
-        return reply(command, 'result', {receipt}, () => stop())
+        return reply(command, 'result', {receipt, measurements: metrics?.report()}, () => stop())
       }
       default: throw Error('Unsupported command.')
     }

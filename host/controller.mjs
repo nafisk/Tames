@@ -74,7 +74,7 @@ export async function openRunner({purpose = 'play', scripted = false, ...options
     return op.promise
   }
 
-  let closingResult, receipt
+  let closingResult, receipt, measurements
   function close() {
     if (closingResult) return closingResult
     if (closing) return closed
@@ -83,6 +83,7 @@ export async function openRunner({purpose = 'play', scripted = false, ...options
     // A clean close waits for durable publication. Only an abandoned
     // parent channel has a forced shutdown deadline.
     closingResult = ack.then(reply => {
+      measurements = reply.measurements
       if (reply.receipt?.outcome === 'committed' && reply.receipt.session === session)
         receipt = reply.receipt
       return closed
@@ -97,7 +98,7 @@ export async function openRunner({purpose = 'play', scripted = false, ...options
   try {
     const ready = await request('open', {...options, purpose, scripted, origin})
     return Object.freeze({ready, request, close, closed, disconnect: stop, now, pid: child.pid,
-      get receipt() { return receipt }})
+      get receipt() { return receipt }, get measurements() { return measurements }})
   } catch (error) {
     await stop()
     throw error

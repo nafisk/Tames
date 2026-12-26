@@ -2,13 +2,13 @@ import {fork} from 'node:child_process'
 
 // fd 1 belongs to OpenTUI. Only commands, replies and acknowledgments
 // cross this IPC channel. No terminal bytes flow back through the parent.
-export async function openView({fd = 1, width = 80, height = 24} = {}) {
+export async function openView({fd = 1, width = 80, height = 24, measure = false} = {}) {
   const child = fork(new URL('../ui/view.mjs', import.meta.url), [], {
     stdio: ['ignore', fd, 'ignore', 'ipc'], execArgv: ['--experimental-ffi'],
     serialization: 'advanced'
   })
   const pending = new Map(), exit = Promise.withResolvers()
-  let sequence = 0, closing = false, timer, closeResult
+  let sequence = 0, closing = false, timer, closeResult, measurements, pictures = 0, peak = 0
   function ended(code, signal) {
     closing = true
     clearTimeout(timer)
@@ -29,13 +29,19 @@ export async function openView({fd = 1, width = 80, height = 24} = {}) {
     const op = pending.get(message?.sequence)
     if (!op) return
     pending.delete(message.sequence)
-    if (message.ok) op.resolve(message.value)
+    if (op.picture) --pictures
+    if (message.ok) op.resolve(op.metrics && message.value ? {...message.value, peakPending: peak} : message.value)
     else op.reject(Error('Terminal output failed.'))
   })
   async function request(type, data) {
     if (closing || !child.connected) throw Error('View is closed.')
     if (pending.size >= 32) throw Error('View is busy.')
     const op = Promise.withResolvers(), id = ++sequence
+    op.metrics = type === 'metrics'
+    if (measure && (type === 'text' || type === 'frame')) {
+      op.picture = true
+      peak = Math.max(peak, ++pictures - 1)
+    }
     pending.set(id, op)
     try {
       child.send({sequence: id, type, data}, error => { if (error) stop() })
@@ -45,14 +51,18 @@ export async function openView({fd = 1, width = 80, height = 24} = {}) {
   function close() {
     if (closeResult) return closeResult
     if (closing) return exit.promise
-    closeResult = request('close').then(stop, stop)
+    closeResult = request('close').then(result => {
+      if (result) measurements = {...result, peakPending: peak}
+      return stop()
+    }, stop)
     closing = true
     return closeResult
   }
   const deadline = setTimeout(stop, 5000).unref()
   try {
-    const ready = await request('start', {width, height})
-    return Object.freeze({ready, pid: child.pid, request, close, closed: exit.promise, disconnect: stop})
+    const ready = await request('start', {width, height, measure})
+    return Object.freeze({ready, pid: child.pid, request, close, closed: exit.promise, disconnect: stop,
+      get measurements() { return measurements }})
   } catch (error) {
     await stop()
     throw error

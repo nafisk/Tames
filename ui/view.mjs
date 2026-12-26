@@ -1,9 +1,13 @@
 import {PassThrough} from 'node:stream'
 import {createCliRenderer, NativeSession, TextRenderable} from '@opentui/core'
+import {measurements, measureWriter} from '../host/metrics.mjs'
 
-export async function createView({width, height}) {
+export async function createView({width, height, measure}) {
   const replies = new PassThrough()
   const writer = new NativeSession(process.stdout, {closeTimeoutMs: 400})
+  const metrics = measure && measurements()
+  const restore = metrics && measureWriter(writer, metrics)
+  const state = () => writer.renderLib.sessionGetRendererState(writer.context, writer.session)
   const renderer = await createCliRenderer({
     width, height, stdin: replies, stdout: process.stdout, nativeSession: writer,
     bufferedOutput: 'stdout', screenMode: 'alternate-screen', backgroundColor: '#0e171e',
@@ -20,7 +24,9 @@ export async function createView({width, height}) {
       physicalInput: !!process.stdin.isTTY, controlled: renderer.stdin === replies}
   }
   async function run(type, data) {
+    const before = metrics && type === 'text' && state()
     switch (type) {
+      case 'metrics': return metrics ? metrics.report().video : null
       case 'reply':
         if (!Buffer.isBuffer(data) || data.length > 8192 || data[0] !== 27)
           throw Error('Invalid terminal reply.')
@@ -46,6 +52,12 @@ export async function createView({width, height}) {
     }
     renderer.requestRender()
     await renderer.idle()
+    if (before) {
+      const after = state()
+      if (after.frameCount > before.frameCount && after.droppedFrames === before.droppedFrames)
+        metrics.submitted()
+      else metrics.skip()
+    }
     return info()
   }
   async function close() {
@@ -54,8 +66,9 @@ export async function createView({width, height}) {
     } finally {
       renderer.destroy()
       try { await renderer.closed }
-      finally { replies.destroy() }
+      finally { replies.destroy(); if (restore) restore() }
     }
+    return metrics ? metrics.report().video : null
   }
   return {info, run, close}
 }
@@ -73,7 +86,7 @@ if (import.meta.main && process.send) {
     if (type === 'start' && !view) {
       view = await createView(data)
       value = view.info()
-    } else if (type === 'close') await finish()
+    } else if (type === 'close') value = await finish()
     else value = await view.run(type, data)
     if (process.connected) process.send({sequence, ok: true, value})
   }

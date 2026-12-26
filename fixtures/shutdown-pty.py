@@ -66,7 +66,7 @@ with subprocess.Popen([node, fixture, root, case], stdin=slave, stdout=slave,
             os.killpg(child.pid, signal.SIGINT)
         elif case == 'term':
             os.killpg(child.pid, signal.SIGTERM)
-        elif case in ('detach', 'interrupt'):
+        elif case in ('detach', 'interrupt', 'measure'):
             os.write(master, b'dd')
         result = line()
         for name in ('view', 'runner'):
@@ -81,6 +81,8 @@ with subprocess.Popen([node, fixture, root, case], stdin=slave, stdout=slave,
             for seq in [b'\x1b[>11u', b'\x1b[<u', b'\x1b[?1049h', b'\x1b[?1049l']:
                 assert data.count(seq) == 1, (seq, data.count(seq), data[-180:])
             assert b'\x1b[?25h' in data
+            if case == 'measure':
+                result['observed'] = len(data)
         os.kill(child.pid, signal.SIGUSR2)
         assert child.wait(timeout=6) == 0
         print(json.dumps(result))
