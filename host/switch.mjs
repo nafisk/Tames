@@ -41,7 +41,15 @@ export async function switchGame(source, request, options) {
     if (result.runner) {
       // A first image followed by a save failure belongs to the new
       // game. Its recovery session must retain the new lock.
-      setRunner?.(candidate)
+      try { setRunner?.(candidate) }
+      catch (error) {
+        // The terminal began shutting down between presentation and
+        // adoption. Neither child can rely on its supervisor for cleanup.
+        result.delivery.close()
+        delivery.close()
+        await Promise.all([candidate.disconnect(),runner.disconnect()])
+        throw error
+      }
       delivery.close()
       if (parked) {
         try { await runner.request('release-source'); await runner.closed }
@@ -65,8 +73,8 @@ export async function switchGame(source, request, options) {
         return {...source,first,switched:false,failure:result}
       } catch {
         delivery.close()
-        setRunner?.(undefined)
-        await runner.disconnect()
+        try { setRunner?.(undefined) }
+        finally { await runner.disconnect() }
         return {screen:'recovery',switched:false,error:true,game:source.game,
           report:recoveryFailure('uncertain',{operation:'switch',durability:'verified'})}
       }
