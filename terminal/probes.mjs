@@ -4,7 +4,7 @@ const pop = csi + '<u'
 
 // OpenTUI owns alternate screen, paste and focus reporting. We request
 // keyboard events separately so support depends on the *returned* mask.
-export function terminalProbes({keyboard = 220, focus = 250, pixels = 300} = {}) {
+export function terminalProbes({keyboard = 220, focus = 250, pixels = 300, passive = false} = {}) {
   const pending = new Map()
   let pushed = false, report = {}
   function begin(now) {
@@ -28,7 +28,9 @@ export function terminalProbes({keyboard = 220, focus = 250, pixels = 300} = {})
       report.mask = Number(flags[1])
       report.releases = report.mask & 2 ? 'supported' : 'unsupported'
     } else if (focus && pending.delete('focus')) {
-      report.focus = ['1', '3'].includes(focus[1]) ? 'supported' : 'unsupported'
+      // Mode 2 is supported but off. In play we need it enabled.
+      report.focus = ['1', '3'].includes(focus[1]) || (passive && focus[1] === '2')
+        ? 'supported' : 'unsupported'
     } else if (size && size.slice(1).every(n => n > 0 && n <= 65535) && pending.delete('pixels')) {
       report.pixels = {width: Number(size[2]), height: Number(size[1])}
     }

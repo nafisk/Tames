@@ -7,6 +7,8 @@ const runner = await openRunner({root: process.argv[2], rom: keypadRom(), resume
   scripted: true, audioSink: 'offline'})
 await runner.request('event', {type: 'presented'})
 let at = 0
+const pixels = Uint32Array.from({length: 240*160}, (_, i) => (i*7919) | 0xff000000)
+const frame = {width: 240, height: 160, pixels, aspect: 1.5}
 const owner = await openMeasuredTerminal({
   runner,
   onInput(event) {
@@ -22,8 +24,9 @@ const owner = await openMeasuredTerminal({
     },
     async report(reading) {
       const {status} = await runner.request('advance', {}, at += 100)
-      await owner.view.request('text', 'Paused ' + reading.epoch)
-      process.stderr.write(JSON.stringify({...reading, frame: status.frameNumber}) + '\n')
+      const output = await owner.view.request('frame', {frame, pane: reading, frameNumber: 0,
+        force: true, hideHud: true, layout: 'Fill', smooth: true})
+      process.stderr.write(JSON.stringify({...reading, output, frame: status.frameNumber}) + '\n')
     }
   }
 })

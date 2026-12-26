@@ -3,6 +3,7 @@ import {gameCells, previewCells} from './cells.mjs'
 import {fitCells} from './fallback.mjs'
 import {paintCells} from './renderer.mjs'
 import {rasterPlan} from './raster.mjs'
+import {preflight} from './terminal/video.mjs'
 
 const W = 240, H = 160
 export const layouts = ['Fit', 'Fill', 'Integer']
@@ -118,20 +119,32 @@ export function display(renderer, game) {
       return true
     } finally { frame.dispose() }
   }
-  function draw(ui, frames, hideHud, force=false) {
+  function draw(ui, frames, hideHud, force=false, pane) {
     const {width:cols, height:rows, resolution, capabilities} = renderer
-    const video = videoModes[mode]
-    const protocol = game && !failed && video !== 'Blocks'
+    const requested = ui.video ?? videoModes[mode]
+    const offered = game && !failed && requested !== 'Blocks'
       ? resolveImageRenderProtocol('auto', capabilities, resolution?.width > 0 && resolution.height > 0) : 'blocks'
-    const graphics = protocol !== 'blocks'
-    const canPad = graphics && video === 'Sharp'
-    let box = viewport(cols, rows, resolution, ui.layout, hideHud, game ?? {}, canPad)
-    if (box.layout === 'Integer' && box.pixelWidth * box.pixelHeight > 1_500_000)
+    const agreed = !pane || (pane.protocol === offered && pane.state.columns === cols && pane.state.rows === rows &&
+      resolution?.width === pane.pixels?.width && resolution?.height === pane.pixels?.height)
+    const check = box => preflight({protocol: agreed ? offered : 'blocks', video: game ? requested : 'Blocks',
+      capacity: Number(renderer.nativeSession?.maxAtomicWriteBytes), columns: cols, rows,
+      width: box.pixelWidth, height: box.pixelHeight, sourceWidth: nativeWidth, sourceHeight: nativeHeight,
+      reason: failed ? 'Image failed' : pane?.reason?.split(' · ')[0]})
+    let box = viewport(cols, rows, resolution, ui.layout, hideHud, game ?? {}, requested === 'Sharp')
+    let plan = check(box)
+    if (box.layout === 'Integer' && plan.video !== 'Sharp') {
       box = viewport(cols, rows, resolution, ui.layout, hideHud, game, false)
+      plan = check(box)
+    }
+    const {protocol, video, reason} = plan
+    // Reserve the explanation before allocating a raster. Drawing a label
+    // on top of a Kitty image can clip its bottom row into partial tiles.
+    if (hideHud && pane && reason)
+      return {...draw(ui, frames, false, force, pane), notice: true}
+    const graphics = protocol !== 'blocks'
     const {left, top, width, height, pixelWidth, pixelHeight, contentWidth, contentHeight} = box
     // Avoid decimating Scale2x back to 1× on tiny panes or while probing.
-    const capped = video === 'Sharp' && pixelWidth * pixelHeight > 1_500_000
-    const smooth = !!ui.smooth && graphics && !capped && video === 'Sharp' &&
+    const smooth = !!ui.smooth && graphics && video === 'Sharp' &&
       contentWidth > nativeWidth && contentHeight > nativeHeight
     const geometry = [width,height,left,top,protocol].join('/')
     const key = [geometry,pixelWidth,pixelHeight,contentWidth,contentHeight,ui.scene,video,smooth].join('/')
@@ -149,7 +162,7 @@ export function display(renderer, game) {
           // A failed allocation or protocol switch must not take the emulator down.
           failed = true
           last = undefined
-          return draw(ui, frames, hideHud, true)
+          return draw(ui, frames, hideHud, true, pane)
         }
       } else {
         if (last?.geometry !== geometry) replace({left,top,width,height}, false)
@@ -162,11 +175,18 @@ export function display(renderer, game) {
     last = {geometry, key, frame}
     const output = graphics && pixelWidth ? contentWidth+'×'+contentHeight : width+'×'+height+' cells'
     const method = graphics ? (protocol === 'kitty' ? 'Kitty' : 'Sixel')+' '+
-      (capped ? 'Fast (size limit)' : video)+(smooth?' Scale2x':'') : failed ? 'Blocks (retry G)' : 'Blocks'
-    return {method, output, protocol, box}
+      video+(reason ? ' ('+reason+')' : '')+(smooth?' Scale2x':'') :
+      reason ? 'Blocks · '+reason+' · retry G' : 'Blocks'
+    return {method, output, protocol, box, video, requested, reason, smooth, bytes: plan.bytes, skipped, redraw}
   }
   function visible(show) {
     if (surface) surface.visible = show
   }
-  return {draw, nextMode, dispose, visible, get sharp() { return videoModes[mode] === 'Sharp' }}
+  function remove() {
+    surface?.destroy()
+    surface = last = undefined
+    dispose()
+  }
+  return {draw, nextMode, dispose, remove, visible, get failed() { return failed },
+    get sharp() { return videoModes[mode] === 'Sharp' }}
 }
