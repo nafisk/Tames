@@ -38,13 +38,24 @@ export function cellTools(widthMethod = 'unicode') {
     if (line) lines.push(line)
     return lines
   }
-  return {width,clip,wrap}
+  function fieldText(value,limit) {
+    if (typeof value === 'string') return value
+    const before = clean(value.before), after = clean(value.after)
+    const cursor = '|'
+    const available = limit-width(cursor)
+    if (width(before)<=available) return before+cursor+clip(after,available-width(before))
+    const parts = Array.from(graphemes.segment(before),item=>item.segment)
+    let index = parts.length, count = width('…')
+    while (index>0 && (count+=width(parts[index-1]))<=available) --index
+    return '…'+parts.slice(index).join('')+cursor
+  }
+  return {width,clip,wrap,fieldText}
 }
 
 export function layout(model,{columns,rows,widthMethod}) {
   if (![columns,rows].every(n => Number.isSafeInteger(n) && n >= 0 && n <= 16384) ||
       !Array.isArray(model.items)) throw Error('Invalid screen size or choices.')
-  const {width,clip,wrap} = cellTools(widthMethod)
+  const {width,clip,wrap,fieldText} = cellTools(widthMethod)
   const lines = Array.from({length:rows},() => [])
   const ends = new Uint32Array(rows)
   function put(x,y,value,tone='text',cells=columns-x) {
@@ -82,12 +93,14 @@ export function layout(model,{columns,rows,widthMethod}) {
   const gap = rows >= 18 ? 1 : 0
   const details = []
   if (model.subtitle && rows >= 8) details.push({text:model.subtitle,tone:'quiet'})
-  if (model.description && rows >= 8) {
+  if (model.description && (rows >= 8 || model.requireDescription)) {
     const message = clean(model.description)
-    for (const text of (wrap(message,size) ?? [message]).slice(0,rows-6))
+    const wrapped = wrap(message,size)
+    if (model.requireDescription && (!wrapped || wrapped.length > rows-4)) return enlarge()
+    for (const text of (wrapped ?? [message]).slice(0,model.requireDescription ? rows : rows-6))
       details.push({text,tone:'detail'})
   }
-  if (model.field != null) details.push({text:model.field,tone:'detail'})
+  if (model.field != null) details.push({text:fieldText(model.field,size),tone:'detail'})
   if (model.warning || model.consequence) {
     const warning = clean(model.warning), consequence = clean(model.consequence)
     for (const message of [warning,consequence].filter(Boolean)) {

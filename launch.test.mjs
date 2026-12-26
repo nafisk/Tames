@@ -332,3 +332,27 @@ test('Home and Library reconcile v1 once and repair never restores a hidden titl
   }
   assert.equal((await openMenu(parseCommand([]),options)).screen,'home')
 })
+
+test('Open game launches a quoted local path through the verified runner and restores its checkpoint',async t=>{
+  const {picker} = await import('./ui/picker.mjs')
+  const f = fixture(t)
+  const path = join(f.root,'- Island $USER & clouds.gba')
+  fs.renameSync(f.path,path)
+  const page = picker('open',{root:f.dir,cwd:f.root,scripted:true,audioSink:'silent',pane:{epoch:1},
+    view:{async request(_,message) {
+      const {session,branch,geometry,sequence,ticket} = message
+      return {session,branch,geometry,sequence,ticket,submitted:true}
+    }}})
+  page.handle({type:'paste',text:'"'+path+'"'})
+  const enter = () => page.handle({type:'ui',key:{name:'return'}})
+  const first = await enter()
+  check(first)
+  const at = await first.runner.request('advance',{},115)
+  await finish(first)
+  assert.equal(f.catalog().entries[0].path,path)
+  const second = await enter()
+  check(second)
+  assert.equal(second.runner.ready.resumed,true)
+  assert.equal(second.first.status.frameNumber,at.status.frameNumber)
+  await finish(second)
+})

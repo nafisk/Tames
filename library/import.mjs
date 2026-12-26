@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import {homedir} from 'node:os'
-import {extname, join, resolve} from 'node:path'
+import {extname, isAbsolute, join, resolve} from 'node:path'
 import {systems} from '../host/profile.mjs'
 import {home} from '../session.mjs'
 import {gameKey, libraryEntry, peekCatalog, updateCatalog} from './catalog.mjs'
@@ -107,7 +107,13 @@ function preview(root, input, folder, rows) {
 }
 
 export async function previewAdd(input, {root = home, cwd} = {}) {
-  const path = pastedPath(input, cwd)
+  return previewSelection(pastedPath(input,cwd),input,root)
+}
+
+// A directory entry is already an exact path. Never reinterpret its
+// quotes, spaces or backslashes as a second paste.
+export function previewSelection(path,input=path,root=home) {
+  if (!isAbsolute(path)) throw Error('Choose a file or folder.')
   const stat = fs.lstatSync(path, {bigint: true, throwIfNoEntry: false})
   if (!stat) throw Object.assign(Error('File or folder not found. Edit the path and retry.'), {input})
   const folder = stat.isDirectory() ? {path, dev: stat.dev, ino: stat.ino} : null
