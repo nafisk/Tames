@@ -4,13 +4,42 @@
 #include <limits.h>
 #include <stdio.h>
 
+static void check_rate(double hz) {
+    int16_t markers[CAPACITY * 2] = {0}, samples[CAPACITY * 2];
+    assert(!sound_configure(SOUND_OFFLINE, hz, 100));
+    const unsigned warm = (unsigned)(hz * .05);
+    assert(prefill == warm && !sound_depth() && !sound_first());
+    markers[6] = INT16_MIN;
+    markers[7] = INT16_MAX;
+    markers[12] = 201;
+    markers[13] = -91;
+    sound_write(markers, warm - 1);
+    assert(sound_read(samples, 12) == 0 && sound_depth() == warm - 1);
+    assert(!sound_underruns() && !sound_first());
+    sound_write(markers + 2 * (warm - 1), 1);
+    assert(sound_read(samples, warm) == warm && !sound_depth());
+    assert(!memcmp(samples, markers, warm * 4) && sound_first() == 16);
+    memset(markers, 0, sizeof markers);
+    sound_write(markers, warm);
+    assert(sound_read(samples, warm) == warm && !sound_underruns());
+    assert(!sound_read(samples, 256) && sound_underruns() == 1);
+    assert(!sound_read(samples, 256) && sound_underruns() == 1);
+    sound_write(markers, CAPACITY);
+    sound_write(markers, 13);
+    assert(sound_depth() == CAPACITY && sound_drops() == 13);
+    sound_close();
+    memset(samples, 1, sizeof samples);
+    sound_write(markers, 512);
+    assert(!sound_read(samples, 512) && !memcmp(samples, markers, 512 * 4));
+    assert(!sound_depth() && sound_underruns() == 1 && sound_drops() == 13);
+}
+
 int main(void) {
     AudioUnitRenderActionFlags flags = 0;
     int16_t out[8];
     AudioBufferList buffers = { .mNumberBuffers = 1,
         .mBuffers = {{ .mNumberChannels=2, .mDataByteSize=sizeof(out), .mData=out }} };
-    unit=(AudioUnit)(void*)out;
-    volume=50;
+    assert(!sound_configure(SOUND_OFFLINE, 65536, 50));
     prefill=4;
     head=tail=UINT_MAX-2;
     int16_t input[]={32767,-32768, 20,-20, 40,-40, 60,-60};
@@ -44,5 +73,9 @@ int main(void) {
     }
     assert(head==tail);
     puts("PCM left/right, gain, 4x, silence, prebuffer, overflow and index wrap passed.");
-    unit=NULL;
+    sound_close();
+    check_rate(65536);
+    check_rate(30000);
+    assert(sound_configure(SOUND_OFFLINE, 0, 50) == kAudio_ParamError);
+    puts("Offline stereo, depth, first sound, starvation, drops and silent sink passed at both rates.");
 }
