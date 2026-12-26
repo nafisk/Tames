@@ -27,7 +27,7 @@ function visible(catalog) {
     const length = Math.max(8, 1 + shared(game, entries[i - 1]?.game),
       1 + shared(game, entries[i + 1]?.game))
     const id = game.system + ':' + game.digest.slice(0, length)
-    const name = row.title ?? basename(row.path, extname(row.path))
+    const name = row.title ?? (row.path ? basename(row.path, extname(row.path)) : 'Saved game ' + id)
     const label = name.replace(/[\p{Cc}\p{Bidi_Control}]/gu, '').trim() || id
     return {...row, key: gameKey(game), label, id}
   })
@@ -99,6 +99,7 @@ export function rememberView(root, view, selected, scroll) {
 export function rowAction(row, {available = true, recovery} = {}) {
   const system = systems.find(item => item.id === row.game.system)
   if (!system) return 'Check setup'
+  if (!row.path) return 'Locate'
   try { checkGame(system.probe(row.path).identity, row.game) }
   catch { return 'Locate' }
   if (!available) return 'Check setup'

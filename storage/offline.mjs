@@ -3,6 +3,8 @@ import {basename, dirname, join, resolve} from 'node:path'
 import {beginMigration, personalDigest, verifyBarrier} from './legacy.mjs'
 import {checkPrivateDirectory, readPrivate, renameExclusive, syncDirectory, writeNew} from './files.mjs'
 import {O_NOFOLLOW_ANY} from './lock.mjs'
+import {peekCatalog} from '../library/catalog.mjs'
+import {checksum} from './schema.mjs'
 
 function verifyStopped(bytes) {
   const pid = Number(bytes.toString())
@@ -111,6 +113,19 @@ export function stageOffline(game, root, destination) {
       if (!/^[1-9]\d{0,9}\n$/.test(lock)) throw Error('Unrecognized destination lock')
       verify(join(dir, 'rollback'), rollback)
       const extra = ['rollback', 'migration.lock', digest + '.json.pid']
+      if (dir === target && fs.lstatSync(join(dir, 'catalog.lock'), {throwIfNoEntry: false})) {
+        readPrivate(join(dir, 'catalog.lock'), 1)
+        extra.push('catalog.lock')
+        const catalog = peekCatalog(dir)
+        if (catalog.revision) {
+          const [row] = catalog.entries
+          const hash = ext => inputs.has(digest + ext) ? checksum(inputs.get(digest + ext)) : null
+          if (catalog.entries.length !== 1 || row.game.digest !== digest ||
+              row.legacy?.checkpoint !== hash('.json') || row.legacy?.battery !== hash('.srm'))
+            throw Error('Choose a new offline destination')
+          extra.push('library.json', 'library.backup.json')
+        }
+      }
       // A completed staging step can already have a partially converted
       // game on retry. Recheck the source and every staged input without
       // copying anything over the destination or following derived links.

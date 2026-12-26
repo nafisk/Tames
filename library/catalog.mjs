@@ -25,13 +25,26 @@ function requireValid(ok) {
   if (!ok) throw Object.assign(Error('Library needs repair. Keep both copies.'), {code: 'ECATALOG'})
 }
 const integer = n => Number.isSafeInteger(n) && n >= 0
+const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
 const fields = (item, names) => item && Object.getPrototypeOf(item) === Object.prototype &&
   Object.keys(item).length === names.length && names.every(name => Object.hasOwn(item, name))
 const text = (value, max) => typeof value === 'string' && value.length && value.isWellFormed() &&
   Buffer.byteLength(value) <= max && !value.includes('\0')
 
 function validate(record) {
-  requireValid(fields(record, Object.keys(empty())) && record.version === 1 &&
+  const keys = Object.keys(empty())
+  if (record && Object.hasOwn(record, 'legacyPointer')) {
+    keys.push('legacyPointer')
+    const pointer = record.legacyPointer
+    const names = ['hash', 'disposition']
+    if (pointer && Object.hasOwn(pointer, 'demoDigest')) {
+      names.push('demoDigest')
+      requireValid(pointer.disposition === 'demo' && digest(pointer.demoDigest))
+    }
+    requireValid(fields(pointer, names) && digest(pointer.hash) &&
+      ['resumed', 'demo', 'superseded'].includes(pointer.disposition))
+  }
+  requireValid(fields(record, keys) && record.version === 1 &&
     integer(record.revision) && record.revision > 0 &&
     (record.revision === 1 ? record.parent === null :
       typeof record.parent === 'string' && /^[0-9a-f]{64}$/.test(record.parent)) &&
@@ -39,10 +52,23 @@ function validate(record) {
     Array.isArray(record.entries) && record.entries.length <= 50000)
   const seen = new Map()
   for (const entry of record.entries) {
-    requireValid(fields(entry, ['game', 'path', 'title', 'favorite', 'hidden', 'visibility', 'activity']))
+    const names = ['game', 'path', 'title', 'favorite', 'hidden', 'visibility', 'activity']
+    if (entry && Object.hasOwn(entry, 'legacy')) {
+      names.push('legacy')
+      const item = entry.legacy
+      requireValid(fields(item, ['checkpoint', 'battery', 'status', 'revision']) &&
+        (digest(item.checkpoint) || item.checkpoint === null) &&
+        (digest(item.battery) || item.battery === null) && (item.checkpoint || item.battery) &&
+        entry.game?.system === 'gba' && integer(item.revision) &&
+        (item.status === 'locate' ? item.revision === 0 :
+          item.status === 'registered' && item.revision > 0 && item.checkpoint !== null))
+    }
+    requireValid(fields(entry, names))
     checkGame(entry.game)
     const key = gameKey(entry.game)
-    requireValid(!seen.has(key) && text(entry.path, 16384) && isAbsolute(entry.path) &&
+    const path = entry.path === null ? entry.legacy?.status === 'locate' :
+      text(entry.path, 16384) && isAbsolute(entry.path)
+    requireValid(!seen.has(key) && path &&
       (entry.title === null || text(entry.title, 512)) &&
       typeof entry.hidden === 'boolean' && typeof entry.favorite === 'boolean' &&
       integer(entry.visibility) && entry.visibility > 0 && entry.visibility <= record.revision)
