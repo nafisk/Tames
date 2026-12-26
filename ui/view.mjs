@@ -12,6 +12,7 @@ export async function createView({width, height}) {
     useKittyKeyboard: {disambiguate: false, alternateKeys: false}
   })
   const body = new TextRenderable(renderer, {wrapMode: 'none'})
+  let keyboard = false
   renderer.root.add(body)
   function info() {
     return {columns: renderer.width, rows: renderer.height, pixels: renderer.resolution,
@@ -37,6 +38,8 @@ export async function createView({width, height}) {
           await writer.idle()
           if (!writer.write(data)) throw Error('Output is busy.')
         }
+        if (data.includes('\x1b[>11u')) keyboard = true
+        if (data.includes('\x1b[<u')) keyboard = false
         await writer.idle()
         return info()
       default: throw Error('Unknown view operation.')
@@ -46,14 +49,19 @@ export async function createView({width, height}) {
     return info()
   }
   async function close() {
-    renderer.destroy()
-    try { await renderer.closed }
-    finally { replies.destroy() }
+    try {
+      if (keyboard) await run('control', Buffer.from('\x1b[<u'))
+    } finally {
+      renderer.destroy()
+      try { await renderer.closed }
+      finally { replies.destroy() }
+    }
   }
   return {info, run, close}
 }
 
 if (import.meta.main && process.send) {
+  for (const signal of ['SIGHUP', 'SIGINT', 'SIGTERM', 'SIGQUIT']) process.on(signal, () => {})
   let view, closing, queue = Promise.resolve()
   async function finish() {
     if (closing) return closing
@@ -71,6 +79,7 @@ if (import.meta.main && process.send) {
   }
   process.on('message', message => {
     queue = queue.then(() => handle(message)).catch(() => {
+      if (message.type === 'close') process.exitCode = 1
       if (process.connected) process.send({sequence: message.sequence, ok: false})
     })
   })

@@ -1,6 +1,20 @@
 #!/usr/bin/env -S node --experimental-ffi
 import {parseCommand, help} from './cli.mjs'
 
+export async function openTerminal(options) {
+  const {openView} = await import('./host/controller.mjs')
+  const {supervise} = await import('./host/supervisor.mjs')
+  let view
+  try {
+    view = await openView(options.output)
+    const owner = supervise({...options, view})
+    return {view, ...owner}
+  } catch (error) {
+    await Promise.all([view?.disconnect(), options.runner?.disconnect()])
+    throw error
+  }
+}
+
 async function main() {
   const request = parseCommand(process.argv.slice(2), process.argv[1])
   if (request.kind === 'help') return console.log(help)
