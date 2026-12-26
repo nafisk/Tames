@@ -224,3 +224,28 @@ test('a 4× detach supersedes an older autosave, then both launcher routes resum
       assert.equal((await next.runner.close()).code,0)
     }
   })
+
+test('a failed source sync cancels the reservation and leaves recovery with the original owner', async t => {
+  const {switchGame} = await import('./host/switch.mjs')
+  const {testRom} = await import('./test-rom.mjs')
+  const {readGba} = await import('./identity.mjs')
+  const f = setup(t)
+  const source = await f.open()
+  const before = await source.runner.request('advance',{},100)
+  const path = join(f.root,'other.gba')
+  fs.writeFileSync(path,testRom())
+  const target = peekCatalog(f.dir).target
+  f.fail('sync')
+  const blocked = await switchGame(source,{kind:'open',path},{root:f.dir,pane:{epoch:1},scripted:true,
+    view:{request(){ throw Error('Must not display the destination.') }}})
+  assert.equal(blocked.screen,'recovery')
+  assert.equal(blocked.report.reason,'uncertain')
+  assert.equal(blocked.runner,source.runner)
+  assert.deepEqual(peekCatalog(f.dir).target,target)
+  assert.throws(() => lockGame(source.game,f.dir),{code:'EBUSY'})
+  lockGame(readGba(path).identity,f.dir).close()
+  const retry = await source.runner.request('recover',{action:'retry'})
+  assert.deepEqual(retry.status.reasons,['menu','wake'])
+  assert.equal(retry.status.frameNumber,before.status.frameNumber)
+  await source.runner.close()
+})

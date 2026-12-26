@@ -27,7 +27,7 @@ function recovery(error, entry) {
     report, entry, error:true, message:report.explanation}
 }
 
-export async function resolveLaunch(request, {root = home, inspect = inspectBuild, choice} = {}) {
+export async function resolveLaunch(request, {root = home, inspect = inspectBuild, choice, switching = false} = {}) {
   const {kind, flags = {}} = request
   if (kind === 'home' || kind === 'library') return {screen:kind}
   if (kind === 'demo' && request.demo === 'preview') return {screen:'preview'}
@@ -47,7 +47,9 @@ export async function resolveLaunch(request, {root = home, inspect = inspectBuil
       build = await inspect()
       if (build.status !== 'ready') return unavailable(request, build)
       let catalog = await readCatalog(root)
-      if (old && !catalog.legacyPointer && !catalog.target) {
+      // Reconciliation can briefly open a migration core. It must not
+      // run while the current game is frozen for a destination preflight.
+      if (!switching && old && !catalog.legacyPointer && !catalog.target) {
         const results = await reconcileLibrary(root)
         catalog = await readCatalog(root)
         if (!catalog.target && !catalog.legacyPointer && !request.id) {
@@ -93,21 +95,25 @@ export function videoOptions(settings, pane) {
 
 export async function launchSession(openRunner, request, options) {
   const destination = await resolveLaunch(request, options)
+  return launchResolved(openRunner, destination, options)
+}
+
+export async function launchResolved(openRunner, destination, options) {
   if (destination.screen !== 'ready') return destination
-  const {root, rom, resumePaused, route, entry} = destination
+  const {root, rom, resumePaused, route, entry, system} = destination
   let runner, delivery
   try {
-    runner = await openRunner({root, rom, resumePaused, route, scripted:options.scripted,
+    runner = await openRunner({root, rom, resumePaused, route, system, scripted:options.scripted,
       measure:options.measure, audioSink:options.audioSink, onSaveFailure:options.onSaveFailure})
     const {preparation, game} = runner.ready
     delivery = frameDelivery(options.view)
-    const settings = preparation.settings
+    const settings = preparation?.settings ?? destination.settings
     const video = videoOptions(settings, options.pane)
     const first = await presentFirst(runner, delivery, video)
     if (!first.presented) throw Object.assign(Error('Pane changed.'), {code:'EPICTURE'})
     return {screen:first.recovery ? 'recovery' : 'game', runner, delivery, first, settings, game, entry,
-      report:first.recovery, path:route.path, demo:route.demo,
-      warning: first.activity?.explanation ?? preparation.warning}
+      report:first.recovery, path:route?.path, demo:route?.demo,
+      warning: first.activity?.explanation ?? preparation?.warning}
   } catch (error) {
     delivery?.close()
     await runner?.disconnect()

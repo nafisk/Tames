@@ -106,5 +106,11 @@ export function supervise({view, runner, probes, input = process.stdin, events =
     released = true
     throw error
   }
-  return Object.freeze({close, force, closed: completion.promise})
+  function setRunner(next) {
+    if (closing || released) throw Error('Terminal is closing.')
+    if (next === runner) return
+    runner = next
+    watch(next, 'runner')
+  }
+  return Object.freeze({close, force, setRunner, closed: completion.promise})
 }

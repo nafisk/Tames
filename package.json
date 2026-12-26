@@ -6,7 +6,7 @@
   "scripts": {
     "start": "node --experimental-ffi terminal.mjs",
     "build": "node --experimental-ffi build.mjs",
-    "test": "node --experimental-ffi test.mjs && node --experimental-ffi --test --test-concurrency=1 legacy.test.mjs migration.test.mjs launch.test.mjs save-failure.test.mjs && node --experimental-ffi --test '!(legacy|migration|launch|save-failure).test.mjs'",
+    "test": "node --experimental-ffi test.mjs && node --experimental-ffi --test --test-concurrency=1 legacy.test.mjs migration.test.mjs launch.test.mjs save-failure.test.mjs switch.test.mjs && node --experimental-ffi --test '!(legacy|migration|launch|save-failure|switch).test.mjs'",
     "core": "sh build-core.sh",
     "test:audio": "node --experimental-ffi audio-check.mjs",
     "test:pcm": "cc -std=c11 -O2 -Wall -Wextra -Werror -framework AudioToolbox -framework AudioUnit sound-test.c -o .native/check-pcm && .native/check-pcm"
