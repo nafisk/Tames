@@ -98,6 +98,49 @@ def check_upgrade(tmp,name):
     assert record(base/"games"/"gba"/info["id"])["frameNumber"]==info["frames"]
     print("Migrated v1 through",name,"and detached on the untouched first frame")
 
+def failed_switch(tmp):
+    env=environment(tmp)
+    env["NODE_OPTIONS"]="--import="+(ROOT/"fixtures"/"save-fault.mjs").as_uri()
+    marker=Path(env["TAMES_HOME"])/"test-save-fault"
+    a,b=Path(tmp)/"A.gba",Path(tmp)/"B.gba"
+    node("""import {testRom} from './test-rom.mjs'
+        import {keypadRom} from './fixtures/keypad.mjs'
+        import {writeFileSync} from 'node:fs'
+        writeFileSync(process.argv[1],testRom())
+        writeFileSync(process.argv[2],keypadRom())""",env,a,b)
+    with Terminal(env,[b]) as p:
+        p.wait("Detach")
+        p.press("d")
+        p.exit()
+    with Terminal(env,[a],size=(120,36)) as p:
+        p.wait("Detach")
+        for steps in (0,2):  # Retry, then Return to play at 1×
+            p.press("menu")
+            p.wait("Save slots")
+            for key in ("down","down","down","enter"):
+                p.press(key)
+            if not steps:
+                p.wait(">AResume")
+                p.press("down")
+            p.wait(">BResume")
+            marker.write_text("stage")
+            p.press("enter")
+            p.wait("Saving failed")
+            assert not marker.exists()
+            for _ in range(steps):
+                p.press("down")
+            p.press("enter")
+            p.wait(">BResume")
+            p.press("esc")
+            p.wait("Save slots")
+            p.press("esc")
+            p.wait("Press a key")
+            p.press("j")  # An unbound key must wake the runner.
+            p.wait("Detach")
+        p.press("d")
+        p.exit()
+    print("Failed switch · selection, Retry, Return to play, Esc, unbound wake, detach")
+
 def check(tmp):
     env=environment(tmp)
     root=Path(env["TAMES_HOME"])
@@ -154,5 +197,7 @@ def check(tmp):
         check_upgrade(tmp,name)
 
 if __name__=="__main__":
+    with tempfile.TemporaryDirectory(prefix="tames-switch-") as tmp:
+        failed_switch(tmp)
     with tempfile.TemporaryDirectory(prefix="tames-candidate-") as tmp:
         check(tmp)

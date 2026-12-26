@@ -22,7 +22,7 @@ function stop() {
   if (readSync(0, permit) !== 1 || permit.toString() !== 'g') throw Error('Lost test parent')
 }
 let milestone
-fs[operation] = function (...args) {
+if (scenario !== 'worker') fs[operation] = function (...args) {
   if (scenario === 'convert') {
     const result = original(...args)
     if (milestone?.()) stop()
@@ -38,7 +38,10 @@ syncBuiltinESMExports()
 const {atomic, home} = await import('../session.mjs')
 try {
   const game = {system: 'gba', digest: 'a'.repeat(64)}
-  if (scenario === 'convert') {
+  if (scenario === 'worker') {
+    const {runWorker} = await import('./crash-checkpoint.mjs')
+    await runWorker(home,{text,occurrence,when})
+  } else if (scenario === 'convert') {
     const {lockGame} = await import('../storage/lock.mjs')
     const {readGba} = await import('../identity.mjs')
     const {convertLegacy} = await import('../storage/migrate.mjs')
