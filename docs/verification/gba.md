@@ -25,5 +25,5 @@ The clock test controls the adapter's time source and the scheduler independentl
 Use the [candidate build and isolated home](candidate.md).
 
 ```sh
-node --experimental-ffi --test cartridge.test.mjs clock.test.mjs portable.test.mjs adapter.test.mjs runner.test.mjs slots.test.mjs resume.test.mjs
+node --experimental-ffi --test tests/systems/cartridge.test.mjs tests/systems/clock.test.mjs tests/data/storage/portable.test.mjs tests/systems/adapter.test.mjs tests/runtime/runner.test.mjs tests/data/storage/slots.test.mjs tests/data/storage/resume.test.mjs
 ```

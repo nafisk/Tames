@@ -16,5 +16,5 @@ Run the commands sequentially after building. No downloaded titles are required.
 
 ```sh
 python3 fixtures/library-pty.py
-node --experimental-ffi --test --test-concurrency=1 catalog.test.mjs library.test.mjs picker.test.mjs launch.test.mjs switch.test.mjs save-failure.test.mjs cli.test.mjs ui.test.mjs
+node --experimental-ffi --test --test-concurrency=1 tests/data/catalog.test.mjs tests/data/library.test.mjs tests/ui/picker.test.mjs tests/app/launch.test.mjs tests/app/switch.test.mjs tests/data/storage/save-failure.test.mjs tests/app/cli.test.mjs tests/ui/ui.test.mjs
 ```

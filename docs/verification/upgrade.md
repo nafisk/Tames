@@ -28,7 +28,7 @@ The exact later frame depends on scheduling. Each run requires a changed cartrid
 Run `npm run verify:release` from a full local clone with the pinned build inputs cached. To repeat only the upgrade checks after building, run the following sequentially with older players stopped.
 
 ```sh
-node --experimental-ffi --test --test-concurrency=1 build.test.mjs v1.test.mjs legacy.test.mjs migration.test.mjs launch.test.mjs
+node --experimental-ffi --test --test-concurrency=1 tests/build/build.test.mjs tests/data/upgrade/v1.test.mjs tests/data/upgrade/legacy.test.mjs tests/data/upgrade/migration.test.mjs tests/app/launch.test.mjs
 python3 fixtures/upgrade-pty.py
 ```
 

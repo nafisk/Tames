@@ -25,7 +25,7 @@ The paused PTY test stayed on the first frame across same-cell zoom, missing mea
 These checks cover the bytes presented to the terminal. Human perception and final terminal filtering are outside the decoder.
 
 ```sh
-node --experimental-ffi --test --test-concurrency=1 display.test.mjs scale2x.test.mjs video.test.mjs frames.test.mjs input.test.mjs pane.test.mjs settings.test.mjs launch.test.mjs
+node --experimental-ffi --test --test-concurrency=1 tests/terminal/display.test.mjs tests/terminal/scale2x.test.mjs tests/terminal/video.test.mjs tests/runtime/frames.test.mjs tests/terminal/input.test.mjs tests/terminal/pane.test.mjs tests/data/settings.test.mjs tests/app/launch.test.mjs
 python3 kitty-pty.py
 python3 fixtures/pane-pty.py
 ```

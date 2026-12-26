@@ -1,0 +1,362 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import {join} from 'node:path'
+import {storageFixture} from '../../../fixtures/storage.mjs'
+import {openVerified} from '../../../host/controller.mjs'
+import {keypadRom, keypadLog} from '../../../fixtures/keypad.mjs'
+import {parseCommand} from '../../../cli.mjs'
+import {lockGame} from '../../../storage/lock.mjs'
+import {readBackup} from '../../../storage/portable.mjs'
+import {peekCatalog} from '../../../library/catalog.mjs'
+import {initializeIndex} from '../../../storage/index.mjs'
+import {readGeneration} from '../../../storage/generation.mjs'
+
+function setup(t) {
+  const f = storageFixture(t)
+  const path = join(f.root, 'fixture.gba')
+  fs.writeFileSync(path,keypadRom())
+  const fail = mode => fs.writeFileSync(join(f.dir,'test-save-fault'), mode, {flag:'wx'})
+  const frozen = Promise.withResolvers()
+  async function open(during, audioSink = 'offline') {
+    const options = '--import=' + new URL('../../../fixtures/save-fault.mjs', import.meta.url)
+    for (const [name, value] of Object.entries({NODE_OPTIONS: options, TAMES_HOME: f.dir})) {
+      const previous = process.env[name]
+      process.env[name] = value
+      t.after(() => {
+        if (previous === undefined) delete process.env[name]
+        else process.env[name] = previous
+      })
+    }
+    const result = await openVerified(parseCommand([path],'tames'), {root:f.dir, scripted:true, audioSink,
+      pane:{epoch:1}, onSaveFailure:frozen.resolve, view:{async request(_, msg) {
+        during?.()
+        const {session, branch, geometry, sequence, ticket} = msg
+        return {session, branch, geometry, sequence, ticket, submitted:true}
+      }}})
+    assert.ok(result.runner, result.screen + ' ' + result.message)
+    t.after(() => result.runner.disconnect())
+    return result
+  }
+  return {...f, fail, open, frozen:frozen.promise}
+}
+
+for (const mode of ['stage','sync']) test('first save failure retains the lock and exact position through retry: '+mode,
+  {timeout:10000}, async t => {
+    const f = setup(t)
+    const game = await f.open(() => f.fail(mode))
+    assert.equal(game.screen, 'recovery')
+    const {runner, report} = game
+    assert.equal(report.durability,'none')
+    assert.match(report.explanation,/No verified save/)
+    assert.equal(report.reason,mode === 'sync' ? 'uncertain' : 'save-failed')
+    assert.equal(peekCatalog(f.dir).target,null)
+    assert.throws(() => lockGame(game.game, f.dir), {code:'EBUSY'})
+    const frozen = await runner.request('advance', {}, 1000)
+    assert.equal(frozen.audio.running,false)
+    assert.equal(frozen.status.activeMs,0)
+    assert.ok(frozen.status.reasons.includes('storage'))
+    await assert.rejects(runner.request('event',{type:'resolved'}))
+    await assert.rejects(runner.close())
+    if (mode === 'sync') await assert.rejects(runner.request('recover',{action:'resume-1x'}))
+    const copy = join(f.root,'verified')
+    await assert.rejects(runner.request('recover',{action:'copy',destination:f.root}))
+    assert.equal((await runner.request('status')).saves.recovery.reason,report.reason)
+    const saved = await runner.request('recover',{action:'copy',destination:copy})
+    assert.equal(saved.result.status, 'copied')
+    const {pixels} = frozen.result.frame
+    assert.deepEqual(readBackup(copy).payloads.frame, Buffer.from(pixels.buffer,pixels.byteOffset,pixels.byteLength))
+    assert.equal(peekCatalog(f.dir).target,null)
+    const result = await runner.request('recover',{action:'retry'})
+    assert.equal(result.activity.status,'target')
+    assert.equal(result.saves.revision,1)
+    assert.deepEqual(result.status.reasons,['wake'])
+    assert.equal(result.status.frameNumber,frozen.status.frameNumber)
+    assert.equal(result.audio.running,false)
+    assert.equal((await runner.request('key',{action:'a',down:true})).result,'consumed')
+    await runner.close()
+  })
+
+for (const mode of ['stage','sync']) test('blur failure survives refocus and rejects unsafe return: '+mode,
+  {timeout:10000}, async t => {
+    const f = setup(t)
+    const {runner} = await f.open()
+    const step = await runner.request('advance',{},50)
+    assert.ok(step.audio.running)
+    f.fail(mode)
+    await runner.request('event',{type:'blur'})
+    const alert = await f.frozen
+    assert.equal(alert.audio.running,false)
+    assert.equal(alert.saves.recovery.durability,'verified')
+    const focus = await runner.request('event',{type:'focus'})
+    assert.ok(focus.status.reasons.includes('storage'))
+    assert.equal((await runner.request('key',{action:'fastForward',down:true})).result,'paused')
+    const still = await runner.request('advance',{},12000)
+    assert.equal(still.saves.sequence,alert.saves.sequence)
+    assert.equal(still.status.frameNumber,step.status.frameNumber)
+    if (mode === 'sync') await assert.rejects(runner.request('recover',{action:'resume-1x'}))
+    const resolved = await runner.request('recover',{action:mode === 'stage' ? 'resume-1x' : 'retry'})
+    assert.deepEqual(resolved.status.reasons,['wake'])
+    assert.equal(resolved.status.speed,1)
+    assert.equal((await runner.request('key',{action:'a',down:true})).result,'consumed')
+    await runner.close()
+  })
+
+test('an explicit discard requires confirmation and leaves the last good generation intact', {timeout:10000}, async t => {
+  const f = setup(t)
+  const game = await f.open()
+  const {runner} = game
+  await runner.request('advance',{},50)
+  f.fail('stage')
+  await runner.request('event',{type:'blur'})
+  await f.frozen
+  await assert.rejects(runner.request('recover',{action:'confirm-exit'}))
+  assert.throws(() => lockGame(game.game, f.dir), {code:'EBUSY'})
+  const exit = await runner.request('recover',{action:'confirm-exit',confirmed:true})
+  assert.equal(exit.result.outcome,'discarded')
+  await runner.closed
+  const lock = lockGame(game.game,f.dir)
+  try {
+    const index = initializeIndex(lock)
+    assert.equal(readGeneration(lock,index.histories[0].current).manifest.frameNumber,1)
+  } finally { lock.close() }
+})
+
+test('a broken catalog after reservation cannot turn a committed game into a failed save', async t => {
+  const f = setup(t)
+  const game = await f.open(() => fs.writeFileSync(join(f.dir,'library.json'),'damaged'))
+  assert.equal(game.screen,'game')
+  assert.equal(game.first.activity.durable,true)
+  assert.match(game.warning,/Game saved\. Recent games need repair\./)
+  assert.equal(game.first.recovery,undefined)
+  await game.runner.close()
+})
+
+test('a committed launch can retry writer setup without spending its ticket twice', async t => {
+  const f = setup(t)
+  const game = await f.open(() => f.fail('reopen'))
+  assert.equal(game.screen, 'recovery')
+  assert.equal(game.report.durability,'verified')
+  const catalog = peekCatalog(f.dir)
+  assert.ok(catalog.target)
+  const {runner} = game
+  await assert.rejects(runner.request('recover',{action:'resume-1x'}))
+  const retry = await runner.request('recover',{action:'retry'})
+  assert.equal(retry.activity.status,'target')
+  assert.equal(retry.saves.revision,1)
+  assert.deepEqual(retry.status.reasons,['wake'])
+  assert.deepEqual(peekCatalog(f.dir),catalog)
+  await runner.close()
+})
+
+test('safe return after an initial staging failure permits a later durable save', async t => {
+  const f = setup(t)
+  const {runner, game} = await f.open(() => f.fail('stage'))
+  const resumed = await runner.request('recover',{action:'resume-1x'})
+  assert.equal(resumed.result.outcome,'unsaved')
+  assert.deepEqual(resumed.status.reasons,['wake'])
+  assert.equal(peekCatalog(f.dir).target,null)
+  await runner.request('key',{action:'a',down:true})
+  const final = await runner.request('advance',{},100)
+  await runner.close()
+  const lock = lockGame(game,f.dir)
+  try {
+    const index = initializeIndex(lock)
+    assert.equal(readGeneration(lock,index.histories[0].current).manifest.frameNumber,final.status.frameNumber)
+  } finally { lock.close() }
+})
+
+test('a 4× detach supersedes an older autosave, then both launcher routes resume the exact frame',
+  {timeout:20000}, async t => {
+    const f = setup(t)
+    const {runner,game} = await f.open(undefined,'silent')
+    await runner.request('key',{action:'fastForward',down:true})
+    await runner.request('key',{action:'l',down:true})
+    f.fail('hold')
+    for (let n=1; n<=5; ++n) await runner.request('advance',{},n*1000)
+    const exact = await runner.request('advance',{},5115)
+    assert.equal(exact.status.speed,4)
+    assert.equal(exact.saves.active,'autosave')
+    const bytes = (await runner.request('memory')).result
+    assert.equal(keypadLog(bytes).samples.at(-1),512)
+    const paused = await runner.request('key',{action:'detach',down:true})
+    assert.equal(paused.status.frameNumber,exact.status.frameNumber)
+    assert.equal(paused.status.speed,1)
+    const close = runner.close()
+    assert.equal(close,runner.close())
+    assert.throws(() => lockGame(game,f.dir),{code:'EBUSY'})
+    assert.equal(runner.receipt,undefined)
+    fs.unlinkSync(join(f.dir,'test-save-fault'))
+    assert.equal((await close).code,0)
+    assert.equal(runner.receipt.sequence,2)
+    assert.equal(runner.receipt.revision,3)
+    const lock = lockGame(game,f.dir)
+    try {
+      const history = initializeIndex(lock).histories[0]
+      assert.equal(readGeneration(lock,history.previous).manifest.activeMs,5000)
+      assert.equal(readGeneration(lock,history.current).manifest.activeMs,5115)
+    } finally { lock.close() }
+    for (const launcher of ['termgba','tames']) {
+      const frames = []
+      const next = await openVerified(parseCommand(['--resume-paused'],launcher), {root:f.dir,
+        scripted:true,audioSink:'silent',pane:{epoch:1},view:{async request(_,msg) {
+          const {frame,session,branch,geometry,sequence,ticket} = msg
+          frames.push(frame.pixels)
+          return {session,branch,geometry,sequence,ticket,submitted:true}
+        }}})
+      assert.equal(next.screen,'game',next.message)
+      t.after(() => next.runner.disconnect())
+      assert.notEqual(next.runner.pid,runner.pid)
+      assert.deepEqual(frames,[exact.result.frame.pixels])
+      assert.deepEqual((await next.runner.request('memory')).result,bytes)
+      const {status} = next.first
+      assert.deepEqual(status.reasons,['wake'])
+      assert.equal(status.frameNumber,exact.status.frameNumber)
+      assert.equal(status.activeMs,5115)
+      assert.equal(status.speed,1)
+      if (launcher === 'tames') {
+        assert.equal((await next.runner.request('key',{action:'a',down:true})).result,'consumed')
+        const step = await next.runner.request('advance',{},40)
+        assert.equal(step.status.frameNumber,status.frameNumber+2)
+        const log = keypadLog((await next.runner.request('memory')).result)
+        assert.deepEqual(log.samples.slice(-2),[0,0])
+      }
+      assert.equal((await next.runner.close()).code,0)
+    }
+  })
+
+test('a failed source sync cancels the reservation and leaves recovery with the original owner', async t => {
+  const {switchGame} = await import('../../../host/switch.mjs')
+  const {testRom} = await import('../../../test-rom.mjs')
+  const {readGba} = await import('../../../identity.mjs')
+  const f = setup(t)
+  const source = await f.open()
+  const before = await source.runner.request('advance',{},100)
+  const path = join(f.root,'other.gba')
+  fs.writeFileSync(path,testRom())
+  const target = peekCatalog(f.dir).target
+  f.fail('sync')
+  const blocked = await switchGame(source,{kind:'open',path},{root:f.dir,pane:{epoch:1},scripted:true,
+    view:{request(){ throw Error('Must not display the destination.') }}})
+  assert.equal(blocked.screen,'recovery')
+  assert.equal(blocked.report.reason,'uncertain')
+  assert.equal(blocked.runner,source.runner)
+  assert.deepEqual(peekCatalog(f.dir).target,target)
+  assert.throws(() => lockGame(source.game,f.dir),{code:'EBUSY'})
+  lockGame(readGba(path).identity,f.dir).close()
+  const retry = await source.runner.request('recover',{action:'retry'})
+  assert.deepEqual(retry.status.reasons,['menu','wake'])
+  assert.equal(retry.status.frameNumber,before.status.frameNumber)
+  await source.runner.close()
+})
+
+test('discarding a failed initial stage permits a clean open when nothing survived', async t => {
+  const f = setup(t)
+  const first = await f.open(() => f.fail('stage'))
+  assert.equal(first.report.durability,'none')
+  await first.runner.request('recover',{action:'confirm-exit',confirmed:true})
+  await first.runner.closed
+  assert.equal(peekCatalog(f.dir).target,null)
+  const next = await f.open()
+  assert.equal(next.runner.ready.resumed,false)
+  assert.equal(next.first.activity.status,'target')
+  await next.runner.close()
+})
+
+import {recoveryMenu} from '../../../ui/recovery.mjs'
+import {inputFocus} from '../../../ui/focus.mjs'
+
+test('failed detach offers recovery with field paste, escape, explicit discard and fresh retry',async t=>{
+  const f=setup(t)
+  const {runner}=await f.open()
+  await runner.request('advance',{},90)
+  f.fail('stage')
+  await assert.rejects(runner.close())
+  const {saves}=await runner.request('status')
+  const page=await recoveryMenu({report:saves.recovery,runner})
+  const focus=inputFocus({source:'kitty',resolve:()=>{}})
+  focus.failure(true)
+  const paint=()=>focus.presented(focus.status().epoch)
+  const press=(name,eventType='press')=>focus.route({type:'key',key:{name,eventType}},0)
+  function tap(name) {
+    const command=press(name)
+    press(name,'release')
+    return command
+  }
+  function choose(id) {
+    paint()
+    page.handle(tap('home'))
+    const index=page.model.items.findIndex(item=>item.id===id)
+    assert.ok(index>=0)
+    for (let i=0;i<index;i++) page.handle(tap('down'))
+    return page.handle(tap('return'))
+  }
+  const field=await choose('copy')
+  focus.push(field.owner)
+  paint()
+  const path=join(f.root,'emergency')
+  await field.handle(focus.route({type:'paste',text:path},0))
+  await field.handle(tap('return'))
+  assert.ok(readBackup(path).manifest)
+  focus.back()
+  const confirm=await choose('confirm-exit')
+  focus.push(confirm.owner)
+  assert.equal(press('return'),undefined)
+  paint()
+  assert.equal(press('return','repeat'),undefined)
+  press('return','release')
+  assert.equal((await confirm.handle(tap('escape'))).screen,'recovery')
+  assert.ok((await runner.request('status')).saves.failed)
+  const result=await choose('retry')
+  assert.ok(['detach','recovered'].includes(result.kind))
+  assert.equal((await runner.close()).code,0)
+})
+
+test('slot publication failure allows copy, blocks saves and completes exactly once on retry',async t=>{
+  const f=setup(t)
+  const {runner}=await f.open(undefined,'silent')
+  await runner.request('advance',{},120)
+  await runner.request('event',{type:'menu'})
+  const slots=async(action,data={})=>(await runner.request('slots',{action,...data})).result
+  const {revision}=await slots('read')
+  f.fail('sync')
+  assert.equal((await slots('save',{number:1,revision})).status,'uncertain')
+  await assert.rejects(runner.request('event',{type:'resume'}))
+  await assert.rejects(runner.close())
+  await runner.request('event',{type:'blur'})
+  await runner.request('event',{type:'focus'})
+  const destination=join(f.root,'preserved')
+  assert.equal((await slots('copy',{destination})).status,'copied')
+  assert.ok(fs.existsSync(join(destination,'game','game.json')))
+  assert.equal((await slots('retry')).status,'committed')
+  const read=await slots('read')
+  assert.equal(read.revision,revision+1)
+  assert.equal(read.slots[0].number,1)
+  assert.ok(read.slots[0].ref)
+  assert.equal((await runner.close()).code,0)
+  assert.ok(runner.receipt)
+})
+
+import {switchGame} from '../../../host/switch.mjs'
+test('an autosave failing during Library selection still owns the source through Retry and detach',async t=>{
+  const f=setup(t)
+  const source=await f.open(undefined,'silent')
+  const {runner,game}=source
+  await runner.request('advance',{},315)
+  f.fail('stage')
+  await runner.request('event',{type:'blur'})
+  const frozen=await f.frozen
+  const outcome=await switchGame(source,{kind:'demo',demo:'stripe-v1'},{
+    resolve:()=>assert.fail('destination must not open')})
+  assert.equal(outcome.screen,'recovery')
+  assert.equal(outcome.runner,runner)
+  assert.throws(()=>lockGame(game,f.dir),{code:'EBUSY'})
+  assert.equal((await runner.request('recover',{action:'retry'})).saves.failed,false)
+  assert.equal((await runner.close()).code,0)
+  assert.ok(runner.receipt)
+  const lock=lockGame(game,f.dir)
+  try {
+    const ref=initializeIndex(lock).histories[0].current
+    assert.equal(readGeneration(lock,ref).manifest.frameNumber,frozen.status.frameNumber)
+  } finally { lock.close() }
+})

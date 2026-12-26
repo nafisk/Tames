@@ -21,7 +21,7 @@ Both passed. Each interval completed 12 autosaves with no failures or scheduler 
 Use a built [candidate](candidate.md) on the reference Mac. The live measurement takes just over two minutes. Omitting `--play` measures preparation cost only.
 
 ```sh
-node --experimental-ffi --test controls.test.mjs input.test.mjs bindings.test.mjs runner.test.mjs lifecycle.test.mjs metrics.test.mjs
+node --experimental-ffi --test tests/ui/controls.test.mjs tests/terminal/input.test.mjs tests/ui/bindings.test.mjs tests/runtime/runner.test.mjs tests/runtime/lifecycle.test.mjs tests/runtime/metrics.test.mjs
 node --experimental-ffi docs/measure.mjs --play
 ```
 

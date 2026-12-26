@@ -1,0 +1,962 @@
+import {test} from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import {join} from 'node:path'
+import {storageFixture, snapshot} from '../../fixtures/storage.mjs'
+import {createV1} from '../../fixtures/v1.mjs'
+import {keypadRom} from '../../fixtures/keypad.mjs'
+import {testRom} from '../../test-rom.mjs'
+import {openVerified} from '../../host/controller.mjs'
+import {reconcileLibrary} from '../../host/reconcile.mjs'
+import {hideGame} from '../../library/activity.mjs'
+import {browse} from '../../library/query.mjs'
+import {peekCatalog, gameKey} from '../../library/catalog.mjs'
+import {lockGame} from '../../storage/lock.mjs'
+import {readGba} from '../../identity.mjs'
+import {parseCommand} from '../../cli.mjs'
+
+function fixture(t, original) {
+  const f = original ?? storageFixture(t)
+  const path = original?.path ?? join(f.root, 'My test.gba')
+  if (!original) fs.writeFileSync(path, keypadRom())
+  const game = readGba(path).identity
+  const pictures = []
+  async function run(args, options = {}) {
+    const result = await openVerified(parseCommand(args), {scripted:true, audioSink:'offline',
+      root:f.dir, pane:{epoch:1}, view:{async request(type, request) {
+        assert.equal(type, 'frame')
+        pictures.push(request.frame)
+        const {session, branch, geometry, sequence, ticket} = request
+        return {session, branch, geometry, sequence, ticket, submitted:true}
+      }}, ...options})
+    if (result.runner) t.after(() => result.runner.disconnect())
+    return result
+  }
+  return {...f, path, game, pictures, run, catalog: () => peekCatalog(f.dir)}
+}
+const check = result => assert.equal(result.screen, 'game', result.message ?? result.screen)
+async function finish(result) {
+  check(result)
+  assert.equal((await result.runner.close()).code, 0)
+  assert.ok(result.runner.receipt)
+}
+
+test('Home, preview, personal file and identical demo stay independent', async t => {
+  const f = fixture(t)
+  assert.equal((await f.run([])).screen, 'home')
+  assert.equal((await f.run(['--resume'])).report.reason, 'no-history')
+  assert.equal((await f.run(['--preview'])).screen, 'preview')
+  await finish(await f.run(['--test-rom']))
+  assert.equal(f.catalog().target, null)
+  fs.writeFileSync(f.path,testRom())
+  await finish(await f.run([f.path]))
+  const catalog = f.catalog()
+  assert.equal(catalog.entries.length, 1)
+  assert.equal(catalog.entries[0].path, f.path)
+  const demo = await f.run(['--test-rom'])
+  assert.equal(demo.first.activity.status, 'demo')
+  assert.equal(demo.runner.ready.resumed, true)
+  await finish(demo)
+  assert.deepEqual(f.catalog(),catalog)
+})
+
+test('restore by ID and auto, observe ownership, refuse missing and changed ROMs and preserve last target', async t => {
+  const f = fixture(t)
+  const first = await f.run([f.path])
+  check(first)
+  assert.equal(first.first.activity.status, 'target')
+  assert.equal(f.catalog().target.key, gameKey(f.game))
+  const frame = await first.runner.request('advance', {}, 50)
+  const busy = await f.run([f.path])
+  assert.equal(busy.report.reason, 'busy')
+  assert.equal(busy.report.owner, first.runner.pid)
+  await finish(first)
+  const id = browse(f.catalog()).rows[0].id
+  const resumed = await f.run(['resume', id])
+  check(resumed)
+  assert.deepEqual(f.pictures.at(-1).pixels, frame.result.frame.pixels)
+  await finish(resumed)
+  const paused = await f.run(['--resume-paused', '--video', 'blocks'])
+  check(paused)
+  assert.equal(paused.settings.actual.video, 'blocks')
+  assert.equal(paused.first.audio.running, false)
+  assert.deepEqual(paused.first.status.reasons,['wake'])
+  assert.equal((await paused.runner.request('advance', {}, 1000)).status.frameNumber,frame.status.frameNumber)
+  await finish(paused)
+  const before = f.catalog()
+  fs.unlinkSync(f.path)
+  assert.equal((await f.run([])).screen, 'locate')
+  fs.writeFileSync(f.path, testRom())
+  assert.equal((await f.run(['resume',id])).report.reason, 'wrong-game')
+  assert.deepEqual(f.catalog(), before)
+})
+
+test('reserve before rendering, retain hidden state on failure and unhide only on success', async t => {
+  const f = fixture(t)
+  await finish(await f.run([f.path]))
+  await hideGame(f.dir,f.game)
+  assert.equal((await f.run([])).screen,'home')
+  const other = join(f.root, 'Other.gba')
+  fs.writeFileSync(other,testRom())
+  await finish(await f.run([other]))
+  const before = f.catalog()
+  const failed = await f.run([f.path],{view:{request() {
+    const current = f.catalog()
+    assert.equal(current.nextOrder, before.nextOrder+1)
+    assert.deepEqual(current.target,before.target)
+    assert.ok(current.entries[0].hidden)
+    return {submitted:false}
+  }}})
+  assert.equal(failed.screen,'setup')
+  assert.equal(f.catalog().nextOrder,before.nextOrder+1)
+  assert.deepEqual(f.catalog().target,before.target)
+  assert.ok(f.catalog().entries[0].hidden)
+  lockGame(f.game,f.dir).close()
+  const opened = await f.run([f.path])
+  await finish(opened)
+  assert.equal(f.catalog().entries[0].hidden,false)
+  assert.equal(f.catalog().target.key,gameKey(f.game))
+})
+
+test('unavailable build leaves all files untouched and invalid settings require explicit choice', async t => {
+  const f = fixture(t)
+  await finish(await f.run([f.path]))
+  const before = f.snapshot()
+  for (const args of [[],['--resume'],[f.path]]) {
+    const response = await f.run(args, {inspect: async () => ({status:'missing'})})
+    assert.equal(response.screen,'setup')
+    assert.equal(response.error, args.length > 0)
+    assert.deepEqual(f.snapshot(),before)
+  }
+  const config = join(f.dir,'config.json')
+  fs.writeFileSync(config, '{"bindings":{"a":"z","b":"z"}}',{mode:0o600})
+  const previous = f.catalog()
+  const choice = await f.run([f.path])
+  assert.equal(choice.screen,'settings-choice')
+  assert.ok(choice.settings.errors.length)
+  assert.deepEqual(f.catalog(),previous)
+  for (const choice of ['defaults','last-good']) {
+    const result = await f.run([f.path], {choice})
+    check(result)
+    assert.ok(result.settings.temporaryOnly)
+    assert.equal(result.settings.actual.bindings.a,'z')
+    await finish(result)
+    assert.equal(fs.readFileSync(config,'utf8'), '{"bindings":{"a":"z","b":"z"}}')
+  }
+})
+
+test('a corrupt catalog permits only verified paths, without changing visibility, orders or target', async t => {
+  const f = fixture(t)
+  await finish(await f.run([f.path]))
+  await hideGame(f.dir,f.game)
+  const primary = join(f.dir, 'library.json'), secondary = join(f.dir,'library.backup.json')
+  fs.writeFileSync(primary,'damaged')
+  const before = fs.readFileSync(secondary)
+  assert.equal((await f.run([])).screen, 'repair')
+  const opened = await f.run([f.path])
+  check(opened)
+  assert.match(opened.warning,/unavailable/)
+  assert.equal(opened.first.activity.status,'unlisted')
+  await finish(opened)
+  assert.equal(fs.readFileSync(primary,'utf8'),'damaged')
+  assert.deepEqual(fs.readFileSync(secondary),before)
+  fs.writeFileSync(join(f.dir,f.game.digest+'.srm'), 'orphan', {mode:0o600})
+  assert.equal((await f.run([f.path])).screen,'recovery')
+})
+
+test('lost indexes forbid journal replay and migration, while unrelated damage does not block a verified file', async t => {
+  const f = fixture(t)
+  const lock = lockGame(f.game, f.dir)
+  const dir = lock.dir
+  lock.close()
+  for (const name of ['game.json','game.previous.json','transition.json'])
+    fs.writeFileSync(join(dir,name),'damaged',{mode:0o600})
+  const before = snapshot(dir)
+  for (let restart=0; restart<2; restart++) {
+    const refused = await f.run([f.path])
+    assert.equal(refused.report.reason,'lost-indexes')
+    assert.deepEqual(refused.report.actions,['inspect','copy'])
+    assert.deepEqual(snapshot(dir),before)
+    assert.ok(!fs.existsSync(join(f.dir,f.game.digest+'.json.pid')))
+  }
+  const other = join(f.root,'other.gba')
+  fs.writeFileSync(other,testRom())
+  await finish(await f.run([other]))
+  assert.deepEqual(snapshot(dir),before)
+})
+
+for (const direct of [true,false]) test('v1 migration opens the exact picture before presentation, direct='+direct, async t => {
+  const f = fixture(t, await createV1(t, 2))
+  const old = fs.readFileSync(join(f.dir,f.id+'.json'))
+  const result = await f.run(direct ? [f.path] : [])
+  check(result)
+  assert.equal(result.runner.ready.resumed,true)
+  assert.equal(result.first.status.frameNumber,f.saved.frames)
+  const opaque = f.saved.pixels.map(value => value | 0xff000000)
+  assert.equal(f.pictures[0].pixels.length, opaque.length)
+  assert.equal(f.pictures[0].pixels.findIndex((value, i) => value !== opaque[i]), -1)
+  assert.equal(result.settings.requested.volume,70)
+  await finish(result)
+  assert.deepEqual(fs.readFileSync(join(f.dir,f.id+'.json')),old)
+  assert.equal(f.catalog().target.key,gameKey(f.game))
+})
+
+test('a direct path cannot cold boot or substitute a different save after Locate recorded legacy evidence', async t => {
+  const f = fixture(t, await createV1(t, 0))
+  fs.unlinkSync(join(f.dir,'last.json'))
+  assert.equal((await reconcileLibrary(f.dir))[0].status, 'locate')
+  const before = f.catalog()
+  const path = join(f.dir, f.id+'.json')
+  const original = fs.readFileSync(path)
+  const sidecar = join(f.dir,f.id+'.srm')
+  const memory = fs.readFileSync(sidecar)
+  fs.unlinkSync(path)
+  fs.unlinkSync(sidecar)
+  for (const modified of [false, true]) {
+    if (modified) {
+      fs.writeFileSync(path, original, {mode:0o600})
+      fs.writeFileSync(sidecar, Buffer.alloc(memory.length, 91), {mode:0o600})
+    }
+    const result = await f.run([f.path])
+    assert.equal(result.screen, 'recovery')
+    assert.equal(result.report.reason, 'conflict')
+    assert.deepEqual(f.catalog(),before)
+    assert.equal(f.pictures.length,0)
+  }
+  fs.writeFileSync(sidecar, memory)
+  await finish(await f.run([f.path]))
+  assert.equal(f.catalog().target.key,gameKey(f.game))
+})
+
+test('a missing v1 target goes to Locate and never starts another available title', async t => {
+  const f = fixture(t, await createV1(t, 1))
+  fs.renameSync(f.path, f.path+'.moved')
+  const result = await f.run([])
+  assert.equal(result.screen,'locate')
+  assert.deepEqual(result.entry.game,f.game)
+  assert.equal(f.catalog().target,null)
+  assert.equal(f.pictures.length,0)
+})
+
+test('a replaced path during the first picture cannot publish a library entry or retain a lock', async t => {
+  const f = fixture(t)
+  const failed = await f.run([f.path], {view:{async request(type, message) {
+    fs.writeFileSync(f.path,testRom())
+    const {session, branch, geometry, sequence, ticket} = message
+    return {session, branch, geometry, sequence, ticket, submitted:true}
+  }}})
+  assert.equal(failed.screen,'recovery')
+  assert.equal(f.catalog().target,null)
+  assert.equal(f.catalog().entries.length,0)
+  lockGame(f.game,f.dir).close()
+})
+
+test('direct reopen with a read-only library still requires an independently verified fenced game', async t => {
+  const f = fixture(t)
+  await finish(await f.run([f.path]))
+  await hideGame(f.dir,f.game)
+  const before = f.catalog()
+  const marker = join(f.dir,'migration.lock')
+  fs.unlinkSync(marker)
+  async function reopen(choice = 'defaults') {
+    fs.chmodSync(f.dir,0o500)
+    try {
+      const result = await f.run([f.path],{choice})
+      if (result.runner) await finish(result)
+      return result
+    } finally { fs.chmodSync(f.dir,0o700) }
+  }
+  assert.equal((await reopen(null)).screen,'settings-choice')
+  const result = await reopen()
+  check(result)
+  assert.equal(result.runner.ready.resumed,true)
+  assert.equal(result.first.activity.status,'unlisted')
+  assert.match(result.warning,/unavailable/)
+  assert.deepEqual(f.catalog(),before)
+  assert.equal(fs.existsSync(marker),false)
+  const catalog = join(f.dir,'library.json')
+  const original = fs.readFileSync(catalog)
+  fs.writeFileSync(catalog,'ambiguous')
+  assert.equal((await reopen()).screen,'repair')
+  fs.writeFileSync(catalog,original)
+  const folder = join(f.dir,'games',f.game.system,f.game.digest,'v1')
+  fs.mkdirSync(folder,{mode:0o700})
+  assert.equal((await reopen()).screen,'recovery')
+  fs.rmdirSync(folder)
+  fs.writeFileSync(marker,'blocked',{mode:0o400})
+  assert.equal((await reopen()).screen,'recovery')
+  fs.unlinkSync(marker)
+  const battery = join(f.dir,f.game.digest+'.srm')
+  fs.writeFileSync(battery,'unexpected',{mode:0o600})
+  assert.equal((await reopen()).screen,'recovery')
+  fs.unlinkSync(battery)
+  const barrier = join(f.dir,f.game.digest+'.json.pid')
+  fs.renameSync(barrier,barrier+'.aside')
+  assert.equal((await reopen()).screen,'recovery')
+  assert.equal(fs.existsSync(barrier),false)
+  assert.deepEqual(f.catalog(),before)
+})
+
+test('Home and Library reconcile v1 once and repair never restores a hidden title', async t => {
+  const {openMenu,repairFromMenu} = await import('../../ui/home.mjs')
+  const f = fixture(t,await createV1(t,3))
+  const calls = []
+  const options = {root:f.dir,async reconcile(root) {
+    const result = await reconcileLibrary(root)
+    calls.push(result[0]?.status)
+    return result
+  }}
+  const home = await openMenu(parseCommand(['--menu']),options)
+  assert.deepEqual(home.model.items.map(item=>item.id),['console','settings','quit'])
+  assert.deepEqual(calls,['registered'])
+  const before = f.catalog()
+  const game = join(f.dir,'games','gba',f.id)
+  const missing = await openMenu(parseCommand([]),{root:f.dir,inspect:async()=>({status:'missing'})})
+  assert.equal(missing.screen,'setup')
+  assert.equal(missing.report.build.status,'missing')
+  assert.match(missing.model.description,/npm run core/)
+  const index = fs.readFileSync(join(game,'game.json'))
+  const listing = await openMenu(parseCommand(['library']),options)
+  assert.equal(listing.catalog.entries[0].legacy.status,'registered')
+  assert.deepEqual(f.catalog(),before)
+  assert.deepEqual(fs.readFileSync(join(game,'game.json')),index)
+  await hideGame(f.dir,f.game)
+  const hidden = f.catalog()
+  for (const back of ['home','recovery']) {
+    fs.writeFileSync(join(f.dir,'library.json'),'corrupt')
+    const repair = await openMenu(parseCommand(['--menu']),options)
+    assert.ok(repair.model.items.some(item=>item.id==='repair'))
+    const page = await repairFromMenu({...options,back})
+    assert.equal(page.screen,'home')
+    assert.equal(calls.at(-1),'hidden')
+    assert.ok(!page.model.items.some(item=>item.id==='library'||item.id==='repair'))
+    assert.deepEqual(f.catalog(),hidden)
+    assert.deepEqual(fs.readFileSync(join(game,'game.json')),index)
+  }
+  assert.equal((await openMenu(parseCommand([]),options)).screen,'home')
+})
+
+test('Open game launches a quoted local path through the verified runner and restores its checkpoint',async t=>{
+  const {picker} = await import('../../ui/picker.mjs')
+  const f = fixture(t)
+  const path = join(f.root,'- Island $USER & clouds.gba')
+  fs.renameSync(f.path,path)
+  const page = picker('open',{root:f.dir,cwd:f.root,scripted:true,audioSink:'silent',pane:{epoch:1},
+    view:{async request(_,message) {
+      const {session,branch,geometry,sequence,ticket} = message
+      return {session,branch,geometry,sequence,ticket,submitted:true}
+    }}})
+  page.handle({type:'paste',text:'"'+path+'"'})
+  const enter = () => page.handle({type:'ui',key:{name:'return'}})
+  const first = await enter()
+  check(first)
+  const at = await first.runner.request('advance',{},115)
+  await finish(first)
+  assert.equal(f.catalog().entries[0].path,path)
+  const second = await enter()
+  check(second)
+  assert.equal(second.runner.ready.resumed,true)
+  assert.equal(second.first.status.frameNumber,at.status.frameNumber)
+  await finish(second)
+})
+
+import {keypadLog} from '../../fixtures/keypad.mjs'
+import {playSession} from '../../ui/play.mjs'
+
+function playFixture(result,source='kitty') {
+  let clock=0
+  const play=playSession(result,{pane:{epoch:1,source},now:()=>clock})
+  const key=(name,down=true,extra={})=>play.input({type:'key',key:{name,eventType:down?'press':'release',...extra}},clock)
+  async function tap(name) {
+    const intent=await key(name)
+    await key(name,false)
+    return intent
+  }
+  async function advance(ms) {
+    const reply=await result.runner.request('advance',{},clock+=ms)
+    play.update(reply)
+    return reply
+  }
+  function paint() { play.focus.presented(play.focus.status().epoch) }
+  return {play,key,tap,advance,paint}
+}
+
+test('Play sends the ten physical controls and quick settings through one real game owner',async t=>{
+  const f=fixture(t)
+  // The scripted clock has no consumer for an offline device ring.
+  const result=await f.run([f.path],{audioSink:'silent'})
+  check(result)
+  const {play,key,tap,advance}=playFixture(result)
+  assert.match(play.picture().label,/Pause.*Detach.*My test/)
+  await advance(50)
+  for (const [bit,name] of ['z','x','backspace','return','right','left','up','down','s','a'].entries()) {
+    await key(name)
+    await advance(40)
+    const trace=keypadLog((await result.runner.request('memory')).result)
+    assert.equal(trace.samples.at(-1),1<<bit,name)
+    await key(name,false)
+    await advance(40)
+  }
+  await key('space')
+  assert.equal((await advance(50)).status.speed,4)
+  assert.equal(play.picture().toast,'4×')
+  await key('space',false)
+  assert.equal((await advance(10)).status.speed,1)
+  await tap('h')
+  assert.ok(play.picture().hideHud)
+  await tap('m')
+  assert.equal(play.picture().toast,'Muted')
+  assert.equal(play.audio.muted,true)
+  await tap('+')
+  await tap('+')
+  await tap('-')
+  assert.equal(play.audio.volume,70)
+  await tap('f')
+  assert.equal(play.picture().layout,'Fill')
+  await tap('f')
+  assert.equal(play.picture().layout,'Integer')
+  await tap('p')
+  assert.equal(play.picture().smooth,true)
+  await tap('g')
+  assert.equal(play.picture().video,'Fast')
+  await tap('p')
+  assert.equal(play.picture().toast,'Sharp only')
+  await tap('g')
+  assert.equal(play.picture().video,'Blocks')
+  await play.draw()
+  await advance(750)
+  await advance(750)
+  assert.equal(play.picture().toast,'')
+  assert.equal((await tap('escape')).screen,'pause')
+  play.focus.presented(play.focus.status().epoch)
+  assert.equal((await play.resume())?.kind,'play')
+  play.focus.presented(play.focus.status().epoch)
+  assert.equal((await key('d',true,{ctrl:true})).kind,'detach')
+  await finish(result)
+  const file=join(f.dir,'games','gba',f.game.digest,'settings.json')
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)).overrides,
+    {statusRow:false,volume:70,muted:true,layout:'integer',smooth:true,video:'blocks'})
+  const resumed=await f.run(['--resume'])
+  check(resumed)
+  assert.equal(resumed.first.audio.muted,true)
+  assert.equal(resumed.settings.actual.volume,70)
+  assert.equal(resumed.settings.actual.statusRow,false)
+  await finish(resumed)
+})
+
+test('searchable Pause never wakes a sleeping session. Resume consumes the wake at normal speed',async t=>{
+  const f=fixture(t)
+  await finish(await f.run([f.path]))
+  const result=await f.run(['--resume-paused'])
+  check(result)
+  const {play,tap,key,advance,paint}=playFixture(result)
+  const frame=play.status.frameNumber
+  assert.match(play.picture().label,/Press a key/)
+  const menu=await tap('f1')
+  assert.equal(menu.screen,'pause')
+  paint()
+  assert.deepEqual(menu.model.items.map(row=>row.id),['resume','return-home','detach','slots','settings'])
+  assert.deepEqual(menu.model.aside.frame.pixels,f.pictures.at(-1).pixels)
+  menu.handle(await tap('/'))
+  paint()
+  menu.handle(await play.input({type:'paste',text:'slots'},0))
+  assert.equal(menu.model.items.length,1)
+  menu.handle(await tap('escape'))
+  paint()
+  assert.equal(menu.model.items.length,5)
+  await tap('escape')
+  assert.deepEqual(play.status.reasons,['wake'])
+  assert.equal((await advance(100)).status.frameNumber,frame)
+  assert.equal(play.audio.running,false)
+  await play.draw()
+  await tap('x')
+  assert.deepEqual(play.status.reasons,[])
+  await advance(40)
+  assert.equal(keypadLog((await result.runner.request('memory')).result).samples.at(-1),0)
+  await key('space')
+  await advance(20)
+  assert.equal(play.status.speed,4)
+  const next=await tap('?')
+  assert.equal(play.status.speed,1)
+  assert.equal(play.audio.running,false)
+  paint()
+  const paused=play.status.frameNumber
+  await advance(250)
+  assert.equal(play.status.frameNumber,paused)
+  assert.equal(next.handle(await tap('return')).kind,'resume')
+  await play.resume()
+  assert.equal(play.status.paused,false)
+  assert.equal(play.status.speed,1)
+  await finish(result)
+})
+
+test('an invalid scope keeps quick changes temporary and overrides the hidden row with a warning',async t=>{
+  const f=fixture(t)
+  const config=join(f.dir,'config.json')
+  fs.writeFileSync(config,'bad',{mode:0o600})
+  const result=await f.run([f.path],{choice:'defaults'})
+  check(result)
+  const {play,tap}=playFixture(result)
+  await tap('h')
+  await tap('-')
+  assert.equal(play.settings.requested.volume,50)
+  assert.equal(play.settings.requested.statusRow,false)
+  assert.equal(play.picture().hideHud,false)
+  assert.match(play.picture().label,/Temporary settings/)
+  await finish(result)
+  assert.equal(fs.readFileSync(config,'utf8'),'bad')
+  assert.ok(!fs.existsSync(join(f.dir,'games','gba',f.game.digest,'settings.json')))
+})
+
+test('choosing Resume from search clears wake and quarantines Enter',async t=>{
+  const f=fixture(t)
+  await finish(await f.run([f.path]))
+  const result=await f.run(['--resume-paused'])
+  check(result)
+  const {play,key,tap,paint,advance}=playFixture(result)
+  const menu=await tap('f1')
+  paint()
+  menu.handle(await tap('/'))
+  paint()
+  for (const letter of 'res') menu.handle(await tap(letter))
+  paint()
+  assert.equal(menu.handle(await key('return')).kind,'resume')
+  assert.equal((await play.resume())?.kind,'play')
+  assert.deepEqual(play.status.reasons,[])
+  assert.equal(play.status.speed,1)
+  assert.equal(play.focus.status().owner,'play')
+  await play.draw()
+  await key('return')
+  await key('return',false)
+  await advance(36)
+  assert.equal(keypadLog((await result.runner.request('memory')).result).samples.at(-1),0)
+  await finish(result)
+})
+
+import {settingsMenu,settingsChoice} from '../../ui/settings.mjs'
+function chooseItem(menu,id) {
+  const index=menu.model.items.findIndex(item=>item.id===id)
+  assert.ok(index>=0,id)
+  const press=name=>menu.handle({type:'ui',key:{name}})
+  press('home')
+  for (let i=0;i<index;i++) press('down')
+  return press('return')
+}
+
+test('Pause edits use the live owner, apply volume and toggle, and stop writing both scopes after an external edit',async t=>{
+  const f=fixture(t)
+  const result=await f.run([f.path],{audioSink:'silent'})
+  check(result)
+  const {play,advance,tap,paint}=playFixture(result)
+  await assert.rejects(play.preferences({op:'read'}))
+  const paused=await tap('f1')
+  paint()
+  let page=await settingsMenu({play,frame:paused.model.aside.frame})
+  assert.equal(page.scope,'game')
+  page=await chooseItem(page,'volume')
+  assert.equal(play.audio.volume,70)
+  page=await chooseItem(page,'speedMode')
+  assert.equal(page.report.actual.speedMode,'toggle')
+  page=await chooseItem(page,'scope')
+  assert.equal(page.scope,'user')
+  fs.writeFileSync(join(f.dir,'config.json'),'changed',{mode:0o600})
+  page=await chooseItem(page,'volume')
+  assert.match(page.model.warning,/Temporary/)
+  page=await chooseItem(page,'scope')
+  page=await chooseItem(page,'volume')
+  assert.equal(play.audio.volume,80)
+  await play.resume()
+  await play.draw()
+  await tap('space')
+  assert.equal((await advance(50)).status.speed,4)
+  await tap('space')
+  assert.equal((await advance(50)).status.speed,1)
+  await tap('-')
+  assert.equal(play.audio.volume,70)
+  await finish(result)
+  assert.equal(fs.readFileSync(join(f.dir,'config.json'),'utf8'),'changed')
+  const file=join(f.dir,'games','gba',f.game.digest,'settings.json')
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)).overrides,{volume:70,speedMode:'toggle'})
+})
+
+test('game reset before launch checks the exact reviewed settings before backing up',async t=>{
+  const f=fixture(t)
+  await finish(await f.run([f.path]))
+  const file=join(f.dir,'games','gba',f.game.digest,'settings.json')
+  fs.writeFileSync(file,'invalid',{mode:0o600})
+  const before=await f.run([f.path])
+  assert.equal(before.screen,'settings-choice')
+  const choose=report=>chooseItem(chooseItem(settingsChoice(report),'reset'),'reset').choice
+  const choice=choose(before.settings)
+  fs.writeFileSync(file,'updated')
+  const stale=await f.run([f.path],{choice})
+  assert.equal(stale.screen,'settings-choice')
+  assert.equal(fs.readFileSync(file,'utf8'),'updated')
+  const fresh=await f.run([f.path],{choice:choose(stale.settings)})
+  check(fresh)
+  assert.equal(fresh.settings.temporaryOnly,false)
+  assert.equal(fresh.runner.ready.resumed,true)
+  await finish(fresh)
+  assert.ok(f.snapshot().some(([path,bytes])=>path.includes('backup')&&bytes?.toString()==='updated'))
+})
+
+import {recoveryMenu} from '../../ui/recovery.mjs'
+import {classifyIndexes} from '../../storage/index.mjs'
+import {readGeneration} from '../../storage/generation.mjs'
+import {cartridgeRom} from '../../fixtures/cartridges.mjs'
+
+async function damagedGame(t,damage) {
+  const f=fixture(t)
+  fs.writeFileSync(f.path,cartridgeRom('sram'))
+  const game=readGba(f.path).identity
+  for (const ms of [380,420]) {
+    const result=await f.run([f.path],{audioSink:'silent'})
+    check(result)
+    await result.runner.request('advance',{},ms)
+    await finish(result)
+  }
+  const lock=lockGame(game,f.dir)
+  let earlier
+  try {
+    const history=classifyIndexes(lock).current.index.histories[0]
+    earlier=readGeneration(lock,history.previous)
+    if (damage==='both' || damage==='primary') fs.unlinkSync(join(lock.dir,'game.json'))
+    if (damage==='both') fs.unlinkSync(join(lock.dir,'game.previous.json'))
+    if (damage==='state') fs.unlinkSync(join(lock.dir,'generations',history.current.id,'state.bin'))
+  } finally { lock.close() }
+  let menu,choices
+  for (let pass=0;pass<2;pass++) {
+    const failure=await f.run([f.path])
+    assert.equal(failure.screen,'recovery')
+    menu=await recoveryMenu({...failure,root:f.dir})
+    const ids=menu.model.items.map(item=>item.id)
+    if (!pass) {
+      choices=ids
+      await menu.close()
+    } else {
+      t.after(menu.close)
+      assert.deepEqual(ids,choices)
+    }
+  }
+  return {...f,game,menu,earlier}
+}
+
+async function pathPrompt(menu,id,path) {
+  const field=await chooseItem(menu,id)
+  assert.equal(field.owner,'field')
+  await field.handle({type:'paste',text:path})
+  return field.handle({type:'ui',key:{name:'return'}})
+}
+
+for (const damage of ['state','primary']) test('Recovery restores the precise earlier save after '+damage+' loss',async t=>{
+  const f=await damagedGame(t,damage)
+  const destination=join(f.root,'kept')
+  const before=f.snapshot()
+  const prompt=await pathPrompt(f.menu,'restore-earlier',destination)
+  assert.match(prompt.model.consequence,/Checkpoint from/)
+  assert.throws(()=>lockGame(f.game,f.dir),{code:'EBUSY'})
+  const again=await chooseItem(prompt,'cancel')
+  assert.ok(!fs.existsSync(destination))
+  assert.deepEqual(f.snapshot(),before)
+  const confirm=await pathPrompt(again,'restore-earlier',destination)
+  const replay=await chooseItem(confirm,'accept')
+  assert.equal(replay.kind,'retry',replay.model?.warning)
+  assert.ok(fs.existsSync(join(destination,'backup.json')))
+  const lock=lockGame(f.game,f.dir)
+  try {
+    const base=classifyIndexes(lock).current.index
+    assert.deepEqual(base.pins,[replay.ref])
+    assert.deepEqual(readGeneration(lock,replay.ref),f.earlier)
+  } finally { lock.close() }
+  const resumed=await f.run(['--resume-paused'])
+  check(resumed)
+  assert.equal(resumed.first.status.frameNumber,f.earlier.manifest.frameNumber)
+  assert.equal(resumed.first.status.activeMs,f.earlier.manifest.activeMs)
+  assert.deepEqual(Buffer.from(f.pictures.at(-1).pixels.buffer),f.earlier.payloads.frame)
+  assert.deepEqual((await resumed.runner.request('memory')).result,f.earlier.payloads.battery)
+  await finish(resumed)
+})
+
+test('Recovery offers only inspection and a new copy after both indexes are lost',async t=>{
+  const f=await damagedGame(t,'both')
+  assert.deepEqual(f.menu.model.items.map(item=>item.id),['inspect','copy','cancel'])
+  const before=f.snapshot()
+  const page=await pathPrompt(f.menu,'copy',join(f.root,'raw backup'))
+  assert.match(page.model.warning,/unverified/)
+  assert.deepEqual(f.snapshot(),before)
+  const info=await chooseItem(page,'inspect')
+  assert.match(info.model.description,/Index missing/)
+  await f.menu.close()
+})
+
+test('cartridge trial requires a separate review after backup and can be cancelled and repeated',async t=>{
+  const f=await damagedGame(t,'state')
+  const before=f.snapshot()
+  const confirm=await pathPrompt(f.menu,'trial',join(f.root,'first copy'))
+  assert.equal(confirm.owner,'confirm',confirm.model.warning)
+  assert.match(confirm.model.consequence,/last in-game save/)
+  assert.match(confirm.model.consequence,/32768 bytes/)
+  const back=await chooseItem(confirm,'cancel')
+  assert.deepEqual(f.snapshot(),before)
+  const retry=await pathPrompt(back,'trial',join(f.root,'second copy'))
+  const result=await chooseItem(retry,'accept')
+  assert.equal(result.kind,'retry',result.model?.warning)
+  const restored=await f.run(['--resume-paused'])
+  check(restored)
+  assert.equal(restored.runner.ready.resumed,true)
+  await finish(restored)
+})
+
+test('retrying a video fallback never saves the downgrade or cycles away from the requested mode',async t=>{
+  const f=fixture(t)
+  const result=await f.run([f.path])
+  check(result)
+  const {tap,play}=playFixture(result)
+  play.output.reason='Upload failed'
+  play.output.protocol='blocks'
+  for (let i=0;i<2;i++) {
+    assert.equal((await tap('g')).kind,'retry-video')
+    assert.equal(play.settings.requested.video,'sharp')
+    assert.equal(fs.existsSync(join(f.dir,'games','gba',f.game.digest,'settings.json')),false)
+  }
+  play.output.reason=''
+  await tap('g')
+  assert.equal(play.settings.requested.video,'fast')
+  play.output.reason='Graphics unconfirmed'
+  await tap('g')
+  assert.equal(play.settings.requested.video,'fast')
+  await finish(result)
+  const resumed=await f.run(['--resume'])
+  check(resumed)
+  assert.equal(resumed.settings.requested.video,'fast')
+  await finish(resumed)
+})
+
+test('slot commands under the runner lock preserve Undo through detach and exact reopen',async t=>{
+  const f=fixture(t)
+  const result=await f.run([f.path],{audioSink:'silent'})
+  check(result)
+  const {runner}=result
+  const slot=async (action,revision,other={})=>(await runner.request('slots',{action,revision,...other})).result
+  await assert.rejects(slot('read'))
+  const first=await runner.request('advance',{},110)
+  const one=(await runner.request('memory')).result
+  await runner.request('event',{type:'menu'})
+  const start=await slot('read')
+  assert.equal(start.slots.length,3)
+  assert.equal((await slot('save',start.revision,{number:1,name:'At the bridge'})).status,'committed')
+  const saved=await slot('read')
+  assert.equal(saved.slots[0].name,'At the bridge')
+  await runner.request('event',{type:'resume'})
+  const second=await runner.request('advance',{},470)
+  const two=(await runner.request('memory')).result
+  assert.notDeepEqual(one,two)
+  await runner.request('event',{type:'menu'})
+  assert.equal((await slot('load',saved.revision,{number:1,confirmed:'load'})).status,'completed')
+  assert.deepEqual((await runner.request('memory')).result,one)
+  const loaded=(await runner.request('status')).status
+  assert.equal(loaded.frameNumber,first.status.frameNumber)
+  assert.deepEqual(loaded.reasons,['menu'])
+  await finish(result)
+  const resumed=await f.run(['--resume-paused'],{audioSink:'silent'})
+  check(resumed)
+  const next=resumed.runner
+  await next.request('event',{type:'menu'})
+  const state=(await next.request('slots',{action:'read'})).result
+  assert.equal(state.undo.frameNumber,second.status.frameNumber)
+  const undone=await next.request('slots',{action:'undo',revision:state.revision,confirmed:'undo'})
+  assert.equal(undone.result.status,'completed')
+  assert.equal(undone.status.activeMs,second.status.activeMs)
+  assert.deepEqual((await next.request('memory')).result,two)
+  assert.equal((await next.request('slots',{action:'read'})).result.undo,null)
+  await finish(resumed)
+})
+
+import {slotsMenu} from '../../ui/slots.mjs'
+import {clockRom} from '../../fixtures/cartridges.mjs'
+import {readBackup} from '../../storage/portable.mjs'
+
+function selectById(page,id) {
+  const index=page.model.items.findIndex(item=>item.id===id)
+  assert.ok(index>=0,page.screen+' is missing '+id)
+  const press=name=>page.handle({type:'ui',key:{name}})
+  press('home')
+  for (let i=0;i<index;i++) press('down')
+  return press('return')
+}
+async function enterPath(page,text) {
+  assert.equal(page.owner,'field')
+  await page.handle({type:'paste',text})
+  return page.handle({type:'ui',key:{name:'return'}})
+}
+
+test('portable save review, failed backup, cancel and adoption preserve the frozen source or start from the verified copy',async t=>{
+  const f=fixture(t)
+  fs.writeFileSync(f.path,cartridgeRom('sram'))
+  const result=await f.run([f.path],{audioSink:'silent'})
+  check(result)
+  const {play,tap,advance}=playFixture(result)
+  await advance(360)
+  await tap('f1')
+  const memory=async ()=>(await result.runner.request('memory')).result
+  const before=await memory()
+  const saved=join(f.root,'original')
+  const portable=async ()=>selectById(await slotsMenu(play),'portable')
+  const prompt=await enterPath(selectById(await portable(),'cartridge'),saved)
+  assert.match(prompt.model.consequence,/sram · 32768 bytes · Clock none/)
+  assert.ok(prompt.model.consequence.includes(saved))
+  assert.equal((await selectById(prompt,'accept')).screen,'slots')
+  assert.deepEqual(readBackup(saved).battery,before)
+  await result.runner.request('event',{type:'resume'})
+  await result.runner.request('key',{action:'a',down:true,source:'kitty'})
+  await advance(360)
+  await result.runner.request('event',{type:'menu'})
+  const current=await memory()
+  assert.notDeepEqual(current,before)
+  const position=play.status.frameNumber
+  async function trial(path) {
+    const choose=await enterPath(selectById(await portable(),'import'),saved)
+    const review=await enterPath(choose,path)
+    for (const value of [saved,path,'sram','32768','Clock none']) assert.ok(review.model.consequence.includes(value))
+    return selectById(review,'accept')
+  }
+  const failed=await trial(saved)
+  assert.equal(failed.screen,'slots')
+  assert.match(failed.model.warning,/verify/)
+  assert.deepEqual(await memory(),current)
+  const proposed=await trial(join(f.root,'cancelled'))
+  assert.equal(proposed.screen,'confirm')
+  assert.match(proposed.model.consequence,/in-game save/)
+  await proposed.handle({type:'cancel'})
+  assert.deepEqual(await memory(),current)
+  assert.equal(play.status.frameNumber,position)
+  await trial(join(f.root,'unconfirmed'))
+  const refreshed=await play.slots({action:'read'})
+  assert.equal((await play.slots({action:'adopt',confirmed:'adopt',revision:refreshed.revision})).status,'unavailable')
+  assert.deepEqual(await memory(),current)
+  const backup=join(f.root,'backup')
+  const final=await trial(backup)
+  assert.deepEqual(fs.readFileSync(join(backup,'frozen','battery.srm')),current)
+  const after=await selectById(final,'accept')
+  assert.equal(after.screen,'slots')
+  assert.equal(play.status.activeMs,0)
+  // This fixture increments the first byte once per cold boot. Import
+  // runs the cartridge, while a checkpoint restore must not run it again.
+  const booted=Buffer.from(before)
+  booted[0]++
+  assert.deepEqual(await memory(),booted)
+  assert.deepEqual(readBackup(saved).battery,before)
+  await finish(result)
+  const restarted=await f.run(['--resume-paused'])
+  check(restarted)
+  assert.deepEqual((await restarted.runner.request('memory')).result,booted)
+  await finish(restarted)
+})
+
+test('a delayed trial returns to adoption review after retry, with Cancel still available',async()=>{
+  const history=[]
+  const state={status:'ready',revision:1,slots:[],portable:true}
+  const play={info:{snapshots:true},title:'Fixture',async slots({action}){
+    history.push(action)
+    if (action==='read') return state
+    if (action==='inspect') return {header:{game:{system:'gba',digest:'a'.repeat(64)},
+      cartridge:'sram',size:32768,clock:'none',ref:{hash:'b'.repeat(64)}}}
+    if (action==='trial') return {status:'uncertain'}
+    if (action==='retry') return {verified:true,explanation:'Start from the in-game save.'}
+    if (action==='cancel') return {status:'cancelled'}
+    assert.fail(action)
+  }}
+  const portable=selectById(await slotsMenu(play),'portable')
+  const backup=await enterPath(selectById(portable,'import'),'/source')
+  const interrupted=await selectById(await enterPath(backup,'/backup'),'accept')
+  assert.equal(interrupted.screen,'slot-retry')
+  const confirm=await selectById(interrupted,'retry')
+  assert.equal(confirm.owner,'confirm')
+  assert.match(confirm.model.consequence,/Start from the in-game save/)
+  await selectById(confirm,'cancel')
+  assert.deepEqual(history,['read','inspect','trial','retry','cancel','read'])
+})
+
+test('a clock game offers a complete checkpoint and the owner denies a forced cartridge export',async t=>{
+  const f=fixture(t)
+  fs.writeFileSync(f.path,clockRom())
+  const result=await f.run([f.path],{audioSink:'silent'})
+  check(result)
+  const {play,tap,advance}=playFixture(result)
+  await advance(420)
+  await tap('f1')
+  const portable=selectById(await slotsMenu(play),'portable')
+  assert.match(portable.model.description,/clock/)
+  assert.deepEqual(portable.model.items.map(i=>i.id),['checkpoint'])
+  const destination=join(f.root,'clock')
+  await assert.rejects(play.slots({action:'export',kind:'cartridge',destination,confirmed:'export'}),{code:'EUNSUPPORTED'})
+  assert.ok(!fs.existsSync(destination))
+  const prompt=await enterPath(selectById(portable,'checkpoint'),destination)
+  assert.match(prompt.model.consequence,/Clock included/)
+  await selectById(prompt,'accept')
+  assert.ok(readBackup(destination).payloads.clock)
+  await finish(result)
+})
+
+test('a moved game during cartridge confirmation invalidates the trial and permits a new review',async t=>{
+  const f=await damagedGame(t,'state')
+  const before=f.snapshot()
+  const trial=await pathPrompt(f.menu,'trial',join(f.root,'first backup'))
+  const away=join(f.root,'moved.gba')
+  fs.renameSync(f.path,away)
+  const failed=await chooseItem(trial,'accept')
+  assert.match(failed.model.warning,/Could not confirm/)
+  fs.renameSync(away,f.path)
+  assert.deepEqual(f.snapshot(),before)
+  const fresh=await pathPrompt(failed,'trial',join(f.root,'fresh backup'))
+  assert.equal(fresh.owner,'confirm',fresh.model?.warning ?? fresh.kind ?? fresh.screen)
+  assert.equal((await chooseItem(fresh,'accept')).kind,'retry')
+  await finish(await f.run(['--resume-paused']))
+})
+
+test('two path launches under catalog failure keep distinct owners and hidden IDs private',async t=>{
+  const f=fixture(t)
+  const other=join(f.root,'Second.gba')
+  fs.writeFileSync(other,testRom())
+  const b=readGba(other).identity
+  await finish(await f.run([f.path]))
+  await finish(await f.run([other]))
+  const id='gba:'+f.game.digest
+  await hideGame(f.dir,f.game)
+  const hidden=f.catalog()
+  assert.equal(hidden.target.key,gameKey(b))
+  const denied=await f.run(['resume',id])
+  assert.equal(denied.screen,'library')
+  assert.equal(denied.error,true)
+
+  const file=join(f.dir,'library.json')
+  const intact=fs.readFileSync(file)
+  fs.writeFileSync(file,'damaged')
+  assert.equal((await f.run(['resume',id])).screen,'repair')
+  const a=await f.run([f.path])
+  check(a)
+  assert.equal(a.first.activity.status,'unlisted')
+  assert.match(a.warning,/unavailable/)
+  assert.throws(()=>lockGame(f.game,f.dir),{code:'EBUSY'})
+  assert.equal(fs.readFileSync(file,'utf8'),'damaged')
+  fs.writeFileSync(file,intact)
+  fs.chmodSync(f.dir,0o500)
+  try {
+    const second=await f.run([other],{choice:'defaults'})
+    check(second)
+    assert.match(second.warning,/unavailable/)
+    assert.equal(second.first.activity.status,'unlisted')
+    assert.throws(()=>lockGame(b,f.dir),{code:'EBUSY'})
+    await finish(second)
+    assert.throws(()=>lockGame(f.game,f.dir),{code:'EBUSY'})
+    await finish(a)
+  } finally { fs.chmodSync(f.dir,0o700) }
+  for (const identity of [f.game,b]) lockGame(identity,f.dir).close()
+  assert.deepEqual(f.catalog(),hidden)
+  assert.equal((await f.run(['resume',id])).screen,'library')
+  await finish(await f.run([f.path]))
+  assert.equal(f.catalog().target.key,gameKey(f.game))
+  const byId=await f.run(['resume',id])
+  assert.equal(byId.runner.ready.resumed,true)
+  await finish(byId)
+})

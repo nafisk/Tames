@@ -19,7 +19,7 @@ if (process.argv.includes('--stall')) {
 
 async function preparation() {
   const warmup=10, samples=60
-  console.log('Preparation only · no terminal writes or live audio. Run metrics.test.mjs for PTY and runner checks.')
+  console.log('Preparation only · no terminal writes or live audio. Run tests/runtime/metrics.test.mjs for PTY and runner checks.')
   async function measure(name, operation) {
     const times=[]
     for (let i=0;i<warmup+samples;i++) {

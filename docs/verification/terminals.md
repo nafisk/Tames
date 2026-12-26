@@ -27,7 +27,7 @@ python3 fixtures/matrix-pty.py
 python3 fixtures/pane-pty.py
 python3 fixtures/pane-pty.py --home
 python3 fixtures/pane-pty.py --library
-node --experimental-ffi --test --test-concurrency=1 input.test.mjs pane.test.mjs lifecycle.test.mjs controls.test.mjs resume.test.mjs bindings.test.mjs settings.test.mjs sound.test.mjs ui.test.mjs save-failure.test.mjs slots.test.mjs display.test.mjs
+node --experimental-ffi --test --test-concurrency=1 tests/terminal/input.test.mjs tests/terminal/pane.test.mjs tests/runtime/lifecycle.test.mjs tests/ui/controls.test.mjs tests/data/storage/resume.test.mjs tests/ui/bindings.test.mjs tests/data/settings.test.mjs tests/runtime/sound.test.mjs tests/ui/ui.test.mjs tests/data/storage/save-failure.test.mjs tests/data/storage/slots.test.mjs tests/terminal/display.test.mjs
 ```
 
 The default matrix command covers the two simulated environments and the keyboard walkthroughs. For a live run, open a dedicated terminal at the target size and run `python3 fixtures/matrix-pty.py --live`. For the cross-terminal test, call the fixture’s `play` with `Relay` and the same dedicated temporary directory for a Rex and Ghostty pair. Select `previous=True` on the second run. Keep the marker file and its directory separate from personal games.
