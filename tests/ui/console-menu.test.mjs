@@ -1,4 +1,5 @@
 import {test} from 'node:test'
+import {libraryPages} from '../../src/app/library.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import {join} from 'node:path'
@@ -23,12 +24,10 @@ import {browse} from '../../src/data/library/query.mjs'
 import {resolveLaunch} from '../../src/app/launch.mjs'
 import {openVerified} from '../../src/app/controller.mjs'
 import {parseCommand} from '../../src/app/cli.mjs'
-import {openMenu} from '../../src/ui/screens/home.mjs'
-import {consoleMenu} from '../../src/ui/screens/console.mjs'
-import {library} from '../../src/ui/screens/library.mjs'
-import {addGameScreen} from '../../src/ui/screens/add.mjs'
-import {navigation} from '../../src/ui/navigation.mjs'
+import {navigation} from '../../src/app/routes.mjs'
 import {layout} from '../../src/ui/layouts/layout.mjs'
+
+const {openMenu, consoleMenu, library, addGameScreen} = libraryPages
 
 const hit = (page, name, extra = {}) => page.handle({type: 'ui', key: {name, ...extra}})
 const cancel = page => page.handle({type: 'cancel'})

@@ -9,8 +9,8 @@ import {inputFocus} from '../ui/controls/focus.mjs'
 import {paintScreen} from '../ui/screen.mjs'
 import {playSession} from '../ui/screens/play.mjs'
 import {leaveDecision} from '../ui/screens/pause.mjs'
-import {openMenu} from '../ui/screens/home.mjs'
-import {navigation} from '../ui/navigation.mjs'
+import {libraryPages} from './library.mjs'
+import {navigation} from './routes.mjs'
 
 function usage(publicMessage) {
   throw Object.assign(Error('Launch failed.'),{publicMessage})
@@ -19,7 +19,8 @@ function usage(publicMessage) {
 // Only the controller reads the terminal. Game edges go straight to the
 // runner, independent of the view. Menus serialize their own decisions.
 export async function runApplication(request,{root=home,measure=false,audioSink,observe,
-  scripted=false,resolve=resolveLaunch}={}) {
+  scripted=false,resolve=resolveLaunch,pages=libraryPages}={}) {
+  const {openMenu} = pages
   const explicit=['resume','open','demo'].includes(request.kind)
   const initial=await resolve(request,{root})
   if (explicit && initial.error && ['open','library','home','setup'].includes(initial.screen))
@@ -29,7 +30,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
   let focus=inputFocus({owner:'menu',resolve:()=>undefined})
   const context=()=>({pane,runner:game?.runner,play})
   const refresh=()=>owner.pane.refresh('retry')
-  const nav=navigation({root,flags:request.flags,context,open,refresh,
+  const nav=navigation({pages,root,flags:request.flags,context,open,refresh,
     changed:current=>{if (current && page===current) redraw()}})
 
   function problem(error) {

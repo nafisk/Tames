@@ -413,7 +413,7 @@ for (const phase of ['source', 'target']) {
 }
 
 import {slotService} from '../../../src/data/storage/slot-service.mjs'
-import {slotsMenu} from '../../../src/ui/screens/slots.mjs'
+import {slotsMenu} from '../../../src/app/routes.mjs'
 import {layout} from '../../../src/ui/layouts/layout.mjs'
 import {inputFocus} from '../../../src/ui/controls/focus.mjs'
 

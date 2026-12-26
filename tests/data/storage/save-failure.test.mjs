@@ -263,7 +263,7 @@ test('discarding a failed initial stage permits a clean open when nothing surviv
   await next.runner.close()
 })
 
-import {recoveryMenu} from '../../../src/ui/screens/recovery.mjs'
+import {recoveryMenu} from '../../../src/app/routes.mjs'
 import {inputFocus} from '../../../src/ui/controls/focus.mjs'
 
 test('failed detach offers recovery with field paste, escape, explicit discard and fresh retry',async t=>{

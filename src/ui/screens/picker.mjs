@@ -1,38 +1,20 @@
-import fs from 'node:fs'
-import {dirname,extname,join,resolve} from 'node:path'
-import {openVerified} from '../../app/controller.mjs'
-import {pastedPath} from '../../data/library/import.mjs'
 import {menu} from '../menu.mjs'
-import {reviewAdd} from './import.mjs'
 import {textField} from '../field.mjs'
-
-function choices(directory,adding) {
-  const items = []
-  if (adding) items.push({id:'choose',label:'Add this folder',path:directory,action:'Preview'})
-  if (directory!==dirname(directory)) items.push({id:'folder',label:'..',path:dirname(directory)})
-  const files = fs.readdirSync(directory,{withFileTypes:true})
-    .filter(file=>!file.name.startsWith('.') && (file.isDirectory() ||
-      file.isFile() && extname(file.name).toLowerCase()==='.gba'))
-    .sort((a,b)=>Number(b.isDirectory())-Number(a.isDirectory()) || a.name.localeCompare(b.name))
-  for (const file of files) items.push({id:file.isDirectory()?'folder':'choose',
-    label:file.name+(file.isDirectory()?'/':''),path:join(directory,file.name)})
-  return items
-}
 
 // The typed path takes precedence. Only deliberately entering a folder
 // lists it and only Preview reads game contents for a staged import.
 export function picker(mode,options={}) {
-  const {cwd=process.cwd(),value='',launch=openVerified,back='home',onLocate} = options
+  const {cwd, value='', launch, back='home', onLocate, list, parent, parse, review} = options
   const adding = mode==='add'
   if (!['open','add','locate'].includes(mode)) throw Error('Unknown picker mode.')
-  let directory = resolve(cwd), field = textField(value), listing, warning = options.warning, busy
+  let directory = cwd, field = textField(value), listing, warning = options.warning, busy
   function browse(path) {
     let items
-    try { items=choices(path,adding); directory=path }
+    try { items=list(path,adding); directory=path }
     catch {
       warning='Cannot list this folder. Enter a readable path.'
       if (listing) return
-      items=directory===dirname(directory)?[]:[{id:'folder',label:'..',path:dirname(directory)}]
+      items=directory===parent(directory)?[]:[{id:'folder',label:'..',path:parent(directory)}]
     }
     listing=menu(mode,{title:adding?'Add games':mode==='locate'?'Locate game':'Open game',
       items,subtitle:directory,hint:'↑ ↓ Browse    Enter '+(adding?'Preview':'Choose')+'    Ctrl+U Clear    Esc Back',
@@ -46,7 +28,7 @@ export function picker(mode,options={}) {
   async function choose(item) {
     if (!field.value && !item) return problem('Enter a file path.')
     let path
-    try { path=field.value ? pastedPath(field.value,directory) : item.path }
+    try { path=field.value ? parse(field.value,directory) : item.path }
     catch { return problem('Enter a path with matching quotes.') }
     if (!field.value && item.id==='folder') {
       warning=undefined
@@ -57,9 +39,9 @@ export function picker(mode,options={}) {
     // escapes and trailing spaces. Keep that form for Retry and Edit path.
     if (!field.value) field=textField('"'+path+'"')
     try {
-      if (adding) return reviewAdd(path,field.value,options.root)
+      if (adding) return review(path,field.value)
       if (mode==='locate') return await onLocate(path)
-      const result = await launch({kind:'open',path,flags:options.flags ?? {}},options)
+      const result = await launch({kind:'open',path,flags:options.flags ?? {}})
       if (result.screen==='open') return problem(result.message)
       return result
     } catch {

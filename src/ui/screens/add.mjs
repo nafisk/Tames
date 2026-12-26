@@ -1,8 +1,3 @@
-import fs from 'node:fs'
-import {resolve} from 'node:path'
-import {home} from '../../data/root.mjs'
-import {pastedPath} from '../../data/library/import.mjs'
-import {previewSelection} from '../../data/preview.mjs'
 import {reviewAdd} from './import.mjs'
 import {textField} from '../field.mjs'
 import {menu} from '../menu.mjs'
@@ -15,7 +10,7 @@ function formatSize(bytes) {
   return Math.max(1, Math.round(bytes / 1024)) + ' KiB'
 }
 
-function confirmSingle(preview, root, system, back) {
+function confirmSingle(preview, system, back) {
   const item = preview.items[0]
   let pending
   async function commit() {
@@ -23,8 +18,8 @@ function confirmSingle(preview, root, system, back) {
       const result = await preview.confirm()
       if (result.status === 'changed') {
         if (result.preview.counts.new === 1 && result.preview.items.length === 1)
-          return confirmSingle(result.preview, root, system, back)
-        return reviewAdd(item.path, preview.input, root, {system})
+          return confirmSingle(result.preview, system, back)
+        return reviewAdd(result.preview, system, true)
       }
       if (result.status === 'added' && result.count > 0) {
         const notice = result.restored ? 'Added · Save restored'
@@ -76,9 +71,8 @@ function confirmSingle(preview, root, system, back) {
   return page
 }
 
-export function addGameScreen({root = home, system = 'gba', cwd = process.cwd(), value = '',
+export function addGameScreen({system = 'gba', parse, inspect, previewAt, value = '',
   warning, back = 'library'} = {}) {
-  const directory = resolve(cwd)
   const ext = extensions[system] ?? '.gba'
   const consoleName = consoleNames[system] ?? system.toUpperCase()
   const field = textField(value)
@@ -91,13 +85,13 @@ export function addGameScreen({root = home, system = 'gba', cwd = process.cwd(),
       return {kind:'paint'}
     }
     let resolved
-    try { resolved = pastedPath(field.value, directory) }
+    try { resolved = parse(field.value) }
     catch {
       notice = 'Enter a valid path with matching quotes.'
       return {kind:'paint'}
     }
     let stat
-    try { stat = fs.lstatSync(resolved, {throwIfNoEntry:false, bigint:true}) }
+    try { stat = inspect(resolved) }
     catch {
       notice = 'Cannot access this path. Check permissions and try again.'
       return {kind:'paint'}
@@ -107,10 +101,11 @@ export function addGameScreen({root = home, system = 'gba', cwd = process.cwd(),
       return {kind:'paint'}
     }
     try {
-      const preview = previewSelection(resolved, field.value, root, {system, copy:true})
-      if (stat.isDirectory()) return reviewAdd(resolved, field.value, root, {system})
+      const preview = previewAt(resolved, field.value)
+      if (stat === 'folder') return reviewAdd(preview, system)
       const item = preview.items[0]
       if (!item) {
+        await preview.cancel()
         notice = 'Choose a ' + ext + ' file for ' + consoleName + '.'
         return {kind:'paint'}
       }
@@ -125,7 +120,7 @@ export function addGameScreen({root = home, system = 'gba', cwd = process.cwd(),
           : 'Could not read a valid ' + ext + ' game from this file.'
         return {kind:'paint'}
       }
-      return confirmSingle(preview, root, system, back)
+      return confirmSingle(preview, system, back)
     } catch {
       notice = 'Could not inspect this file. Choose a readable, uncompressed ' + ext + ' file.'
       return {kind:'paint'}

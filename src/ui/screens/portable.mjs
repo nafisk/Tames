@@ -1,5 +1,5 @@
 import {menu} from '../menu.mjs'
-import {pathField,decision} from '../decision.mjs'
+import {decision} from '../decision.mjs'
 
 function describe(data,size) {
   const {game,cartridge,clock}=data
@@ -7,7 +7,7 @@ function describe(data,size) {
     ' bytes · Clock '+(clock==='none'?'none':'included')
 }
 
-export function portableMenu({play,state,run,back}) {
+export function portableMenu({play,state,run,back,pathField}) {
   const here=play.title+' (paused)'
   const items=[{id:'checkpoint',label:'Back up checkpoint'}]
   if (state.portable) items.push({id:'cartridge',label:'Export in-game save'},

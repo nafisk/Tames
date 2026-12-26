@@ -1,18 +1,12 @@
-import {basename} from 'node:path'
-import {previewSelection} from '../../data/preview.mjs'
 import {menu} from '../menu.mjs'
 
-export function reviewAdd(path, input, root, {system} = {}) {
-  return review(previewSelection(path, input, root, {system, copy:true}), false, system)
-}
-
-function review(preview, changed = false, system = 'gba') {
+export function reviewAdd(preview, system = 'gba', changed = false) {
   const {counts} = preview
   const summary = counts.new + ' new · ' + counts.duplicate + ' duplicate · ' +
     counts.unsupported + ' unsupported · ' + counts.skipped + ' skipped'
   const items = [{id:'edit', label:'Edit path'}]
   if (counts.new) items.push({id:'confirm', label:counts.new === 1 ? 'Add 1 game' : 'Add ' + counts.new + ' games'})
-  for (const item of preview.items) items.push({id:'file', label:basename(item.path),
+  for (const item of preview.items) items.push({id:'file', label:item.path.split('/').at(-1),
     action:item.status, reason:item.reason})
   let outcome
   async function edit() {
@@ -22,7 +16,7 @@ function review(preview, changed = false, system = 'gba') {
   async function commit() {
     try {
       const result = await preview.confirm()
-      if (result.status === 'changed') return review(result.preview, true, system)
+      if (result.status === 'changed') return reviewAdd(result.preview, system, true)
       if (result.status === 'added') return {
         kind:'library',
         system,

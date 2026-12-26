@@ -1,18 +1,10 @@
-import {home} from '../../data/root.mjs'
-import {peekCatalog} from '../../data/library/catalog.mjs'
-import {browse} from '../../data/library/query.mjs'
-
 const catalogConsoles = Object.freeze([
   {id:'gba', label:'Game Boy Advance', art:'gba', playable:true},
   {id:'gbc', label:'Game Boy Color', art:'gbc', playable:false},
   {id:'gb', label:'Game Boy', art:'gb', playable:false}
 ])
 
-export function consoleMenu({root = home, selectedSystem = 'gba', back = 'home', pane} = {}) {
-  let catalog
-  try { catalog = peekCatalog(root) } catch { catalog = null }
-  const gbaCount = catalog ? browse(catalog, {system:'gba', includeStarters:true, root}).rows.length : 2
-
+export function consoleMenu({selectedSystem = 'gba', back = 'home', pane, gbaCount}) {
   const items = catalogConsoles.map(sys => ({
     id: sys.id,
     label: sys.label,

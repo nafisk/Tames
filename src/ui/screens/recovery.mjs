@@ -2,7 +2,7 @@ import {home} from '../../data/root.mjs'
 import {recoveryOwner} from '../../app/recovery.mjs'
 import {openFailure,recoveryFailure} from '../../data/storage/recovery.mjs'
 import {menu} from '../menu.mjs'
-import {decision,pathField} from '../decision.mjs'
+import {decision} from '../decision.mjs'
 
 const date=ms=>new Date(ms).toLocaleString()
 const labels={inspect:'Inspect saves',copy:'Save a copy',retry:'Retry',setup:'Check setup',
@@ -26,7 +26,7 @@ function details(report,info) {
 // Only a live save failure may send a recover command to the player.
 // Offline recovery holds its own lock until the page leaves the stack.
 export async function recoveryMenu({root=home,entry,report,runner,back='library',inspectOnly=false,
-  open=recoveryOwner}={}) {
+  pathField,open=recoveryOwner}={}) {
   let owner,info,message
   if (!runner && entry?.game && !['busy','no-history','missing-game','setup'].includes(report?.reason)) {
     try {
