@@ -169,10 +169,20 @@ with tempfile.TemporaryDirectory() as root:
             returned = report(child, 1)
             assert returned["epoch"] == continued["epoch"] + 1
             assert returned["audio"]["status"] in ("available", "no-output")
+            # A new client may report focus without the old client
+            # reporting blur. A late echo of that probe must stop here.
+            os.write(master, b"\x1b[I")
+            attached = report(child, 2)
+            assert attached["epoch"] == returned["epoch"] + 1
+            assert attached["state"]["pixels"]["width"] == 1280
+            os.write(master, b"\x1b[I")
+            assert not select.select([child.stderr], [], [], .45)[0]
             for mode in ("deny", "sixel", "large"):
                 mark = len(captured)
                 os.write(master, b"r")
                 result = report(child, mode)
+                assert result["epoch"] == attached["epoch"] + 1
+                attached = result
                 while select.select([master], [], [], 0)[0]:
                     read_terminal(mode)
                 output = result["output"]

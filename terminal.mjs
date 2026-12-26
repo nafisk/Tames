@@ -22,15 +22,25 @@ export async function openMeasuredTerminal({onInput, pane: options = {}, ...conf
   const {terminalProbes} = await import('./terminal/probes.mjs')
   const {measurePane} = await import('./terminal/pane.mjs')
   const probes = terminalProbes()
-  let pane, focused = true
+  let pane, focused = true, canRecheck = true
   const input = terminalInput(event => {
     if (event.type === 'reply') return pane?.observe(event.raw)
     // Ghostty reports its current focus each time the renderer enables
     // mode 1004. An echo must not invalidate the measurement that sent it.
     if (event.type === 'focus') {
-      if (event.focused === focused) return
+      if (event.focused === focused) {
+        // A reattached client may send focus-in with no preceding blur.
+        // Probe once when idle. Even late echoes cannot feed that probe
+        // back into itself without intervening input or a real transition.
+        if (focused && canRecheck && pane?.current) {
+          canRecheck = false
+          pane.refresh('reconnect').catch(failure)
+        }
+        return
+      }
       focused = event.focused
     }
+    canRecheck = true
     onInput(event)
     if (event.type === 'focus' && event.focused) pane?.refresh('focus').catch(failure)
   })
