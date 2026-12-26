@@ -1,4 +1,4 @@
-import {closeSync, constants, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync,
+import {closeSync, constants, fstatSync, fsyncSync, ftruncateSync, lstatSync, mkdirSync, openSync,
   readdirSync, readSync, realpathSync, writeSync} from 'node:fs'
 import {join} from 'node:path'
 import {home} from '../session.mjs'
@@ -62,15 +62,19 @@ function acquire(dir, name) {
   if (process.platform !== 'darwin') throw Error('Tames storage requires macOS')
   const path = join(dir, name)
   const populated = () => name === 'session.lock' && readdirSync(dir).some(entry => entry !== name)
-  const existing = populated()
+  const existing = populated() || (name === 'catalog.lock' &&
+    ['library.json', 'library.backup.json', 'catalog.pending.json'].some(file =>
+      lstatSync(join(dir, file), {throwIfNoEntry: false})))
   let fd
   try {
-    // A missing stable lock in a populated game could still be held on
+    // A missing stable lock in a populated store could still be held on
     // another inode. Do not fabricate a replacement or touch the saves.
     fd = openSync(path, safe | O_EXLOCK | (existing ? 0 : constants.O_CREAT) | constants.O_RDWR, 0o600)
   } catch (error) {
     if (existing && error.code === 'ENOENT')
-      throw Object.assign(Error('Missing game lock. Inspect or copy the game elsewhere.'), {code: 'ERECOVERY'})
+      throw name === 'catalog.lock'
+        ? Object.assign(Error('Missing library lock. Keep both copies.'), {code: 'ECATALOG'})
+        : Object.assign(Error('Missing game lock. Inspect or copy the game elsewhere.'), {code: 'ERECOVERY'})
     if (error.code !== 'EAGAIN' && error.code !== 'EWOULDBLOCK') throw error
     const owner = advisoryOwner(path)
     throw Object.assign(Error('Session already open' + (owner ? ' (reported PID ' + owner + ')' : '') +
@@ -87,7 +91,7 @@ function acquire(dir, name) {
   try {
     checkFile(fd, path)
     // An inspection-only restart must leave even the PID bytes untouched.
-    if (!populated()) writeOwner()
+    if (name !== 'catalog.lock' && !populated()) writeOwner()
   } catch (error) {
     closeSync(fd)
     throw error
@@ -95,6 +99,16 @@ function acquire(dir, name) {
   let closed = false
   return {
     dir,
+    // A permanent mark distinguishes a brand new library from loss of
+    // both copies, without consulting any private game folders.
+    ...(name === 'catalog.lock' && {
+      initialized() { this.assertHeld(); return fstatSync(fd).size !== 0 },
+      initialize() {
+        this.assertHeld()
+        if (!fstatSync(fd).size && writeSync(fd, '1') !== 1) throw Error('Incomplete catalog marker')
+        fsyncSync(fd)
+      }
+    }),
     recordOwner() {
       this.assertHeld()
       writeOwner()
@@ -116,6 +130,10 @@ function acquire(dir, name) {
 
 export function lockMigration(root = home) {
   return acquire(privateDirectory(root), 'migration.lock')
+}
+
+export function lockCatalog(root = home) {
+  return acquire(privateDirectory(root), 'catalog.lock')
 }
 
 const games = new WeakMap()
