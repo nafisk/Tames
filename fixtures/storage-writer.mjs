@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import {syncBuiltinESMExports} from 'node:module'
 import {join} from 'node:path'
 
-const {operation = 'renameSync', when = 'before', occurrence = 1, error, text = 'new', scenario, transition} =
+const {operation = 'renameSync', when = 'before', occurrence = 1, error, text = 'new', scenario, transition, offline} =
   JSON.parse(process.argv[2])
 const {HOME, TAMES_HOME, TERMGBA_HOME} = process.env
 if (fs.realpathSync(HOME) !== process.cwd() || TAMES_HOME !== join(HOME, 'data') ||
@@ -21,7 +21,13 @@ function stop() {
   const permit = Buffer.alloc(1)
   if (readSync(0, permit) !== 1 || permit.toString() !== 'g') throw Error('Lost test parent')
 }
+let milestone
 fs[operation] = function (...args) {
+  if (scenario === 'convert') {
+    const result = original(...args)
+    if (milestone?.()) stop()
+    return result
+  }
   if (++calls !== occurrence) return original(...args)
   if (when === 'before') stop()
   const result = original(...args)
@@ -32,7 +38,27 @@ syncBuiltinESMExports()
 const {atomic, home} = await import('../session.mjs')
 try {
   const game = {system: 'gba', digest: 'a'.repeat(64)}
-  if (scenario === 'catalog') {
+  if (scenario === 'convert') {
+    const {lockGame} = await import('../storage/lock.mjs')
+    const {readGba} = await import('../identity.mjs')
+    const {convertLegacy} = await import('../storage/migrate.mjs')
+    const file = readGba(join(HOME, 'fixture.gba'))
+    const lock = lockGame(file.identity, offline ? join(HOME, 'upgrade') : home)
+    milestone = () => {
+      const has = name => fs.existsSync(join(lock.dir, name))
+      if (text === 'initial') return has('game.json')
+      if (text === 'rollback') return has('v1')
+      if (text === 'generation') return has('generations') &&
+        fs.readdirSync(join(lock.dir, 'generations')).some(name => !name.startsWith('.'))
+      if (text === 'backup') return has('settings.last-good.json')
+      if (text === 'settings') return has('settings.json')
+      if (text === 'previous') return has('game.previous.json')
+      return has('game.json') && fs.readFileSync(join(lock.dir, 'game.json'), 'utf8')
+        .includes('"' + text + '"')
+    }
+    try { convertLegacy(lock, file.rom) }
+    finally { lock.close({abandon: true}) }
+  } else if (scenario === 'catalog') {
     const {libraryEntry, updateCatalog} = await import('../library/catalog.mjs')
     await updateCatalog(home, catalog => {
       if (text === 'create') {

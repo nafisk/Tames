@@ -169,17 +169,29 @@ export function decodeLegacy(game, checkpoint, battery, destination = expectedBu
     source: {digest, checkpoint: checksum(checkpoint), battery: battery ? checksum(battery) : null}}
 }
 
-export function readLegacy(source, game, destination = expectedBuild) {
+export function legacyInputs(dir, game) {
   const digest = personalDigest(game)
-  source.recheck()
-  verifyBarrier(source.dir, game)
-  const path = join(source.dir, digest + '.json')
+  verifyBarrier(dir, game)
+  const path = join(dir, digest + '.json')
   const read = (file, limit) => fs.lstatSync(file, {throwIfNoEntry: false}) ?
     readPrivate(file, limit) : null
   const checkpoint = read(path, checkpointLimit)
-  const battery = read(join(source.dir, digest + '.srm'), 131072)
-  const decoded = decodeLegacy(game, checkpoint, battery, destination)
-  if (decoded) decoded.capturedAt = Math.trunc(fs.lstatSync(path).mtimeMs)
+  const battery = read(join(dir, digest + '.srm'), 131072)
+  return {checkpoint, battery, capturedAt: checkpoint ? Math.trunc(fs.lstatSync(path).mtimeMs) : null}
+}
+
+export function checkLegacyInputs(inputs, recorded) {
+  for (const key of ['checkpoint', 'battery']) {
+    if ((inputs[key] === null ? null : checksum(inputs[key])) !== recorded[key])
+      throw Object.assign(Error('Legacy data changed. Preserve both copies.'), {code: 'ECONFLICT'})
+  }
+}
+
+export function readLegacy(source, game, destination = expectedBuild) {
+  source.recheck()
+  const inputs = legacyInputs(source.dir, game)
+  const decoded = decodeLegacy(game, inputs.checkpoint, inputs.battery, destination)
+  if (decoded) decoded.capturedAt = inputs.capturedAt
   source.recheck()
   verifyBarrier(source.dir, game)
   return decoded

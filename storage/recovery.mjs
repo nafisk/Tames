@@ -82,6 +82,7 @@ export function inspectRecovery(lock, build) {
   if (state.readOnly) return recoveryFailure('lost-indexes')
   if (state.journal || state.uncertain) return recoveryFailure('uncertain')
   const current = state.current.index
+  if (current?.migration?.phase === 'staged') return recoveryFailure('uncertain')
   const previous = state.previous.index
   const revision = current?.revision ?? previous?.revision
   if (state.empty) return result('new', 'open', 'none')

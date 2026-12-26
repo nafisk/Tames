@@ -12,6 +12,13 @@ import {checksum} from './storage/schema.mjs'
 import {deflateRawSync, inflateRawSync} from 'node:zlib'
 import {stageOffline} from './storage/offline.mjs'
 import {openSession} from './session.mjs'
+import {convertLegacy} from './storage/migrate.mjs'
+import {lockGame} from './storage/lock.mjs'
+import {checkpointIndex, initializeIndex, publishIndex} from './storage/index.mjs'
+import {readGeneration, stageGeneration} from './storage/generation.mjs'
+import {captureMoment, generationSnapshot} from './host/snapshot.mjs'
+import {openSettings} from './settings.mjs'
+import {cartridgeRom} from './fixtures/cartridges.mjs'
 
 async function legacy(t, fixture, entry) {
   const script = join(fixture.root, entry)
@@ -256,6 +263,19 @@ for (const occurrence of [1, 3, 6, 7]) {
   })
 }
 
+test('an offline retry never adopts another title or a redirected game directory', t => {
+  const f = offline(t)
+  f.run()
+  const system = join(f.output, 'games', 'gba')
+  fs.mkdirSync(system, {recursive: true, mode: 0o700})
+  fs.mkdirSync(join(system, 'b'.repeat(64)), {mode: 0o700})
+  assert.throws(f.run, /destination/)
+  fs.rmdirSync(join(system, 'b'.repeat(64)))
+  symlinkSync(f.dir, join(system, game.digest))
+  assert.throws(f.run, /Unsafe/)
+  f.compare()
+})
+
 test('a legacy writer starting and exiting inside the last retry scan invalidates the copy', t => {
   const f = offline(t)
   f.run()
@@ -375,3 +395,116 @@ test('legacy pointers are bounded and demo paths never become a personal target'
     assert.throws(() => decodeLegacyPointer(pointer(path)), /location/)
   assert.throws(() => decodeLegacyPointer(Buffer.alloc(65537)), /size/)
 })
+
+function upgrade(f, root = f.dir) {
+  const rom = readFileSync(f.path)
+  const game = {system: 'gba', digest: f.id}
+  function using(fn) {
+    const lock = lockGame(game, root)
+    try { return fn(lock) }
+    finally { lock.close({abandon: true}) }
+  }
+  const run = () => using(lock => convertLegacy(lock, rom))
+  function play(steps) {
+    return using(lock => {
+      const base = initializeIndex(lock)
+      const parent = base.histories[0].current
+      const player = mgba.open(rom)
+      try {
+        const data = readGeneration(lock, parent)
+        player.restore(generationSnapshot(data, parent))
+        for (let n = 0; n < steps; n++) player.step(['a'])
+        const capture = captureMoment(player, {frameNumber: data.manifest.frameNumber + steps,
+          activeMs: data.manifest.activeMs + 17 * steps, capturedAt: Date.now()})
+        const ref = stageGeneration(lock, capture, parent.id)
+        return publishIndex(lock, base, checkpointIndex(base, capture.build, ref))
+      } finally { player.close() }
+    })
+  }
+  return {using, run, play, game}
+}
+
+for (const battery of [true, false]) {
+  test('conversion waits for a fresh write or changed batteryless picture, battery=' + battery, async t => {
+    const f = await createV1(t, 3, battery ? undefined : cartridgeRom('none'))
+    const {run, play, using} = upgrade(f)
+    const first = run()
+    assert.equal(first.index.migration.phase, 'converted')
+    assert.equal(first.index.revision, 2)
+    assert.deepEqual(f.reopen(first.rollback), f.saved)
+    using(lock => {
+      const settings = openSettings({lock})
+      const {requested} = settings.describe()
+      assert.equal(requested.volume, 70)
+      assert.equal(requested.muted, true)
+      assert.equal(requested.layout, 'integer')
+      assert.equal(requested.smooth, true)
+      assert.equal(requested.statusRow, false)
+      assert.equal(Object.hasOwn(requested, 'style'), false)
+      assert.equal(settings.edit('game', 'volume', 11).temporaryOnly, false)
+    })
+    const same = play(0)
+    assert.deepEqual(run().index, same)
+    const later = play(8)
+    const verified = run()
+    assert.equal(verified.index.migration.phase, 'verified')
+    assert.equal(verified.index.migration.revision, later.revision + 1)
+    assert.deepEqual(verified.current, later.histories[0].current)
+    assert.deepEqual(verified.index.migration.ref, first.current)
+    assert.deepEqual(run(), verified)
+    assert.equal(using(lock => openSettings({lock}).describe().requested.volume), 11)
+    assert.deepEqual(f.reopen(first.rollback), f.saved)
+    const path = join(f.dir, f.id + '.json')
+    writeFileSync(path, JSON.stringify({...JSON.parse(readFileSync(path)), frames: 9}))
+    for (let i = 0; i < 2; i++) assert.throws(run, {code: 'ECONFLICT'})
+    assert.deepEqual(using(initializeIndex), verified.index)
+  })
+}
+
+test('removing a matching legacy sidecar after conversion leaves later play intact', async t => {
+  const f = await createV1(t, 2)
+  const {run, play, using} = upgrade(f)
+  const first = run()
+  const later = play(4)
+  fs.unlinkSync(join(f.dir, f.id + '.srm'))
+  for (let i = 0; i < 2; i++) assert.throws(run, {code: 'ECONFLICT'})
+  assert.deepEqual(using(initializeIndex), later)
+  assert.deepEqual(f.reopen(first.rollback), f.saved)
+})
+
+for (const offline of [false, true]) {
+  test('SIGKILL at each conversion boundary and two retries, offline=' + offline, async t => {
+    const f = await createV1(t, 0)
+    const before = originals(f)
+    const game = {system: 'gba', digest: f.id}
+    for (const text of ['initial', 'rollback', 'generation', 'staged', 'backup', 'settings', 'previous',
+      'converted', 'verified']) {
+      const io = storageFixture(t)
+      fs.copyFileSync(f.path, join(io.root, 'fixture.gba'))
+      for (const name of [f.id + '.json', f.id + '.srm', 'last.json'])
+        fs.copyFileSync(join(f.dir, name), join(io.dir, name))
+      if (offline) writeFileSync(join(io.dir, f.id + '.json.pid'), '2147483647', {mode: 0o600})
+      const stage = () => offline ? stageOffline(game, io.dir, join(io.root, 'upgrade')) : io.dir
+      const root = stage()
+      const {run, using, play} = upgrade(f, root)
+      let newer
+      if (text === 'verified') {
+        run()
+        newer = play(5).histories[0].current
+      }
+      const child = io.writer({scenario: 'convert', operation: 'fsyncSync', text, offline})
+      assert.equal((await child.next()).operation, 'fsyncSync', text)
+      assert.equal((await child.kill()).signal, 'SIGKILL')
+      assert.equal(stage(), root)
+      const result = run()
+      assert.equal(result.index.revision, newer ? 4 : 2, text)
+      assert.equal(result.index.migration.phase, newer ? 'verified' : 'converted')
+      if (newer) assert.deepEqual(result.current, newer)
+      assert.deepEqual(f.reopen(result.rollback), f.saved)
+      assert.equal(stage(), root)
+      assert.deepEqual(run(), result)
+      assert.deepEqual(originals({dir: io.dir, id: f.id}), before)
+      assert.equal(using(lock => openSettings({lock}).describe().requested.volume), 70)
+    }
+  })
+}
