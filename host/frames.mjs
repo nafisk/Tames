@@ -50,7 +50,7 @@ export function frameDelivery(view, metrics) {
     } catch (error) {
       last = undefined
       result.reject(error)
-      if (token === target && data.kind !== 'ordinary' && pending) {
+      if (token === target && data.kind !== 'ordinary' && pending?.data.kind === 'ordinary') {
         pending.result.resolve(skip('stale'))
         pending = undefined
       }

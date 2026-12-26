@@ -12,7 +12,7 @@ const [session, branch] = process.argv.slice(2)
 if (!process.send || !session || !branch) throw Error('Private game channel required.')
 
 let player, lock, runner, life, timer, frame, fixture, audio, saves
-let metrics, restored = false, pendingPicture, activity
+let metrics, restored = false, pendingPicture, activity, finalReceipt
 let sequence = 0, last = 0, clock = 0, scripted = false, ended = false
 const origin = Number(process.hrtime.bigint()) / 1e6
 const now = () => scripted ? clock : Number(process.hrtime.bigint()) / 1e6 - origin
@@ -75,7 +75,12 @@ async function open(data) {
   if (ended) return
   const game = {system: adapter.profile.id, digest: checksum(data.rom)}
   if (data.measure) metrics = measurements()
-  const storage = {session, root: data.root, game, metrics, onFailure: () => life?.event('saveFailed')}
+  const storage = {session, root: data.root, game, metrics, onFailure() {
+    if (!life || ended) return
+    life.event('saveFailed')
+    if (process.connected) process.send({type:'save-failure', session, branch, status:life.status(),
+      audio:audio.status(), saves:saves.status()}, error => { if (error) stop(1) })
+  }}
   if (data.route) {
     // Legacy verification may open a temporary core. It must finish and
     // close before the live core acquires the native instance.
@@ -157,12 +162,43 @@ async function dispatch(command) {
         return reply(command, 'result', {result, geometry: data.geometry})
       }
       case 'metrics': result = metrics?.report(audio.status().metrics); break
-      case 'key': result = life.key({...data, at}); break
+      case 'key':
+        result = saves?.status().failed ? 'paused' : life.key({...data, at})
+        break
+      case 'recover': {
+        if (!saves?.status().failed || !life.status().reasons.includes('storage'))
+          throw Error('No pending save failure.')
+        if (data.action === 'confirm-exit') {
+          if (data.confirmed !== true) throw Error('Confirmation required.')
+          life.event('detach')
+          await release(true)
+          return reply(command, 'result', {result:{outcome:'discarded'}}, () => stop())
+        }
+        result = await saves.recover(data.action, life.status(), data.destination)
+        if (data.action === 'copy') break
+        if (life.status().reasons.includes('present')) {
+          activity = result
+          life.event('presented', {at})
+        }
+        if (saves.status().closed) finalReceipt = result
+        else life.event('cancelDetach', {at})
+        life.event('resolved', {at})
+        break
+      }
       case 'event': {
+        if (data.type === 'resolved' || data.type === 'saveFailed' ||
+            (saves?.status().failed && !['blur','focus','resize'].includes(data.type)))
+          throw Error('Resolve the save failure first.')
         if (data.type === 'presented' && !acceptsPresentation(pendingPicture, data.receipt, session, branch))
           throw Error('Unverified presentation.')
-        if (data.type === 'presented' && saves?.preparation)
-          activity = await saves.publish(life.status())
+        if (data.type === 'presented' && saves?.preparation) {
+          try { activity = await saves.publish(life.status()) }
+          catch (error) {
+            if (!saves.status().failed || error.code === 'EIDENTITY') throw error
+            pendingPicture = undefined
+            break
+          }
+        }
         if (['presented', 'resize', 'blur', 'switch', 'detach'].includes(data.type)) pendingPicture = undefined
         const blur = data.type === 'blur' && !life.status().reasons.includes('blur')
         life.event(data.type, {...data, at})
@@ -181,8 +217,9 @@ async function dispatch(command) {
         break
       case 'close': {
         life.event('detach')
-        let receipt
-        if (saves && frame?.pixels && !life.status().reasons.includes('present')) {
+        if (saves?.status().failed) throw Error('Resolve the save failure first.')
+        let receipt = finalReceipt
+        if (!receipt && saves && frame?.pixels && !life.status().reasons.includes('present')) {
           receipt = await saves.save('detach', life.status())
           if (receipt.outcome !== 'committed') throw Error('Unconfirmed detach.')
         }

@@ -135,5 +135,11 @@ export function saveWriter(lock, {schedule = yieldTurn, session = randomUUID(), 
     return job.reply.promise
   }
 
-  return {status, submit, resumeBranch, retry}
+  function clearFailure() {
+    if (active || queued || paused || closed || !failed || !classifyIndexes(lock).writable ||
+        initializeIndex(lock).revision !== revision) throw Error('Unconfirmed save.')
+    failed.release?.()
+    failed = undefined
+  }
+  return {status, submit, resumeBranch, retry, clearFailure}
 }

@@ -98,14 +98,15 @@ export async function launchSession(openRunner, request, options) {
   let runner, delivery
   try {
     runner = await openRunner({root, rom, resumePaused, route, scripted:options.scripted,
-      measure:options.measure, audioSink:options.audioSink})
+      measure:options.measure, audioSink:options.audioSink, onSaveFailure:options.onSaveFailure})
     const {preparation, game} = runner.ready
     delivery = frameDelivery(options.view)
     const settings = preparation.settings
     const video = videoOptions(settings, options.pane)
     const first = await presentFirst(runner, delivery, video)
     if (!first.presented) throw Object.assign(Error('Pane changed.'), {code:'EPICTURE'})
-    return {screen:'game', runner, delivery, first, settings, game, entry, path:route.path, demo:route.demo,
+    return {screen:first.recovery ? 'recovery' : 'game', runner, delivery, first, settings, game, entry,
+      report:first.recovery, path:route.path, demo:route.demo,
       warning: first.activity?.explanation ?? preparation.warning}
   } catch (error) {
     delivery?.close()

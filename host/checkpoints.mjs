@@ -1,5 +1,6 @@
 import {Worker, isMarkedAsUntransferable} from 'node:worker_threads'
 import {captureMoment} from './snapshot.mjs'
+import {recoveryFailure} from '../storage/recovery.mjs'
 
 function storageError(code) {
   return Object.assign(Error('Checkpoint could not be confirmed.'), {code})
@@ -11,18 +12,21 @@ export async function checkpointService(player, {root, game, session, onFailure,
   launch = workerData => new Worker(new URL('../storage/worker.mjs', import.meta.url), {workerData})}) {
   if (!route && !player.describe().snapshots) return null
   const worker = launch({root, game, session, build: route ? build : player.describe().build, route})
-  let preparation, presented = !route
+  let preparation, presented = !route, failedMoment
   const ready = Promise.withResolvers(), joined = Promise.withResolvers()
   let state, active, queued, failed, closing = false, exited = false
   let nextSave, sequence = 0, serial = 0
 
   function status() {
     return {...state, sequence, active: active?.kind ?? null, pending: queued?.kind ?? null,
-      failed: !!failed, nextSave}
+      failed: !!failed, nextSave, recovery: failed ? recoveryFailure(
+        state.uncertain || exited ? 'uncertain' : 'save-failed', {operation:'save',
+          durability:state.revision || state.launchCommitted ? 'verified' : 'none'}) : undefined}
   }
   function fail(error) {
     if (active) metrics?.save(0, 'failed')
     const first = !failed
+    if (active?.op === 'submit') failedMoment = active.moment
     failed = error
     active?.reply.reject(error)
     queued?.reply.reject(error)
@@ -100,8 +104,11 @@ export async function checkpointService(player, {root, game, session, onFailure,
   async function publish(timing) {
     if (!preparation || presented || active || failed || closing || !player)
       throw storageError('EORDER')
-    const snapshot = preparation.initial ? captureMoment(player, {
-      frameNumber:timing.frameNumber, activeMs:timing.activeMs, capturedAt:Date.now()}) : undefined
+    let snapshot
+    try {
+      if (preparation.initial) snapshot = captureMoment(player, {
+        frameNumber:timing.frameNumber, activeMs:timing.activeMs, capturedAt:Date.now()})
+    } catch (error) { fail(error); throw error }
     const job = {op:'present', kind:'present', id:++serial, receipt:snapshot, reply:Promise.withResolvers()}
     send(job)
     const result = await job.reply.promise
@@ -128,6 +135,7 @@ export async function checkpointService(player, {root, game, session, onFailure,
       return Promise.reject(error)
     }
     const job = {op: 'submit', id: ++serial, sequence: ++sequence, kind, snapshot, started,
+      moment: snapshot && {frameNumber:timing.frameNumber, activeMs:timing.activeMs},
       reply: Promise.withResolvers()}
     if (active) {
       metrics?.saveBacklog(1)
@@ -163,6 +171,37 @@ export async function checkpointService(player, {root, game, session, onFailure,
     return job.reply.promise
   }
 
+  async function recover(action, timing, destination) {
+    if (!failed || active || closing || exited || !timing.paused ||
+        !status().recovery.actions.includes(action)) throw storageError('EORDER')
+    if (action === 'copy' || action === 'resume-1x') {
+      const copy = action === 'copy'
+      const snapshot = copy ? captureMoment(player, {frameNumber:timing.frameNumber,
+        activeMs:timing.activeMs, capturedAt:Date.now()}) : undefined
+      const job = {op:copy ? 'copy' : 'return', id:++serial, kind:action, receipt:{snapshot, destination},
+        reply:Promise.withResolvers()}
+      send(job)
+      const result = await job.reply.promise
+      if (copy) return result
+      failed = failedMoment = undefined
+      presented = true
+      nextSave = timing.activeMs + 5000
+      return result
+    }
+    if (action !== 'retry') throw storageError('EORDER')
+    failed = undefined
+    if (!presented) return publish(timing)
+    // A delayed failure can belong to an older autosave. Finish any
+    // outstanding durability barriers, then commit the actual frozen frame.
+    let result
+    if (state.failed) result = await operation('retry')
+    if (!result || failedMoment?.frameNumber !== timing.frameNumber || failedMoment?.activeMs !== timing.activeMs)
+      result = await save('manual', timing)
+    failedMoment = undefined
+    nextSave = timing.activeMs + 5000
+    return result
+  }
+
   async function close({abandon = false} = {}) {
     if (closing || exited) return joined.promise
     if (!abandon && (active || failed)) throw storageError('EORDER')
@@ -183,7 +222,7 @@ export async function checkpointService(player, {root, game, session, onFailure,
     if (player || !preparation || !core.describe().snapshots) throw storageError('EORDER')
     player = core
   }
-  return Object.freeze({status, takeResume, save, automatic, close, preparation, attach, publish,
+  return Object.freeze({status, takeResume, save, automatic, close, preparation, attach, publish, recover,
     retry: () => operation('retry'),
     resumeBranch: (receipt, timing) => operation('resume', receipt, timing?.activeMs)})
 }
