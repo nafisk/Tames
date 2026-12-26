@@ -100,6 +100,14 @@ export function lockMigration(root = home) {
 }
 
 const games = new WeakMap()
+const protectedGames = new WeakSet()
+
+export function protectPublication(lock) {
+  ownedGame(lock)
+  if (protectedGames.has(lock)) throw Error('Save publication already pending')
+  protectedGames.add(lock)
+  return () => protectedGames.delete(lock)
+}
 
 export function ownedGame(lock) {
   const game = games.get(lock)
@@ -111,7 +119,12 @@ export function ownedGame(lock) {
 export function lockGame({system, digest}, root = home) {
   if (typeof system !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/.test(system) || typeof digest !== 'string' ||
       !/^[0-9a-f]{64}$/.test(digest)) throw Error('Invalid game identity')
-  const lock = Object.freeze(acquire(privateDirectory(root, 'games', system, digest), 'session.lock'))
+  const owner = acquire(privateDirectory(root, 'games', system, digest), 'session.lock')
+  const lock = Object.freeze({...owner, close({abandon = false} = {}) {
+    if (protectedGames.has(lock) && abandon !== true)
+      throw Error('Retry the pending save or confirm exit without saving.')
+    owner.close()
+  }})
   games.set(lock, Object.freeze({system, digest}))
   return lock
 }
