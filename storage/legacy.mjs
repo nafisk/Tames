@@ -1,6 +1,12 @@
 import childProcess from 'node:child_process'
 import fs from 'node:fs'
-import {join} from 'node:path'
+import {isAbsolute, join} from 'node:path'
+import {expectedBuild} from '../native/compat.mjs'
+import {decodeCheckpoint} from '../native/state.mjs'
+import {gba} from '../host/profile.mjs'
+import {sealSnapshot} from '../host/snapshot.mjs'
+import {validateSettings} from '../settings.mjs'
+import {checkGame, checksum} from './schema.mjs'
 import {home} from '../session.mjs'
 import {lockMigration} from './lock.mjs'
 import {checkPrivateDirectory, readPrivate, renameExclusive, syncDirectory, writeNew} from './files.mjs'
@@ -97,4 +103,84 @@ export function beginMigration(root = home) {
     lock.close()
     throw error
   }
+}
+
+const checkpointLimit = 8 << 20
+function v1JSON(bytes, limit) {
+  if (!Buffer.isBuffer(bytes) || !bytes.length || bytes.length > limit) throw Error('Invalid v1 record size.')
+  const text = new TextDecoder('utf-8', {fatal: true}).decode(bytes)
+  const data = JSON.parse(text)
+  // The original writer emits one compact object. Reject duplicate keys,
+  // alternate encodings and trailing content before trusting any fields.
+  if (!data || Object.getPrototypeOf(data) !== Object.prototype || JSON.stringify(data) !== text)
+    throw Error('Invalid v1 record encoding.')
+  return data
+}
+
+export function decodeLegacyPointer(bytes) {
+  const value = v1JSON(bytes, 65536)
+  if (value.path === '--test-rom' || value.path === '--preview') return null
+  const {id, path} = value
+  personalDigest({system: 'gba', digest: id})
+  if (Object.keys(value).length !== 2 || typeof path !== 'string' || !isAbsolute(path) ||
+      !path.isWellFormed() || Buffer.byteLength(path) > 4096 || /[\p{Cc}\p{Bidi_Control}]/u.test(path))
+    throw Error('Invalid v1 game location.')
+  return {game: {system: 'gba', digest: id}, path}
+}
+
+function preferences(record) {
+  const settings = {}
+  if (['Fit', 'Fill', 'Integer'].includes(record.layout)) settings.layout = record.layout.toLowerCase()
+  if (typeof record.hideHud === 'boolean') settings.statusRow = !record.hideHud
+  if (typeof record.smooth === 'boolean') settings.smooth = record.smooth
+  if (typeof record.muted === 'boolean') settings.muted = record.muted
+  if (Number.isInteger(record.volume) && record.volume >= 0 && record.volume <= 100)
+    settings.volume = record.volume
+  return validateSettings(settings, gba, 'game')
+}
+
+// Pure decoding. No library load, emulator step, publication or change to
+// source bytes. All four historical tints used the same raw GBA picture.
+export function decodeLegacy(game, checkpoint, battery, destination = expectedBuild) {
+  checkGame(game)
+  const digest = personalDigest(game)
+  if (!checkpoint) {
+    if (!battery) return null
+    throw Object.assign(Error('Only unverified cartridge data remains.'), {code: 'EORPHAN'})
+  }
+  const record = v1JSON(checkpoint, checkpointLimit)
+  if (record.id !== digest) throw Object.assign(Error('Wrong legacy game.'), {code: 'EIDENTITY'})
+  if (record.version !== 1 || ![0, 1, 2, 3].includes(record.style) || ![0, 1].includes(record.scene) ||
+      !Number.isSafeInteger(record.frames) || record.frames < 0 || !record.game)
+    throw Error('Invalid v1 checkpoint fields.')
+  // The old format has frame count only. This is a nominal duration,
+  // since v1 does not record how long Space was held.
+  const activeMs = Math.round(record.frames * 1000 / gba.fps)
+  if (!Number.isSafeInteger(activeMs)) throw Error('Invalid v1 play duration.')
+  const {state, picture, ram, clock, cartridge} = decodeCheckpoint(record.game, destination)
+  if (battery != null && (!Buffer.isBuffer(battery) || !battery.length || !battery.equals(ram)))
+    throw Object.assign(Error('Legacy cartridge copies disagree. Keep both files.'), {code: 'ECONFLICT'})
+  for (let i = 3; i < picture.length; i += 4) picture[i] = 255
+  const snapshot = sealSnapshot({game: {...game}, build: {...destination},
+    width: gba.width, height: gba.height, format: 'xrgb8888-le', cartridge,
+    clock: clock ? 'cartridge-v1' : 'none',
+    payloads: {state, frame: picture, ...(ram.length && {battery: ram}), ...(clock && {clock})}})
+  return {snapshot, preferences: preferences(record), frameNumber: record.frames, activeMs,
+    source: {digest, checkpoint: checksum(checkpoint), battery: battery ? checksum(battery) : null}}
+}
+
+export function readLegacy(source, game, destination = expectedBuild) {
+  const digest = personalDigest(game)
+  source.recheck()
+  verifyBarrier(source.dir, game)
+  const path = join(source.dir, digest + '.json')
+  const read = (file, limit) => fs.lstatSync(file, {throwIfNoEntry: false}) ?
+    readPrivate(file, limit) : null
+  const checkpoint = read(path, checkpointLimit)
+  const battery = read(join(source.dir, digest + '.srm'), 131072)
+  const decoded = decodeLegacy(game, checkpoint, battery, destination)
+  if (decoded) decoded.capturedAt = Math.trunc(fs.lstatSync(path).mtimeMs)
+  source.recheck()
+  verifyBarrier(source.dir, game)
+  return decoded
 }
