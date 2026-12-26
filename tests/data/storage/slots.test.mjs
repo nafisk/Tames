@@ -102,7 +102,15 @@ function session(t, rom = testRom(), options = {}) {
   const {dir} = storageFixture(t)
   const identity = {system: 'gba', digest: checksum(rom)}
   const open = () => mgba.open(rom, options)
-  const context = {lock: lockGame(identity, dir), open, player: open(), timing: {}}
+  const context = {lock: lockGame(identity, dir), open, player: open(), timing: {},
+    get frozen() { return context.player.capture() },
+    verify: snapshot => context.player.restore(snapshot),
+    restoreSource(snapshot) {
+      context.player.close()
+      context.player = context.open()
+      return context.player.restore(snapshot)
+    }
+  }
   t.after(() => { context.player.close(); context.lock.close({abandon: true}) })
   const build = context.player.describe().build
   const current = () => initializeIndex(context.lock)
@@ -159,6 +167,38 @@ test('confirmed load drains a running save, supersedes the pending one and prote
   assert.equal(context.writer.status().branch, 1)
 })
 
+for (const when of ['trial','resume retry']) {
+  test('replacing the active index during '+when+' keeps the slot barrier closed',async t=>{
+    const {context,play,load,submit} = session(t)
+    const source = play(6,['a'])
+    const path = join(context.lock.dir,'game.json')
+    const previous = join(context.lock.dir,'game.previous.json')
+    let expected
+    function replace() {
+      expected = fs.readFileSync(path)
+      fs.copyFileSync(previous,path)
+      assert.notDeepEqual(fs.readFileSync(path),expected)
+    }
+    let fault
+    if (when === 'trial') context.verify = async () => {
+      replace()
+      throw Object.assign(Error('Stale trial.'),{code:'ESTALE'})
+    }
+    else fault = t.mock.method(context.writer,'resumeBranch',()=>{ throw Error('temporary failure') })
+    const result = await load(1)
+    assert.equal(result.status,'uncertain')
+    if (fault) { fault.mock.restore(); replace() }
+    const held = result.retry()
+    assert.equal(held.status,'uncertain')
+    assert.equal(context.writer.status().paused,true)
+    assert.throws(()=>submit(source),/paused/)
+    assert.deepEqual(fs.readFileSync(path),fs.readFileSync(previous))
+    fs.writeFileSync(path,expected)
+    assert.equal(held.retry().status,when === 'trial' ? 'rolled-back' : 'completed')
+    assert.equal(context.writer.status().paused,false)
+  })
+}
+
 test('a failed source write never calls native restore or replaces an existing undo', async t => {
   const {context, current, play, load} = session(t)
   play(5)
@@ -199,7 +239,6 @@ for (const damaged of [true, false]) {
     if (damaged) fs.writeFileSync(path, 'corrupt')
     const result = pending.retry()
     assert.equal(result.status, damaged ? 'rolled-back' : 'completed')
-    context.player = result.player
     assert.throws(pending.retry, /already used/)
     const expected = damaged ? source : b
     assert.deepEqual(context.player.readMemory(), expected.payloads.battery)
@@ -217,6 +256,7 @@ for (const damaged of [true, false]) {
 
 test('a visible source save still waits for sync. Retry keeps the player and cancels the load', async t => {
   const {context, current, read, play, load} = session(t)
+  const original = context.player
   play(4)
   await load(2)
   const before = current()
@@ -238,7 +278,7 @@ test('a visible source save still waits for sync. Retry keeps the player and can
   assert.equal(again.status, 'uncertain')
   const result = again.retry()
   assert.equal(result.status, 'cancelled')
-  assert.equal(result.player, context.player)
+  assert.equal(context.player, original)
   assert.deepEqual(current().undo, before.undo)
   assert.deepEqual(read(current().histories[0].current).payloads, source.payloads)
   assert.equal(context.writer.status().paused, false)
@@ -256,7 +296,7 @@ test('retrying a failed writer restart cannot reverse a completed load', async t
   assert.deepEqual(before.histories[0].current, before.slots[0].ref)
   const result = pending.retry()
   assert.equal(result.status, 'completed')
-  assert.deepEqual(result.player.readMemory(), a.payloads.battery)
+  assert.deepEqual(context.player.readMemory(), a.payloads.battery)
   assert.deepEqual(current(), before)
 })
 
@@ -282,9 +322,8 @@ test('a failed native load with a failed first reopen stays frozen until the sou
   assert.equal(context.writer.status().paused, true)
   const result = pending.retry()
   assert.equal(result.status, 'rolled-back')
-  context.player = result.player
   assert.deepEqual(Buffer.from(result.frame.pixels.buffer), source.payloads.frame)
-  assert.deepEqual(result.player.readMemory(), source.payloads.battery)
+  assert.deepEqual(context.player.readMemory(), source.payloads.battery)
   assert.deepEqual(current().undo, before.undo)
   assert.equal(context.writer.status().paused, false)
 })
@@ -348,7 +387,6 @@ test('failed undo after native injection leaves both the latest unsaved play and
   const result = await undoLoad(context, {revision: current().revision})
   assert.equal(injected, true)
   assert.equal(result.status, 'rolled-back')
-  context.player = result.player
   assert.deepEqual(context.player.readMemory(), recent.payloads.battery)
   restart()
   assert.deepEqual(read(current().histories[0].current).payloads, recent.payloads)

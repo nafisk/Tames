@@ -59,7 +59,9 @@ try {
       return has('game.json') && fs.readFileSync(join(lock.dir, 'game.json'), 'utf8')
         .includes('"' + text + '"')
     }
-    try { convertLegacy(lock, file.rom) }
+    const {trialService} = await import('../../src/data/storage/trial.mjs')
+    const {runTrial} = await import('../../src/runtime/trial.mjs')
+    try { await convertLegacy(lock,file.rom,undefined,trialService(runTrial)) }
     finally { lock.close({abandon: true}) }
   } else if (scenario === 'catalog') {
     const {libraryEntry, updateCatalog} = await import('../../src/data/library/catalog.mjs')

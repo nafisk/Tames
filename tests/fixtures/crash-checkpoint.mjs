@@ -40,6 +40,8 @@ export async function runWorker(root,stop) {
     launch:data=>new Worker(new URL(import.meta.url),{workerData:{...data,stop}})})
   try {
     if (stop.text==='undo') {
+      // The main runner parks its core before handing a frozen slot to storage.
+      service.releaseCore()
       const result=await service.slots({action:'undo',confirmed:'undo',rom,snapshot,timing,
         revision:service.status().revision})
       if (result.status!=='completed') throw Error('Undo did not finish')

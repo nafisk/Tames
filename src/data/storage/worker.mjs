@@ -1,6 +1,7 @@
 // One worker holds the runner's game lock for the lifetime of the session.
 // Compression, filesystem barriers, retries and retention share that owner.
 import {lstatSync} from 'node:fs'
+import {MessageChannel} from 'node:worker_threads'
 import {join} from 'node:path'
 import {home} from '../root.mjs'
 import {lockGame, publicationPending} from '../lock.mjs'
@@ -12,10 +13,29 @@ import {generationSnapshot} from '../../contracts/snapshot.mjs'
 import {slotService} from './slot-service.mjs'
 import {boundaryIdentity, checkBoundary, checkGame, checkWorkerFields} from '../../contracts/records.mjs'
 import {registry} from '../../systems/registry.mjs'
+import {trialService} from './trial.mjs'
 
 export async function runStorageWorker(port, workerData, prepareLaunch, systems = registry) {
   const {game, build, identity, root = home, session, route} = workerData
   let lock, writer, launch, published, preferences, slots
+  // Replies use a dedicated port. They can never be interpreted as a save
+  // command or satisfy a later request.
+  const verify = trialService(request => new Promise((resolve,reject) => {
+    const {port1,port2} = new MessageChannel()
+    const lost = () => {
+      port1.close()
+      reject(Error('Trial unavailable.'))
+    }
+    port1.once('close',lost)
+    port1.once('messageerror',lost)
+    port1.once('message',value => {
+      port1.close()
+      if (value) resolve(value)
+      else lost()
+    })
+    try { port.postMessage({op:'trial',request,reply:port2},[port2]) }
+    catch (error) { port1.close(); port2.close(); reject(error) }
+  }),session,()=>writer?.status().branch ?? 0)
   function status() {
     return {...writer.status(), uncertain: publicationPending(lock) || !!published,
       launchCommitted: ['target','recorded','library-failed'].includes(published?.status)}
@@ -40,7 +60,7 @@ export async function runStorageWorker(port, workerData, prepareLaunch, systems 
       lock.assertHeld()
     }
     if (route) {
-      launch = await prepareLaunch(lock, build, route)
+      launch = await prepareLaunch(lock, build, route, verify)
       preferences = launch.preferences
     }
     const report = inspectRecovery(lock, build)
@@ -80,7 +100,7 @@ export async function runStorageWorker(port, workerData, prepareLaunch, systems 
           published = undefined
           launch = undefined
         } else if (op==='slots' && !launch) {
-          slots??=slotService(lock,writer,build)
+          slots??=slotService(lock,writer,build,verify)
           result=await slots(request)
         } else if (op === 'preference' && preferences && !launch) {
           // Invalid input is a settings error, never a failed checkpoint.

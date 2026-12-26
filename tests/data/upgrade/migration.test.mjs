@@ -1,3 +1,5 @@
+import {trialService} from '../../../src/data/storage/trial.mjs'
+import {runTrial} from '../../../src/runtime/trial.mjs'
 import assert from 'node:assert/strict'
 import {libraryPages} from '../../../src/app/library.mjs'
 import {test} from 'node:test'
@@ -7,7 +9,7 @@ import {inflateRawSync,deflateRawSync} from 'node:zlib'
 import {nativeBuild,restoreCheckpoint} from '../../../src/systems/mgba/mgba.mjs'
 import {createV1} from '../../fixtures/v1.mjs'
 import {cartridgeRom} from '../../fixtures/cartridges.mjs'
-import {convertLegacy, migrateLibrary} from '../../../src/data/upgrade/migrate.mjs'
+import {convertLegacy, migrateLibrary as migrate} from '../../../src/data/upgrade/migrate.mjs'
 import {stageOffline} from '../../../src/data/upgrade/convert.mjs'
 import {storageFixture} from '../../fixtures/storage.mjs'
 import {lockGame} from '../../../src/data/lock.mjs'
@@ -17,6 +19,14 @@ import {gameKey, readCatalog, updateCatalog} from '../../../src/data/library/cat
 import {hideGame} from '../../../src/data/library/activity.mjs'
 import {browse, locate, rowAction} from '../../../src/data/library/query.mjs'
 import {resolveLaunch} from '../../../src/app/launch.mjs'
+
+const migrateLibrary = (root,paths) => migrate(root,paths,trialService(runTrial))
+
+async function convert(f) {
+  const lock = lockGame(id(f),f.dir)
+  try { return await convertLegacy(lock,fs.readFileSync(f.path),undefined,trialService(runTrial)) }
+  finally { lock.close() }
+}
 
 const {repairFromMenu} = libraryPages
 
@@ -61,7 +71,7 @@ test('the final bridge refuses an unknown build and missing clock evidence befor
 test('finish registration after conversion, stop after A, retry A and B twice and preserve a hide', async t => {
   const {a, b, addB} = await pair(t)
   const root = a.dir
-  const saved = withLock(a, lock => convertLegacy(lock, fs.readFileSync(a.path)))
+  const saved = await convert(a)
   const readIndex = () => withLock(a, lock => classifyIndexes(lock).current.index)
   assert.equal((await readCatalog(root)).entries.length, 0)
   assert.equal((await migrateLibrary(root))[0].status, 'registered')
@@ -96,7 +106,7 @@ test('repair between conversion and registration preserves A, then hiding A retu
   const {a,b,addB}=await pair(t)
   const root=a.dir
   await updateCatalog(root,()=>{})
-  const converted=withLock(a,lock=>convertLegacy(lock,fs.readFileSync(a.path)))
+  const converted=await convert(a)
   const index=()=>withLock(a,lock=>classifyIndexes(lock).current.index)
   assert.equal((await readCatalog(root)).entries.length,0)
   fs.writeFileSync(join(root,'library.json'),'broken')

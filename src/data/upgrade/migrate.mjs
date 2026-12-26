@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import {dirname, join} from 'node:path'
-import {mgba, nativeBuild} from '../../systems/mgba/mgba.mjs'
+import {resolveSystem} from '../../systems/registry.mjs'
 import {generationSnapshot} from '../../contracts/snapshot.mjs'
 import {openSettings} from '../settings.mjs'
 import {readGba, validateGba} from '../../systems/identity.mjs'
@@ -48,12 +48,6 @@ function preserve(lock, root, inputs, required) {
   return dest
 }
 
-function reopen(rom, snapshot) {
-  const player = mgba.open(rom)
-  try { player.restore(snapshot) }
-  finally { player.close() }
-}
-
 function changed(initial, current) {
   const before = initial.manifest.payloads, after = current.manifest.payloads
   if (before.battery)
@@ -63,8 +57,9 @@ function changed(initial, current) {
 
 // Caller retains game ownership. No legacy progress is ever written over
 // an existing history. Only the first publication creates a checkpoint.
-export function convertLegacy(lock, rom, registered) {
+export async function convertLegacy(lock, rom, registered, verify) {
   const game = ownedGame(lock)
+  if (game.system !== 'gba') throw Object.assign(Error('Expected a GBA legacy save.'),{code:'EIDENTITY'})
   validateGba(rom)
   if (checksum(rom) !== game.digest) throw Object.assign(Error('Wrong game.'), {code: 'EIDENTITY'})
   const root = dirname(dirname(dirname(lock.dir)))
@@ -83,7 +78,7 @@ export function convertLegacy(lock, rom, registered) {
       if (exists(join(lock.dir, 'v1'))) conflict()
       return null
     }
-    const build = nativeBuild()
+    const build = resolveSystem(game.system).defaultBuild
     const decoded = decodeLegacy(game, inputs.checkpoint, inputs.battery, build)
     let index = initializeIndex(lock)
     if (index.revision && !index.migration) conflict()
@@ -113,7 +108,10 @@ export function convertLegacy(lock, rom, registered) {
     const latest = index.histories.find(h => h.fingerprint === fingerprintId(build))?.current
     if (!latest) conflict()
     const current = latest.id === ref.id ? initial : readGeneration(lock, latest)
-    reopen(rom, generationSnapshot(current, latest))
+    const proof = await verify(lock,rom,'migrate',generationSnapshot(current, latest))
+    if (proof?.verified !== true) conflict()
+    source.recheck()
+    checkLegacyInputs(legacyInputs(root, game), index.migration)
     if (index.migration.phase === 'staged') {
       if (latest.id !== ref.id) conflict()
       const settings = openSettings({lock}).importLegacy(decoded.preferences)
@@ -170,7 +168,7 @@ function evidence(lock, root, known) {
   } finally { owner.close() }
 }
 
-async function register(root, game, pointer, provided) {
+async function register(root, game, pointer, provided, verify) {
   const key = gameKey(game)
   const lock = lockGame(game, root)
   try {
@@ -187,7 +185,7 @@ async function register(root, game, pointer, provided) {
     const {checkpoint, battery, capturedAt} = evidence(lock, root, known?.legacy)
     if (known?.legacy?.status === 'registered' && !last) return 'registered'
     const file = locateFile(game, [known?.path, provided, last && pointer.target.path])
-    const verified = file && convertLegacy(lock, file.rom)
+    const verified = file && await convertLegacy(lock, file.rom, known?.legacy, verify)
     if (file && (!verified || verified.index.migration.checkpoint !== checkpoint ||
         verified.index.migration.battery !== battery)) conflict()
     const status = verified ? 'registered' : 'locate'
@@ -230,7 +228,7 @@ async function register(root, game, pointer, provided) {
 
 // Only inspect the old flat save directory. Never search the user's disk
 // for games or assign a path without verifying its complete identity.
-export async function migrateLibrary(root, paths = []) {
+export async function migrateLibrary(root, paths = [], verify) {
   const catalog = await readCatalog(root)
   root = fs.realpathSync(root)
   const provided = new Map()
@@ -261,7 +259,7 @@ export async function migrateLibrary(root, paths = []) {
     const game = {system: 'gba', digest}
     const last = pointer?.target?.game.digest === digest && !catalog.legacyPointer
     try {
-      const status = await register(root, game, pointer, provided.get(digest))
+      const status = await register(root, game, pointer, provided.get(digest), verify)
       results.push({game, status, last})
     } catch (error) {
       // Damage or a busy owner for one title cannot suppress another.

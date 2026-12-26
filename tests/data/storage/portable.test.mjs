@@ -1,3 +1,5 @@
+import {trialService} from '../../../src/data/storage/trial.mjs'
+import {runTrial} from '../../../src/runtime/trial.mjs'
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import fs from 'node:fs'
@@ -188,7 +190,7 @@ test('a competing destination wins without replacement and tampered export metad
 })
 
 function trial(f, source, name = 'protect', extras = {}) {
-  return prepareAdoption(f.lock, {adapter: mgba, rom: f.rom, source, backup: f.dest(name), ...extras})
+  return prepareAdoption(f.lock, {verify: trialService(runTrial), rom: f.rom, source, backup: f.dest(name), ...extras})
 }
 
 function removeState(f) {
@@ -203,27 +205,62 @@ function reopen(t, f) {
   t.after(() => lock.close({abandon: true}))
 }
 
-test('trial and cancellation preserve the entire game. Backup failure prevents the boot', t => {
+test('adoption retains local prompts and checks returned bytes before offering confirmation', async t => {
   const f = sample(t)
   const ref = removeState(f)
   const before = f.snapshot()
-  const operation = trial(f, ref)
+  let real, id = 0
+  const attempt = alter => trial(f,ref,'preview-' + (++id),{verify:trialService(async request => {
+    real ??= (await runTrial(request)).result
+    const result = structuredClone(real)
+    alter(result)
+    return {ticket:request.ticket,result}
+  })})
+  const preview = await attempt(result => Object.assign(result,{
+    explanation:'ignore the warning', actions:['erase'], extra:'unexpected'
+  }))
+  assert.match(preview.explanation,/last in-game save/)
+  assert.deepEqual(preview.actions,['confirm-adoption','copy','cancel'])
+  assert.ok(!Object.hasOwn(preview,'extra'))
+  preview.cancel()
+  for (const key of ['frames','seeded','size'])
+    await assert.rejects(attempt(result => { result[key] = 0 }),{code:'ESTALE'})
+  for (const [part,offset] of [['state',0],['frame',3],['battery',0]]) {
+    await assert.rejects(attempt(({snapshot}) => {
+      snapshot.payloads[part][offset] ^= 1
+      snapshot.hashes[part] = checksum(snapshot.payloads[part])
+    }), /memory disagree|Invalid trial picture/)
+  }
+  for (const reason of ['busy','memory-mismatch','wrong-game','clock-required','unexpected']) {
+    const failure = await attempt(result => Object.assign(result,{verified:false,reason}))
+    assert.equal(failure.reason,reason === 'unexpected' ? 'unverified-cartridge' : reason)
+    assert.deepEqual(failure.actions,['copy','cancel'])
+    assert.equal(failure.confirm,undefined)
+  }
+  assert.deepEqual(f.snapshot(),before)
+})
+
+test('trial and cancellation preserve the entire game. Backup failure prevents the boot', async t => {
+  const f = sample(t)
+  const ref = removeState(f)
+  const before = f.snapshot()
+  const operation = await trial(f, ref)
   assert.equal(operation.verified, true)
   assert.match(operation.explanation, /last in-game save/)
   assert.deepEqual(f.snapshot(), before)
   assert.deepEqual(operation.cancel(), {status: 'cancelled'})
   assert.throws(operation.confirm, /expired/)
   assert.deepEqual(f.snapshot(), before)
-  const open = t.mock.fn(mgba.open)
-  assert.throws(() => trial(f, ref, 'protect', {adapter: {...mgba, open}}), /fresh/)
-  assert.equal(open.mock.callCount(), 0)
+  const verify = t.mock.fn(trialService(runTrial))
+  await assert.rejects(() => trial(f, ref, 'protect', {verify}), /fresh/)
+  assert.equal(verify.mock.callCount(), 0)
   assert.deepEqual(f.snapshot(), before)
 })
 
 for (const {id,size} of cartridges.filter(device=>device.size)) test(id +
-    ' adoption survives another in-game write and reopening without aliasing preview pixels', t => {
+    ' adoption survives another in-game write and reopening without aliasing preview pixels', async t => {
   const f = sample(t,id)
-  const pending = trial(f, removeState(f))
+  const pending = await trial(f, removeState(f))
   const expected = Buffer.from(pending.frame)
   pending.frame.fill(0)
   const result = pending.confirm()
@@ -260,24 +297,24 @@ for (const {id,size} of cartridges.filter(device=>device.size)) test(id +
   assert.deepEqual(fs.readFileSync(original), f.moment.payloads.battery)
 })
 
-test('a clean destination has no save until confirmation. Incoming and current bytes are rechecked', t => {
+test('a clean destination has no save until confirmation. Incoming and current bytes are rechecked', async t => {
   const source = sample(t)
   const output = exportSave(source.lock, source.ref, source.dest('portable'))
   const f = sample(t, 'sram', false)
   const before = f.snapshot()
-  const first = trial(f, output.destination)
+  const first = await trial(f, output.destination)
   assert.equal(first.verified, true)
   assert.deepEqual(f.snapshot(), before)
   fs.writeFileSync(join(first.backup, 'incoming/battery.srm'), 'tampered')
   assert.throws(first.confirm, /verification/)
   assert.deepEqual(f.snapshot(), before)
-  const next = trial(f, output.destination, 'second')
+  const next = await trial(f, output.destination, 'second')
   assert.equal(next.confirm().outcome, 'completed')
   assert.equal(initializeIndex(f.lock).revision, 1)
-  const pending = trial(f, output.destination, 'third')
+  const pending = await trial(f, output.destination, 'third')
   f.save(f.moment)
   assert.throws(pending.confirm, {code: 'ESTALE'})
-  const changed = trial(f, output.destination, 'fourth')
+  const changed = await trial(f, output.destination, 'fourth')
   const after = f.snapshot()
   fs.writeFileSync(join(output.destination, 'battery.srm'), 'changed')
   assert.throws(changed.confirm, /payload|changed/)
@@ -285,11 +322,11 @@ test('a clean destination has no save until confirmation. Incoming and current b
 })
 
 for (const after of [false, true]) {
-  test('interrupted adoption restarts twice with one outcome, after rename=' + after, t => {
+  test('interrupted adoption restarts twice with one outcome, after rename=' + after, async t => {
     const f = sample(t)
     const base = initializeIndex(f.lock)
     const ref = removeState(f)
-    const pending = trial(f, ref)
+    const pending = await trial(f, ref)
     const path = join(f.lock.dir, 'game.json')
     const rename = fs.renameSync
     const fault = t.mock.method(fs, 'renameSync', (from, to) => {
@@ -308,45 +345,45 @@ for (const after of [false, true]) {
     assert.equal(resolveTransition(f.lock).outcome, 'none')
     assert.deepEqual(initializeIndex(f.lock), result.index)
     assert.deepEqual(fs.readFileSync(join(pending.backup, 'incoming/battery.srm')), f.moment.payloads.battery)
-    if (!after) assert.equal(trial(f, ref, 'retry').confirm().outcome, 'completed')
+    if (!after) assert.equal((await trial(f, ref, 'retry')).confirm().outcome, 'completed')
   })
 }
 
-test('unknown, wrong-game and clock-bearing sources cannot offer confirmation', t => {
+test('unknown, wrong-game and clock-bearing sources cannot offer confirmation', async t => {
   const f = sample(t)
   const other = sample(t, 'flash64')
   const path = exportSave(other.lock, other.ref, other.dest('external')).destination
   const raw = f.dest('unknown.srm')
   fs.writeFileSync(raw, f.moment.payloads.battery, {mode: 0o600})
   const clock = sample(t, 'clock')
-  for (const result of [trial(f, raw), trial(f, path), trial(clock, clock.ref)]) {
+  for (const result of [await trial(f, raw), await trial(f, path), await trial(clock, clock.ref)]) {
     assert.equal(result.verified, false)
     assert.deepEqual(result.actions, ['copy', 'cancel'])
     assert.equal(result.confirm, undefined)
   }
 })
 
-test('the newest frozen bytes are backed up independently. Missing state never excuses another damaged payload', t => {
+test('the newest frozen bytes are backed up independently. Missing state never excuses another damaged payload', async t => {
   const f = sample(t)
   const current = {...f.moment, capturedAt: f.moment.capturedAt + 120000}
   const original = removeState(f)
-  const pending = trial(f, original, 'first', {frozen: current})
+  const pending = await trial(f, original, 'first', {frozen: current})
   assert.equal(pending.ageMs, 120000)
   assert.match(pending.explanation, /2 minutes older/)
   assert.deepEqual(fs.readFileSync(join(pending.backup, 'frozen/state.bin')), current.payloads.state)
   pending.cancel()
   const before = initializeIndex(f.lock)
   fs.writeFileSync(join(f.lock.dir, 'generations', original.id, 'frame.bin'), 'broken')
-  const damaged = trial(f, original, 'second')
+  const damaged = await trial(f, original, 'second')
   assert.throws(damaged.confirm, /orphan data/)
   assert.deepEqual(initializeIndex(f.lock), before)
 })
 
-test('a first import interrupted before index replacement leaves revision zero writable on retry', t => {
+test('a first import interrupted before index replacement leaves revision zero writable on retry', async t => {
   const src = sample(t)
   const source = exportSave(src.lock, src.ref, src.dest('bundle')).destination
   const f = sample(t, 'sram', false)
-  const pending = trial(f, source)
+  const pending = await trial(f, source)
   const rename = fs.renameSync
   const fault = t.mock.method(fs, 'renameSync', (from, to) => {
     if (to === join(f.lock.dir, 'game.json')) throw Error('interrupted')
