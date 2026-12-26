@@ -82,10 +82,10 @@ Daylight, Sunset and Pocket can use Kitty or Sixel. Midnight and the original pr
 
 ## Try it without a game file
 
-The two built-in demos currently become the most recent session when saved. Pass your game's path again to reopen its own checkpoint.
+Each built-in keeps its own progress under `demos/`. Reopen it with the same flag. Running `tames` returns to your last personal game, even if it has the same bytes as the demo. With no personal history, Tames shows the launch commands. If an older version left a demo as the last session, open your game by path once.
 
 - `tames --preview` opens the original village and battle studies. V changes scenes. The clock and water animation demonstrate the controls.
-- `tames --test-rom` runs a small original GBA program on mGBA. Hold Space to accelerate the moving stripe. Hold X to turn the stripe amber. Try detaching mid-screen and reopening with `tames`.
+- `tames --test-rom` runs a small original GBA program on mGBA. Hold Space to accelerate the moving stripe. Hold X to turn the stripe amber. Try detaching mid-screen and reopening with `tames --test-rom`.
 - `npm run build` generates `compare.html`, a standalone visual comparison with a simulated clock. Only the terminal player runs ROMs.
 
 ## Session storage

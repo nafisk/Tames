@@ -167,7 +167,7 @@ test('saved layout and HUD survive detach while video capabilities are negotiate
   view.mockInput.pressKey('g')
   view.mockInput.pressKey('d')
   await renderer.closed
-  const restored=attach(undefined,{dir})
+  const restored=attach('--test-rom',{dir})
   try{
     assert.deepEqual(restored.ui,{style:0,scene:0,layout:'Fill',hideHud:true})
     assert.equal(restored.clock.speed(),1)

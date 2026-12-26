@@ -187,6 +187,10 @@ async function main(){
   if(!process.stdout.isTTY || !process.stdin.isTTY)throw Error('Start tames in an interactive terminal such as Rex or Ghostty.')
   const waitForKey=arg==='--resume-paused'
   const player=attach(waitForKey?'--resume':arg)
+  if (!player) {
+    console.log('Tames — Games for your Terminal\n\nOpen game    tames "path/to/game.gba"\nTry demo     tames --test-rom\nArt preview  tames --preview')
+    return
+  }
   let renderer,view
   try{
     renderer=await createCliRenderer({

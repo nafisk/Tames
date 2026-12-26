@@ -103,6 +103,30 @@ def check_frames(fd, child):
     raise AssertionError(f"Waiting for {width}×{height} before {action}, observed {observed}, tail {pending[-160:]!r}")
 
 
+def check_no_personal_history(env):
+    """Exercise the real launch routes after the built-in demo detaches."""
+    for args in ([], ["--resume"], ["--resume-paused"]):
+        master, slave = pty.openpty()
+        try:
+            result = subprocess.run(
+                ["node", "--experimental-ffi", "terminal.mjs", *args],
+                cwd=Path(__file__).resolve().parent, env=env, stdin=slave, stdout=slave,
+                stderr=subprocess.PIPE, timeout=5,
+            )
+            if args:
+                assert result.returncode != 0 and b"No personal game" in result.stderr
+            else:
+                assert result.returncode == 0, result.stderr
+                assert select.select([master], [], [], 1)[0]
+                output = os.read(master, 4096)
+                assert b"Open game" in output and b"Try demo" in output
+                assert b"\x1b[?1049h" not in output
+        finally:
+            os.close(master)
+            os.close(slave)
+    print("Verified demo-only Home and explicit resume behavior.")
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="termgba-pty-") as home:
         env = dict(PATH=os.environ["PATH"], HOME=home, TERMGBA_HOME=home,
@@ -125,13 +149,16 @@ def main():
         finally:
             os.close(master)
             os.close(slave)
-        last = json.loads((Path(home) / "last.json").read_text())
-        assert last["path"] == "--test-rom"
-        save = Path(home) / (last["id"] + ".json")
+        assert not (Path(home) / "last.json").exists()
+        save = Path(home) / "demos" / "stripe-v1" / "stripe-v1.json"
         data = json.loads(save.read_text())
+        assert data["id"] == "stripe-v1"
         assert data["frames"] > 0 and data["game"]["state"] and data["game"]["picture"]
         assert data["layout"] == "Fill" and data["hideHud"] is True
         assert not Path(str(save) + ".pid").exists()
+        check_no_personal_history(env)
+        assert not (Path(home) / "last.json").exists()
+        assert json.loads(save.read_text()) == data
         print("Verified detach, checkpoint, lock cleanup and clean exit.")
 
 

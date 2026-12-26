@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -16,6 +16,20 @@ export function atomic(path, bytes) {
   } finally {
     rmSync(tmp, {force: true})
   }
+}
+
+export function demoDirectory(root, id) {
+  if (id !== 'stripe-v1' && id !== 'preview') throw Error('Unknown demo')
+  mkdirSync(root, {recursive: true, mode: 0o700})
+  let dir = root
+  for (const part of ['demos', id]) {
+    dir = join(dir, part)
+    try { mkdirSync(dir, {mode: 0o700}) }
+    catch (error) {
+      if (error.code !== 'EEXIST' || !lstatSync(dir).isDirectory()) throw error
+    }
+  }
+  return dir
 }
 
 export function openSession(id, dir=home) {
