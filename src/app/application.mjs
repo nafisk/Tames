@@ -2,7 +2,7 @@ import {home} from '../data/root.mjs'
 import {inspectAudio} from './probe.mjs'
 import {openMeasuredTerminal} from '../terminal/session.mjs'
 import {clearTarget, setTarget} from '../data/library/activity.mjs'
-import {openRunner,openVerified} from './controller.mjs'
+import {openRunner as productionRunner,openVerified} from './controller.mjs'
 import {resolveLaunch,launchResolved} from './launch.mjs'
 import {switchGame} from './switch.mjs'
 import {inputFocus} from '../ui/controls/focus.mjs'
@@ -18,7 +18,7 @@ function usage(publicMessage) {
 // Only the controller reads the terminal. Game edges go straight to the
 // runner, independent of the view. Menus serialize their own decisions.
 export async function runApplication(request,{root=home,measure=false,audioSink,observe,
-  scripted=false,resolve=resolveLaunch,pages=libraryPages}={}) {
+  scripted=false,resolve=resolveLaunch,pages=libraryPages,openRunner=productionRunner}={}) {
   const {openMenu} = pages
   const explicit=['resume','open','demo'].includes(request.kind)
   const initial=await resolve(request,{root})
@@ -114,7 +114,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     waitingForPane=undefined
   }
   function launchOptions(choice) {
-    return {root,pane,choice,view:owner.view,measure,audioSink,scripted,resolve,setRunner:owner.setRunner,
+    return {root,pane,choice,view:owner.view,measure,audioSink,scripted,resolve,openRunner,setRunner:owner.setRunner,
       confirmLeave,rollbackPane,onSaveFailure:reply=>enqueue(()=>recover(reply)),
       async beforePresent(runner) {
         if (!focused) await runner.request('event',{type:'blur'})

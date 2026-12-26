@@ -11,12 +11,13 @@ import {fileURLToPath} from 'node:url'
 import {PassThrough} from 'node:stream'
 import {storageFixture} from '../fixtures/storage.mjs'
 import {keypadRom, keypadLog} from '../fixtures/keypad.mjs'
-import {simulated} from '../fixtures/console.mjs'
+import {simulated, testRegistry} from '../fixtures/console.mjs'
+import {testRunner} from '../fixtures/runner.mjs'
 import {lockGame} from '../../src/data/lock.mjs'
 import {prepareBoundary} from '../../src/systems/registry.mjs'
 
-async function play(t, root, settings = {}) {
-  const client = await openRunner({root, rom: keypadRom(), scripted: true, audioSink: 'silent', ...settings})
+async function play(t, root, settings = {}, open = openRunner) {
+  const client = await open({root, rom: keypadRom(), scripted: true, audioSink: 'silent', ...settings})
   t.after(() => client.disconnect())
   return client
 }
@@ -31,8 +32,9 @@ test('a writer cannot be started as a public command or selected by file path', 
   const {root, env, snapshot} = storageFixture(t)
   const entry = fileURLToPath(new URL('../../src/app/v1-entry.mjs', import.meta.url))
   const child = fileURLToPath(new URL('../../src/runtime/child.mjs', import.meta.url))
+  const runner = fileURLToPath(new URL('../../src/runtime/runner-entry.mjs', import.meta.url))
   for (const args of [[entry, 'runner', 'id', 'branch'], [entry, 'reconcile'], [entry, 'recovery'],
-    [entry, child], [child, 'runner', 'id', 'branch']]) {
+    [entry, child], [child, 'runner', 'id', 'branch'], [runner, 'runner', 'id', 'branch']]) {
     const result = spawnSync(process.execPath, ['--experimental-ffi', ...args], {cwd:root, env})
     assert.ifError(result.error)
     assert.equal(result.status, 1)
@@ -122,7 +124,7 @@ test('a lost parent channel stops the real-time runner and releases ownership', 
 test('scripted recovery can use a test-only console without a native core', async t => {
   const {dir} = storageFixture(t)
   const {request, ready} = await play(t, dir, {system: 'simulated', purpose: 'recovery',
-    rom: simulated.probe('fixture.sim').rom})
+    rom: simulated.probe('fixture.sim').rom}, testRunner)
   assert.equal(ready.info.snapshots, false)
   await presentToMemory({request,ready})
   assert.equal((await request('advance', {}, 30)).status.frameNumber, 2)
@@ -254,13 +256,29 @@ test('a stopped OpenTUI child cannot block controller input or a real GBA tap', 
   await runner.close()
 })
 
+test('only a test host can select its runner, never CLI or settings', async () => {
+  const {parseCommand} = await import('../../src/app/cli.mjs')
+  const {validateSettings} = await import('../../src/data/settings.mjs')
+  for (const field of ['runner','system','openRunner','module']) {
+    assert.throws(() => parseCommand(['--'+field,simulated.id]), {code:'EUSAGE'})
+    assert.throws(() => validateSettings({[field]:simulated.id}), {field})
+  }
+  assert.throws(() => parseCommand(['fixture.sim']), {code:'EUSAGE'})
+})
+
 test('a runner refuses changed ROM and build identities and injected paths before any save', async t => {
-  const {dir, snapshot} = storageFixture(t)
+  const {dir, snapshot, env} = storageFixture(t)
   const rom = keypadRom(), system = 'gba'
   const {identity} = prepareBoundary({rom, system})
   const options = {rom, system, identity, root:dir, scripted:true}
+  const fake = simulated.probe('fixture.sim').rom
+  const forged = testRegistry.prepareBoundary({system:simulated.id,rom:fake})
+  const entry = fileURLToPath(new URL('../fixtures/runner-entry.mjs', import.meta.url))
   const before = snapshot()
   for (const change of [
+    {system:simulated.id,rom:fake,identity:forged.identity},
+    {system:simulated.id,rom:fake,identity:forged.identity,scripted:false},
+    {openRunner:entry},
     {identity:{...identity, digest:'0'.repeat(64)}},
     {identity:{...identity, buildId:'0'.repeat(64)}},
     {system:'unknown'},
@@ -270,7 +288,8 @@ test('a runner refuses changed ROM and build identities and injected paths befor
   ]) {
     await assert.rejects(openRunner({...options, ...change}))
     const child = fork(new URL('../../src/app/v1-entry.mjs', import.meta.url), ['runner', 'session', 'branch'],
-      {serialization:'advanced', stdio:['ignore', 'ignore', 'ignore', 'ipc']})
+      {serialization:'advanced', stdio:['ignore', 'ignore', 'ignore', 'ipc'],
+        env:{...env,TAMES_RUNNER:entry,TAMES_SYSTEM:simulated.id}})
     const exit = once(child, 'exit')
     const timeout = setTimeout(() => child.kill('SIGKILL'), 5000).unref()
     try {

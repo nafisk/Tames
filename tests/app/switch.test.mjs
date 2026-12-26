@@ -10,6 +10,7 @@ import {storageFixture} from '../fixtures/storage.mjs'
 import {keypadRom} from '../fixtures/keypad.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
 import {simulated} from '../fixtures/console.mjs'
+import {testRunner} from '../fixtures/runner.mjs'
 import {resolveSettings} from '../../src/data/settings.mjs'
 import {gameKey,peekCatalog} from '../../src/data/library/catalog.mjs'
 import {readGba} from '../../src/systems/identity.mjs'
@@ -30,7 +31,7 @@ function fixture(t) {
   }
   const options = {root:f.dir,pane:{epoch:1},view:{request:frame},audioSink:'silent',scripted:true}
   function simulatedOptions(fail = false) {
-    return {...options,resolve:async () => ({screen:'ready',root:f.dir,system:simulated.id,
+    return {...options,openRunner:testRunner,resolve:async () => ({screen:'ready',root:f.dir,system:simulated.id,
       settings:resolveSettings({},{},simulated),rom:fail ? Buffer.from('wrong') : simulated.probe('fixture.sim').rom})}
   }
   function track(session) {

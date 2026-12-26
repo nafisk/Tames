@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os'
 import {mkdtempSync,rmSync} from 'node:fs'
 import {createTestRenderer} from '@opentui/core/testing'
 import {parseKeypress} from '@opentui/core'
-import {attach} from '../../src/diagnostics/player.mjs'
+import {attach} from '../fixtures/v1-attach.mjs'
 import {playback} from '../../src/runtime/playback.mjs'
 import {showPreview} from '../fixtures/preview.mjs'
 

@@ -5,6 +5,7 @@ import {join} from 'node:path'
 import {createHash} from 'node:crypto'
 import {keypadRom,keypadLog} from '../fixtures/keypad.mjs'
 import {simulated} from '../fixtures/console.mjs'
+import {testRunner} from '../fixtures/runner.mjs'
 import {memoryPaint} from '../fixtures/presentation.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
 import {gba} from '../../src/systems/profile.mjs'
@@ -86,8 +87,9 @@ async function replay(t,terminal) {
   fs.writeFileSync(path,rom)
   let real
   if (terminal) {
-    const fd=fs.openSync(output,'wx')
-    try { real=await openView({fd,width:100,height:32}) } finally {fs.closeSync(fd)}
+    const fd=process.stdout.isTTY ? 1 : fs.openSync(output,'wx')
+    try { real=await openView({fd,width:100,height:32}) }
+    finally { if (fd!==1) fs.closeSync(fd) }
     t.after(()=>real.disconnect())
   }
   const frames=[]
@@ -100,7 +102,12 @@ async function replay(t,terminal) {
     return real?real.request(type,message):memoryPaint(message)
   }}
   const pane={epoch:1,protocol:'blocks',source:'kitty',state:real?.ready ?? {columns:100,rows:32}}
-  const opts={root:dir,pane,view,audioSink:'silent',scripted:true}
+  const opened=[]
+  const opts={root:dir,pane,view,audioSink:'silent',scripted:true,openRunner:async options=>{
+    const runner=await testRunner(options)
+    opened.push(runner.ready.identity)
+    return runner
+  }}
   const request={kind:'open',path,flags:{video:'blocks'}}
   const track=result=>{
     if (result.runner) t.after(()=>result.runner.disconnect())
@@ -169,6 +176,8 @@ async function replay(t,terminal) {
   }
   const kept=await switchGame(other,request,{...opts,confirmLeave:()=>confirmLeave(false)})
   assert.equal(kept.cancelled,true)
+  // Cancelling closes a reserved GBA runner. Confirmation opens a new one.
+  assert.deepEqual(opened,[first.runner.ready.identity,other.runner.ready.identity,first.runner.ready.identity])
   const still=await runner.request('advance',{},trace.at+100)
   assert.equal(still.result.stats.serializationAttempts,0)
   assert.equal(still.status.frameNumber,308)
@@ -179,14 +188,19 @@ async function replay(t,terminal) {
   assert.equal(checksum((await resumed.runner.request('memory')).result),a.memory)
   const b=await sample(resumed,'a',512)
   assert.deepEqual(a.id,b.id)
+  assert.deepEqual(opened.map(({system})=>system),['gba','simulated','gba','gba'])
+  assert.deepEqual(opened[3],resumed.runner.ready.identity)
+  assert.deepEqual(opened[3],opened[0])
   assert.equal(target().key,original.key)
   assert.equal((await resumed.runner.close()).code,0)
   assert.ok(!fs.existsSync(join(dir,'games','simulated',other.game.digest,'game.json')))
   if(real) {
     assert.equal((await real.close()).code,0)
-    const text=fs.readFileSync(output,'utf8').replace(/\x1b\[[0-?]*[ -/]*[@-~]/g,'')
-    assert.match(text,/Leave without saving/)
-    assert.match(text,/checkpoints/)
+    if (!process.stdout.isTTY) {
+      const text=fs.readFileSync(output,'utf8').replace(/\x1b\[[0-?]*[ -/]*[@-~]/g,'')
+      assert.match(text,/Leave without saving/)
+      assert.match(text,/checkpoints/)
+    }
   }
   return {frames,a,b,trace}
 }

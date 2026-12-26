@@ -2,6 +2,7 @@
 import {adapterFor} from '../../src/systems/adapter.mjs'
 import {frameStream} from '../../src/runtime/frame.mjs'
 import {systemProfile} from '../../src/systems/profile.mjs'
+import {createRegistry, gbaDescriptor} from '../../src/systems/registry.mjs'
 import {checksum} from '../../src/contracts/records.mjs'
 
 const cartridge = Buffer.from('tames test console 1')
@@ -17,6 +18,10 @@ export const simulated = systemProfile({
     return {rom: Buffer.from(cartridge), identity: {system: 'simulated', digest: checksum(cartridge)}}
   }
 })
+
+export const testRegistry = createRegistry([gbaDescriptor, {
+  profile: simulated, factory: simulated.id, bridge: null, builds: [build]
+}])
 
 export function testConsole() {
   const stats = {opens: 0, closes: 0, steps: 0, serializationAttempts: 0, audioResets: 0}
