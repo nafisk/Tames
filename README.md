@@ -31,6 +31,8 @@ If you already use `termgba`, keep the existing launcher pointed at the same `te
 
 ## Play and resume
 
+Run `tames doctor` for setup checks. On an idle foreground terminal it can measure the pane and test graphics and input. Use `tames doctor --json` for a passive report, or pipe the output to a file. Unmeasured features appear as `untested`.
+
 ```sh
 tames "/path/to/game.gba"
 ```

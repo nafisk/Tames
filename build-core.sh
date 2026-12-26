@@ -7,6 +7,8 @@ trap 'rm -rf -- "$stage"' EXIT
 # Keep audio inspection available even if the emulator build fails.
 cc -std=c11 -O2 -Wall -Wextra -Werror audio-probe.c -framework CoreAudio -o "$stage/audio-probe"
 mv -f "$stage/audio-probe" .native/audio-probe
+cc -std=c11 -O2 -Wall -Wextra -Werror terminal/tty-probe.c -o "$stage/tty-probe"
+mv -f "$stage/tty-probe" .native/tty-probe
 if [ "${1-}" = --audio-probe ]; then exit 0; fi
 src="$HOME/Developer/termgba-mgba"
 rev=$(node --input-type=module -e 'import {expectedBuild} from "./native/compat.mjs"; console.log(expectedBuild.revision)')

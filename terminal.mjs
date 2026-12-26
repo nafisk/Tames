@@ -15,12 +15,39 @@ export async function openTerminal(options) {
   }
 }
 
+// Live screens share one keyboard owner. Pending probe replies are never
+// forwarded as input, even on the pause menu or during a slow repaint.
+export async function openMeasuredTerminal({onInput, pane: options = {}, ...config}) {
+  const {terminalInput} = await import('./terminal/input.mjs')
+  const {terminalProbes} = await import('./terminal/probes.mjs')
+  const {measurePane} = await import('./terminal/pane.mjs')
+  const probes = terminalProbes()
+  let pane
+  const input = terminalInput(event => {
+    if (event.type === 'reply') return pane?.observe(event.raw)
+    onInput(event)
+    if (event.type === 'focus' && event.focused) pane?.refresh('focus').catch(failure)
+  })
+  // Claim raw input before OpenTUI emits any queries. Otherwise early
+  // responses can be echoed, missed or mistaken for the next measurement.
+  const output = {...config.output, deferred: true}
+  const owner = await openTerminal({...config, output, probes, onBytes: input.push})
+  function failure() { owner.force('measurement') }
+  pane = measurePane({...options, probes, view: owner.view, failure, startup: output})
+  owner.closed.then(() => { pane.stop(); input.reset() })
+  const measured = pane.refresh()
+  measured.catch(failure)
+  return {...owner, pane, measured}
+}
+
 async function main() {
   const request = parseCommand(process.argv.slice(2), process.argv[1])
   if (request.kind === 'help') return console.log(help)
   if (['list', 'doctor', 'config'].includes(request.kind)) {
     const {inspectCommand} = await import('./inspection.mjs')
-    const {out, error} = await inspectCommand(request)
+    const terminal = request.kind === 'doctor' && !request.json
+      ? (await import('./terminal/inspection.mjs')).probeForeground() : undefined
+    const {out, error} = await inspectCommand(request, {terminal})
     if (out) console.log(out)
     if (error) {
       console.error('tames: ' + error)

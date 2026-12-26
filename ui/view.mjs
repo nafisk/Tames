@@ -1,11 +1,11 @@
 import {PassThrough} from 'node:stream'
-import {createCliRenderer, NativeSession, TextRenderable} from '@opentui/core'
+import {createCliRenderer, NativeSession, TextRenderable, resolveImageRenderProtocol} from '@opentui/core'
 import {measurements, measureWriter} from '../host/metrics.mjs'
 
 export async function createView({width, height, measure}) {
   const replies = new PassThrough()
   const writer = new NativeSession(process.stdout, {closeTimeoutMs: 400})
-  const metrics = measure && measurements()
+  const metrics = measure
   const restore = metrics && measureWriter(writer, metrics)
   const state = () => writer.renderLib.sessionGetRendererState(writer.context, writer.session)
   const renderer = await createCliRenderer({
@@ -20,12 +20,17 @@ export async function createView({width, height, measure}) {
   renderer.root.add(body)
   function info() {
     return {columns: renderer.width, rows: renderer.height, pixels: renderer.resolution,
+      protocol: resolveImageRenderProtocol('auto', renderer.capabilities, !!renderer.resolution),
       capacity: Number(writer.maxAtomicWriteBytes), direct: writer.usesOutput(process.stdout),
       physicalInput: !!process.stdin.isTTY, controlled: renderer.stdin === replies}
   }
   async function run(type, data) {
     const before = metrics && type === 'text' && state()
     switch (type) {
+      case 'info': return info()
+      case 'clear':
+        body.content = ''
+        break
       case 'metrics': return metrics ? metrics.report().video : null
       case 'reply':
         if (!Buffer.isBuffer(data) || data.length > 8192 || data[0] !== 27)
@@ -75,7 +80,7 @@ export async function createView({width, height, measure}) {
 
 if (import.meta.main && process.send) {
   for (const signal of ['SIGHUP', 'SIGINT', 'SIGTERM', 'SIGQUIT']) process.on(signal, () => {})
-  let view, closing, queue = Promise.resolve()
+  let view, closing, metrics, queue = Promise.resolve()
   async function finish() {
     if (closing) return closing
     closing = Promise.resolve().then(() => view?.close())
@@ -83,8 +88,12 @@ if (import.meta.main && process.send) {
   }
   async function handle({sequence, type, data}) {
     let value
-    if (type === 'start' && !view) {
-      view = await createView(data)
+    if (type === 'start' && !view || type === 'recreate' && view) {
+      if (view) {
+        await view.close()
+        view = undefined
+      } else metrics = data.measure && measurements()
+      view = await createView({...data, measure: metrics})
       value = view.info()
     } else if (type === 'close') value = await finish()
     else value = await view.run(type, data)
