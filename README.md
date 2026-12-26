@@ -98,6 +98,8 @@ The default data directory is `~/Library/Application Support/termgba`. The ROM's
 
 ## Build and verify
 
+For upgrade tests, use the [v1 baseline and reproduction steps](docs/verification/baseline.md) to generate historical saves without touching personal progress.
+
 Tames uses Node’s experimental FFI. After the quick start, run these checks from the repository root. The pseudo-terminal test needs Python 3.
 
 ```sh
