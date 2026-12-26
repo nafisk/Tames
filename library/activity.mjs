@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import {dirname, isAbsolute, join} from 'node:path'
 import {gameKey, libraryEntry, updateCatalog} from './catalog.mjs'
 import {ownedGame} from '../storage/lock.mjs'
-import {checkpointIndex, classifyIndexes, initializeIndex, publishIndex} from '../storage/index.mjs'
+import {checkpointIndex, classifyIndexes, initializeIndex, publishIndex, retryPublication} from '../storage/index.mjs'
 import {stageGeneration} from '../storage/generation.mjs'
 import {checkGame, checksum} from '../storage/schema.mjs'
 import {inspectRecovery} from '../storage/recovery.mjs'
@@ -10,6 +10,7 @@ import {verifyBarrier, checkLegacyInputs, legacyInputs} from '../storage/legacy.
 import {validateGba} from '../identity.mjs'
 
 const reservations = new WeakMap()
+const pendingLaunches = new WeakSet()
 const rootOf = lock => dirname(dirname(dirname(lock.dir)))
 const lookup = (catalog, key) => catalog.entries.find(entry => gameKey(entry.game) === key)
 
@@ -86,12 +87,28 @@ function recordOpen(lock, ticket, {path, playedAt, initial}) {
 export async function finishLaunch(lock, ticket, launch) {
   if (ticket === null) return {status: 'demo'}
   if (reservations.get(ticket) !== lock || !lock) throw Error('Invalid or consumed launch request.')
-  reservations.delete(ticket)
-  if (launch.presented !== true) return {status: 'cancelled'}
+  if (launch.presented !== true || ticket.unlisted) {
+    reservations.delete(ticket)
+    return launch.presented !== true ? {status: 'cancelled'} :
+      {status: 'unlisted', explanation: ticket.explanation}
+  }
   const game = ownedGame(lock)
-  if (ticket.unlisted) return {status: 'unlisted', explanation: ticket.explanation}
   const {path, playedAt} = launch
-  if (!recordOpen(lock, ticket, launch)) return {status: 'stale'}
+  // Only the ticket which started a publication can retry its barriers.
+  // Consume it before awaiting any catalog work.
+  let recorded
+  if (pendingLaunches.has(ticket)) {
+    const committed = retryPublication(lock)
+    recorded = committed.activity?.order === ticket.order && committed.activity.path === path
+  } else {
+    try { recorded = recordOpen(lock, ticket, launch) }
+    catch (error) {
+      if (classifyIndexes(lock).uncertain) pendingLaunches.add(ticket)
+      throw error
+    }
+  }
+  reservations.delete(ticket)
+  if (!recorded) return {status:'stale'}
   // The game is durable. A later library error must not trigger a second
   // save or roll back the game. Only merge if visibility is unchanged.
   const {order, key, direct, visibility} = ticket

@@ -132,3 +132,15 @@ test('real runner and view exchange only the current picture after a blocked wri
   assert.match(readFileSync(path,'utf8'), /Latest/)
   await runner.close()
 })
+
+test('a failed first write still submits a queued save error', async () => {
+  const {queue, calls} = slow()
+  const id = queue.bind(identity)
+  const first = queue.offer(id, picture(1), 'first')
+  const error = queue.offer(id, {...picture(1), label:'Save failed'}, 'error')
+  calls[0].finish({submitted:false})
+  await assert.rejects(first, /Incomplete/)
+  assert.equal(calls[1].data.label, 'Save failed')
+  calls[1].finish()
+  assert.equal((await error).submitted, true)
+})

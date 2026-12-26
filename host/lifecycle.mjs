@@ -46,7 +46,10 @@ export function lifecycle(runner, {resumePaused = false, resetAudio = () => {}, 
         break
       case 'restore': changed = change('restore', true); break
       case 'restored': changed = change('restore', false); break
-      case 'saveFailed': changed = change('storage', true); break
+      case 'saveFailed':
+        changed = change('storage', true)
+        reasons.add('wake')
+        break
       case 'resolved': changed = change('storage', false); break
       case 'switch': changed = change('switch', true); break
       case 'cancelSwitch': changed = change('switch', false); break

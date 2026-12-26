@@ -58,11 +58,14 @@ export async function prepareLaunch(lock, build, route) {
   const initial = !!ticket && !ticket.unlisted && report.reason === 'new'
   const details = {settings, initial, warning: ticket?.explanation}
   async function publish(snapshot) {
-    if (file) checkGame(readGba(file.location).identity, game)
+    if (file) {
+      try { checkGame(readGba(file.location).identity, game) }
+      catch { throw Object.assign(Error('Game changed before launch.'), {code:'EIDENTITY'}) }
+    }
     const result = await finishLaunch(lock, ticket, {presented:true, path:file?.location,
       playedAt:Date.now(), initial:snapshot})
     if (result.status === 'library-failed') return {status:result.status, durable:true,
-      explanation:'Game saved. The library needs repair. Reopen by file path.'}
+      explanation:'Game saved. Recent games need repair. Reopen by file path.'}
     return result
   }
   return {details, preferences, publish}

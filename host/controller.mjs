@@ -11,7 +11,7 @@ export function matchesReply(request, reply) {
 
 // No emulator imports, even transitively. Opening the picker doesn't spawn
 // anything. Each play or recovery session gets one private IPC endpoint.
-export async function openRunner({purpose = 'play', scripted = false, ...options}) {
+export async function openRunner({purpose = 'play', scripted = false, onSaveFailure, ...options}) {
   if (!['play', 'recovery'].includes(purpose)) throw RangeError('Invalid runner purpose.')
   const session = randomUUID(), branch = randomUUID()
   const origin = scripted ? 0 : monotonic()
@@ -44,6 +44,10 @@ export async function openRunner({purpose = 'play', scripted = false, ...options
   }
   child.on('error', () => child.pid ? stop() : ended(null, null))
   child.on('message', reply => {
+    if (reply?.type === 'save-failure' && reply.session === session && reply.branch === branch) {
+      onSaveFailure?.(reply)
+      return
+    }
     const op = pending.get(reply?.sequence)
     if (!op || !matchesReply(op.request, reply)) return
     pending.delete(reply.sequence)

@@ -4,13 +4,19 @@ import {parentPort as port, workerData} from 'node:worker_threads'
 import {lstatSync} from 'node:fs'
 import {join} from 'node:path'
 import {home} from '../session.mjs'
-import {lockGame} from './lock.mjs'
+import {lockGame, publicationPending} from './lock.mjs'
+import {classifyIndexes, verifyReferences} from './index.mjs'
+import {exportFrozen} from './portable.mjs'
 import {inspectRecovery, readRecoveryChoice} from './recovery.mjs'
 import {saveWriter} from './writer.mjs'
 import {generationSnapshot} from '../host/snapshot.mjs'
 
 const {game, build, root = home, session, route} = workerData
-let lock, writer, launch
+let lock, writer, launch, published
+function status() {
+  return {...writer.status(), uncertain: publicationPending(lock) || !!published,
+    launchCommitted: ['target','recorded','library-failed'].includes(published?.status)}
+}
 async function open() {
   lock = lockGame(game, root)
   if (route) {
@@ -29,7 +35,7 @@ async function open() {
     resume = {frameNumber, activeMs, snapshot: generationSnapshot(current, report.checkpoint.ref)}
   }
   writer = saveWriter(lock, {session, compress: true})
-  port.postMessage({ready: true, status: writer.status(), resume, launch: launch?.details})
+  port.postMessage({ready: true, status: status(), resume, launch: launch?.details})
 }
 
 try {
@@ -42,17 +48,29 @@ try {
         port.close()
         return
       } else if (op === 'present' && launch) {
-        result = await launch.publish(request)
-        // Launch publication can create the first generation or advance
-        // the activity revision. Seed the writer from the new authority.
+        // Publication consumes a single-use ticket. If reopening the
+        // writer fails, retry just that step and keep the original receipt.
+        published ??= await launch.publish(request)
         writer = saveWriter(lock, {session, compress:true})
+        result = published
+        published = undefined
+        launch = undefined
+      } else if (op === 'copy') {
+        result = exportFrozen(lock, request.snapshot, request.destination)
+      } else if (op === 'return') {
+        const state = classifyIndexes(lock)
+        if (published || !state.writable || state.current.index.revision !== writer.status().revision)
+          throw Error('Unconfirmed save.')
+        verifyReferences(lock, state.current.index)
+        if (writer.status().failed) writer.clearFailure()
+        result = {outcome:'unsaved'}
       } else if (op === 'retry') result = await writer.retry()
       else if (op === 'resume') result = writer.resumeBranch(request)
       else if (op === 'submit') result = await writer.submit(request)
       else throw Error('Invalid storage operation.')
-      port.postMessage({id, result, status: writer.status()})
+      port.postMessage({id, result, status: status()})
     } catch (error) {
-      port.postMessage({id, error: error.code ?? 'ESAVE', status: writer.status()})
+      port.postMessage({id, error: error.code ?? 'ESAVE', status: status()})
     }
   })
 } catch (error) {

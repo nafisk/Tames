@@ -325,3 +325,24 @@ test('resuming an older or newer timeline resets the five-second deadline only a
   }
   await service.close()
 })
+
+test('retry commits the frozen frame even when the failed autosave was older', async t => {
+  const {f, identity, service, player, waiting, release, runner} = await slowStorage(t, true)
+  const earlier = service.automatic(await runner.advance(100), true)
+  await waiting(1)
+  await runner.advance(600)
+  runner.pause()
+  const frozen = runner.status(), expected = player.capture()
+  release(2)
+  await assert.rejects(earlier, {code:'ENOSPC'})
+  assert.equal((await service.recover('retry', frozen)).outcome, 'committed')
+  assert.equal(service.status().nextSave, frozen.activeMs + 5000)
+  await service.close()
+  const lock = lockGame(identity, f.dir)
+  try {
+    const saved = readGeneration(lock, initializeIndex(lock).histories[0].current)
+    assert.equal(saved.manifest.frameNumber, frozen.frameNumber)
+    assert.equal(saved.manifest.activeMs, frozen.activeMs)
+    assert.deepEqual(saved.payloads, expected.payloads)
+  } finally { lock.close() }
+})
