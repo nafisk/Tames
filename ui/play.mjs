@@ -74,7 +74,11 @@ export function playSession(game,{pane,now=()=>performance.now()}={}) {
     if (!command) return
     if (!['key','event'].includes(command.type)) return command
     const {data}=command
-    const reply=await runner.request(command.type,data,at)
+    // A Blocks fallback advertises G as Retry. Keep that gesture separate
+    // from cycling the user's preferred renderer, even across slow probes.
+    const retry=command.type==='key' && data.action==='video' &&
+      output.protocol==='blocks' && !!output.reason
+    const reply=await runner.request(command.type,retry?{...data,retry}:data,at)
     update(reply)
     if (reply.saves?.failed) return {kind:'recovery',report:reply.saves.recovery}
     if (reply.result==='menu') {
@@ -95,13 +99,13 @@ export function playSession(game,{pane,now=()=>performance.now()}={}) {
       const values=settings.requested
       switch(data.action) {
         case 'smooth': flash(values.video!=='sharp'?'Sharp only':values.smooth?'Smooth on':'Smooth off'); break
-        case 'video': flash(settings.source.video==='flags'?'Fixed by flag':values.video); break
+        case 'video': flash(retry?'Retry video':settings.source.video==='flags'?'Fixed by flag':values.video); break
         case 'layout': flash(values.layout); break
         case 'statusRow': flash(values.statusRow?'Status on':'Status off'); break
         default: flash(audio.muted || !audio.volume?'Muted':'Volume '+audio.volume+'%')
       }
       force=true
-      return {kind:data.action==='video' && output.reason?'retry-video':'play'}
+      return {kind:retry?'retry-video':'play'}
     }
   }
   function input(event,at=runner.now()) {
