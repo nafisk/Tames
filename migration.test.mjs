@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import fs from 'node:fs'
 import {join} from 'node:path'
+import {inflateRawSync,deflateRawSync} from 'node:zlib'
+import {nativeBuild,restoreCheckpoint} from './mgba.mjs'
 import {createV1} from './fixtures/v1.mjs'
 import {cartridgeRom} from './fixtures/cartridges.mjs'
 import {convertLegacy, migrateLibrary} from './storage/migrate.mjs'
@@ -13,6 +15,8 @@ import {checksum} from './storage/schema.mjs'
 import {gameKey, readCatalog, updateCatalog} from './library/catalog.mjs'
 import {hideGame} from './library/activity.mjs'
 import {browse, locate, rowAction} from './library/query.mjs'
+import {repairFromMenu} from './ui/home.mjs'
+import {resolveLaunch} from './host/launch.mjs'
 
 const id = f => ({system: 'gba', digest: f.id})
 function withLock(f, fn) {
@@ -29,6 +33,28 @@ async function pair(t) {
   }
   return {a, b, addB}
 }
+
+test('the final bridge refuses an unknown build and missing clock evidence before touching the core',async t=>{
+  const f=await createV1(t,3)
+  const {game}=JSON.parse(fs.readFileSync(join(f.dir,f.id+'.json')))
+  const build=nativeBuild()
+  const screen=Buffer.alloc(240*160*4)
+  const ram=inflateRawSync(Buffer.from(game.ram,'base64'))
+  const core={
+    gba_write_ram:t.mock.fn(()=>1),gba_restore:t.mock.fn(()=>1),gba_seed_frame:t.mock.fn(()=>1),
+    gba_get_clock:()=>0,gba_ram_type:()=>1,gba_ram_size:()=>ram.length,gba_read_ram:dst=>ram.copy(dst)
+  }
+  const state=inflateRawSync(Buffer.from(game.state,'base64'))
+  state[0x2b7]|=1 // v1 reports an RTC without a complete clock extension
+  const incomplete={...game,state:deflateRawSync(state).toString('base64')}
+  for (const [bad,reason] of [[{...game,build:'unknown'},/different/],[incomplete,/clock/]]) {
+    assert.throws(()=>restoreCheckpoint(core,bad,build,screen),reason)
+    for (const call of [core.gba_write_ram,core.gba_restore,core.gba_seed_frame])
+      assert.equal(call.mock.callCount(),0)
+  }
+  restoreCheckpoint(core,game,build,screen)
+  assert.equal(core.gba_restore.mock.callCount(),1)
+})
 
 test('finish registration after conversion, stop after A, retry A and B twice and preserve a hide', async t => {
   const {a, b, addB} = await pair(t)
@@ -62,6 +88,36 @@ test('finish registration after conversion, stop after A, retry A and B twice an
     assert.deepEqual(browse(catalog).rows.map(row => row.game.digest), [b.id])
   }
   assert.deepEqual(readIndex(), saved.index)
+})
+
+test('repair between conversion and registration preserves A, then hiding A returns to Home',async t=>{
+  const {a,b,addB}=await pair(t)
+  const root=a.dir
+  await updateCatalog(root,()=>{})
+  const converted=withLock(a,lock=>convertLegacy(lock,fs.readFileSync(a.path)))
+  const index=()=>withLock(a,lock=>classifyIndexes(lock).current.index)
+  assert.equal((await readCatalog(root)).entries.length,0)
+  fs.writeFileSync(join(root,'library.json'),'broken')
+  const page=await repairFromMenu({root,back:'library'})
+  assert.equal(page.screen,'library')
+  assert.equal(page.catalog.target.key,gameKey(id(a)))
+  assert.deepEqual(index(),converted.index)
+  addB()
+  const retry=()=>migrateLibrary(root,[b.path])
+  for (let i=0;i<2;i++) {
+    await retry()
+    const data=await readCatalog(root)
+    assert.equal(data.entries.length,2)
+    assert.deepEqual(data.target,page.catalog.target)
+  }
+  const hidden=await hideGame(root,id(a))
+  for (let i=0;i<2;i++) {
+    await retry()
+    assert.equal((await resolveLaunch({kind:'auto'},{root})).screen,'home')
+    assert.deepEqual(await readCatalog(root),hidden)
+    assert.deepEqual(browse(hidden).rows.map(row=>row.game.digest),[b.id])
+    assert.deepEqual(index(),converted.index)
+  }
 })
 
 test('unknown and wrong locations stay recoverable until Locate verifies the original bytes', async t => {
