@@ -1,5 +1,5 @@
 import {closeSync, constants, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync,
-  readSync, realpathSync, writeSync} from 'node:fs'
+  readdirSync, readSync, realpathSync, writeSync} from 'node:fs'
 import {join} from 'node:path'
 import {home} from '../session.mjs'
 
@@ -18,14 +18,16 @@ function checkDirectory(path, privateDir) {
 }
 
 export function privateDirectory(root, ...parts) {
-  mkdirSync(root, {mode: 0o700, recursive: true})
+  if (!lstatSync(root, {throwIfNoEntry: false})) mkdirSync(root, {mode: 0o700, recursive: true})
   checkDirectory(root, false)
   // Resolve system aliases such as /var before forbidding symlinks inside.
   let dir = realpathSync(root)
   for (const part of parts) {
     if (!/^[a-z0-9-]{1,64}$/.test(part)) throw Error('Invalid directory name')
     dir = join(dir, part)
-    try { mkdirSync(dir, {mode: 0o700}) }
+    try {
+      if (!lstatSync(dir, {throwIfNoEntry: false})) mkdirSync(dir, {mode: 0o700})
+    }
     catch (error) { if (error.code !== 'EEXIST') throw error }
     checkDirectory(dir, true)
   }
@@ -59,20 +61,33 @@ function advisoryOwner(path) {
 function acquire(dir, name) {
   if (process.platform !== 'darwin') throw Error('Tames storage requires macOS')
   const path = join(dir, name)
+  const populated = () => name === 'session.lock' && readdirSync(dir).some(entry => entry !== name)
+  const existing = populated()
   let fd
   try {
-    fd = openSync(path, safe | O_EXLOCK | constants.O_CREAT | constants.O_RDWR, 0o600)
+    // A missing stable lock in a populated game could still be held on
+    // another inode. Do not fabricate a replacement or touch the saves.
+    fd = openSync(path, safe | O_EXLOCK | (existing ? 0 : constants.O_CREAT) | constants.O_RDWR, 0o600)
   } catch (error) {
+    if (existing && error.code === 'ENOENT')
+      throw Object.assign(Error('Missing game lock. Inspect or copy the game elsewhere.'), {code: 'ERECOVERY'})
     if (error.code !== 'EAGAIN' && error.code !== 'EWOULDBLOCK') throw error
     const owner = advisoryOwner(path)
     throw Object.assign(Error('Session already open' + (owner ? ' (reported PID ' + owner + ')' : '') +
       '. Detach it first.'), {code: 'EBUSY', owner})
   }
-  try {
-    checkFile(fd, path)
+  let published = false
+  function writeOwner() {
+    if (published) return
     ftruncateSync(fd)
     const pid = process.pid + '\n'
     if (writeSync(fd, pid) !== pid.length) throw Error('Incomplete lock record')
+    published = true
+  }
+  try {
+    checkFile(fd, path)
+    // An inspection-only restart must leave even the PID bytes untouched.
+    if (!populated()) writeOwner()
   } catch (error) {
     closeSync(fd)
     throw error
@@ -80,6 +95,10 @@ function acquire(dir, name) {
   let closed = false
   return {
     dir,
+    recordOwner() {
+      this.assertHeld()
+      writeOwner()
+    },
     // Recheck at publication boundaries in case an external tool has
     // replaced the pathname while the kernel still locks the original inode.
     assertHeld() {
@@ -101,6 +120,8 @@ export function lockMigration(root = home) {
 
 const games = new WeakMap()
 const protectedGames = new WeakSet()
+
+export const publicationPending = lock => protectedGames.has(lock)
 
 export function protectPublication(lock) {
   ownedGame(lock)

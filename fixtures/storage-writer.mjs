@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import {syncBuiltinESMExports} from 'node:module'
 import {join} from 'node:path'
 
-const {operation = 'renameSync', when = 'before', occurrence = 1, error, text = 'new', scenario} =
+const {operation = 'renameSync', when = 'before', occurrence = 1, error, text = 'new', scenario, transition} =
   JSON.parse(process.argv[2])
 const {HOME, TAMES_HOME, TERMGBA_HOME} = process.env
 if (fs.realpathSync(HOME) !== process.cwd() || TAMES_HOME !== join(HOME, 'data') ||
@@ -32,7 +32,13 @@ syncBuiltinESMExports()
 const {atomic, home} = await import('../session.mjs')
 try {
   const game = {system: 'gba', digest: 'a'.repeat(64)}
-  if (scenario === 'generation') {
+  if (scenario === 'transition') {
+    const {lockGame} = await import('../storage/lock.mjs')
+    const {commitTransition} = await import('../storage/transition.mjs')
+    const lock = lockGame(game)
+    try { commitTransition(lock, 'load', transition.base, transition.next, transition.id) }
+    finally { lock.close({abandon: true}) }
+  } else if (scenario === 'generation') {
     const {lockGame} = await import('../storage/lock.mjs')
     const {capture} = await import('./records.mjs')
     const {stageGeneration} = await import('../storage/generation.mjs')
