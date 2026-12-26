@@ -1,9 +1,13 @@
-import {dirname} from 'node:path'
+import fs from 'node:fs'
+import {dirname, isAbsolute, join} from 'node:path'
 import {gameKey, libraryEntry, updateCatalog} from './catalog.mjs'
 import {ownedGame} from '../storage/lock.mjs'
-import {checkpointIndex, initializeIndex, publishIndex} from '../storage/index.mjs'
+import {checkpointIndex, classifyIndexes, initializeIndex, publishIndex} from '../storage/index.mjs'
 import {stageGeneration} from '../storage/generation.mjs'
-import {checkGame} from '../storage/schema.mjs'
+import {checkGame, checksum} from '../storage/schema.mjs'
+import {inspectRecovery} from '../storage/recovery.mjs'
+import {verifyBarrier} from '../storage/legacy.mjs'
+import {validateGba} from '../identity.mjs'
 
 const reservations = new WeakMap()
 const rootOf = lock => dirname(dirname(dirname(lock.dir)))
@@ -24,6 +28,35 @@ export async function reserveLaunch(lock, {direct = false, demo = false} = {}) {
   })
   reservations.set(ticket, lock)
   return ticket
+}
+
+// Only the explicit path route may continue without a catalog reservation.
+// It must still pass ownership, legacy, storage and exact-resume checks.
+export async function reservePath(lock, file, build) {
+  const game = ownedGame(lock)
+  checkGame(file.identity, game)
+  validateGba(file.rom)
+  if (!isAbsolute(file.location) || checksum(file.rom) !== game.digest)
+    throw Object.assign(Error('The game file changed.'), {code: 'EIDENTITY'})
+  const root = rootOf(lock)
+  verifyBarrier(root, game)
+  const index = classifyIndexes(lock).current.index
+  const legacy = ['.json', '.srm'].some(ext =>
+    fs.lstatSync(join(root, game.digest + ext), {throwIfNoEntry: false}))
+  if ((legacy && !index?.migration) || index?.migration?.phase === 'staged' ||
+      !['new', 'ready'].includes(inspectRecovery(lock, build).reason))
+    throw Object.assign(Error('Resolve migration or save recovery before opening.'), {code: 'ERECOVERY'})
+  fs.accessSync(lock.dir, fs.constants.W_OK)
+  try { return await reserveLaunch(lock, {direct: true}) }
+  catch (cause) {
+    lock.assertHeld()
+    if (!['EACCES', 'EPERM', 'EROFS', 'ECATALOG', 'ENOSPC', 'EIO', 'EBUSY'].includes(cause.code))
+      throw cause
+    const ticket = Object.freeze({unlisted: true, key: gameKey(game),
+      explanation: 'Library updates and automatic resume are unavailable. Reopen by file path.'})
+    reservations.set(ticket, lock)
+    return ticket
+  }
 }
 
 function recordOpen(lock, ticket, {path, playedAt, initial}) {
@@ -52,6 +85,7 @@ export async function finishLaunch(lock, ticket, launch) {
   reservations.delete(ticket)
   if (launch.presented !== true) return {status: 'cancelled'}
   const game = ownedGame(lock)
+  if (ticket.unlisted) return {status: 'unlisted', explanation: ticket.explanation}
   const {path, playedAt} = launch
   if (!recordOpen(lock, ticket, launch)) return {status: 'stale'}
   // The game is durable. A later library error must not trigger a second

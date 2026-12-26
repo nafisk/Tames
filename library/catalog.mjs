@@ -126,7 +126,7 @@ function install(lock, name, bytes, old) {
   }
 }
 
-function complete(lock, candidate) {
+function complete(lock, candidate, repairing = false) {
   const {dir} = lock
   const {bytes, record} = candidate
   requireValid(same(inspect(dir, pending), bytes))
@@ -136,7 +136,7 @@ function complete(lock, candidate) {
   for (const name of [primary, mirror]) {
     const copy = inspect(dir, name)
     if (!same(copy, bytes)) {
-      requireValid(copy.status === 'missing' ? record.revision === 1 :
+      requireValid(copy.status === 'missing' ? repairing || record.revision === 1 :
         copy.status === 'valid' && copy.record.revision + 1 === record.revision &&
         checksum(copy.bytes) === record.parent)
       install(lock, name, bytes, copy.bytes)
@@ -152,6 +152,7 @@ function complete(lock, candidate) {
 }
 
 function current(lock) {
+  fs.accessSync(lock.dir, fs.constants.W_OK)
   const pendingCopy = inspect(lock.dir, pending)
   if (pendingCopy.status === 'valid') return complete(lock, pendingCopy)
   requireValid(pendingCopy.status === 'missing')
@@ -183,5 +184,70 @@ export function updateCatalog(root, edit, {expectedRevision} = {}) {
     const bytes = bytesFor(next)
     install(lock, pending, bytes, null)
     return complete(lock, {bytes, record: next}).record
+  })
+}
+
+// Explicit repair only. Never promote a lone primary or guess between
+// two conflicting revisions. Preserve damaged bytes before replacement.
+export function repairCatalog(root) {
+  return locked(root, lock => {
+    const {dir} = lock
+    const p = inspect(dir, pending)
+    const copies = [inspect(dir, primary), inspect(dir, mirror)]
+    if (p.status === 'missing' && copies[0].status === 'valid' && same(copies[1], copies[0].bytes))
+      return copies[0].record
+    requireValid(p.status !== 'damaged')
+    const candidate = p.status === 'valid' ? p : copies[1]
+    requireValid(candidate.status === 'valid')
+    const {record, bytes} = candidate
+    for (const copy of copies) {
+      if (copy.status === 'valid' && !same(copy, bytes))
+        requireValid(p.status === 'valid' && copy.record.revision + 1 === record.revision &&
+          checksum(copy.bytes) === record.parent)
+      if (copy.status === 'damaged') requireValid(copy.bytes)
+    }
+    if (p.status === 'missing') install(lock, pending, bytes, null)
+    syncDirectory(dir)
+    for (const copy of copies) {
+      if (copy.status !== 'damaged') continue
+      const source = join(dir, copy.name)
+      requireValid(readPrivate(source, limit).equals(copy.bytes))
+      lock.assertHeld()
+      renameExclusive(source, join(dir, copy.name + '.damaged-' + randomUUID()))
+      syncDirectory(dir)
+    }
+    return complete(lock, candidate, true).record
+  })
+}
+
+// This is a disposable projection. Even a stale writer must not leak a
+// hidden row or change the authoritative target. No game reads here.
+export function writeRecents(root, revision, rows) {
+  return locked(root, lock => {
+    const catalog = current(lock).record
+    if (catalog.revision !== revision) throw Object.assign(Error('Library changed.'), {code: 'ESTALE'})
+    const visible = new Map(catalog.entries.filter(row => !row.hidden).map(row => [gameKey(row.game), row]))
+    const items = rows.map(({key, order}) => {
+      const row = visible.get(key)
+      requireValid(row && order > 0 && row.activity?.order === order)
+      return {key, order}
+    })
+    const data = {version: 1, revision, items}
+    const bytes = Buffer.from(JSON.stringify({data, checksum: checksum(JSON.stringify(data))}))
+    requireValid(bytes.length <= limit)
+    const temp = join(lock.dir, '.recents-' + randomUUID())
+    try {
+      writeNew(temp, bytes)
+      const destination = join(lock.dir, 'recents.json')
+      const existing = fs.lstatSync(destination, {throwIfNoEntry: false})
+      if (existing) requireValid(existing.isFile() && existing.nlink === 1 && existing.uid === process.getuid())
+      lock.assertHeld()
+      fs.renameSync(temp, destination)
+      syncDirectory(lock.dir)
+    } finally {
+      try { fs.unlinkSync(temp) }
+      catch (error) { if (error.code !== 'ENOENT') throw error }
+    }
+    return data
   })
 }
