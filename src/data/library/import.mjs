@@ -6,7 +6,6 @@ import {home} from '../root.mjs'
 import {starterForGame} from '../../../starters/registry.mjs'
 import {gameKey, libraryEntry, peekCatalog, updateCatalog} from './catalog.mjs'
 import {copyManagedRom, displayNameForPath, isManagedCopy, managedRomPath} from './managed.mjs'
-import {readPreview} from './preview.mjs'
 
 // A dropped path is text. Only strip a matching outer quote pair or
 // Finder's backslash escapes. Never evaluate variables or substitutions.
@@ -53,7 +52,7 @@ function stripRom(item) {
   return rest
 }
 
-function classify(files, catalog, root, copy = true) {
+function classify(files, catalog, root, {copy, readPreview}) {
   const known = new Map(catalog.entries.map(row => [gameKey(row.game), row]))
   const seen = new Set()
   return files.map(file => {
@@ -88,7 +87,8 @@ function checkFolder(folder) {
     throw Error('The folder changed. Choose it again.')
 }
 
-function preview(root, input, folder, rows, {system, copy = true} = {}) {
+function preview(root, input, folder, rows, options) {
+  const {system, copy} = options
   const items = Object.freeze(rows.map(row => {
     const clean = stripRom(row)
     if (clean.game) Object.freeze(clean.game)
@@ -109,9 +109,9 @@ function preview(root, input, folder, rows, {system, copy = true} = {}) {
     const files = items.map(item => stage(item.path, system))
     checkFolder(folder)
     const catalogBefore = peekCatalog(root)
-    const precheck = classify(files, catalogBefore, root, copy)
+    const precheck = classify(files, catalogBefore, root, options)
     if (JSON.stringify(precheck.map(stripRom)) !== JSON.stringify(items)) {
-      return {status: 'changed', preview: preview(root, input, folder, precheck, {system, copy})}
+      return {status: 'changed', preview: preview(root, input, folder, precheck, options)}
     }
     const stagedCopies = new Map()
     if (copy) {
@@ -123,9 +123,9 @@ function preview(root, input, folder, rows, {system, copy = true} = {}) {
     }
     let result
     await updateCatalog(root, catalog => {
-      const latest = classify(files, catalog, root, copy)
+      const latest = classify(files, catalog, root, options)
       if (JSON.stringify(latest.map(stripRom)) !== JSON.stringify(items)) {
-        result = {status: 'changed', preview: preview(root, input, folder, latest, {system, copy})}
+        result = {status: 'changed', preview: preview(root, input, folder, latest, options)}
         return false
       }
       const additions = latest.filter(item => item.status === 'new')
@@ -156,13 +156,10 @@ function preview(root, input, folder, rows, {system, copy = true} = {}) {
     confirm() { return decision ??= merge() }})
 }
 
-export async function previewAdd(input, {root = home, cwd, system, copy = true} = {}) {
-  return previewSelection(pastedPath(input, cwd), input, root, {system, copy})
-}
-
 // A directory entry is already an exact path. Never reinterpret its
 // quotes, spaces or backslashes as a second paste.
-export function previewSelection(path, input = path, root = home, {system, copy = true} = {}) {
+export function previewSelection(readPreview, path, input = path, root = home, {system, copy = true} = {}) {
+  const options = {system, copy, readPreview}
   if (!isAbsolute(path)) throw Error('Choose a file or folder.')
   const stat = fs.lstatSync(path, {bigint: true, throwIfNoEntry: false})
   if (!stat) throw Object.assign(Error('File or folder not found. Edit the path and retry.'), {input})
@@ -171,5 +168,5 @@ export function previewSelection(path, input = path, root = home, {system, copy 
   checkFolder(folder)
   const files = paths.map(item => stage(item, system))
   const catalog = peekCatalog(root)
-  return preview(root, input, folder, classify(files, catalog, root, copy), {system, copy})
+  return preview(root, input, folder, classify(files, catalog, root, options), options)
 }

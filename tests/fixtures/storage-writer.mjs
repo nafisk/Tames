@@ -88,7 +88,7 @@ try {
     try { stageGeneration(lock, capture()) }
     finally { lock.close() }
   } else if (scenario === 'offline') {
-    const {stageOffline} = await import('../../src/data/storage/offline.mjs')
+    const {stageOffline} = await import('../../src/data/upgrade/convert.mjs')
     stageOffline(game, home, join(HOME, 'upgrade'))
   } else if (scenario === 'barrier') {
     const {beginMigration} = await import('../../src/data/upgrade/legacy.mjs')

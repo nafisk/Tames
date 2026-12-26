@@ -5,11 +5,13 @@ import {test} from 'node:test'
 import {storageFixture} from '../fixtures/storage.mjs'
 import {libraryEntry, readCatalog, updateCatalog} from '../../src/data/library/catalog.mjs'
 import {lockGame} from '../../src/data/lock.mjs'
-import {reserveLaunch, finishLaunch, hideGame, reservePath} from '../../src/data/library/activity.mjs'
+import {hideGame} from '../../src/data/library/activity.mjs'
+import {reserveLaunch, finishLaunch, reservePath, repairLibrary, rebuildRecents} from '../../src/data/launch.mjs'
 import {capture} from '../fixtures/records.mjs'
 import {checkpointIndex, initializeIndex, publishIndex} from '../../src/data/storage/index.mjs'
 import {stageGeneration} from '../../src/data/storage/generation.mjs'
-import {libraryStatus, rebuildRecents, repairLibrary} from '../../src/data/library/repair.mjs'
+import {libraryStatus} from '../../src/data/library/repair.mjs'
+import {loadPreview} from '../../src/data/preview.mjs'
 import {readGba} from '../../src/systems/identity.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
 import {mgba, nativeBuild} from '../../src/systems/mgba/mgba.mjs'
@@ -17,6 +19,32 @@ import {captureMoment} from '../../src/runtime/snapshot.mjs'
 
 const game = letter => ({system: 'gba', digest: letter.repeat(64)})
 const entry = letter => libraryEntry(game(letter), '/fixtures/' + letter + '.gba', 1)
+
+test('library and storage have no import path to each other, including repair and workers', () => {
+  const data = new URL('../../src/data/', import.meta.url)
+  function reachable(roots) {
+    const seen = new Set()
+    function visit(url) {
+      if (seen.has(url.href)) return
+      seen.add(url.href)
+      const source = fs.readFileSync(url, 'utf8')
+      const edge = /\b(?:from\s*|import\s*(?:\(\s*)?|new\s+URL\s*\(\s*)['"](\.[^'"]+\.mjs)['"]/g
+      for (const [, path] of source.matchAll(edge)) visit(new URL(path, url))
+    }
+    for (const root of roots) visit(new URL(root, data))
+    return seen
+  }
+  for (const [store, forbidden] of [['library', 'storage'], ['storage', 'library']]) {
+    const files = fs.readdirSync(new URL(store, data), {recursive:true})
+      .filter(name => name.endsWith('.mjs')).map(name => store + '/' + name)
+    const seen = reachable(files)
+    assert.ok(seen.has(new URL(store === 'library' ? 'library/repair.mjs' : 'storage/worker.mjs', data).href))
+    assert.deepEqual([...seen].filter(url => url.startsWith(new URL(forbidden + '/', data).href)), [])
+  }
+  const worker = reachable(['../runtime/checkpoints.mjs'])
+  for (const path of ['worker-entry.mjs', 'storage/worker.mjs', 'launch.mjs', 'library/activity.mjs'])
+    assert.ok(worker.has(new URL(path, data).href), path)
+})
 
 async function catalogFixture(t) {
   const f = storageFixture(t)
@@ -245,9 +273,11 @@ test('a library failure after a real open preserves the committed game and origi
     const result = await finishLaunch(a, ticket, launch('a'))
     assert.equal(result.status, 'library-failed')
     assert.equal(result.durable, true)
+    await assert.rejects(finishLaunch(a, ticket, launch('a')), /consumed/)
     assert.deepEqual(fs.readFileSync(mirror), before)
     const index = initializeIndex(a)
     assert.equal(index.activity.order, ticket.order)
+    assert.equal(index.revision, 1)
     assert.equal(index.histories.length, 1)
   } finally { a.close() }
 })
@@ -266,6 +296,24 @@ function pathFixture(t) {
     {mode: 0o600})
   return {...f, file}
 }
+
+test('the isolated preview verifies a saved frame without reserving a launch or changing files', async t => {
+  const {dir, file, snapshot} = pathFixture(t)
+  const lock = lockGame(file.identity, dir)
+  try {
+    const ticket = await reserveLaunch(lock, {direct:true})
+    const initial = {...capture(), game:file.identity}
+    await finishLaunch(lock, ticket, {path:file.location, playedAt:10, initial, presented:true})
+    const row = (await readCatalog(dir)).entries[0]
+    const request = {root:dir, row, available:true, build:initial.build}
+    const before = snapshot()
+    const {action, frame} = await loadPreview(request, AbortSignal.timeout(5000))
+    assert.equal(action, 'Resume')
+    assert.deepEqual(Buffer.from(frame.pixels.buffer, frame.pixels.byteOffset, frame.pixels.byteLength),
+      initial.payloads.frame)
+    assert.deepEqual(snapshot(), before)
+  } finally { lock.close() }
+})
 
 for (const fault of ['corrupt', 'read-only']) {
   test('direct path during ' + fault + ' catalog keeps hidden A private and B playable', async t => {

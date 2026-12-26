@@ -1,10 +1,5 @@
 import {realpathSync} from 'node:fs'
-import {join} from 'node:path'
 import {home} from '../root.mjs'
-import {sessionParts} from '../session.mjs'
-import {readPrivate} from '../files.mjs'
-import {limits} from '../../contracts/records.mjs'
-import {decodeRecord} from '../storage/schema.mjs'
 import {gameKey, readCatalog, repairCatalog, updateCatalog, writeRecents} from './catalog.mjs'
 
 export async function libraryStatus(root = home) {
@@ -17,16 +12,7 @@ export async function libraryStatus(root = home) {
   }
 }
 
-// Inspect only identities already in a trusted catalog, outside its lock.
-// A path from a game record is never used to find other files or titles.
-function activity(root, game) {
-  try {
-    const file = join(root, ...sessionParts(game), 'game.json')
-    return decodeRecord(readPrivate(file, limits.index), 'index', game).activity
-  } catch { return null }
-}
-
-export async function rebuildRecents(root = home) {
+export async function rebuildRecents(activity, root = home) {
   let catalog = await readCatalog(root)
   root = realpathSync(root)
   const rows = []
@@ -46,8 +32,8 @@ export async function rebuildRecents(root = home) {
   return writeRecents(root, catalog.revision, rows)
 }
 
-export async function repairLibrary(root = home) {
+export async function repairLibrary(activity, root = home) {
   await repairCatalog(root)
-  await rebuildRecents(root)
+  await rebuildRecents(activity, root)
   return libraryStatus(root)
 }

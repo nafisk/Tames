@@ -1,14 +1,88 @@
+import fs from 'node:fs'
+import {dirname, isAbsolute, join} from 'node:path'
 import {openSettings} from './settings.mjs'
-import {dirname, join} from 'node:path'
 import {gameKey, peekCatalog, readCatalog} from './library/catalog.mjs'
-import {verifyUnmigratedFence} from './upgrade/legacy.mjs'
-import {reserveLaunch, reservePath, finishLaunch} from './library/activity.mjs'
-import {classifyIndexes} from './storage/index.mjs'
+import {verifyUnmigratedFence, verifyBarrier, checkLegacyInputs, legacyInputs} from './upgrade/legacy.mjs'
+import {reserveOrder, recordActivity} from './library/activity.mjs'
+import {repairLibrary as repair, rebuildRecents as rebuild} from './library/repair.mjs'
+import {readActivity, recordOpen} from './storage/activity.mjs'
+import {classifyIndexes, retryPublication} from './storage/index.mjs'
 import {resolveTransition} from './storage/transition.mjs'
 import {inspectRecovery, recoveryFailure} from './storage/recovery.mjs'
-import {readGba} from '../systems/identity.mjs'
+import {readGba, validateGba} from '../systems/identity.mjs'
 import {ownedGame} from './lock.mjs'
-import {checkGame} from '../contracts/records.mjs'
+import {checkGame, checksum} from '../contracts/records.mjs'
+
+export const rebuildRecents = root => rebuild(readActivity, root)
+export const repairLibrary = root => repair(readActivity, root)
+
+const reservations = new WeakMap()
+const pendingLaunches = new WeakSet()
+
+export async function reserveLaunch(lock, options = {}) {
+  if (options.demo) return null
+  const ticket = await reserveOrder(lock, options)
+  reservations.set(ticket, lock)
+  return ticket
+}
+
+// Only the explicit path route may continue without a catalog reservation.
+// It must still pass ownership, legacy, storage and exact-resume checks.
+export async function reservePath(lock, file, build) {
+  const game = ownedGame(lock)
+  checkGame(file.identity, game)
+  validateGba(file.rom)
+  if (!isAbsolute(file.location) || checksum(file.rom) !== game.digest)
+    throw Object.assign(Error('The game file changed.'), {code: 'EIDENTITY'})
+  const root = dirname(dirname(dirname(lock.dir)))
+  verifyBarrier(root, game)
+  const index = classifyIndexes(lock).current.index
+  if (index?.migration) checkLegacyInputs(legacyInputs(root, game), index.migration)
+  const legacy = ['.json', '.srm'].some(ext =>
+    fs.lstatSync(join(root, game.digest + ext), {throwIfNoEntry: false}))
+  const report = inspectRecovery(lock, build)
+  if ((legacy && !index?.migration) || index?.migration?.phase === 'staged' ||
+      !['new', 'ready'].includes(report.reason))
+    throw Object.assign(Error('Resolve migration or save recovery before opening.'), {code: 'ERECOVERY'})
+  fs.accessSync(lock.dir, fs.constants.W_OK)
+  try { return await reserveLaunch(lock, {direct: true, fresh: report.reason === 'new'}) }
+  catch (cause) {
+    lock.assertHeld()
+    if (!['EACCES', 'EPERM', 'EROFS', 'ECATALOG', 'ENOSPC', 'EIO', 'EBUSY'].includes(cause.code))
+      throw cause
+    const ticket = Object.freeze({unlisted: true, key: gameKey(game),
+      explanation: 'Library updates and automatic resume are unavailable. Reopen by file path.'})
+    reservations.set(ticket, lock)
+    return ticket
+  }
+}
+
+export async function finishLaunch(lock, ticket, launch) {
+  if (ticket === null) return {status: 'demo'}
+  if (reservations.get(ticket) !== lock || !lock) throw Error('Invalid or consumed launch request.')
+  if (launch.presented !== true || ticket.unlisted) {
+    reservations.delete(ticket)
+    return launch.presented !== true ? {status: 'cancelled'} :
+      {status: 'unlisted', explanation: ticket.explanation}
+  }
+  ownedGame(lock)
+  // Only the ticket which started a publication can retry its barriers.
+  // Consume it before awaiting any catalog work.
+  let recorded
+  if (pendingLaunches.has(ticket)) {
+    const committed = retryPublication(lock)
+    recorded = committed.activity?.order === ticket.order && committed.activity.path === launch.path
+  } else {
+    try { recorded = recordOpen(lock, ticket, launch) }
+    catch (error) {
+      if (classifyIndexes(lock).uncertain) pendingLaunches.add(ticket)
+      throw error
+    }
+  }
+  reservations.delete(ticket)
+  if (!recorded) return {status:'stale'}
+  return recordActivity(lock, ticket, launch)
+}
 
 function refuse(report) {
   throw Object.assign(Error('Check saved progress before opening.'), {code:'ERECOVERY', report})
