@@ -1,4 +1,3 @@
-import {pastedPath} from '../data/library/import.mjs'
 import {textField} from './field.mjs'
 import {menu} from './menu.mjs'
 
@@ -18,15 +17,16 @@ export function decision({title,consequence,label,accept,cancel,aside}) {
   return page
 }
 
-export function pathField({title,description,initial='',submit,cancel}) {
+export function pathField({title,description,initial='',parse,submit,cancel}) {
   const field=textField(initial)
   let warning,busy=false
   async function handle(command) {
     if (busy || !command) return
     if (command.type==='cancel') return cancel()
-    if (command.type==='ui' && command.key.name==='return' && !command.repeated) {
+    if (command.type==='ui' && command.key.name==='return' &&
+        !command.key.ctrl && !command.key.meta && !command.repeated) {
       busy=true
-      try { return await submit(pastedPath(field.value),field.value) }
+      try { return await submit(parse(field.value),field.value) }
       catch { warning='Check this path and its permissions. Use a new destination for copies.' }
       finally { busy=false }
     } else {

@@ -1,14 +1,5 @@
-import {home} from '../../data/root.mjs'
-import {removeGame} from '../../data/library/activity.mjs'
-import {displayNameForPath} from '../../data/library/managed.mjs'
-import {peekCatalog} from '../../data/library/catalog.mjs'
-import {browse, locate, rememberView} from '../../data/library/query.mjs'
-import {loadPreview, previewTag} from '../../data/preview.mjs'
-import {inspectBuild} from '../../app/probe.mjs'
 import {textField} from '../field.mjs'
 import {menu} from '../menu.mjs'
-import {picker} from './picker.mjs'
-import {reviewAdd} from './import.mjs'
 
 const consoleTitles = {gba:'Game Boy Advance', gbc:'Game Boy Color', gb:'Game Boy'}
 const paint = {kind:'paint'}
@@ -21,32 +12,21 @@ function formatPlayTime(ms) {
   return [h, m, s].map(n => String(n).padStart(2, '0')).join(':')
 }
 
-export function findGame(row, root) {
-  const name = row.label || row.title || (row.path ? displayNameForPath(row.path) : '') || row.id || 'this game'
-  return picker('locate', {
-    root,
+export function differentGame(review) {
+  return menu('mismatch', {
+    mode: 'form',
+    title: 'Different game',
+    description: 'This file does not match. Keep the original save and add a separate game?',
+    requireDescription: true,
+    items: [{id:'library', label:'Cancel'}, {id:'add', label:'Review addition'}],
+    footer: [{key:'Enter', label:'Choose'}, {key:'Esc', label:'Cancel'}]
+  }, {
     back: 'library',
-    warning: 'Choose the original file for ' + name + '.',
-    async onLocate(path) {
-      const result = await locate(root, row.game, path)
-      if (result.status === 'located') return {kind:'library', selected:row.key}
-      if (result.status !== 'mismatch') return {kind:'setup'}
-      return menu('mismatch', {
-        mode: 'form',
-        title: 'Different game',
-        description: 'This file does not match. Keep the original save and add a separate game?',
-        requireDescription: true,
-        items: [{id:'library', label:'Cancel'}, {id:'add', label:'Review addition'}],
-        footer: [{key:'Enter', label:'Choose'}, {key:'Esc', label:'Cancel'}]
-      }, {
-        back: 'library',
-        select: item => item.id === 'add' ? reviewAdd(path, '"' + path + '"', root) : {kind:'library'}
-      })
-    }
+    select: item => item.id === 'add' ? review() : {kind:'library'}
   })
 }
 
-function confirmRemove(row, root, system, duplicateName) {
+function confirmRemove(row, remove, system, duplicateName) {
   const titleName = duplicateName ? row.label + ' (' + row.id + ')' : row.label
   const consequence = row.managed
     ? 'Only the Tames copy will be removed. Your original file and saved progress stay safe.'
@@ -66,7 +46,7 @@ function confirmRemove(row, root, system, duplicateName) {
     async select(item) {
       if (item.id !== 'remove') return {kind:'library', system, selected:row.key}
       try {
-        await removeGame(root, row.game)
+        await remove(row.game)
         return {kind:'library', system, notice: row.managed ? 'Copy removed · Saves kept' : 'Removed · Saves kept'}
       } catch (error) {
         const warning = error.code === 'EBUSY'
@@ -80,12 +60,10 @@ function confirmRemove(row, root, system, duplicateName) {
   }), {owner:'confirm'})
 }
 
-export async function library(options = {}) {
-  const {root = home, back = 'console', system = 'gba', inspect = inspectBuild, read = loadPreview,
-    build, changed = () => {}, flags = {}} = options
-  let available = options.available
-  if (available === undefined) available = !!options.runner || (await inspect()).status === 'ready'
-  let catalog = options.catalog ?? peekCatalog(root)
+export function library(options) {
+  const {back = 'console', system = 'gba', rows, tagFor, read, rememberView, locate, remove,
+    changed = () => {}, flags = {}} = options
+  let catalog = options.catalog
   const view = 'library'
   let field = options.search ? textField('', 256) : undefined
   let list, index, top, count = 12, warning = options.warning, notice = options.notice
@@ -103,14 +81,14 @@ export async function library(options = {}) {
       if (!row) return
       if (loading) await loading
       if (closed || mine !== token) return
-      const tag = previewTag(root, row, build)
+      const tag = tagFor(row)
       let result
       try {
-        loading = Promise.resolve(read({root, row, available, build, tag}, controller.signal)).catch(() => null)
+        loading = Promise.resolve(read(row, tag, controller.signal)).catch(() => null)
         result = await loading
       } finally { loading = undefined }
       if (closed || mine !== token) return
-      if (tag !== previewTag(root, row, build)) return request()
+      if (tag !== tagFor(row)) return request()
       preview = result ?? {action:'Recover'}
       changed()
     })()
@@ -118,8 +96,7 @@ export async function library(options = {}) {
   }
 
   function reset(key, previous = 0) {
-    list = browse(catalog, {view, system, search:field?.value, pageSize:count, previousIndex:previous,
-      includeStarters:true, root})
+    list = rows(catalog, {view, system, search:field?.value, pageSize:count, previousIndex:previous})
     const match = key ? list.rows.findIndex(row => row.key === key) : -1
     const maxIdx = Math.max(0, totalRows() - 1)
     index = match >= 0 ? match : Math.min(maxIdx, Math.max(0, list.index))
@@ -131,7 +108,7 @@ export async function library(options = {}) {
   async function remember() {
     const row = current()
     if (!row || !catalog.entries.some(e => !e.hidden && e.game.system === row.game.system && e.game.digest === row.game.digest)) return
-    try { catalog = await rememberView(root, view, row.key, top) }
+    try { catalog = await rememberView(view, row.key, top) }
     catch { warning = 'Selection could not be saved.' }
   }
 
@@ -147,7 +124,7 @@ export async function library(options = {}) {
     const {action} = preview
     await remember()
     if (mine !== token || closed) return
-    if (action === 'Locate') return findGame(row, root)
+    if (action === 'Locate') return locate(row)
     if (action === 'Check setup') return {kind:'setup'}
     if (action === 'Recover') return {kind:'recovery', entry:row}
     return {kind:'play', id:row.game.system + ':' + row.game.digest, flags}
@@ -195,7 +172,7 @@ export async function library(options = {}) {
     if ((name === 'delete' || name === 'r') && !row.builtin) {
       await remember()
       const sameName = list.rows.filter(r => r.label.toLowerCase() === row.label.toLowerCase()).length > 1
-      return confirmRemove(row, root, system, sameName)
+      return confirmRemove(row, remove, system, sameName)
     }
   }
 

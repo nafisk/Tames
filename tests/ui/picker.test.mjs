@@ -1,4 +1,5 @@
 import test from 'node:test'
+import {libraryPages} from '../../src/app/library.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import {join} from 'node:path'
@@ -7,12 +8,13 @@ import {testRom} from '../../src/diagnostics/test-rom.mjs'
 import {keypadRom} from '../fixtures/keypad.mjs'
 import {peekCatalog,gameKey} from '../../src/data/library/catalog.mjs'
 import {isManagedCopy} from '../../src/data/library/managed.mjs'
-import {picker} from '../../src/ui/screens/picker.mjs'
 import {layout} from '../../src/ui/layouts/layout.mjs'
 import {textField} from '../../src/ui/field.mjs'
 import {terminalInput} from '../../src/terminal/input.mjs'
 import {inputFocus} from '../../src/ui/controls/focus.mjs'
 import {readGba} from '../../src/systems/identity.mjs'
+
+const {picker} = libraryPages
 
 const hit = (screen,name,options={}) => screen.handle({type:'ui',key:{name,...options}})
 const paste = (screen,text) => screen.handle({type:'paste',text})

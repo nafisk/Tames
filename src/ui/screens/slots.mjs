@@ -1,5 +1,5 @@
 import {capability} from '../../systems/adapter.mjs'
-import {decision,pathField} from '../decision.mjs'
+import {decision} from '../decision.mjs'
 import {textField} from '../field.mjs'
 import {menu} from '../menu.mjs'
 import {portableMenu} from './portable.mjs'
@@ -29,14 +29,14 @@ function nameField(slot,save,back) {
   }}
 }
 
-export async function slotsMenu(play,{selected,warning}={}) {
+export async function slotsMenu(play,{selected,warning,pathField}={}) {
   const support=capability(play.info,'slots')
   if (!support.enabled) return menu('slots',{title:'Save slots',description:support.reason,
     items:[{id:'pause',label:'Back'}]},{back:'pause'})
   const state=await play.slots({action:'read'})
   if (state.status!=='ready') return menu('slots',{title:'Save slots',warning:'Could not verify the save list.',
     items:[{id:'slots',label:'Retry'},{id:'pause',label:'Back'}]},{back:'pause'})
-  const back=()=>slotsMenu(play,{selected})
+  const back=()=>slotsMenu(play,{selected,pathField})
   function interrupted(review,message='Save unconfirmed. The game stays paused.') {
     const page=menu('slot-retry',{title:'Check save',warning:message,failed:true,
       items:[{id:'retry',label:'Retry'},{id:'copy',label:'Copy files'},{id:'exit',label:'Exit without saving'}],
@@ -65,7 +65,7 @@ export async function slotsMenu(play,{selected,warning}={}) {
     const message=({unavailable:'Could not verify this change. Previous progress kept.',
       stale:'Saves changed. Review the current list.',locked:'Unlock this slot first.',
       copied:'Copy saved and verified.'})[result.status]
-    return slotsMenu(play,{selected:request.number ?? selected,warning:message})
+    return slotsMenu(play,{pathField,selected:request.number ?? selected,warning:message})
   }
   function actions(slot) {
     const {number,locked}=slot
@@ -99,7 +99,7 @@ export async function slotsMenu(play,{selected,warning}={}) {
       if (id==='auto') return menu('automatic',{title:'Automatic progress',aside:picture(slot),
         description:slot?'Saved '+time(slot)+'. Updated during play and on detach.':'No automatic save yet.',
         items:[{id:'slots',label:'Back'}]},{back:'slots'})
-      if (id==='portable') return portableMenu({play,state,run,back})
+      if (id==='portable') return portableMenu({play,state,run,back,pathField})
       if (id==='undo' || id==='dismiss') return decision({title:'Undo Load',aside:picture(state.undo),
         consequence:id==='undo'?'Return to '+time(state.undo)+' and clear Undo Load.':
           'Keep playing here and give up the option to return to '+time(state.undo)+'.',

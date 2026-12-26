@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import {libraryPages} from '../../src/app/library.mjs'
 import fs from 'node:fs'
 import {join} from 'node:path'
 import {test} from 'node:test'
@@ -16,6 +17,8 @@ import {pastedPath} from '../../src/data/library/import.mjs'
 import {previewAdd, readPreview} from '../../src/data/preview.mjs'
 import {isManagedCopy} from '../../src/data/library/managed.mjs'
 import {readGba} from '../../src/systems/identity.mjs'
+
+const {library} = libraryPages
 
 function collection(t) {
   const {root, dir} = storageFixture(t)
@@ -257,7 +260,6 @@ test('a passive browse or cancelled add never creates the library or replays a p
   assert.ok(fs.existsSync(pending))
 })
 
-import {library} from '../../src/ui/screens/library.mjs'
 import {layout} from '../../src/ui/layouts/layout.mjs'
 import {build} from '../fixtures/records.mjs'
 const press=(page,name)=>page.handle({type:'ui',key:{name}})

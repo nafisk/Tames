@@ -1,4 +1,7 @@
 import test from 'node:test'
+import {libraryActions,libraryPages} from '../../src/app/library.mjs'
+import {navigation} from '../../src/app/routes.mjs'
+import {pathField} from '../../src/ui/decision.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import {join} from 'node:path'
@@ -7,6 +10,8 @@ import {openView} from '../../src/app/controller.mjs'
 import {layout,cellTools} from '../../src/ui/layouts/layout.mjs'
 import {inputFocus} from '../../src/ui/controls/focus.mjs'
 import {paintScreen} from '../../src/ui/screen.mjs'
+
+const {openMenu} = libraryPages
 
 const library = {
   title:'Library', subtitle:'Recently played', playing:true, selected:89, color:false,
@@ -73,7 +78,7 @@ test('untrusted names stay on one line and graphemes do not split or hide action
   assert.equal(width('東京'),4)
 })
 
-function navigation() {
+function paintHarness() {
   const focus = inputFocus({source:'kitty',resolve:k=>k.name==='d'?'detach':'a'})
   focus.push('confirm')
   const calls = []
@@ -93,7 +98,7 @@ function navigation() {
 }
 
 test('only the newest acknowledged screen accepts input after a resize',async () => {
-  const {paint,calls,tap,size,focus} = navigation()
+  const {paint,calls,tap,size,focus} = paintHarness()
   const old = paint()
   size(11,5)
   calls[0].finish()
@@ -124,7 +129,7 @@ test('a clipped consequence or failed repaint cannot authorize a confirmation',a
   const full = layout(model,{columns:64,rows:20})
   assert.equal(full.accepts,true)
   assert.match(full.plain.join(' '),/Unsaved progress will be lost/)
-  const {paint,calls,tap} = navigation()
+  const {paint,calls,tap} = paintHarness()
   const dropped = paint()
   calls[0].finish({submitted:false})
   assert.equal((await dropped).visible,false)
@@ -137,7 +142,7 @@ test('a clipped consequence or failed repaint cannot authorize a confirmation',a
 })
 
 test('a burst of resizes submits only the current screen after a stalled repaint',async () => {
-  const {paint,calls,size,tap} = navigation()
+  const {paint,calls,size,tap} = paintHarness()
   const jobs = Array.from({length:100},(_,i) => {
     size(64+i,24)
     return paint()
@@ -154,7 +159,7 @@ test('a burst of resizes submits only the current screen after a stalled repaint
   assert.equal(tap('return').owner,'confirm')
 })
 
-import {openMenu,repairMenu} from '../../src/ui/screens/home.mjs'
+import {repairMenu} from '../../src/ui/screens/home.mjs'
 import {checkSetup} from '../../src/ui/screens/setup.mjs'
 import {parseCommand} from '../../src/app/cli.mjs'
 import {imageBox} from '../../src/terminal/view/illustrations.mjs'
@@ -166,6 +171,97 @@ import {game as identity} from '../fixtures/records.mjs'
 
 const press = (page,name) => page.handle({type:'ui',key:{name}})
 const cancel = page => page.handle({type:'cancel'})
+
+test('Home and Console leave repair and launch to the selected route',async () => {
+  const calls = []
+  let damaged = true
+  const row = {label:'Test',game:identity,key:'test'}
+  const catalog = {views:{}, entries:[row]}
+  const pages = libraryActions({
+    resolve:async request => ({screen:request.kind}), exists:()=>false,
+    inspectCore:async () => ({status:'missing'}),
+    peekCatalog() { if (damaged) throw Error('bad catalog'); return catalog },
+    repairLibrary(root) { calls.push(['repair',root]); damaged = false },
+    rows:()=>({rows:[row], index:0, scroll:0}),
+    tagFor:()=>1, readPreview:async ({row}) => { calls.push(['read',row.key]); return {action:'Play'} },
+    remember:async () => catalog
+  })
+  const nav = navigation({root:'/test', pages, context:()=>({}), changed(){},
+    open:async request => { calls.push(['launch',request.id]); return {runner:true} }})
+  const home = await nav.route({kind:'home'})
+  press(home,'down')
+  const repair = await nav.route(press(home,'return'),home)
+  assert.equal(repair.screen,'repair')
+  assert.equal(press(repair,'return').kind,'home')
+  press(repair,'down')
+  assert.deepEqual(calls,[])
+  const repaired = await nav.route(press(repair,'return'),repair)
+  const consoles = await nav.route(press(repaired,'return'),repaired)
+  assert.equal(consoles.model.items[0].action,'1 game')
+  assert.deepEqual(calls,[['repair','/test']])
+  const games = await nav.route(press(consoles,'return'),consoles)
+  await games.ready
+  await games.handle({type:'ui',key:{name:'return'},repeated:true})
+  assert.deepEqual(calls,[['repair','/test'],['read','test']])
+  const play = await press(games,'return')
+  await nav.route(play,games)
+  games.close()
+  assert.deepEqual(calls.at(-1),['launch',identity.system+':'+identity.digest])
+  assert.equal(calls.length,3)
+})
+
+test('Add inspects only submitted paths and imports the reviewed folder once',async () => {
+  const calls = []
+  const pages = libraryActions({
+    inspect(path) { calls.push(path); if (path==='/test/games') return 'folder' },
+    previewSelection(path,input,root,options) {
+      calls.push({path,root,...options})
+      return {input,items:[{path:path+'/one.gba',status:'new'}],
+        counts:{new:1,unsupported:0,duplicate:0,skipped:0},
+        confirm() { calls.push('confirm'); return {status:'added',count:1} },
+        cancel() { calls.push('cancel') }}
+    }
+  })
+  const nav = navigation({root:'/test',pages,context:()=>({})})
+  const page = await nav.route({kind:'add',value:'/test/missing'})
+  assert.equal(page.model.selected,0)
+  assert.deepEqual(calls,[])
+  await press(page,'return')
+  assert.match(page.model.warning,/not found/)
+  assert.deepEqual(calls,['/test/missing'])
+  const add = await nav.route({kind:'add',value:'/test/games'})
+  const review = await press(add,'return')
+  assert.equal(review.screen,'import')
+  press(review,'end')
+  assert.equal(press(review,'return'),undefined)
+  assert.deepEqual(calls,['/test/missing','/test/games',{path:'/test/games',root:'/test',system:'gba',copy:true}])
+  press(review,'up')
+  const confirmed = press(review,'return')
+  assert.equal(press(review,'return'),confirmed)
+  assert.equal((await confirmed).added,1)
+  assert.deepEqual(calls.slice(3),['confirm'])
+})
+
+test('Picker dispatches the selected file once and inactive path commands do no work',async () => {
+  const calls = []
+  const pages = libraryActions({list:()=>['left','right'].map(label=>({label,id:'choose',path:'/'+label+'.gba'}))})
+  const nav = navigation({pages,context:()=>({}),open:async request=>{
+    calls.push(request.path)
+    return {runner:true}
+  }})
+  const picker = await nav.route({kind:'open'})
+  const field = pathField({initial:'value',parse:value=>calls.push(value),submit:()=>calls.push('submit')})
+  for (const page of [picker,field]) {
+    await page.handle({type:'ui',key:{name:'return',ctrl:true}})
+    await page.handle({type:'ui',key:{name:'return'},repeated:true})
+  }
+  press(picker,'down')
+  assert.deepEqual(calls,[])
+  const open = press(picker,'return')
+  assert.equal(press(picker,'return'),undefined)
+  assert.equal((await open).runner,true)
+  assert.deepEqual(calls,['/right.gba'])
+})
 
 test('Home and empty Library remain navigable without a build or writing anything',async t => {
   const f = storageFixture(t)

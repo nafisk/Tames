@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import {libraryPages} from '../../../src/app/library.mjs'
 import {test} from 'node:test'
 import fs from 'node:fs'
 import {join} from 'node:path'
@@ -15,8 +16,9 @@ import {checksum} from '../../../src/contracts/records.mjs'
 import {gameKey, readCatalog, updateCatalog} from '../../../src/data/library/catalog.mjs'
 import {hideGame} from '../../../src/data/library/activity.mjs'
 import {browse, locate, rowAction} from '../../../src/data/library/query.mjs'
-import {repairFromMenu} from '../../../src/ui/screens/home.mjs'
 import {resolveLaunch} from '../../../src/app/launch.mjs'
+
+const {repairFromMenu} = libraryPages
 
 const id = f => ({system: 'gba', digest: f.id})
 function withLock(f, fn) {

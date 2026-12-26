@@ -298,7 +298,7 @@ test('direct reopen with a read-only library still requires an independently ver
 })
 
 test('Home and Library reconcile v1 once and repair never restores a hidden title', async t => {
-  const {openMenu,repairFromMenu} = await import('../../src/ui/screens/home.mjs')
+  const {openMenu,repairFromMenu} = (await import('../../src/app/library.mjs')).libraryPages
   const f = fixture(t,await createV1(t,3))
   const calls = []
   const options = {root:f.dir,async reconcile(root) {
@@ -337,7 +337,7 @@ test('Home and Library reconcile v1 once and repair never restores a hidden titl
 })
 
 test('Open game launches a quoted local path through the verified runner and restores its checkpoint',async t=>{
-  const {picker} = await import('../../src/ui/screens/picker.mjs')
+  const {picker} = (await import('../../src/app/library.mjs')).libraryPages
   const f = fixture(t)
   const path = join(f.root,'- Island $USER & clouds.gba')
   fs.renameSync(f.path,path)
@@ -600,7 +600,7 @@ test('game reset before launch checks the exact reviewed settings before backing
   assert.ok(f.snapshot().some(([path,bytes])=>path.includes('backup')&&bytes?.toString()==='updated'))
 })
 
-import {recoveryMenu} from '../../src/ui/screens/recovery.mjs'
+import {recoveryMenu} from '../../src/app/routes.mjs'
 import {classifyIndexes} from '../../src/data/storage/index.mjs'
 import {readGeneration} from '../../src/data/storage/generation.mjs'
 import {cartridgeRom} from '../fixtures/cartridges.mjs'
@@ -772,7 +772,7 @@ test('slot commands under the runner lock preserve Undo through detach and exact
   await finish(resumed)
 })
 
-import {slotsMenu} from '../../src/ui/screens/slots.mjs'
+import {slotsMenu} from '../../src/app/routes.mjs'
 import {clockRom} from '../fixtures/cartridges.mjs'
 import {readBackup} from '../../src/data/storage/portable.mjs'
 
