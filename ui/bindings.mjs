@@ -17,9 +17,11 @@ export function chord(key) {
 
 function label(key) {
   if (key === '+') return '+'
+  if (key === 'meta+d') return '⌘D'
   return key.split('+').map(part => {
     if (part === 'escape') return 'Esc'
     if (part === 'return') return 'Enter'
+    if (part === 'meta') return '⌘'
     return part[0].toUpperCase() + part.slice(1)
   }).join('+')
 }
@@ -31,20 +33,21 @@ export function bindings(settings) {
   for (const key of fixedExitKeys) lookup.set(key, 'detach')
   function keys(action) {
     if (action === 'menu') return [...menuKeys]
-    if (action === 'detach') return [map.detach, ...fixedExitKeys]
+    if (action === 'detach') return [...new Set([map.detach, ...fixedExitKeys])]
     return Object.hasOwn(map, action) ? [map[action]] : []
   }
   function hint(owner,exit='Detach') {
+    const detachLabel = map.detach && !fixedExitKeys.includes(map.detach)
+      ? label(map.detach) + ' / Ctrl+D' : 'Ctrl+D'
     switch (owner) {
-      case 'play': return keys('menu').map(label).join(' / ') + ' Menu   ' +
-        keys('detach').map(label).join(' / ') + ' ' + exit
-      case 'pause': return 'Enter Select   Esc Close menu'
+      case 'play': return 'Esc Pause   ' + detachLabel + ' ' + exit
+      case 'pause': return 'Enter Choose   Esc Resume'
       case 'field': return 'Enter Apply   Esc Cancel'
       case 'confirm': return 'Enter Confirm   Esc Cancel'
       case 'capture': return 'Press a key   Esc Cancel'
       case 'pad': return 'Esc Exit test'
       case 'search': return 'Esc Clear search'
-      default: return 'Enter Select   Esc Back'
+      default: return 'Enter Choose   Esc Back'
     }
   }
   return {keys, hint, resolve: key => lookup.get(chord(key)), name: action => keys(action).map(label).join(' / ')}

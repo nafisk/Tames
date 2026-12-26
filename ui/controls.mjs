@@ -60,7 +60,7 @@ function capture(report,scope,action,change) {
   }
   return {screen:'capture',owner:'capture',handle,get model(){
     return {title:'Bind '+labels[action],warning,items:[{label:'Press a key with optional modifiers'}],
-      subtitle:'F1 and ? always open the menu.',hint:'Esc Cancel'}
+      subtitle:'Esc, F1 and ? open Pause.',hint:'Esc Cancel'}
   }}
 }
 

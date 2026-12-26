@@ -16,6 +16,7 @@ const exists = path => fs.lstatSync(path,{throwIfNoEntry:false}) !== undefined
 function pointer(root,row,build) {
   const {game} = row
   checkGame(game)
+  if (!exists(root)) return {reason:'new'}
   root = fs.realpathSync(root)
   const unknown = {reason:'damaged-checkpoint'}
   const fresh = () => row.activity || row.legacy ||

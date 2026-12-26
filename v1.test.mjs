@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {join} from 'node:path'
 import {readFileSync} from 'node:fs'
 import {attach} from './player.mjs'
+import {gba} from './host/profile.mjs'
 import {createV1, frameClock, inputs, sample} from './fixtures/v1.mjs'
 
 for (const style of [0, 1, 2, 3]) {
@@ -17,7 +18,7 @@ for (const style of [0, 1, 2, 3]) {
     assert.equal(saved.frames, 24)
     assert.equal(saved.ram[1], 1) // fixture boot counter
 
-    const clock = frameClock()
+    const clock = frameClock(gba.bindings.a)
     const resumed = attach('--resume', {dir, now: clock.now})
     try {
       assert.equal(Object.hasOwn(resumed.ui, 'style'), false)

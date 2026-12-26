@@ -158,7 +158,7 @@ test('real mGBA runs at 1×/4×/1×, restores frames, input and cartridge data a
   p.clock.key(space,false)
   assert.equal(second(),60)
   p.ui.volume=70
-  p.clock.key({name:'x',source:'kitty'},true)
+  p.clock.key({name:'z',source:'kitty'},true)
   p.clock.key(space,true)
   second()
   assert.ok(p.game.pixels.includes(0xffba18))

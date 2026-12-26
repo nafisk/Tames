@@ -59,6 +59,12 @@ class Terminal:
         os.write(self.master, data)
 
     def key(self, key):
+        if key == "ctrl+d":
+            self.send(b"\x1b[100;5:1u\x1b[100;5:3u" if self.releases else b"\x04")
+            return
+        if key == "cmd+d":
+            self.send(b"\x1b[100;9:1u\x1b[100;9:3u")
+            return
         codes={"enter":13,"esc":27,"menu":57364,"up":57352,"down":57353,"left":57350,"right":57351,"end":57357}
         if self.releases and (len(key)==1 or key in codes):
             code = ord(key) if len(key)==1 else codes[key]

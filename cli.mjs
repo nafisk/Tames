@@ -86,7 +86,8 @@ Try demo    tames --test-rom
 Art preview tames --preview
 
 Quote paths with spaces. Use tames -- -game.gba for a leading dash.
-Arrows move. X/Z are A/B. A/S are L/R. Enter starts. Backspace selects.
+Arrows move. Z/X are A/B. A/S are L/R. Enter starts. Backspace selects.
 Hold Space for 4×. M mutes or retries sound. Minus and plus adjust game volume.
-F1 or ? opens Pause for saves, settings and Library. D saves and detaches.
+Esc (or F1 / ?) opens Pause for saves, settings and Return home.
+Ctrl+D (or ⌘D where forwarded) saves and detaches.
 Use termgba for the same commands and saves.`

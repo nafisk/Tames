@@ -3,31 +3,19 @@ import {rasterPlan} from '../raster.mjs'
 import {imageBytes,rendererLimit} from '../terminal/video.mjs'
 
 // Preserve the bitmap's physical aspect, including at fractional zoom.
+// Supports optional horizontal/vertical alignment so brand lockups stay flush.
 export function imageBox(image,area,pane) {
   const cw = pane.pixels.width/pane.columns, ch = pane.pixels.height/pane.rows
   const ratio = (image.aspect ?? image.width/image.height)*ch/cw
   const width = Math.min(area.width,Math.max(1,Math.round(area.height*ratio)))
   const height = Math.min(area.height,Math.max(1,Math.round(width/ratio)))
-  const left = area.x+Math.floor((area.width-width)/2), top = area.y+Math.floor((area.height-height)/2)
+  const left = area.align === 'left' ? area.x
+    : area.align === 'right' ? area.x + (area.width - width)
+    : area.x + Math.floor((area.width - width) / 2)
+  const top = area.valign === 'top' ? area.y
+    : area.valign === 'bottom' ? area.y + (area.height - height)
+    : area.y + Math.floor((area.height - height) / 2)
   return {left,top,width,height,size:{width:Math.round(width*cw),height:Math.round(height*ch)}}
-}
-
-// A blank cartridge for an unplayed game, drawn locally at sprite scale.
-function cartridge() {
-  const pixels = new Uint32Array(80*56).fill(0xff0e171e)
-  function rect(x,y,w,h,color) {
-    for (let j=y;j<y+h;j++) pixels.fill(color,j*80+x,j*80+x+w)
-  }
-  rect(15,11,50,34,0xff263747)
-  rect(13,11,54,4,0xff657786)
-  rect(16,15,48,28,0xff405261)
-  rect(21,18,38,21,0xff1f3041)
-  rect(22,19,36,19,0xff92dfcb)
-  rect(22,32,36,6,0xff4d9389)
-  rect(31,25,18,3,0xff1f3041)
-  rect(38,28,4,7,0xff1f3041)
-  for (let x=23;x<58;x+=3) rect(x,43,2,2,0xffffbf6b)
-  return {width:80,height:56,pixels}
 }
 
 export function illustrations(renderer) {
@@ -42,16 +30,20 @@ export function illustrations(renderer) {
   }
   async function place(page,pane,frame) {
     if (!page.art) { clear(); return true }
-    const images = page.art.frame ? {frame} : page.art.cartridge ? {cartridge:cartridge()} :
-      (await import('./home-art.mjs')).homeArt
+    const artEntries = Object.entries(page.art)
+    const needsArt = artEntries.some(([id,area]) => (area.image ?? id) !== 'frame')
+    const catalog = needsArt ? (await import('./home-art.mjs')).homeArt : null
     for (const id of current.keys()) if (!Object.hasOwn(page.art,id)) { clear(); break }
     let bytes = 65536+64*page.columns*page.rows
-    const entries = Object.entries(page.art).map(([id,area]) => {
-      const image = images[id]
+    const entries = artEntries.map(([id,area]) => {
+      const key = area.image ?? id
+      const image = key === 'frame' ? frame : catalog[key]
+      if (!image) return null
       const box = imageBox(image,area,pane)
       bytes += imageBytes(pane.protocol,box.size.width,box.size.height)
       return {id,box,image}
-    })
+    }).filter(Boolean)
+    if (!entries.length) { clear(); return true }
     if (failed || bytes > Math.min(pane.capacity,rendererLimit)) return false
     for (const {id,box,image} of entries) {
       const {size,...bounds} = box
@@ -68,9 +60,9 @@ export function illustrations(renderer) {
       const pool = new NativeImagePool({...size,capacity:2,owner:renderer.nativeScene.resourceContext})
       current.set(id,{pool,surface,size,key:image.id})
       const pixels = rasterPlan(image.width,image.height,size,false).render(image.pixels)
-      const frame = pool.publishPixels(pixels,{format:'bgra8',alpha:'opaque'})
-      if (!frame) return false
-      try { surface.source = frame } finally { frame.dispose() }
+      const published = pool.publishPixels(pixels,{format:'bgra8',alpha:'opaque'})
+      if (!published) return false
+      try { surface.source = published } finally { published.dispose() }
       renderer.root.add(surface)
     }
     return true

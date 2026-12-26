@@ -24,7 +24,7 @@ function example(t, details = {}, methods = {}) {
 test('the GBA registry and action checks load without opening the emulator or native libraries', () => {
   assert.deepEqual(systems, [gba])
   assert.deepEqual(gba.bindings, {up: 'up', down: 'down', left: 'left', right: 'right',
-    a: 'x', b: 'z', l: 'a', r: 's', start: 'return', select: 'backspace'})
+    a: 'z', b: 'x', l: 'a', r: 's', start: 'return', select: 'backspace'})
   assert.deepEqual([gba.width, gba.height, gba.aspect, gba.sampleRate], [240, 160, 1.5, 65536])
   assert.throws(() => { gba.bindings.a = 'bad' })
   execFileSync(process.execPath, ['--input-type=module', '-e', `

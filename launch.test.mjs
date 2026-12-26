@@ -139,7 +139,7 @@ test('unavailable build leaves all files untouched and invalid settings require 
     const result = await f.run([f.path], {choice})
     check(result)
     assert.ok(result.settings.temporaryOnly)
-    assert.equal(result.settings.actual.bindings.a,'x')
+    assert.equal(result.settings.actual.bindings.a,'z')
     await finish(result)
     assert.equal(fs.readFileSync(config,'utf8'), '{"bindings":{"a":"z","b":"z"}}')
   }
@@ -307,7 +307,7 @@ test('Home and Library reconcile v1 once and repair never restores a hidden titl
     return result
   }}
   const home = await openMenu(parseCommand(['--menu']),options)
-  assert.ok(home.model.items.some(item=>item.id==='library'))
+  assert.deepEqual(home.model.items.map(item=>item.id),['console','settings','quit'])
   assert.deepEqual(calls,['registered'])
   const before = f.catalog()
   const game = join(f.dir,'games','gba',f.id)
@@ -366,7 +366,7 @@ import {playSession} from './ui/play.mjs'
 function playFixture(result,source='kitty') {
   let clock=0
   const play=playSession(result,{pane:{epoch:1,source},now:()=>clock})
-  const key=(name,down=true)=>play.input({type:'key',key:{name,eventType:down?'press':'release'}},clock)
+  const key=(name,down=true,extra={})=>play.input({type:'key',key:{name,eventType:down?'press':'release',...extra}},clock)
   async function tap(name) {
     const intent=await key(name)
     await key(name,false)
@@ -387,9 +387,9 @@ test('Play sends the ten physical controls and quick settings through one real g
   const result=await f.run([f.path],{audioSink:'silent'})
   check(result)
   const {play,key,tap,advance}=playFixture(result)
-  assert.match(play.picture().label,/Menu.*Detach.*My test/)
+  assert.match(play.picture().label,/Pause.*Detach.*My test/)
   await advance(50)
-  for (const [bit,name] of ['x','z','backspace','return','right','left','up','down','s','a'].entries()) {
+  for (const [bit,name] of ['z','x','backspace','return','right','left','up','down','s','a'].entries()) {
     await key(name)
     await advance(40)
     const trace=keypadLog((await result.runner.request('memory')).result)
@@ -427,7 +427,11 @@ test('Play sends the ten physical controls and quick settings through one real g
   await advance(750)
   await advance(750)
   assert.equal(play.picture().toast,'')
-  assert.equal((await tap('escape')).kind,'detach')
+  assert.equal((await tap('escape')).screen,'pause')
+  play.focus.presented(play.focus.status().epoch)
+  assert.equal((await play.resume())?.kind,'play')
+  play.focus.presented(play.focus.status().epoch)
+  assert.equal((await key('d',true,{ctrl:true})).kind,'detach')
   await finish(result)
   const file=join(f.dir,'games','gba',f.game.digest,'settings.json')
   assert.deepEqual(JSON.parse(fs.readFileSync(file)).overrides,
@@ -451,7 +455,7 @@ test('searchable Pause never wakes a sleeping session. Resume consumes the wake 
   const menu=await tap('f1')
   assert.equal(menu.screen,'pause')
   paint()
-  assert.deepEqual(menu.model.items.map(row=>row.id),['resume','slots','settings','library','detach'])
+  assert.deepEqual(menu.model.items.map(row=>row.id),['resume','return-home','detach','slots','settings'])
   assert.deepEqual(menu.model.aside.frame.pixels,f.pictures.at(-1).pixels)
   menu.handle(await tap('/'))
   paint()

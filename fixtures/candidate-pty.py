@@ -42,7 +42,7 @@ def preview_and_demo(env):
         p.exit()
     with Terminal(env,["--test-rom"]) as p:
         p.wait(b"a=t,")
-        p.press("d")
+        p.press("ctrl+d")
         p.exit()
 
 def check_missing(tmp,env,path,root):
@@ -71,8 +71,8 @@ def check_missing(tmp,env,path,root):
         with Terminal(env,name=name,checkout=folder) as p:
             p.wait("Check setup")
             p.press("esc",.5)
-            p.wait("Open game")
-            p.key("q")
+            p.wait("Select console")
+            p.press("q")
             p.exit()
     assert files(root)==before
     print("Missing bridge · passive CLI, explicit errors, automatic setup, unchanged files")
@@ -92,7 +92,7 @@ def check_upgrade(tmp,name):
     before=original.read_bytes()
     with Terminal(env,["--resume-paused"],name=name) as p:
         p.wait("Press a key")
-        p.press("d")
+        p.press("ctrl+d")
         p.exit()
     assert original.read_bytes()==before
     assert record(base/"games"/"gba"/info["id"])["frameNumber"]==info["frames"]
@@ -102,44 +102,45 @@ def failed_switch(tmp):
     env=environment(tmp)
     env["NODE_OPTIONS"]="--import="+(ROOT/"fixtures"/"save-fault.mjs").as_uri()
     marker=Path(env["TAMES_HOME"])/"test-save-fault"
-    a,b=Path(tmp)/"A.gba",Path(tmp)/"B.gba"
+    a=Path(tmp)/"A.gba"
     node("""import {testRom} from './test-rom.mjs'
-        import {keypadRom} from './fixtures/keypad.mjs'
         import {writeFileSync} from 'node:fs'
-        writeFileSync(process.argv[1],testRom())
-        writeFileSync(process.argv[2],keypadRom())""",env,a,b)
-    with Terminal(env,[b]) as p:
-        p.wait("Detach")
-        p.press("d")
-        p.exit()
+        writeFileSync(process.argv[1],testRom())""",env,a)
+    digest=hashlib.sha256(a.read_bytes()).hexdigest()
     with Terminal(env,[a],size=(120,36)) as p:
         p.wait("Detach")
-        for steps in (0,2):  # Retry, then Return to play at 1×
-            p.press("menu")
-            p.wait("Save slots")
-            for key in ("down","down","down","enter"):
-                p.press(key)
-            if not steps:
-                p.wait(">AResume")
-                p.press("down")
-            p.wait(">BResume")
-            marker.write_text("stage")
-            p.press("enter")
-            p.wait("Saving failed")
-            assert not marker.exists()
-            for _ in range(steps):
-                p.press("down")
-            p.press("enter")
-            p.wait(">BResume")
-            p.press("esc")
-            p.wait("Save slots")
-            p.press("esc")
-            p.wait("Press a key")
-            p.press("j")  # An unbound key must wake the runner.
-            p.wait("Detach")
-        p.press("d")
+        # First fault: Return to play at 1× keeps the live owner and unbound wake works.
+        p.press("esc")
+        p.wait("Save & return home")
+        p.press("down")
+        marker.write_text("stage")
+        p.press("enter")
+        p.wait("Saving failed")
+        assert not marker.exists()
+        p.press("down")
+        p.press("down")
+        p.press("enter")
+        p.wait("Save & return home")
+        p.press("esc")
+        p.wait("Press a key")
+        p.press("j")  # An unbound key must wake the runner.
+        p.wait("Detach")
+        # Second fault: Retry durably saves, clears auto-launch target, and returns Home.
+        p.press("esc")
+        p.wait("Save & return home")
+        p.press("down")
+        marker.write_text("stage")
+        p.press("enter")
+        p.wait("Saving failed")
+        assert not marker.exists()
+        p.press("enter")
+        p.wait("Select console")
+        p.press("q")
         p.exit()
-    print("Failed switch · selection, Retry, Return to play, Esc, unbound wake, detach")
+    assert record(Path(env["TAMES_HOME"])/"games"/"gba"/digest)["frameNumber"] > 0
+    catalog=json.loads((Path(env["TAMES_HOME"])/"library.json").read_bytes())["record"]
+    assert catalog["target"] is None
+    print("Failed return-home · Return to play, unbound wake, Retry, durable save, Home")
 
 def check(tmp):
     env=environment(tmp)
@@ -155,8 +156,10 @@ def check(tmp):
         for name in ("tames","termgba"):
             entries=inspect(env,name)
             assert len(entries)==1 and entries[0]["id"]=="gba:"+digest[:8]
-        p.press("menu")
+        p.press("esc")
         p.wait("Save slots")
+        p.press("down")
+        p.press("down")
         p.press("down")
         p.press("enter")
         p.wait("Automatic progress")
@@ -169,7 +172,7 @@ def check(tmp):
         p.press("esc")
         p.wait("Resumed")
         p.press("m",.35)
-        p.key("d")
+        p.key("ctrl+d")
         p.exit()
     saved=record(folder)
     assert json.loads((folder/"game.json").read_bytes())["record"]["slots"][0]["name"]=="Pier"
@@ -181,7 +184,7 @@ def check(tmp):
     assert (root/"demos"/"preview"/"preview.json").is_file()
     with Terminal(env,["--resume-paused"],name="tames") as p:
         p.wait("Press a key")
-        p.press("d")
+        p.press("ctrl+d")
         p.exit()
     current=record(folder)
     for key in ("activeMs","frameNumber"):
@@ -189,7 +192,7 @@ def check(tmp):
     assert current["payloads"]["frame"]["hash"]==saved["payloads"]["frame"]["hash"]
     with Terminal(env,["resume",entries[0]["id"]],name="termgba") as p:
         p.wait("Detach")
-        p.press("d")
+        p.press("ctrl+d")
         p.exit()
     print("Both commands · active diagnostics, Pause, slot, mute, demo isolation, exact resume")
     check_missing(tmp,env,path,root)

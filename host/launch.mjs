@@ -4,7 +4,9 @@ import {home} from '../session.mjs'
 import {readGba} from '../identity.mjs'
 import {testRom} from '../test-rom.mjs'
 import {gameKey, peekCatalog, readCatalog} from '../library/catalog.mjs'
+import {ensureStarterRom} from '../library/managed.mjs'
 import {resolveId} from '../library/query.mjs'
+import {starterForGame} from '../starters/registry.mjs'
 import {privateDirectory} from '../storage/lock.mjs'
 import {checkGame,checksum} from '../storage/schema.mjs'
 import {openFailure, recoveryFailure} from '../storage/recovery.mjs'
@@ -62,13 +64,27 @@ export async function resolveLaunch(request, {root = home, inspect = inspectBuil
         }
       }
       if (request.id) {
-        try { entry = resolveId(catalog, request.id) }
+        try { entry = resolveId(catalog, request.id, {includeStarters: kind === 'play'}) }
         catch { return {screen:'library', error:true, message:'Use one visible ID from tames list.'} }
-      } else entry = catalog.entries.find(row => !row.hidden && gameKey(row.game) === catalog.target?.key)
+      } else {
+        entry = catalog.entries.find(row => !row.hidden && gameKey(row.game) === catalog.target?.key)
+        // Explicit `tames --resume` falls back to the most recently played game
+        // even after Save & return home cleared the automatic launch shortcut.
+        if (!entry && kind === 'resume') {
+          const played = catalog.entries.filter(row => !row.hidden && row.activity)
+            .sort((a, b) => (b.activity?.order ?? 0) - (a.activity?.order ?? 0))
+          entry = played[0]
+        }
+      }
       if (!entry || kind !== 'play' && !entry.activity) {
         if (kind === 'auto') return {screen:'home'}
         const report = recoveryFailure('no-history', {operation:'resume', durability:'none'})
         return {screen:'home', error:true, report, message:report.explanation}
+      }
+      const starter = starterForGame(entry.game)
+      if (starter && (!entry.path || !existsSync(entry.path))) {
+        const managedPath = ensureStarterRom(root, starter)
+        entry = {...entry, path: managedPath, title: entry.title ?? starter.title}
       }
       if (!entry.path) return recovery({code:'ENOENT'}, entry)
     }
@@ -82,9 +98,10 @@ export async function resolveLaunch(request, {root = home, inspect = inspectBuil
     }
     build ??= await inspect()
     if (build.status !== 'ready') return unavailable(request, build)
+    const starterLaunch = !!entry && !!starterForGame(entry.game) && !entry.activity && !entry.visibility
     return {screen:'ready', entry, root:demo ? privateDirectory(root, 'demos', 'stripe-v1') : root,
       rom: demo ? testRom() : file.rom, resumePaused: !!request.paused,
-      route: {direct, demo, resume:!!entry?.activity, path:file?.location, choice, flags}}
+      route: {direct: direct || starterLaunch, demo, resume:!!entry?.activity, path:file?.location, choice, flags}}
   } catch (error) { return recovery(error, entry) }
 }
 

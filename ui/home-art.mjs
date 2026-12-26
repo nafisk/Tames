@@ -1,18 +1,21 @@
-// The original Tames screen study, drawn into native-size pixel buffers.
-// Keep the artwork local and independent of game files and emulation.
+// The original Tames pixel artwork, drawn into native-size pixel buffers.
+// Keep all artwork local and independent of game files and emulation.
+const BG = 0xff0e171e
+
 function drawing(w,h,seed=12028){
-  const pixels = new Uint32Array(w*h).fill(0xff0e171e)
+  const pixels = new Uint32Array(w*h).fill(BG)
   const canvas = {width:w,height:h,pixels}
   function rect(x,y,a,b,color) {
     const left = Math.round(x), top = Math.round(y)
     const end = Math.min(w,left+Math.round(a))
     if (end<=0 || left>=end || a<=0 || b<=0) return
-    const ink = 0xff000000 | Number.parseInt(color.slice(1),16)
+    const ink = typeof color === 'number' ? color : (0xff000000 | Number.parseInt(color.slice(1),16))
     for (let row=Math.max(0,top);row<Math.min(h,top+Math.round(b));++row)
       pixels.fill(ink,row*w+Math.max(0,left),row*w+end)
   }
   function blit(image,x,y,width=image.width,height=image.height) {
     for(let j=0;j<height && y+j<h;j++) for(let i=0;i<width && x+i<w;i++){
+      if (x+i<0 || y+j<0) continue
       const u = Math.floor((i+0.5)*image.width/width)
       const v = Math.floor((j+0.5)*image.height/height)
       pixels[(y+j)*w+x+i] = image.pixels[v*image.width+u]
@@ -35,10 +38,47 @@ function drawing(w,h,seed=12028){
   function gleam(x,y,n,col){rect(x-n,y,n*2+1,1,col);rect(x,y-n,1,n*2+1,col);if(n>2)rect(x-1,y-1,3,3,col)}
   return {canvas,blit,rnd,rect,dot,oval,bevel,line,sprite,gleam}
 }
+
+function vista(){
+  const {canvas,rect,oval,rnd,dot,gleam}=drawing(96,64)
+  const sky=['#2f2f76','#484290','#6852a0','#8864b3','#b375b1','#e386a1','#ffa184','#ffbf7d','#ffcf88']
+  for(let i=0;i<=40;i++)rect(0,i,96,1,sky[Math.min(8,Math.floor(i/4.5))])
+  for(let i=0;i<46;i++)dot(rnd(96),rnd(18),['#d39bd3','#7f75ce','#fffad9'][rnd(3)])
+  gleam(12,10,1,'#fff6cb');gleam(81,7,1,'#f8ddc6')
+  oval(61,26,11,11,'#ffcf88');oval(61,26,10,10,'#ffec9e');oval(61,26,9,9,'#fff7c0')
+  for(const [x,y,l] of [[56,29,28],[0,18,35],[4,20,12],[30,15,11],[35,13,9],[79,18,17],[72,20,18],[18,24,38],[63,32,13],[33,28,18]]){
+    rect(x,y,l,1,y>23?'#ffba7f':'#f395a8');rect(x+l*.3,y-1,Math.round(l*.5),1,y>23?'#ffd790':'#ffae9a')
+  }
+  for(const [k,base,depth,col,lit] of [[0,28,4,'#a163a7','#dc84ac'],[2,33,6,'#644194','#9354a2'],[4,39,7,'#35337b','#58449a']]){
+    let last=35
+    for(let x=0;x<96;x++){
+      let y=Math.round(base+Math.sin(x*.08+k)*2+Math.cos(x*.24-k)*2+(1-Math.min(1,Math.abs(x-58)/35))*depth+rnd(2))
+      rect(x,y,1,48-y,col);if((x<55&&y>=last)||(x>55&&y<last))rect(x,y,1,1+rnd(3),lit)
+      last=y
+    }
+  }
+  rect(0,42,96,22,'#6155aa');rect(0,42,96,4,'#ba71b5');rect(0,46,96,4,'#925db0')
+  for(let i=0;i<110;i++)rect(rnd(96),42+rnd(18),1+rnd(7),1,['#9b6bb5','#de87b6','#574998'][rnd(3)])
+  for(let i=0;i<15;i++){let l=Math.max(2,27-i*2+rnd(6));rect(58-l*.5+rnd(6),42+i,l,1,i<4?'#ffe8a2':i<9?'#ffb780':'#da7d9d')}
+  for(const [x,y] of [[36,46],[53,49],[71,43]])gleam(x,y,1,'#fff2af')
+  function pine(x,y,h,c){rect(x,y-h,1,h,c);for(let i=3;i<h-2;i++){const r=Math.max(0,Math.floor(i*.23)-(i%5===0?2:0));rect(x-r,y-h+i,2*r+1,1,c)}}
+  for(let x=0;x<96;x++) {
+    const y=Math.floor(42+Math.min(x,100-x)*.42+rnd(2));rect(x,y,1,68-y,'#272456')
+    if(rnd(3)===0)pine(x,y+2,5+rnd(8),'#272456')
+  }
+  for(let x=0;x<96;x+=3) if(x<34||x>73)pine(x,x<34?44+x*.45:44+(100-x)*.4,8+rnd(11),'#1e2050')
+  for(let x=0;x<96;x++){
+    const y=Math.floor(53+Math.min(x,100-x)*.22+rnd(2));rect(x,y,1,68-y,'#181933')
+    if(x%5===0)pine(x,y+1,(x>30&&x<75?4+rnd(5):12+rnd(14)),'#181933')
+  }
+  pine(9,59,36,'#12162c');pine(24,64,24,'#12162c');pine(89,63,34,'#12162c')
+  return canvas
+}
+const mountain=vista()
+
 function handheld(){
-  const {canvas,rect,dot,rnd,oval,line,bevel,sprite,gleam}=drawing(230,164)
-  const ink='#080c1b',md='#34345e',shadow='#28284d',face='#9c97fa',edge='#eae2ff',white='#fff6e4',aqua='#78f3c3'
-  // Orbital trails and starbursts behind the floating handheld.
+  const {canvas,rect,dot,rnd,oval,line,bevel,gleam}=drawing(230,164)
+  const ink='#080c1b',face='#9c97fa',edge='#eae2ff',white='#fff6e4',aqua='#78f3c3'
   for(let i=0;i<195;i++){
     let x=rnd(224)+3,y=rnd(149)+6
     if(Math.abs((x-115)/112)**2+Math.abs((y-80)/79)**2<.99)
@@ -48,7 +88,6 @@ function handheld(){
   function meteor(x,y,c){for(let i=0;i<8;i++)rect(x+2*i,y-i,2,1,i<2?c:i<5?'#56598f':'#303654');dot(x-1,y+1,c)}
   meteor(50,22,edge);meteor(173,32,'#b9a9ff');meteor(93,147,'#99eada')
   oval(116,138,58,3,'#141d30');oval(116,138,44,2,'#1b253e')
-  // The silhouette has chamfered shoulders, a broad screen and curved grips.
   function shell(dx,dy,w,col) {
     for(let i=0;i<88;i++){
       const t=i>53?i-53:0
@@ -72,12 +111,10 @@ function handheld(){
     let x=i?182:30
     for(let k=0;k<3;k++)rect(x+3,k+89,16-k*4,1,k===0?'#7066ba':'#b3adff')
   }
-  // Display glass.
   bevel(58,38,114,84,7,'#c3b6ff');bevel(58,37,114,84,7,'#403b71')
   bevel(59,37,112,83,6,'#1d213d');bevel(60,38,110,81,6,'#2c3053')
   bevel(64,41,102,70,2,'#45456d');bevel(64,40,102,70,2,'#101629')
   for(let i=0;i<3;i++){let c=[aqua,edge,'#a99dea'][i];line(109+4*i,116,111+4*i,113,c);line(110+4*i,116,112+4*i,113,c)}
-  // Directional pad and tactile buttons.
   const plus=(x,y,c)=>{bevel(x+7,y,8,22,1,c);bevel(x,y+7,22,8,1,c)}
   oval(43,74,14,14,'#b7adfc');oval(43,73,14,14,'#7971c2')
   plus(32,64,'#433b73');plus(32,62,ink);plus(32,61,'#24283f')
@@ -110,7 +147,6 @@ function riverbend(){
     sprite(x,y,{l:lime,m:leaf,s:shadow},['l..l','m.m.','.m..'])
     dot(x+3,y+3,lime)
   }
-  // A gently curving road with scattered ochre stones.
   for(let y=0;y<160;y++)for(let x=0;x<=186;x++){
     let d=Math.min(
       y>56&&y<99?Math.abs(x-63-Math.max(0,y-77)*.31)-10:99,
@@ -142,7 +178,6 @@ function riverbend(){
     box(x,y,l,1,col);if(!rnd(4))box(x+3,y+1,2,1,col)
   }
   for(const [x,y] of [[196,63],[232,49],[213,55],[231,74],[182,123],[213,128],[203,144],[227,157],[167,149],[178,137],[200,113]]){box(x-4,y,10,1,'#7bf3e9');box(x+4,y-1,4,1,foam);gleam(x,y,1,cream)}
-  // Rock shelf, waterfall and foamy splashes.
   for(let x=165;x<240;x++){
     let u=x%10,y=24+Math.round(Math.sin(x*.33)*2)
     box(x,0,1,y+6,'#218a9c');box(x,0,1,y+4,ink)
@@ -164,7 +199,6 @@ function riverbend(){
     oval(x,y-4,5,3,rock);oval(x-1,y-5,4,2,'#82a1a5');box(x-3,y-7,4,1,'#d0d9ae');box(x-4,y-6,1,2,'#bdced0');box(x+3,y,6,1,foam)
   }
   stone(233,63);stone(187,130);stone(225,145)
-  // Wooden footbridge, railing shadows and end grain.
   box(168,88,72,26,'#196b91');box(166,88,74,21,'#153951')
   box(163,85,77,21,'#833d39')
   for(let x=164;x<240;x+=7){
@@ -193,7 +227,6 @@ function riverbend(){
     oval(x,y,9,3,shadow);oval(x,y-3,10,5,deep)
     for(let i=0;i<8;i++){let a=x+rnd(13)-6,b=y-3-rnd(5);oval(a,b,3,2,'#189460');oval(a,b-1,3,2,leaf);box(a-2,b-3,3,1,lime)}
   }
-
   function tree(x,y,alt=0){
     const p=alt?['#194e4d','#237457','#40a549','#84c641','#b3dc4a','#edf578']:['#144651','#176862','#198957','#36b357','#71d24e','#c5ed65']
     oval(x,y-1,15,4,shadow)
@@ -221,7 +254,6 @@ function riverbend(){
   tree(237,12);tree(166,23);tree(133,26,1);tree(5,42,1)
   fence(96,45,3);flowers(103,49,8)
   tree(148,46);bush(154,52);tree(1,67);bush(19,76)
-  // The riverside inn. Tiled eaves, glazed panes, a round gable window.
   const post='#824044',brass='#fee38b',wall='#ffecb4'
   oval(62,74,41,6,shadow)
   box(24,33,77,41,ink);box(26,34,73,38,wall);box(26,67,73,5,'#d59153')
@@ -256,7 +288,6 @@ function riverbend(){
   box(62,24,1,13,brass);box(56,30,13,1,brass);dot(60,28,cream)
   bush(25,74);bush(98,73);flowers(28,72,4);flowers(73,72,4);flowers(109,61,4)
   fence(-9,95,4);flowers(3,82,8);tree(1,102,1)
-  // Wooden road sign.
   oval(144,83,6,2,shadow);box(141,70,6,14,deep);box(142,70,4,13,wood);box(143,71,2,11,'#de834a')
   bevel(133,65,22,12,2,ink);bevel(134,66,20,10,1,'#bd643a');box(135,67,18,7,'#ffbf67')
   box(135,67,18,1,'#ffe496');box(139,70,10,2,wood);line(146,68,149,71,wood);line(146,73,149,70,wood)
@@ -266,6 +297,7 @@ function riverbend(){
   return canvas
 }
 const ground=riverbend()
+
 function traveler(x=116,y=97,alone=false){
   const {canvas,blit,oval,sprite}=drawing(240,160)
   if(!alone)blit(ground,0,0)
@@ -307,6 +339,152 @@ const unit=drawing(230,164)
 unit.blit(consoleArt,0,0)
 unit.blit(field,67,43,96,64)
 
+function beacon(){
+  const {canvas,rnd,rect,oval,dot,line,gleam}=drawing(160,144,531)
+  const a='#1c2429',b='#535d64',c='#a2aaab',d='#eef0e7'
+  rect(0,0,160,144,b)
+  for(let i=0;i<97;i++)dot(rnd(160),rnd(82),rnd(5)?c:d)
+  oval(52,42,26,26,d)
+  for(let i=0;i<9;i++){const x=rnd(154),y=45+rnd(39);rect(x,y,16+rnd(34),1,c);rect(x-6,y+2,12+rnd(12),1,c)}
+  for(let i=0;i<100;i++){let x=rnd(160),y=120-rnd(34);rect(x,y,4+rnd(8),1,c)}
+  for(const [x,y] of [[15,27],[63,56],[82,18],[98,65],[125,32],[11,70],[150,12]])gleam(x,y,1,d)
+  rect(0,84,160,60,a)
+  for(let i=0;i<480;i++){let x=rnd(160),y=85+rnd(59);rect(x,y,1+rnd(9),1,(Math.abs(x-49)<rnd(21)+1)?(rnd(3)?d:c):rnd(4)?b:c)}
+  for(let x=0;x<160;x++){
+    const y=Math.floor(112+Math.sin(x/17)*6+Math.sin(x/6)*2-x*.15+rnd(3))
+    if(x>86){rect(x,y,1,60,a);rect(x,y,1,2,c);rect(x,y+2,1,1+rnd(9),b)}
+  }
+  for(let y=0;y<48;y++){
+    let s=Math.floor(y/8);rect(107-s,47+y,14+s*2,1,a)
+    rect(108-s,47+y,9+s,1,(y%20<10)?d:b)
+    rect(117,47+y,3+s,1,(y%20<10)?c:a)
+  }
+  for(let y of [52,73])rect(111,y,2,4,a)
+  rect(104,43,20,5,a);rect(105,43,18,1,d);rect(107,34,14,9,a);rect(109,35,10,7,d)
+  for(let x of [110,117])rect(x,35,1,7,c)
+  rect(114,20,1,11,a)
+  for(let y=0;y<9;y++)rect(114-y,25+y,2*y+1,1,a)
+  for(let y=0;y<8;y++)line(113,38,0,39+y*2,c)
+  gleam(113,38,3,d)
+  for(let x=0;x<160;x++)rect(x,130+Math.sin(x/9)*3+Math.sin(x/4)+rnd(3)-x*.11,1,40,a)
+  for(let i=0;i<37;i++){let x=87+rnd(78),y=119+rnd(19);rect(x,y,1,rnd(7),b)}
+  return canvas
+}
+
+function highPass(){
+  const {canvas,blit,rect,line,oval,dot,rnd}=drawing(160,144)
+  rect(0,0,160,144,'#2f2f76')
+  for(let j=0;j<24;j++)dot(rnd(160),rnd(23),'#e0b8e5')
+  blit(mountain,0,18,160,107);rect(0,125,160,19,'#181933')
+  for(let x=0;x<160;x++)rect(x,131+Math.sin(x*.08)*7+rnd(3),1,25,'#101528')
+  for(let i=0;i<7;i++){rect(1+i*6,62-Math.floor(i*.6),4,1,'#ecd5b1');dot(i*6,63-Math.floor(i*.6),'#f9dfbb')}
+  oval(61,54,14,5,'#322249');oval(63,53,12,4,'#e2464b')
+  rect(42,50,13,4,'#752944');rect(43,49,12,2,'#ff7551');rect(42,45,5,7,'#ff7743')
+  rect(58,49,7,3,'#214f7d');rect(59,48,5,2,'#b3ecf6')
+  rect(71,50,3,7,'#ffe09c');rect(77,45,1,16,'#fff6cd');line(74,53,78,53,'#391738')
+  for(let j=0;j<10;j++)rect(59-j,53+j,9,1,j===9?'#9b374c':'#ff944c')
+  rect(51,59,9,1,'#fff6db')
+  return canvas
+}
+
+function upright(c,screen){
+  const {canvas,blit,rnd,rect,bevel,oval,line,dot,gleam}=drawing(230,164,c?442:6712)
+  const i='#0c1020',face=c?'#48d0bf':'#e3ded9',middle=c?'#219998':'#a6a2b5',edge=c?'#aaffdc':'#fff6e7',dark=c?'#176071':'#6e687e'
+  for(let j=0;j<134;j++)dot(34+rnd(162),14+rnd(128),['#353655','#514a79','#2e3a51'][rnd(3)])
+  for(let [x,y] of [[64,42],[170,63],[187,95],[60,107],[166,21],[51,80],[49,55],[176,122]])gleam(x,y,rnd(3)+1,['#fbd280','#bcb3ff','#72fcda','#fff9d9'][rnd(4)])
+  oval(115,151,43,3,'#182035');oval(115,151,31,2,'#242f48')
+  for(const [x,y,w,h,cut,col] of [[72,8,86,136,9,i],[74,10,82,132,7,dark],[74,10,82,128,7,middle],[75,10,80,126,6,edge],[77,12,76,121,5,face]]){
+    for(let r=0;r<h;r++){
+      let a=r<cut?cut-r:Math.max(0,r-h+cut+1)
+      let b=r<cut?cut-r:Math.max(0,r-h+cut+1+(c?0:9))
+      rect(x+a,y+r,w-a-b,1,col)
+    }
+  }
+  if(!c){rect(75,19,80,1,middle);rect(75,20,80,1,edge);rect(81,11,1,8,middle);rect(147,11,1,8,middle)}
+  const y=c?18:24
+  bevel(80,y,70,63,4,middle);bevel(80,y-1,70,62,4,'#292637')
+  bevel(82,y,66,59,3,c?'#1b2633':'#5b566d')
+  bevel(87,y+3,56,49,1,i)
+  blit(screen,89,y+5,52,45)
+  rect(86,y+4,1,47,middle);oval(84,y+21,1,1,'#ff5e6b')
+  for(let j=0;j<6;j++)rect(104+4*j,y+55,3,1,c?['#9bffda','#fe6874','#aa9aff','#70d7ff','#ffba69','#eeff8d'][j]:'#ccc5d8')
+  const b=c?97:103
+  function pad(x,y,cl){rect(x+7,y,8,22,cl);rect(x,y+7,22,8,cl)}
+  pad(83,b-8,middle);pad(83,b-10,i);pad(84,b-11,'#333547')
+  rect(92,b-11,6,1,'#808497');rect(84,b-4,7,1,'#79758b');oval(94,b,3,3,'#262439')
+  for(let [x,y] of [[127,b+4],[141,b-3]]){
+    oval(x,y,7,7,middle);oval(x,y-1,6,6,i);oval(x,y-2,5,5,c?'#3b4352':'#ab2856')
+    oval(x-1,y-4,4,3,c?'#525a72':'#f44e74');rect(x-3,y-6,4,1,edge)
+  }
+  for(let x of [103,116]){
+    bevel(x,120,10,5,2,dark);bevel(x,119,10,4,1,'#3d4253');rect(x+1,119,8,1,'#797c8d')
+  }
+  for(let j=0;j<5;j++){let x=131+j*3;line(x,123-j,x+2,129-j,dark);line(x+1,123-j,x+3,129-j,edge)}
+  return canvas
+}
+
+function night(){
+  const {canvas,rect,dot,oval,line,bevel,gleam,rnd}=drawing(240,160,9003)
+  const sky=['#171639','#242057','#302b69','#553790','#9148a1','#d05d95','#f9878e','#ffb375']
+  for(let j=0;j<88;j++)rect(0,j,240,1,sky[j/11|0])
+  for(let j=0;j<110;j++)dot(rnd(240),rnd(65),'#e3baf5')
+  oval(148,55,32,32,'#ffb671');oval(148,55,29,29,'#ffde84')
+  for(let j=0;j<8;j++)rect(115,46+j*5,67,1+Math.floor(j/3),sky[4+Math.floor(j/3)])
+  for(let t of [0,1]){
+    for(let x=0;x<240;){
+      let w=6+rnd(15),h=85-(rnd(21)+Math.pow(Math.abs(x-120)/120,2)*48)*(1+t*.3)|0
+      rect(x,h,w,90-h,t?'#18183a':'#4b306f')
+      if(rnd(2))rect(x+w*.5,h-7,1,7,'#393153')
+      for(let y=h+4;y<87;y+=4)for(let a=x+2;a<x+w-1;a+=4)if(rnd(3))rect(a,y,2,1,['#e88694','#3ce1ed','#a277cd'][rnd(3)])
+      if(t)rect(x,h,w,1,'#d464ad')
+      x+=w+1
+    }
+  }
+  rect(0,87,240,73,'#16162f')
+  for(let y=0;y<73;y++){
+    let r=11+1.97*y,c=109+Math.sin(y/20)*19,d=Math.floor(174/(y+5))%2
+    rect(c-r,87+y,Math.floor(r*2),1,'#38325a')
+    for(let n of [-1,1]){
+      rect(c+(r-1)*n,87+y,Math.ceil(1+y/6),1,d?'#ffd5c4':'#ed487f')
+      if(d)rect(c+.35*r*n,87+y,1+y/18,1,'#ffdaa4')
+      if(y%8===3)rect(c+(r+23)*n-11,87+y,22,1,'#7069c7')
+    }
+  }
+  for(let k of [0,1]){
+    let x=k?181:39
+    rect(x,42,3,67,'#151634');rect(x,46,3,38,'#565287')
+    line(x+1,42,x+(k?-22:22),37,'#41457e');gleam(x+(k?-22:22),37,3,'#fcfaf4')
+  }
+  for(let [x,y,col] of [[149,99,'#5fc5dd'],[64,115,'#da306b'],[95,120,'#f99c49']]){
+    oval(x+25,y+21,31,4,'#1c1735')
+    for(let off of [0,39])bevel(x+off,y+12,11,11,2,'#100f27')
+    bevel(x+3,y,44,19,7,'#1a1931');bevel(x+5,y+1,40,15,6,col);bevel(x+9,y+3,32,11,4,'#2b3363')
+    bevel(x-2,y+9,54,12,3,'#0b1224');bevel(x,y+8,50,10,2,col);rect(x+2,y+8,46,1,'#fff3bb')
+    rect(x+3,y+11,44,5,'#3c2541')
+    for(let u of [5,35]){rect(x+u,y+12,10,3,'#ff415e');rect(x+u,y+12,10,1,'#ffc8bd')}
+    rect(x+20,y+15,10,4,'#fff2c3')
+  }
+  return canvas
+}
+
+function cart(sys='GBA'){
+  const {canvas,rect,bevel,oval,line,gleam}=drawing(144,96)
+  const col=sys==='GB'?'#ccc6c4':sys==='GBC'?'#64d7bb':'#aba5ff'
+  for(let [x,y] of [[12,46],[23,24],[112,12],[128,68],[19,75]])gleam(x,y,2,col)
+  oval(72,88,32,2,'#242a3d')
+  bevel(32,13,80,68,4,'#070b13');bevel(33,13,78,66,4,'#555773');bevel(33,11,78,64,4,col)
+  bevel(34,12,76,62,4,'#43425b');bevel(35,11,74,62,3,'#575a76');bevel(34,10,76,62,3,'#686d85')
+  bevel(32,10,80,12,2,'#343646');bevel(32,9,80,11,2,'#747891')
+  rect(35,9,74,1,col);bevel(47,11,50,7,2,'#565771')
+  for(let j=0;j<3;j++)for(let x of [35,101])rect(x,12+j*2,8,1,'#b1b0c6')
+  bevel(41,25,62,40,2,'#444457');bevel(42,26,60,38,2,'#26263c');bevel(43,27,58,36,2,col)
+  for(let j=0;j<28;j+=5)line(45+j,28,44,29+j,'#7c78b8')
+  oval(72,45,15,15,'#232d43')
+  for(let j=-8;j<=8;j++)rect(72-(8-Math.abs(j)),45+j,(8-Math.abs(j))*2+1,1,col)
+  gleam(72,45,2,'#fffce0')
+  return canvas
+}
+
 function logo(){
   const letters={
     T:['11111111','11111111','00011000','00011000','00011000','00011000','00011000','00011000','00011000'],
@@ -328,5 +506,67 @@ function logo(){
   }
   return canvas
 }
-const wordmark=logo()
-export const homeArt = {logo:wordmark,handheld:unit.canvas,traveler:hero.canvas}
+
+function subtitleArt(){
+  // Seven-pixel lettering with the same stepped shadow as the Tames wordmark.
+  const glyphs={
+    G:[15,16,16,23,17,17,15], T:[31,4,4,4,4,4,4],
+    a:[0,0,14,1,15,17,15],e:[0,0,14,17,31,16,15],
+    f:[3,4,15,4,4,4,4],i:[1,0,1,1,1,1,1],l:[2,2,2,2,2,2,3],
+    m:[0,0,26,21,21,21,21],n:[0,0,30,17,17,17,17],
+    o:[0,0,14,17,17,17,14],r:[0,0,11,12,8,8,8],
+    s:[0,0,15,16,14,1,30],u:[0,0,17,17,17,17,15],
+    y:[0,0,17,17,17,17,15,1,14]
+  }
+  const temp = drawing(140,10)
+  let x=0, inTerminal=false
+  for(const ch of 'Games for your Terminal'){
+    if(ch===' '){x+=4;continue}
+    if(ch==='T') inTerminal=true
+    const rows=glyphs[ch]
+    const width=Math.max(...rows).toString(2).length
+    for(const shift of [1,0])rows.forEach((v,y)=>{
+      for(let col=0;col<width;col++)if(v&(1<<(width-1-col)))
+        temp.rect(x+col,y+shift,1,1,shift?'#564944':inTerminal?'#ffc269':'#fff0cb')
+    })
+    x+=width+1
+  }
+  temp.rect(x+1,6,5,1,'#86ebca')
+  const out = drawing(x+6,10)
+  out.blit(temp.canvas,0,0,x+6,10)
+  return out.canvas
+}
+
+// Single pixel-grid brand lockup: Tames wordmark (3x) aligned cleanly above
+// the pixel-lettered "Games for your Terminal" tagline (1x) so both edges lock.
+function brandLockup(wordmark, tag) {
+  const width = Math.max(wordmark.width * 3, tag.width)
+  const height = wordmark.height * 3 + 7 + tag.height
+  const lockup = drawing(width, height)
+  lockup.blit(wordmark, 0, 0, wordmark.width * 3, wordmark.height * 3)
+  lockup.blit(tag, 0, wordmark.height * 3 + 7, tag.width, tag.height)
+  return lockup.canvas
+}
+
+const wordmark = logo()
+const tagline = subtitleArt()
+const banner = brandLockup(wordmark, tagline)
+const gbcUnit = upright(true, highPass())
+const gbUnit = upright(false, beacon())
+const nightArt = night()
+const cartGba = cart('GBA')
+
+export const homeArt = {
+  logo: Object.assign(wordmark, {id: 'logo'}),
+  tagline: Object.assign(tagline, {id: 'tagline'}),
+  banner: Object.assign(banner, {id: 'banner'}),
+  handheld: Object.assign(unit.canvas, {id: 'gba'}),
+  gba: Object.assign(unit.canvas, {id: 'gba'}),
+  gbc: Object.assign(gbcUnit, {id: 'gbc'}),
+  gb: Object.assign(gbUnit, {id: 'gb'}),
+  traveler: Object.assign(hero.canvas, {id: 'traveler'}),
+  river: Object.assign(field, {id: 'river'}),
+  night: Object.assign(nightArt, {id: 'night'}),
+  cartridge: Object.assign(cartGba, {id: 'cartGBA'}),
+  cartGBA: Object.assign(cartGba, {id: 'cartGBA'})
+}

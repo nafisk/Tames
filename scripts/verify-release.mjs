@@ -51,7 +51,7 @@ function inspectFiles() {
 // Use explicit files so a changed npm glob cannot silently lose a suite.
 // The v1 process detector must run apart from concurrent CLI tests.
 function suites() {
-  const serial='legacy migration launch save-failure switch host'.split(' ')
+  const serial='legacy migration launch save-failure switch host console-menu'.split(' ')
   const required=('adapter bindings build cartridge catalog cli clock controls demo display doctor '+
     'fallback frame frames identity input library lifecycle lock metrics pane picker portable process '+
     'recovery resume retention runner scale2x schema settings slots sound startup storage transition '+

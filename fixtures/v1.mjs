@@ -31,12 +31,12 @@ function prepareWriter() {
   }
 }
 
-export function frameClock() {
+export function frameClock(key = 'x') {
   let time = 0
   return {
     now: () => time,
     step(player, pressed) {
-      player.clock.key({source: 'kitty', name: 'x'}, pressed)
+      player.clock.key({source: 'kitty', name: key}, pressed)
       time += 1000 / player.game.fps + 0.000001
       player.clock.tick()
     }

@@ -118,7 +118,7 @@ def check(delayed,device):
             if not delayed:
                 blocked()
                 time.sleep(.22)
-            p.key('d')
+            p.key('ctrl+d')
             if not delayed:
                 deadline=now()+2000
                 while not rows('released') and now()<deadline:
@@ -167,7 +167,7 @@ def check(delayed,device):
             assert rows('start')[0]['resumed']
             first=rows('draw')[0]
             assert first['hash']==saved['hash'] and first['frame']==saved['frame']
-            p.press('d')
+            p.press('ctrl+d')
             p.exit()
         again=rows('saved')[0]
         assert again['frame']==saved['frame'] and again['keys']==keys
@@ -180,7 +180,7 @@ def check(delayed,device):
                 p.press('x',.15)
                 blocked()
                 time.sleep(.2)
-                p.key('d')
+                p.key('ctrl+d')
                 p.child.wait(timeout=7)
                 assert not select.select([],[p.slave],[],0)[1]
                 assert rows('released')[0]['committed']

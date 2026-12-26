@@ -1,5 +1,5 @@
-"""Drive the real menu queue while a snapshot-free switch owns two locks."""
-from candidate import Terminal, environment, ROOT
+"""Exercise a snapshot-free game, return Home, resume and locate a missing game."""
+from candidate import Terminal, environment, ROOT, text
 from pathlib import Path
 import subprocess
 import tempfile
@@ -26,63 +26,82 @@ def check(home):
         path],env=env,cwd=ROOT,check=True)
     with Terminal(env,[path]) as p:
         p.wait("Detach")
-        p.press("d")
+        p.press("ctrl+d")
         p.exit()
 
-    def session():
+    def wait_for_missing(p):
+        # The async preview replaces Resume with Locate. OpenTUI can
+        # reuse the final "e" instead of sending it a second time.
+        page = text(p.wait("Locat"))
+        assert "Bridge" in page and ("Locate" in page or "Resume" in page), page[-160:]
+
+    def session(graphics=False):
         return Terminal(env,["--experimental-ffi","--input-type=module","-e",entry],
-                        executable="node",graphics=False,size=(120,36))
+                        executable="node",graphics=graphics,size=(120,36))
 
-    def switch(p):
-        p.press("down")
-        p.press("enter")
-        p.wait("Resume")
-        p.press("enter")
-        p.wait("Leave without saving?")
-
-    with session() as p:
+    with session(graphics=True) as p:
         p.wait("Leave")
-        p.press("d")
+        p.press("ctrl+d")
         p.wait("Leave without saving?")
         p.press("enter")
         p.wait("checkpoints")
-        switch(p)
+        p.press("down")
+        p.press("enter")
+        p.wait("Leave without saving?")
         p.press("esc")
         p.wait("checkpoints")
-        switch(p)
         p.press("down")
         p.press("enter")
+        p.wait("Leave without saving?")
+        p.press("down")
+        p.press("enter")
+        p.wait("Select console")
+        p.press("enter")
+        p.wait("Game Boy Advance")
+        p.press("enter")
+        # The provisional row also says Resume. Only a verified saved
+        # preview includes the played time alongside the picture.
+        page = text(p.wait("Played"))
+        assert "Bridge" in page and "Resume" in page, page[-200:]
+        p.press("enter")
         p.wait("Detach")
-        p.press("d")
+        p.press("ctrl+d")
         p.exit()
     with session() as p:
         p.wait("Leave")
-        p.press("menu")
+        p.press("esc")
         p.wait("checkpoints")
-        switch(p)
-        # Destination disappears after preflight but before activation.
         missing=path.with_suffix(".moved")
         path.rename(missing)
         p.press("down")
         p.press("enter")
-        # The asynchronous preview replaces Checking with Locate. Wait
-        # for both paints before pressing Esc on the new screen.
-        page=p.wait("Could not open the next game")
-        if b"Locate" not in page:
-            p.wait("Locate")
+        p.wait("Leave without saving?")
+        p.press("down")
+        p.press("enter")
+        p.wait("Select console")
+        p.press("enter")
+        p.wait("Game Boy Advance")
+        p.press("enter")
+        wait_for_missing(p)
+        p.press("enter")
+        p.wait("Choose the original file")
         p.press("esc")
-        p.wait("Open game")
+        wait_for_missing(p)
+        p.press("esc")
+        p.wait("Select console")
+        p.press("esc")
+        p.wait("Settings")
         p.press("q")
         p.exit()
         missing.rename(path)
     with session() as p:
         p.wait("Leave")
-        p.press("d")
+        p.press("ctrl+d")
         p.wait("Leave without saving?")
         p.press("down")
         p.press("enter")
         p.exit()
-    print("OpenTUI · cancel, confirmed switch, lost destination, Library, confirmed exit")
+    print("OpenTUI · cancel, confirmed return-home, GBA resume, missing Locate, confirmed exit")
 
 if __name__=="__main__":
     with tempfile.TemporaryDirectory(prefix="tames-host-") as tmp:

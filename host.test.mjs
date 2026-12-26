@@ -121,7 +121,7 @@ async function replay(t,terminal) {
     return {id:game.game,frame:hash(tick.result.frame.pixels),audio:hash(tick.result.frame.samples),
       memory:checksum(memory),number:tick.status.frameNumber}
   }
-  const a=await sample(first,'x',1)
+  const a=await sample(first,'z',1)
   const destination={screen:'ready',root:dir,system:simulated.id,rom:simulated.probe('fixture.sim').rom,
     settings:resolveSettings({flags:{video:'blocks'}},{},simulated)}
   const other=track(await switchGame(first,{}, {...opts,resolve:async()=>destination}))
@@ -136,7 +136,7 @@ async function replay(t,terminal) {
   const status=await runner.request('status')
   assert.ok(status.status.reasons.includes('wake'))
   assert.equal(status.saves,undefined)
-  const menu=await play.input(key('d'),trace.at)
+  const menu=await play.input({type:'key',key:{name:'d',ctrl:true,eventType:'press'}},trace.at)
   assert.equal(menu.owner,'confirm')
   async function choose(page,name) {
     play.focus.show(page.owner)

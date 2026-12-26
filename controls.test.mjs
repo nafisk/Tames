@@ -47,7 +47,7 @@ test('Kitty key presses and releases reach all ten GBA buttons through mGBA',t=>
     return ~game.ram().readUInt16LE(0) & 0x3ff
   }
   // Hardware bit order: A, B, Select, Start, Right, Left, Up, Down, R, L.
-  const keys=['x','z','backspace','enter','right','left','up','down','s','a']
+  const keys=['z','x','backspace','enter','right','left','up','down','s','a']
   equal(pressed(),0)
   for(const [bit,name] of keys.entries()){
     key(name,1)
@@ -55,15 +55,15 @@ test('Kitty key presses and releases reach all ten GBA buttons through mGBA',t=>
     key(name,3)
     equal(pressed(),0,`release ${name}`)
   }
-  for(const name of ['x','a','s','right'])key(name,1)
-  equal(pressed(),0x311,'X + A + S + Right')
+  for(const name of ['z','a','s','right'])key(name,1)
+  equal(pressed(),0x311,'Z + A + S + Right')
   clock.reset()
   equal(pressed(),0)
 })
 
 // Expected bit order comes from the hardware register captured by the
 // fixture, independently of the adapter's libretro bit translation.
-const physical = ['x', 'z', 'backspace', 'return', 'right', 'left', 'up', 'down', 's', 'a']
+const physical = ['z', 'x', 'backspace', 'return', 'right', 'left', 'up', 'down', 's', 'a']
 async function sweep(map) {
   const player = mgba.open(keypadRom())
   try {
@@ -76,7 +76,7 @@ async function sweep(map) {
     const keys=bindings({actual:{bindings:map}})
     const focus=inputFocus({source:'kitty',resolve:keys.resolve})
     focus.presented(focus.status().epoch)
-    const codes=[120,122,127,13,'C','D','A','B',115,97]
+    const codes=[122,120,127,13,'C','D','A','B',115,97]
     let receipt=0
     const parser=terminalInput(event=>{
       const command=focus.route(event,receipt)

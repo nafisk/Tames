@@ -6,6 +6,7 @@ import {storageFixture,snapshot} from './fixtures/storage.mjs'
 import {testRom} from './test-rom.mjs'
 import {keypadRom} from './fixtures/keypad.mjs'
 import {peekCatalog,gameKey} from './library/catalog.mjs'
+import {isManagedCopy} from './library/managed.mjs'
 import {picker} from './ui/picker.mjs'
 import {layout} from './ui/layout.mjs'
 import {textField} from './ui/field.mjs'
@@ -82,7 +83,7 @@ test('review reports counts and reasons, cancels and rechecks changed files befo
   assert.deepEqual(preview.counts,{new:1,duplicate:1,unsupported:1,skipped:2})
   assert.ok(preview.model.items.some(item=>item.reason==='Nested folder'))
   assert.ok(preview.model.items.some(item=>item.reason==='Same contents in this selection'))
-  assert.deepEqual(await preview.handle({type:'cancel'}),{kind:'edit',value:path})
+  assert.deepEqual(await preview.handle({type:'cancel'}),{kind:'edit',value:path,system:'gba'})
   assert.deepEqual(snapshot(f.cwd),before)
   assert.deepEqual(f.snapshot(),[])
   const original=await hit(page,'return')
@@ -102,10 +103,11 @@ test('review reports counts and reasons, cancels and rechecks changed files befo
   assert.equal(pending,hit(changed,'return'))
   const result=await pending
   const catalog=peekCatalog(f.dir)
-  assert.deepEqual(result,{kind:'library',added:2,selected:gameKey(readGba(a).identity)})
+  assert.deepEqual(result,{kind:'library',system:'gba',added:2,selected:gameKey(readGba(a).identity),notice:'Game added'})
   assert.equal(catalog.target,null)
   assert.equal(catalog.views.library.selected,result.selected)
-  assert.deepEqual(catalog.entries.map(item=>item.path),[a,b])
+  assert.ok(catalog.entries.every(item=>isManagedCopy(f.dir,item.game,item.path)))
+  assert.deepEqual(catalog.entries.map(item=>item.title),['A','B'])
   assert.equal(fs.existsSync(join(f.dir,'games')),false)
 })
 
@@ -118,7 +120,8 @@ test('browsing keeps literal folder names and never imports a duplicate a second
   const preview=await hit(page,'return')
   hit(preview,'down')
   await hit(preview,'return')
-  assert.equal(peekCatalog(f.dir).entries[0].path,path)
+  assert.ok(isManagedCopy(f.dir,peekCatalog(f.dir).entries[0].game,peekCatalog(f.dir).entries[0].path))
+  assert.equal(peekCatalog(f.dir).entries[0].title,'A\\ B')
   const next=picker('add',f.options)
   const duplicate=await hit(next,'return')
   assert.deepEqual(duplicate.counts,{new:0,duplicate:1,unsupported:0,skipped:0})

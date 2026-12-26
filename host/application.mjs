@@ -1,5 +1,6 @@
 import {home} from '../session.mjs'
 import {openMeasuredTerminal} from '../terminal.mjs'
+import {clearTarget, setTarget} from '../library/activity.mjs'
 import {openRunner,openVerified} from './controller.mjs'
 import {resolveLaunch,launchResolved} from './launch.mjs'
 import {switchGame} from './switch.mjs'
@@ -22,7 +23,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
   const initial=await resolve(request,{root})
   if (explicit && initial.error && ['open','library','home','setup'].includes(initial.screen))
     usage(initial.message ?? 'Run tames doctor and check the game path.')
-  let owner,game,play,pane,page,interrupted,question,closing=false,focused=true,checking=true
+  let owner,game,play,pane,page,interrupted,question,closing=false,focused=true,checking=true,returningHome=false
   let failed=explicit && !!initial.error,timer,padTimer,fatal,queue=Promise.resolve()
   let focus=inputFocus({owner:'menu',resolve:()=>undefined})
   const context=()=>({pane,runner:game?.runner,play})
@@ -49,7 +50,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     const current=page
     const model={...current?.model,playing:!!play}
     if (!model.items) model.items=[]
-    if (pane.protocol==='blocks' || request.flags?.video==='blocks') model.aside=undefined
+    if ((pane.protocol==='blocks' || request.flags?.video==='blocks') && model.aside?.art) model.aside=undefined
     return paintScreen(owner.view,focus,model).then(result=>{
       if (current===page) current?.painted?.(result)
     })
@@ -145,14 +146,60 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     if (next.screen==='recovery') return recover()
     show(undefined)
   }
+  async function finishReturnHome(current, {leaveWithoutSaving = false} = {}) {
+    current.delivery.close()
+    let warning
+    if (!leaveWithoutSaving && !current.demo) {
+      try { await clearTarget(root, current.game) }
+      catch { warning = 'Game saved, but the launch shortcut could not be cleared.' }
+    }
+    game = play = undefined
+    returningHome = false
+    focus = inputFocus({owner:'menu', resolve:() => undefined, source:pane.source})
+    if (!focused) focus.route({type:'focus', focused:false}, performance.now())
+    const homePage = await openMenu({kind:'home'}, {root, pane})
+    if (warning && homePage.model) {
+      const base = homePage
+      const wrapped = {...base, get model() { return {...base.model, warning: base.model.warning ?? warning} }}
+      return show(wrapped)
+    }
+    show(homePage)
+  }
+  async function returnHome({leaveWithoutSaving = false} = {}) {
+    if (!game) return show(await openMenu({kind:'home'}, {root, pane}))
+    const current = game
+    returningHome = true
+    owner.setRunner(undefined)
+    try {
+      const exit = await current.runner.close({leaveWithoutSaving})
+      if (exit.code !== 0 || (!leaveWithoutSaving && !current.runner.receipt)) {
+        throw Object.assign(Error('Unconfirmed save.'), {type:'failure', action:'close'})
+      }
+      await finishReturnHome(current, {leaveWithoutSaving})
+    } catch (error) {
+      if (!closing && error.type === 'failure' && error.action === 'close') {
+        owner.setRunner(current.runner)
+        await recover(await current.runner.request('status'))
+        return
+      }
+      returningHome = false
+      await current.runner.disconnect()
+      throw error
+    }
+  }
   async function close({discard=false,leaveWithoutSaving=false}={}) {
     if (closing) return
+    const current = game
     closing=true
     if (discard) owner.setRunner(undefined)
     const result=await owner.close({leaveWithoutSaving})
     if (!result.closed) {
       closing=false
       if (result.reason==='storage') await recover(await game.runner.request('status'))
+    } else if (result.saved && current && !current.demo && !discard && !leaveWithoutSaving) {
+      // Latest verified detach wins the automatic launch shortcut.
+      try { await setTarget(root, current.game) }
+      catch {}
     }
   }
   async function action(next) {
@@ -163,11 +210,16 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
       return show(next)
     }
     switch (next.kind) {
-      case 'quit':
-      case 'detach': return close()
+      case 'quit': return close()
+      case 'detach':
+        if (returningHome && game) return returnHome({leaveWithoutSaving:false})
+        return close()
+      case 'return-home': return returnHome({leaveWithoutSaving:false})
+      case 'return-home-unsaved': return returnHome({leaveWithoutSaving:true})
       case 'discarded': return close({discard:true})
       case 'leave': return close({leaveWithoutSaving:true})
       case 'recovered':
+        returningHome = false
         play.update(next.response)
         focus.failure(false)
         show(interrupted)

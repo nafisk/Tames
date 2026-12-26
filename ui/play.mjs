@@ -37,7 +37,7 @@ export function playSession(game,{pane,now=()=>performance.now()}={}) {
     const feedback=now()<until?note:status.speed===4?'4×':''
     const sign=wake?'Press a key to resume':feedback
     const label=[error,sign,video.video==='Blocks'?'Blocks':'',help,title].filter(Boolean).join('   ')
-    const shortLabel=[error,sign,video.video==='Blocks'?'Blocks':'','? Menu',keys.name('detach').split(' / ')[0]+' '+exit,title]
+    const shortLabel=[error,sign,video.video==='Blocks'?'Blocks':'','Esc Pause',keys.name('detach').split(' / ')[0]+' '+exit]
       .filter(Boolean).join('  ')
     return {...video,hideHud:video.hideHud && !error && !wake,force,label,
       shortLabel,toast:feedback,retryKey:keys.name('video')}
@@ -82,7 +82,8 @@ export function playSession(game,{pane,now=()=>performance.now()}={}) {
   async function pause() {
     const shot=await runner.request('picture',{geometry:pane.epoch})
     const frame={...shot.result,id:runner.ready.session+'-'+shot.sequence}
-    return pauseMenu({title,focus,frame,legacy:pane.source!=='kitty',warning:warning(),snapshots})
+    return pauseMenu({title,focus,frame,activeMs:status.activeMs,legacy:pane.source!=='kitty',
+      warning:warning(),snapshots})
   }
   function resize(next) {
     pane=next

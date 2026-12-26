@@ -56,10 +56,10 @@ class Relay(Terminal):
     def key(self, key):
         if os.getenv('REX_BLOCK') and os.getenv('MATRIX_REX'):
             subprocess.run([os.environ['MATRIX_REX'],'send-key','-b',os.environ['REX_BLOCK'],
-                            {'menu':'f1','esc':'escape'}.get(key,key)],check=True,stdout=subprocess.DEVNULL)
+                            {'menu':'f1','esc':'escape','ctrl+d':'ctrl+d'}.get(key,key)],check=True,stdout=subprocess.DEVNULL)
         elif os.getenv('TMUX_PANE') and os.getenv('TMUX'):
             subprocess.run(['tmux','send-keys','-t',os.environ['TMUX_PANE'],
-                            {'menu':'F1','esc':'Escape'}.get(key,key)],check=True)
+                            {'menu':'F1','esc':'Escape','ctrl+d':'C-d'}.get(key,key)],check=True)
         else:
             super().key(key)
 
@@ -79,7 +79,7 @@ def play(home, size, terminal=Terminal, *, graphics=True, releases=True, previou
     def paused(saved):
         with open_game(['--resume-paused'],'termgba') as p:
             p.wait('Press a key')
-            p.press('d')
+            p.press('ctrl+d')
             p.exit()
         after = record(folder)
         for key in ('activeMs','frameNumber'):
@@ -92,15 +92,16 @@ def play(home, size, terminal=Terminal, *, graphics=True, releases=True, previou
         first = p.wait('Detach')
         p.settle(.25)
         first += bytes(p.output)
-        p.press('x',.32)
+        p.press('z',.32)
         p.press('menu' if releases else '?',.32)
-        menu = p.wait('Close menu')
+        menu = p.wait('Resume')
         assert 'Saveslots' in text(menu)
         if not releases:
-            assert 'keyrepeat' in text(menu)
+            p.press('end',.2)
+            p.wait('key repeat')
         p.press('esc',.32)
         p.wait('Resumed')
-        p.press('d')
+        p.press('ctrl+d')
         p.exit()
     saved = record(folder)
     assert saved['frameNumber']>0
@@ -115,7 +116,7 @@ def controls(home):
     env,path,folder = game(home)
     config = home/'data'/'config.json'
     config.parent.mkdir(mode=0o700)
-    conflict = b'{"version":1,"overrides":{"bindings":{"a":"d"}}}'
+    conflict = b'{"version":1,"overrides":{"bindings":{"a":"x"}}}'
     config.write_bytes(conflict)
     config.chmod(0o600)
     with Terminal(env,[path]) as p:
@@ -125,7 +126,7 @@ def controls(home):
         p.press('enter',.6)
         p.wait('Temporary settings')
         p.press('m',.3)
-        p.press('d')
+        p.press('ctrl+d')
         p.exit()
     assert config.read_bytes()==conflict and not (folder/'settings.json').exists()
     before = record(folder)
@@ -137,27 +138,27 @@ def controls(home):
         p.press('down')
         p.press('enter',.55)
         p.wait('Press a key')
-        p.press('d')
+        p.press('ctrl+d')
         p.exit()
     assert record(folder)['frameNumber']==before['frameNumber']
     assert [f.read_bytes() for f in config.parent.glob('settings-backup-*/settings.json')]==[conflict]
     with Terminal(env,[path]) as p:
         p.wait('Detach')
-        p.press('?')
+        p.press('esc')
         p.wait('Save slots')
-        for key in ('down','down','enter'):
+        for key in ('down','down','down','down','enter'):
             p.press(key)
-        p.wait('Controls and pad test')
+        p.wait('Controls')
         for _ in range(9):
             p.press('down',.08)
         p.press('enter')
         p.wait('Test controls')
         p.press('enter')
         p.wait('Press a button')
-        p.send(b'\x1b[120;1:1u\x1b[97;1:1u')
+        p.send(b'\x1b[122;1:1u\x1b[97;1:1u')
         chord=text(p.wait('L (a)'))
-        assert 'A(x)' in chord, chord[-250:]
-        p.send(b'\x1b[120;1:3u\x1b[97;1:3u')
+        assert 'A(z)' in chord, chord[-250:]
+        p.send(b'\x1b[122;1:3u\x1b[97;1:3u')
         p.wait('Press a button')
         p.press('esc')
         p.wait('Test controls')
@@ -168,7 +169,7 @@ def controls(home):
             p.press('enter')
             p.wait('Bind A')
         bind_a()
-        p.press('d')
+        p.press('x')
         p.wait('Swap controls')
         p.press('esc')
         p.wait('Test controls')
@@ -180,7 +181,7 @@ def controls(home):
             p.press('esc')
         p.wait('Resumed')
         p.press('h')
-        p.press('d')
+        p.press('ctrl+d')
         p.exit()
     assert not json.loads((folder/'settings.json').read_bytes())['overrides']['statusRow']
     print('Bindings, temporary changes, reset, pad chord, conflict and hidden row OK',flush=True)
@@ -191,7 +192,7 @@ def interruptions(home):
     with Terminal(env,[path],graphics=False) as p:
         p.wait('Detach')
         p.settle(.2)
-        p.send(b'\x1b[120;1:1u\x1b[32;1:1u')
+        p.send(b'\x1b[122;1:1u\x1b[32;1:1u')
         p.wait('4×')
         p.send(b'\x1b[O\x1b[O')
         p.settle(.45)
@@ -202,13 +203,13 @@ def interruptions(home):
         p.wait('Enlarge')
         p.resize(80,24)
         p.wait('Press a key')
-        p.send(b'\x1b[120;1:3u\x1b[32;1:3u')
+        p.send(b'\x1b[122;1:3u\x1b[32;1:3u')
         p.press('j')
         p.wait('Resumed')
-        p.press('menu')
+        p.press('esc')
         p.wait('Save slots')
-        p.press('down')
-        p.press('enter')
+        for key in ('down','down','down','enter'):
+            p.press(key)
         p.wait('Automatic progress')
         p.resize(11,4)
         p.wait('Enlarge')
@@ -220,10 +221,10 @@ def interruptions(home):
         p.send(b'\x1b[I')
         p.wait('Automatic progress')
         p.press('esc')
-        p.wait('Close menu')
+        p.wait('Save slots')
         p.press('esc')
         p.wait('Press a key')
-        p.press('d')
+        p.press('ctrl+d')
         p.exit()
     assert record(folder)['frameNumber']>frame
     assert json.loads((folder/'game.json').read_bytes())['record']['slots']==[None]*3
@@ -248,7 +249,7 @@ def reattach(home):
         p.send(b'\x1b[I')
         p.settle(.45)
         assert b'\x1b[14t' not in p.output
-        p.press('d')
+        p.press('ctrl+d')
         p.exit()
     assert record(folder)['frameNumber']>0
     print('Focus echoes and a lone client reattach reached the installed player',flush=True)
@@ -276,7 +277,7 @@ def blurred(home):
         p.wait('Resumed')
         p.press('g',.6)
         p.wait('retry G')
-        p.press('d')
+        p.press('ctrl+d')
         p.exit()
     assert record(folder)['frameNumber']>0
     print('Started blurred, fresh wake and graphics retry OK',flush=True)
