@@ -3,6 +3,7 @@ import {readGeneration, stageGeneration} from './generation.mjs'
 import {fingerprintId} from './schema.mjs'
 import {commitTransition, resolveTransition} from './transition.mjs'
 import {captureMoment, generationSnapshot} from '../host/snapshot.mjs'
+import {publicationPending} from './lock.mjs'
 
 function slotAt(index, number, revision) {
   if (!Number.isInteger(number) || number < 1 || number > 3) throw RangeError('Choose slot 1, 2 or 3.')
@@ -112,7 +113,9 @@ async function changePosition({lock, writer, player, open, timing}, operation, t
     source = stageGeneration(lock, frozen, reference(base, build)?.id)
     protectedIndex = publishIndex(lock, base, checkpointIndex(base, build, source))
   } catch (error) {
-    if (classifyIndexes(lock).uncertain) return suspended(error, () => {
+    // Storage itself may be offline. Keep the barrier and defer all
+    // further disk access until a retry can handle another failure.
+    if (publicationPending(lock)) return suspended(error, () => {
       retryPublication(lock)
       return release({status: 'cancelled', player, error})
     })
@@ -160,8 +163,7 @@ async function changePosition({lock, writer, player, open, timing}, operation, t
       if (decision === 'completed') return finish(decision, data, frame)
       return rollback(error)
     }
-    const state = classifyIndexes(lock)
-    if (state.uncertain || state.journal) return suspended(error, recover)
+    if (publicationPending(lock)) return suspended(error, recover)
     try { return recover() }
     catch (cause) { return suspended(cause, recover) }
   }
