@@ -1,6 +1,6 @@
 import {spawn} from 'node:child_process'
 import {fileURLToPath} from 'node:url'
-import {verifyBuild} from '../systems/mgba/compat.mjs'
+import {verifyBuildFor, verifyProbeRequest} from '../systems/registry.mjs'
 
 const local = path => fileURLToPath(new URL(path, import.meta.url))
 
@@ -29,11 +29,13 @@ export function capture(command, args, timeout = 2000) {
   })
 }
 
-export async function inspectBuild({bridge = local('../../.native/bridge.dylib'), run = capture} = {}) {
-  const result = await run(process.execPath, ['--experimental-ffi', local('./probe.mjs'), bridge])
+export async function inspectBuild({system = 'gba', run = capture, ...extra} = {}) {
+  try { verifyProbeRequest({system,...extra}) }
+  catch { return {status:'incompatible'} }
+  const result = await run(process.execPath, ['--experimental-ffi', local('./probe.mjs'), system])
   if (result.status !== 'ok') return {status: result.status}
   try {
-    const {adapter, revision, abi, serialization} = verifyBuild(JSON.parse(result.output))
+    const {adapter, revision, abi, serialization} = verifyBuildFor(system,JSON.parse(result.output)).build
     return {status: 'ready', adapter, revision: revision.slice(0, 12), abi, serialization}
   } catch { return {status: 'incompatible'} }
 }
@@ -47,12 +49,11 @@ export async function inspectAudio({audio = local('../../.native/audio-probe'), 
 
 if (import.meta.main) {
   const {existsSync} = await import('node:fs')
-  const path = process.argv[2]
-  if (!existsSync(path)) process.exitCode = 2
-  else {
-    try {
-      const {nativeBuild} = await import('../systems/mgba/mgba.mjs')
-      process.stdout.write(JSON.stringify(nativeBuild(path)))
-    } catch { process.exitCode = 1 }
-  }
+  try {
+    if (process.argv.length !== 3) throw Error('Expected one system ID.')
+    const {system} = verifyProbeRequest(process.argv[2])
+    const {bridgePathFor, probeBuild} = await import('../systems/mgba/load.mjs')
+    if (!existsSync(bridgePathFor(system))) process.exitCode = 2
+    else process.stdout.write(JSON.stringify(probeBuild(system).build))
+  } catch { process.exitCode = 1 }
 }

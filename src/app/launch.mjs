@@ -1,14 +1,14 @@
 import {existsSync} from 'node:fs'
-import {join} from 'node:path'
+import {extname, join} from 'node:path'
 import {home} from '../data/root.mjs'
-import {readGba} from '../systems/identity.mjs'
+import {descriptorForExtension, resolveSystem} from '../systems/registry.mjs'
 import {testRom} from '../diagnostics/test-rom.mjs'
 import {gameKey, peekCatalog, readCatalog} from '../data/library/catalog.mjs'
 import {ensureStarterRom} from '../data/library/managed.mjs'
 import {resolveId} from '../data/library/query.mjs'
 import {starterForGame} from '../../starters/registry.mjs'
 import {privateDirectory} from '../data/lock.mjs'
-import {checkGame, checksum} from '../contracts/records.mjs'
+import {boundaryIdentity, checkGame, checksum} from '../contracts/records.mjs'
 import {openFailure, recoveryFailure} from '../data/storage/recovery.mjs'
 import {reconcileLibrary} from './reconcile.mjs'
 import {inspectBuild} from './probe.mjs'
@@ -19,7 +19,9 @@ function unavailable(request, report) {
   return {screen: 'setup', error: request.kind !== 'auto', report,
     message:'Emulator unavailable. Run npm run core from the Tames checkout.'}
 }
-function recovery(error, entry) {
+function recovery(error, entry, request = {kind:'play'}) {
+  if (['EINCOMPATIBLE','EUNSUPPORTED'].includes(error.code))
+    return unavailable(request,{status:'incompatible'})
   if (error.code === 'ESETTINGS') return {screen:'settings-choice', settings:error.settings, entry}
   if (error.code === 'ECATALOG') return {screen:'repair', error:true}
   const report = error.report ?? (error.code === 'EMEMORY' ? recoveryFailure('memory-mismatch')
@@ -38,7 +40,7 @@ export async function resolveLaunch(request, {root = home, inspect = inspectBuil
   if (!direct && !demo && kind !== 'auto' && kind !== 'resume' && kind !== 'play')
     throw Error('Not a launch command.')
   if (demo && request.demo !== 'stripe-v1') throw Error('Unknown demo.')
-  let entry, file, build
+  let entry, file, build, descriptor
   try {
     if (!direct && !demo) {
       const old = existsSync(join(root, 'last.json')) ||
@@ -81,6 +83,7 @@ export async function resolveLaunch(request, {root = home, inspect = inspectBuil
         const report = recoveryFailure('no-history', {operation:'resume', durability:'none'})
         return {screen:'home', error:true, report, message:report.explanation}
       }
+      descriptor = resolveSystem(entry.game.system)
       const starter = starterForGame(entry.game)
       if (starter && (!entry.path || !existsSync(entry.path))) {
         const managedPath = ensureStarterRom(root, starter)
@@ -89,20 +92,25 @@ export async function resolveLaunch(request, {root = home, inspect = inspectBuil
       if (!entry.path) return recovery({code:'ENOENT'}, entry)
     }
     if (!demo) {
-      try { file = readGba(direct ? request.path : entry.path) }
-      catch (error) {
+      try {
+        if (direct) descriptor = descriptorForExtension(extname(request.path))
+        if (!descriptor) throw Error('Unsupported game.')
+        file = descriptor.profile.probe(direct ? request.path : entry.path)
+      } catch (error) {
         if (entry) return recovery({code:error.code === 'ENOENT' ? 'ENOENT' : 'EIDENTITY'}, entry)
         return {screen:'open', error:true, message:'Choose a readable, uncompressed .gba game up to 32 MiB.'}
       }
       if (entry) checkGame(file.identity, entry.game)
-    }
-    build ??= await inspect()
+    } else descriptor = resolveSystem('gba')
+    build ??= await inspect({system:descriptor.system})
     if (build.status !== 'ready') return unavailable(request, build)
     const starterLaunch = !!entry && !!starterForGame(entry.game) && !entry.activity && !entry.visibility
-    return {screen:'ready', entry, root:demo ? privateDirectory(root, 'demos', 'stripe-v1') : root,
-      rom: demo ? testRom() : file.rom, resumePaused: !!request.paused,
+    const rom = demo ? testRom() : file.rom
+    const identity = boundaryIdentity(demo ? descriptor.profile.identify(rom) : file.identity, descriptor.defaultBuildId)
+    return {screen:'ready', entry, system:descriptor.system, identity, root:demo ? privateDirectory(root, 'demos', 'stripe-v1') : root,
+      rom, resumePaused: !!request.paused,
       route: {direct: direct || starterLaunch, demo, resume:!!entry?.activity, path:file?.location, choice, flags}}
-  } catch (error) { return recovery(error, entry) }
+  } catch (error) { return recovery(error, entry, request) }
 }
 
 const capital = value => value[0].toUpperCase() + value.slice(1)
@@ -121,7 +129,7 @@ export async function launchResolved(openRunner, destination, options) {
   const {root, rom, resumePaused, route, entry, system} = destination
   let runner, delivery
   try {
-    runner = await openRunner({root, rom, resumePaused, route, system, scripted:options.scripted,
+    runner = await openRunner({root, rom, resumePaused, route, system, identity:destination.identity, scripted:options.scripted,
       measure:options.measure, audioSink:options.audioSink, onSaveFailure:options.onSaveFailure})
     const {preparation, game} = runner.ready
     delivery = frameDelivery(options.view)

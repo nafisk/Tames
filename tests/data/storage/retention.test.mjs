@@ -342,6 +342,7 @@ test('a staged generation changed before low-space retry cannot become current',
 })
 
 import {checkpointService} from '../../../src/runtime/checkpoints.mjs'
+import {Worker} from 'node:worker_threads'
 import {randomUUID} from 'node:crypto'
 
 // Exercise the shipping worker including structured clone, compression,
@@ -351,8 +352,9 @@ test('integrated autosave worker stays bounded with one locked slot through two 
   const identity={...game,system:'fixture'}
   const count=process.env.TAMES_WORKER_STRESS==='1'?10000:12
   let number=0
-  const player={describe:()=>({snapshots:true,build}),capture:()=>fixed(number)}
-  const open=()=>checkpointService(player,{game:identity,root:dir,session:randomUUID()})
+  const player={describe:()=>({snapshots:true,build}),capture:()=>({...fixed(number),game:identity})}
+  const launch=workerData=>new Worker(new URL('../../fixtures/retention-worker.mjs',import.meta.url),{workerData})
+  const open=()=>checkpointService(player,{game:identity,root:dir,session:randomUUID(),launch})
   const owner=lockGame(identity,dir)
   const folder=owner.dir
   const index=initializeIndex(owner)

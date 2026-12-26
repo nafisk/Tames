@@ -9,6 +9,7 @@ import {Worker, workerData, isMainThread} from 'node:worker_threads'
 
 if (!isMainThread) {
   const {occurrence,when}=workerData.stop
+  delete workerData.stop
   let count=0,published=0
   for (const op of ['writeFileSync','fsyncSync','mkdtempSync','renameSync','unlinkSync']) {
     const call=fs[op]

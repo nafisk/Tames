@@ -1,5 +1,6 @@
 import {lockGame} from '../data/lock.mjs'
-import {checksum} from '../contracts/records.mjs'
+import {checkRunnerFields, checksum} from '../contracts/records.mjs'
+import {verifyBoundary} from '../systems/registry.mjs'
 import {inputTimeline} from './playback.mjs'
 import {gameRunner} from './runner.mjs'
 import {lifecycle} from './lifecycle.mjs'
@@ -68,17 +69,27 @@ async function tick() {
 
 async function open(data) {
   if (sequence !== 1 || !['play', 'recovery'].includes(data.purpose) ||
-      !Number.isFinite(data.origin) || !Buffer.isBuffer(data.rom)) throw Error('Invalid open.')
+      !Number.isFinite(data.origin) || !(data.rom instanceof Uint8Array) ||
+      data.rom.buffer instanceof SharedArrayBuffer) throw Error('Invalid open.')
+  if (!Buffer.isBuffer(data.rom))
+    data.rom = Buffer.from(data.rom.buffer,data.rom.byteOffset,data.rom.byteLength)
   scripted = data.scripted === true
-  let adapter
+  checkRunnerFields(data)
+  let adapter, game
   if (data.system === 'simulated' && scripted) {
     fixture = (await import('../../tests/fixtures/console.mjs')).testConsole()
     adapter = fixture.adapter
-  } else if (!data.system || data.system === 'gba') {
-    adapter = (await import('../systems/mgba/mgba.mjs')).mgba
-  } else throw Error('Unknown system.')
+    game = {system:adapter.profile.id, digest:checksum(data.rom)}
+  } else {
+    const checked = verifyBoundary(data.identity, {rom:data.rom})
+    if (checked.game.system !== data.system) throw Error('Wrong system for the selected game.')
+    game = checked.game
+    const {loadAdapter} = await import('../systems/mgba/load.mjs')
+    adapter = loadAdapter(game.system)
+  }
   if (ended) return
-  const game = {system: adapter.profile.id, digest: checksum(data.rom)}
+  const openPlayer = () => fixture ? adapter.open(data.rom) :
+    adapter.open(data.rom, {boundary:data.identity})
   if (data.measure) metrics = measurements()
   const storage = {session, root: data.root, game, metrics, onFailure() {
     if (!life || ended) return
@@ -89,8 +100,9 @@ async function open(data) {
   if (data.route) {
     // Legacy verification may open a temporary core. It must finish and
     // close before the live core acquires the native instance.
-    const {nativeBuild} = await import('../systems/mgba/mgba.mjs')
-    const build = nativeBuild()
+    if (fixture) throw Error('A test console cannot open a cartridge route.')
+    const {build} = adapter.probeBuild()
+    verifyBoundary(data.identity, {build})
     saves = await checkpointService(null, {...storage, build, route:data.route, standby:data.standby})
     if (ended) return release(true)
   } else if (data.standby) {
@@ -101,7 +113,7 @@ async function open(data) {
     activate = undefined
     if (data.standby && saves) await saves.activate()
     if (ended) return release(true)
-    player = adapter.open(data.rom)
+    player = openPlayer()
     if (saves) saves.attach(player)
     else saves = await checkpointService(player, storage)
     if (ended) return release(true)
@@ -110,7 +122,7 @@ async function open(data) {
   }
   reopen = (resume,menuReasons) => {
     pendingPicture = undefined
-    player = adapter.open(data.rom)
+    player = openPlayer()
     saves.attach(player)
     rollback = !menuReasons
     if (!menuReasons) return start(data, adapter, game, resume)
@@ -181,7 +193,7 @@ async function open(data) {
     slotPending=undefined
     return result
   }
-  return data.standby ? {game, reserved:true} : activate()
+  return data.standby ? {game, identity:data.identity, reserved:true} : activate()
 }
 
 function start(data, adapter, game, resume) {
@@ -207,7 +219,7 @@ function start(data, adapter, game, resume) {
     resetAudio: audio.pause, control:(edge,fresh) =>
       !!settings && ['video','layout','smooth','statusRow'].includes(edge.action) || audio.control(edge,fresh)})
   if (!scripted) timer = setTimeout(tick, 0)
-  return {game, info: player.describe(), resumed: !!resume, preparation: saves?.preparation,
+  return {game, identity:data.identity, info: player.describe(), resumed: !!resume, preparation: saves?.preparation,
     ...(metrics && {clockOffset: (scripted ? 0 : origin) - data.origin})}
 }
 
