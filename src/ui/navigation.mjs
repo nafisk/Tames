@@ -1,5 +1,5 @@
 import {systems} from '../systems/profile.mjs'
-import {home} from '../data/session.mjs'
+import {home} from '../data/root.mjs'
 import {gameKey} from '../data/library/catalog.mjs'
 import {displayNameForPath} from '../data/library/managed.mjs'
 import {openMenu, repairMenu, repairFromMenu} from './screens/home.mjs'

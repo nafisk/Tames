@@ -7,7 +7,7 @@ import {gba} from '../../systems/profile.mjs'
 import {sealSnapshot} from '../../contracts/snapshot.mjs'
 import {validateSettings} from '../settings.mjs'
 import {checkGame, checksum} from '../../contracts/records.mjs'
-import {home} from '../session.mjs'
+import {home} from '../root.mjs'
 import {lockMigration} from '../lock.mjs'
 import {checkPrivateDirectory, readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
 

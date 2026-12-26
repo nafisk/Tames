@@ -35,7 +35,7 @@ if (scenario !== 'worker') fs[operation] = function (...args) {
   return result
 }
 syncBuiltinESMExports()
-const {atomic, home} = await import('../../src/data/session.mjs')
+const {home} = await import('../../src/data/root.mjs')
 try {
   const game = {system: 'gba', digest: 'a'.repeat(64)}
   if (scenario === 'worker') {
@@ -95,7 +95,10 @@ try {
     const owner = beginMigration(home)
     try { owner.fence(game) }
     finally { owner.close() }
-  } else atomic(join(home, 'checkpoint'), text)
+  } else {
+    const {atomic} = await import('../../src/diagnostics/session.mjs')
+    atomic(join(home, 'checkpoint'), text)
+  }
   send({saved: true})
 } catch (cause) {
   if (!error || cause.code !== error) throw cause

@@ -1,7 +1,8 @@
 import {closeSync, constants, fstatSync, fsyncSync, ftruncateSync, lstatSync, mkdirSync, openSync,
   readdirSync, readSync, realpathSync, writeSync} from 'node:fs'
 import {join} from 'node:path'
-import {home} from './session.mjs'
+import {home} from './root.mjs'
+import {sessionParts} from './session.mjs'
 
 // Darwin's <sys/fcntl.h>. Node forwards numeric open flags to libuv but
 // does not expose O_EXLOCK or O_NOFOLLOW_ANY in fs.constants.
@@ -160,9 +161,8 @@ export function ownedGame(lock) {
 }
 
 export function lockGame({system, digest}, root = home) {
-  if (typeof system !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/.test(system) || typeof digest !== 'string' ||
-      !/^[0-9a-f]{64}$/.test(digest)) throw Error('Invalid game identity')
-  const owner = acquire(privateDirectory(root, 'games', system, digest), 'session.lock')
+  const parts = sessionParts({system, digest})
+  const owner = acquire(privateDirectory(root, ...parts), 'session.lock')
   const lock = Object.freeze({...owner, close({abandon = false} = {}) {
     if (protectedGames.has(lock) && abandon !== true)
       throw Error('Retry the pending save or confirm exit without saving.')

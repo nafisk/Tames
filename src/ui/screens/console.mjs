@@ -1,4 +1,4 @@
-import {home} from '../../data/session.mjs'
+import {home} from '../../data/root.mjs'
 import {peekCatalog} from '../../data/library/catalog.mjs'
 import {browse} from '../../data/library/query.mjs'
 

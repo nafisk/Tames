@@ -3,7 +3,7 @@ import {randomUUID} from 'node:crypto'
 import {dirname, isAbsolute, join} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
 import {lockCatalog} from '../lock.mjs'
-import {home} from '../session.mjs'
+import {home} from '../root.mjs'
 import {readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
 import {checkGame, checksum} from '../../contracts/records.mjs'
 

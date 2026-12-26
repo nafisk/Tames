@@ -2,7 +2,8 @@ import {gba} from '../systems/profile.mjs'
 import fs from 'node:fs'
 import {isDeepStrictEqual} from 'node:util'
 import {dirname, join, relative, resolve} from 'node:path'
-import {home} from './session.mjs'
+import {home} from './root.mjs'
+import {sessionParts} from './session.mjs'
 import {initializeIndex} from './storage/index.mjs'
 import {lockSettings, ownedGame} from './lock.mjs'
 import {checkGame} from '../contracts/records.mjs'
@@ -179,12 +180,12 @@ export function openSettings({root, lock, game, flags = {}, capabilities = {}, p
     if (root && fs.realpathSync(root) !== location) throw Error('Different settings root.')
     root = location
   }
-  if (game) checkGame(game)
+  const parts = game && sessionParts(game)
   root = settingsRoot(root ?? home)
   const scopeFiles = scope => {
     if (scope === 'user') return preferenceFiles(root, 'config')
     if (scope === 'game' && game)
-      return preferenceFiles(join(root, 'games', game.system, game.digest), 'settings')
+      return preferenceFiles(join(root, ...parts), 'settings')
     throw Error('Unknown or unavailable settings scope.')
   }
   const scopes = game ? ['user', 'game'] : ['user']

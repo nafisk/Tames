@@ -1,6 +1,7 @@
 import {realpathSync} from 'node:fs'
 import {join} from 'node:path'
-import {home} from '../session.mjs'
+import {home} from '../root.mjs'
+import {sessionParts} from '../session.mjs'
 import {readPrivate} from '../files.mjs'
 import {limits} from '../../contracts/records.mjs'
 import {decodeRecord} from '../storage/schema.mjs'
@@ -20,7 +21,7 @@ export async function libraryStatus(root = home) {
 // A path from a game record is never used to find other files or titles.
 function activity(root, game) {
   try {
-    const file = join(root, 'games', game.system, game.digest, 'game.json')
+    const file = join(root, ...sessionParts(game), 'game.json')
     return decodeRecord(readPrivate(file, limits.index), 'index', game).activity
   } catch { return null }
 }

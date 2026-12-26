@@ -5,7 +5,8 @@ import {setTimeout as delay} from 'node:timers/promises'
 import {expectedBuild} from '../../systems/mgba/compat.mjs'
 import {checkPrivateDirectory} from '../files.mjs'
 import {inspectIndexes} from '../storage/index.mjs'
-import {checkGame, fingerprintId} from '../../contracts/records.mjs'
+import {sessionParts} from '../session.mjs'
+import {fingerprintId} from '../../contracts/records.mjs'
 import {verifyGeneration} from '../storage/read.mjs'
 import {rowAction} from './query.mjs'
 
@@ -15,14 +16,14 @@ const exists = path => fs.lstatSync(path,{throwIfNoEntry:false}) !== undefined
 // A missing save for a known player is evidence of damage, not a new game.
 function pointer(root,row,build) {
   const {game} = row
-  checkGame(game)
+  const parts = sessionParts(game)
   if (!exists(root)) return {reason:'new'}
   root = fs.realpathSync(root)
   const unknown = {reason:'damaged-checkpoint'}
   const fresh = () => row.activity || row.legacy ||
     ['.json','.srm'].some(ext=>exists(join(root,game.digest+ext))) ? unknown : {reason:'new'}
   let dir = root
-  for (const name of ['games',game.system,game.digest]) {
+  for (const name of parts) {
     dir = join(dir,name)
     if (!exists(dir)) return fresh()
     checkPrivateDirectory(dir)

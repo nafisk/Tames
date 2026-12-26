@@ -1,6 +1,6 @@
 import {existsSync} from 'node:fs'
 import {join} from 'node:path'
-import {home} from '../data/session.mjs'
+import {home} from '../data/root.mjs'
 import {readGba} from '../systems/identity.mjs'
 import {testRom} from '../diagnostics/test-rom.mjs'
 import {gameKey, peekCatalog, readCatalog} from '../data/library/catalog.mjs'
