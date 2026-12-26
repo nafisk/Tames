@@ -89,7 +89,8 @@ export function layout(model,{columns,rows,widthMethod}) {
   const margin = rows >= 24 ? 2 : rows >= 12 ? 1 : 0
   const bottom = rows-1-margin
   const items = model.items
-  const selected = Math.min(items.length-1,Math.max(0,model.selected ?? 0))
+  const total = model.total ?? items.length
+  const selected = Math.min(total-1,Math.max(0,model.selected ?? 0))
   const gap = rows >= 18 ? 1 : 0
   const details = []
   if (model.subtitle && rows >= 8) details.push({text:model.subtitle,tone:'quiet'})
@@ -119,16 +120,16 @@ export function layout(model,{columns,rows,widthMethod}) {
   const space = bottom-start-gap
   if (space < 1 || (model.consequence && space < items.length)) return enlarge()
   const stride = illustrated && space >= items.length*3 ? Math.min(4,Math.floor(space/items.length)) :
-    items.length && space >= items.length*2 && rows >= 18 ? 2 : 1
-  const capacity = Math.max(1,Math.ceil(space/stride))
-  const top = Math.max(0,Math.min(Math.max(0,items.length-capacity),selected,
+    total && space >= total*2 && rows >= 18 ? 2 : 1
+  const capacity = Math.max(1,Math.min(items.length,Math.ceil(space/stride)))
+  const top = Math.max(model.itemOffset ?? 0,Math.min(Math.max(0,total-capacity),selected,
     Math.max(model.top ?? 0,selected-capacity+1)))
-  const count = Math.min(capacity,items.length-top)
+  const count = Math.min(capacity,items.length+(model.itemOffset ?? 0)-top)
   const offset = Math.floor(Math.max(0,space-count*stride)/3)
   const first = start+offset
   const visible = []
   for (let i=top; i<top+count; ++i) {
-    const item = items[i], current = i === selected
+    const item = items[i-(model.itemOffset ?? 0)], current = i === selected
     const action = clean(item.action)
     const room = size-indent-2-(action ? width(action)+1 : 0)
     const full = clean(item.label)
@@ -145,7 +146,7 @@ export function layout(model,{columns,rows,widthMethod}) {
     put(left+indent+2,y,label,tone,room)
     if (action) put(left+Math.max(2,size-width(action)),y,action,current?tone:'quiet',size-2)
   }
-  if (count < items.length && gap) put(left,bottom-1,(selected+1)+' / '+items.length,'quiet',size)
+  if (count < total && gap) put(left,bottom-1,(selected+1)+' / '+total,'quiet',size)
   const hints = [model.hint,model.shortHint,'Enter Choose   Esc Back','Enter  Esc'].filter(Boolean)
   const hint = hints.find(text => width(clean(text)) <= usable)
   put(left,bottom,hint,'hint',usable)
@@ -162,7 +163,8 @@ export function layout(model,{columns,rows,widthMethod}) {
     handheld:preview,
     logo:{x:left,y:margin+offset,width:size-2,height:logoRows},
     traveler:{x:left,y:selectedRow-1,width:5,height:3}
-  } : undefined
+  } : wide && model.aside.art==='frame' ? {frame:preview} :
+    wide && model.aside.art==='cartridge' ? {cartridge:preview} : undefined
   return finish({wide,accepts:true,top,count,selected,selectedRow,left,first,stride,preview,art})
 }
 

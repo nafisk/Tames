@@ -106,18 +106,23 @@ def report(child, scale):
                 return value
     raise AssertionError(captured[-300:])
 
-if "--home" in sys.argv:
+if "--home" in sys.argv or "--library" in sys.argv:
+    library = "--library" in sys.argv
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 56, 209, 1672, 896))
     with tempfile.TemporaryDirectory() as root:
         env = dict(os.environ, TAMES_HOME=root, NODE_NO_WARNINGS="1")
         env.pop("NO_COLOR", None)
-        with subprocess.Popen(["node", "--experimental-ffi", "fixtures/home.mjs", root],
+        with subprocess.Popen(["node", "--experimental-ffi", "fixtures/home.mjs", root, "library" if library else "home"],
                               env=env, stdin=slave, stdout=slave, stderr=subprocess.PIPE) as child:
             try:
                 first = report(child, "home")
                 os.write(master, b"\x1b[B")
                 second = report(child, "home")
                 assert second["selectedRow"] > first["selectedRow"]
+                if library:
+                    os.write(master, b"\x1b[B")
+                    third = report(child, "home")
+                    assert third["selectedRow"] > second["selectedRow"]
                 os.write(master, b"q")
                 assert child.wait(timeout=5) == 0
             finally:
@@ -125,9 +130,10 @@ if "--home" in sys.argv:
                     child.kill()
         while select.select([master], [], [], 0)[0]:
             read_terminal(0)
-        assert captured.count(b"a=t,") >= 3 and captured.count(b"a=p,") >= 4
+        assert captured.count(b"a=t,") >= 3 and captured.count(b"a=p,") >= (3 if library else 4)
         assert termios.tcgetattr(slave) == saved
-        print("Home, handheld, logo, moving traveler and terminal cleanup OK")
+        print("Library, cartridge and two same-size picture uploads OK" if library else
+              "Home, handheld, logo, moving traveler and terminal cleanup OK")
     sys.exit(0)
 
 for mode in ("foreground", "claimed", "pipe", "json", "background", "deny", "silent"):

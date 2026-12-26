@@ -10,9 +10,8 @@ const pending = new WeakMap()
 const primary = 'game.json'
 const fallback = 'game.previous.json'
 
-function inspect(lock, name) {
-  const game = ownedGame(lock)
-  const path = join(lock.dir, name)
+function inspect(dir, game, name) {
+  const path = join(dir, name)
   if (!fs.lstatSync(path, {throwIfNoEntry: false})) return {status: 'missing'}
   try {
     const bytes = readPrivate(path, limits.index)
@@ -24,12 +23,21 @@ function inspect(lock, name) {
 
 // Do not parse or replay a journal to decide whether any index survives.
 export function classifyIndexes(lock) {
-  const current = inspect(lock, primary)
-  const previous = inspect(lock, fallback)
-  const names = fs.readdirSync(lock.dir)
+  const state = inspectIndexes(lock.dir,ownedGame(lock))
+  const uncertain = publicationPending(lock)
+  const writable = state.paired && !state.journal && !uncertain
+  lock.assertHeld()
+  return {...state,uncertain,writable,cleanable:writable}
+}
+
+// A browser can observe the two indexes without acquiring a write lock.
+// Only classifyIndexes can grant permission to publish or reclaim data.
+export function inspectIndexes(dir,game) {
+  const current = inspect(dir,game,primary)
+  const previous = inspect(dir,game,fallback)
+  const names = fs.readdirSync(dir)
   const empty = names.every(name => name === 'session.lock')
   const journal = names.includes('transition.json')
-  const uncertain = publicationPending(lock)
   const usable = current.status === 'valid' || previous.status === 'valid'
   const revision = current.index?.revision
   // A kill between replacing the two indexes can leave two identical copies.
@@ -37,10 +45,7 @@ export function classifyIndexes(lock) {
     (previous.status === 'missing' && revision <= 1) ||
     (previous.status === 'valid' && (previous.index.revision + 1 === revision ||
       current.bytes.equals(previous.bytes))))
-  const writable = paired && !journal && !uncertain
-  lock.assertHeld()
-  return {current, previous, empty, journal, uncertain, usable, paired, writable,
-    readOnly: !empty && !usable, cleanable: writable}
+  return {current,previous,empty,journal,usable,paired,readOnly:!empty && !usable}
 }
 
 function requireEmpty(lock) {
@@ -139,7 +144,7 @@ export function replaceIndex(lock, name, expected, bytes) {
   try {
     writeNew(temp, bytes)
     if (!readPrivate(temp, limits.index).equals(bytes)) throw Error('Index staging verification failed')
-    if (!matches(inspect(lock, name), expected)) throw Error('Save index changed during publication')
+    if (!matches(inspect(lock.dir, ownedGame(lock), name), expected)) throw Error('Save index changed during publication')
     lock.assertHeld()
     if (expected) fs.renameSync(temp, dest)
     else renameExclusive(temp, dest)

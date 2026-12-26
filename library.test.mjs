@@ -248,3 +248,132 @@ test('a passive browse or cancelled add never creates the library or replays a p
   assert.throws(() => peekCatalog(f.dir), {code: 'ECATALOG'})
   assert.ok(fs.existsSync(pending))
 })
+
+import {library} from './ui/library.mjs'
+import {layout} from './ui/layout.mjs'
+import {readPreview} from './library/preview.mjs'
+import {build} from './fixtures/records.mjs'
+const press=(page,name)=>page.handle({type:'ui',key:{name}})
+const cancel=page=>page.handle({type:'cancel'})
+
+test('search and scroll stay inside each view of 1000 entries and ignore late pictures',async t=>{
+  const {dir}=collection(t)
+  await updateCatalog(dir,catalog=>{
+    catalog.entries=Array.from({length:1000},(_,i)=>{
+      const row=libraryEntry({system:'gba',digest:checksum('row'+i)},'/missing/Game '+i+'.gba',1)
+      if (i%4===0) row.favorite=true
+      if (i%5===0) row.activity={order:i+1,playedAt:i+1}
+      return row
+    })
+    catalog.nextOrder=1001
+  })
+  const gate=Promise.withResolvers(), calls=[]
+  const options={root:dir,available:true,read:async ({row})=>{
+    calls.push(row.key)
+    if (calls.length===1) return gate.promise
+    return {action:'Play'}
+  }}
+  const page=await library(options)
+  assert.equal(page.model.total,1000)
+  assert.ok(page.model.items.length<100)
+  const initial=page.selected
+  for(let i=0;i<50;++i) await press(page,'down')
+  gate.resolve({action:'Resume',frame:{id:'stale'}})
+  await page.ready
+  assert.equal(calls.length,2)
+  assert.notEqual(page.selected,initial)
+  assert.equal(page.model.aside.art,'cartridge')
+  for (const view of ['library','favorites','recent','alphabetical']) {
+    assert.equal(page.view,view)
+    await press(page,'end')
+    await page.ready
+    const screen=layout(page.model,{columns:80,rows:24})
+    assert.ok(screen.top>0)
+    assert.match(screen.plain.join(' '),/Play/)
+    page.painted({...screen,visible:true})
+    const selected=page.selected
+    await press(page,'right')
+    const next=await library({...options,view})
+    assert.equal(next.selected,selected)
+    assert.equal(next.model.top,screen.top)
+    next.close()
+  }
+  await press(page,'right')
+  await press(page,'/')
+  await page.handle({type:'paste',text:'Game 999'})
+  assert.equal(page.model.total,0)
+  await cancel(page)
+  assert.equal(page.view,'favorites')
+  assert.equal(page.model.total,250)
+  assert.equal(page.owner,'menu')
+  assert.equal((await cancel(page)).kind,'home')
+  assert.equal(fs.existsSync(join(dir,'games')),false)
+  page.close()
+})
+
+test('selected preview checks the real bytes, shows all five actions and preserves saves on removal',async t=>{
+  const {dir,folder,put,add}=collection(t)
+  const path=put('Town.gba')
+  await (await add(path)).confirm()
+  const options={root:dir,build,available:true}
+  async function show(action,extra) {
+    const page=await library({...options,...extra})
+    t.after(()=>page.close())
+    await page.ready
+    assert.equal(page.model.items[0].action,action)
+    return page
+  }
+  const fresh=await show('Play')
+  assert.equal(fresh.model.description,'Ready to play')
+  assert.equal((await press(fresh,'return')).kind,'play')
+  assert.equal((await press(await show('Check setup',{available:false}),'return')).kind,'setup')
+  const row=browse(peekCatalog(dir)).rows[0]
+  const lock=lockGame(row.game,dir)
+  function publish(seed) {
+    const base=initializeIndex(lock), position=capture(seed)
+    const ref=stageGeneration(lock,position)
+    publishIndex(lock,base,checkpointIndex(base,build,ref))
+    return ref
+  }
+  let second
+  try {
+    publish(11)
+    let reads=0
+    const resumed=await show('Resume',{read:async request=>{
+      const result=readPreview(request)
+      if (!reads++) second=publish(12)
+      return result
+    }})
+    assert.equal(reads,2)
+    assert.equal(resumed.model.aside.frame.id,second.hash)
+    const graphic=layout(resumed.model,{columns:209,rows:56})
+    assert.deepEqual(graphic.art.frame,graphic.preview)
+    assert.match(graphic.plain.join(' '),/Saved .*played/)
+    assert.equal((await press(resumed,'return')).id,'gba:'+row.game.digest)
+  } finally { lock.close() }
+  const before=snapshot(join(dir,'games'))
+  const saved=await show('Resume')
+  assert.equal(saved.model.aside.frame.pixels[0],0x0d0d0d0d)
+  await press(saved,'f')
+  assert.equal(peekCatalog(dir).entries[0].favorite,true)
+  const dialog=await press(saved,'r')
+  await press(dialog,'down')
+  await press(dialog,'return')
+  assert.equal(browse(peekCatalog(dir)).rows.length,0)
+  await (await add(path)).confirm()
+  assert.equal((await show('Resume')).model.aside.frame.id,second.hash)
+  const moved=join(folder,'Moved.gba')
+  fs.renameSync(path,moved)
+  const locatePage=await press(await show('Locate'),'return')
+  const wrong=put('Other.gba',4)
+  locatePage.handle({type:'paste',text:wrong})
+  const mismatch=await press(locatePage,'return')
+  assert.equal(mismatch.screen,'mismatch')
+  await press(mismatch,'down')
+  assert.equal((await press(mismatch,'return')).screen,'import')
+  assert.equal(peekCatalog(dir).entries[0].path,path)
+  await locate(dir,row.game,moved)
+  assert.deepEqual(snapshot(join(dir,'games')),before)
+  fs.unlinkSync(join(dir,'games','gba',row.game.digest,'generations',second.id,'manifest.json'))
+  assert.equal((await press(await show('Recover'),'return')).kind,'recovery')
+})
