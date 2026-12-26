@@ -1,0 +1,104 @@
+import {test} from 'node:test'
+import {strict as assert} from 'node:assert'
+import {join} from 'node:path'
+import {tmpdir} from 'node:os'
+import {mkdtempSync,rmSync} from 'node:fs'
+import {createTestRenderer} from '@opentui/core/testing'
+import {parseKeypress} from '@opentui/core'
+import {attach} from './player.mjs'
+import {playback} from './playback.mjs'
+import {showPreview} from './terminal.mjs'
+
+test('fast-forward sends the exact speed for each emulated interval, including raw timeout',()=>{
+  let now=0
+  const rates=[]
+  const clock=playback({fps:60,now:()=>now,run:(count,mask,rate)=>rates.push([count,rate])})
+  now=100
+  clock.key({source:'raw',name:'space'},true)
+  now=200
+  clock.tick()
+  now=300
+  clock.tick()
+  assert.deepEqual(rates,[[6,1],[24,4],[12,4],[3,1]])
+})
+
+test('game volume, focus, mute and Scale2x survive resize and resume without changing system volume',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'termgba-audio-'))
+  t.after(()=>rmSync(dir,{force:true,recursive:true}))
+  const v=await createTestRenderer({width:209,height:56,kittyKeyboard:true})
+  t.after(()=>v.dispose())
+  const {renderer}=v
+  Object.defineProperty(renderer,'resolution',{get:()=>({width:1672,height:896})})
+  Object.defineProperty(renderer,'capabilities',{get:()=>({kitty_graphics:true})})
+  const app=attach('--test-rom',{dir})
+  const levels=[]
+  let failure=-1
+  // Only the device is mocked. All ROM input and saves go to the real core.
+  app.game.setVolume=level=>{levels.push(level);return failure}
+  showPreview(renderer,app,true)
+  const press=(char,event=1)=>renderer.keyInput.emit('keypress',
+      parseKeypress('\x1b['+char.charCodeAt(0)+';1:'+event+'u',{useKittyKeyboard:true}))
+  await v.renderOnce()
+  assert.match(v.captureCharFrame(),/Audio off .* M Retry/)
+  failure=0
+  press('m')
+  await v.renderOnce()
+  assert.match(v.captureCharFrame(),/Vol 60%/)
+  press('=')
+  press('-')
+  press('-')
+  press('m')
+  press('m',2)
+  renderer.emit('blur')
+  renderer.emit('focus')
+  assert.deepEqual(levels,[60,60,70,60,50,0])
+  press('m')
+  renderer.emit('blur')
+  renderer.emit('focus')
+  v.resize(8,3)
+  v.resize(209,56)
+  assert.deepEqual(levels.slice(6),[50,0,50,0,50])
+  press('p')
+  press('p',2)
+  press('m')
+  await v.renderOnce()
+  assert.match(v.captureCharFrame(),/Scale2x/)
+  assert.match(v.captureCharFrame(),/Muted/)
+  press('d')
+  await renderer.closed
+  const restored=attach('--resume',{dir})
+  try{
+    assert.equal(restored.ui.volume,50)
+    assert.equal(restored.ui.muted,true)
+    assert.equal(restored.ui.smooth,true)
+    assert.throws(()=>restored.game.setVolume(101),/volume/)
+    assert.throws(()=>restored.game.setVolume(-1),/volume/)
+    assert.throws(()=>restored.game.setVolume(NaN),/volume/)
+  }finally{restored.close()}
+})
+
+test('a paused restore waits through focus and resize and consumes the wake key',async t=>{
+  const v=await createTestRenderer({width:121,height:43,kittyKeyboard:true})
+  t.after(()=>v.dispose())
+  let now=0
+  const levels=[]
+  const game={pixels:new Uint32Array(240*160),setVolume:value=>{levels.push(value);return 0}}
+  const clock=playback({start:95,now:()=>now})
+  const p={ui:{style:0,hideHud:true},game,clock}
+  showPreview(v.renderer,p,true,true)
+  now+=1000
+  v.renderer.emit('blur')
+  v.renderer.emit('focus')
+  v.resize(140,51)
+  v.renderer.keyInput.emit('keyrelease',{name:'space',source:'kitty'})
+  await v.renderOnce()
+  assert.match(v.captureCharFrame(),/Press any key/)
+  assert.deepEqual(levels,[])
+  assert.equal(clock.frames,95)
+  v.mockInput.pressKey('space')
+  assert.deepEqual(levels,[60])
+  assert.equal(clock.speed(),1)
+  assert.equal(clock.frames,95)
+  v.mockInput.pressKey('d')
+  await v.renderer.closed
+})

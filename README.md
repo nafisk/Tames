@@ -1,0 +1,106 @@
+# TermGBA
+
+Play a Game Boy Advance game in a terminal on an Apple silicon Mac. TermGBA runs [mGBA](https://github.com/libretro/mgba) locally, draws the game through [OpenTUI](https://opentui.com/) and plays stereo audio through Core Audio. Detach with **D** and reopen the same game from another terminal.
+
+## Quick start
+
+Use Node.js 26.4 or later in the 26.x line with npm, CMake, Apple Clang and Git with support for `clone --revision`. Rex and Ghostty support graphics and key releases. Use a local, uncompressed game file you have permission to play. No commercial games, BIOS files or saves are included.
+
+```sh
+git clone https://github.com/nafisk/TermGBA.git
+cd TermGBA
+npm ci --ignore-scripts
+npm run core
+./terminal.mjs --test-rom
+```
+
+The original test program shows a moving stripe. Hold **X** to change its color or **Space** to accelerate. Press **D** to exit. Run `./terminal.mjs "/path/to/game.gba"` to play your own game.
+
+To use the shorter command shown below, add the executable to a directory on your PATH. This example leaves any existing launcher in place.
+
+```sh
+mkdir -p "$HOME/.local/bin"
+ln -s "$PWD/terminal.mjs" "$HOME/.local/bin/termgba"
+```
+
+## Play and resume
+
+```sh
+termgba "/path/to/game.gba"
+```
+
+Press **D** to save the exact game state and return to your shell. Run **termgba** by itself to pick up the last session, even in a new terminal. Use `termgba --resume-paused` to load the picture and wait for a key before the game and sound start. Each ROM gets its own checkpoint. If you move a file, pass its new path once. The same ROM contents reopen the same checkpoint.
+
+| Keys | Action |
+| --- | --- |
+| Hold Space | 4× emulation. Release to return to 1×. |
+| Arrow keys | D-pad |
+| X / Z | GBA A / B |
+| A / S | Left / right shoulder |
+| Enter / Backspace | Start / Select |
+| 1–4 | Daylight, Sunset, Pocket, Midnight |
+| F | Cycle Fit, Fill and Integer |
+| H | Hide or restore the one-line status bar |
+| G | Cycle Sharp, Fast and Blocks during a game |
+| P | Toggle Scale2x smoothing in Sharp mode |
+| M | Mute or restore game audio, or retry if the output device failed |
+| − / + | Lower or raise game volume by 10 percentage points. The equals key works too. |
+| D, Ctrl+D, Q or Esc | Save and detach |
+
+The player pauses on focus loss and in panes under 12 columns or 5 rows. It clears held buttons on blur, resize and detach. Rex and Ghostty support separate press and release events. Legacy terminal input uses a short timeout and depends on keyboard repeat. The player requires no external BIOS.
+
+## Sound
+
+Game audio starts at 60% and plays in stereo on the Mac running the emulator. Volume and mute are saved per game. These controls leave the system volume alone. The [default Core Audio output](https://developer.apple.com/documentation/audiotoolbox/kaudiounitsubtype_defaultoutput) converts the rate reported by mGBA to the device rate. The queue starts with about 50 ms of audio and holds at most 125 ms with this core.
+
+Holding Space speeds up the audio along with the game, raising its pitch. Muting, pausing and detaching discard queued samples. If sound cannot start, the game keeps running. Choose an available audio output on the Mac and press **M** to retry. A remote terminal shows the game but audio plays on the host.
+
+## Display
+
+The [GBA screen](https://github.com/libretro/mgba/blob/0756cfb071bf1031b60777cfa02efa360a015c32/include/mgba/gba/interface.h#L19-L20) supplies 240 × 160 pixels. The player keeps all 38,400 samples on the graphics path. Enlarging them makes the picture bigger without inventing game detail. The status line shows the output size. **F** changes the shape and **H** reclaims the last row. These two choices are saved with the game.
+
+| Size | Behavior | Example with 209 × 56 cells at 8 × 16 px and the status bar hidden |
+| --- | --- | --- |
+| Fit (default) | Largest complete 3:2 picture, centered to the nearest cell | 1,344 × 896 |
+| Fill | Stretch to every cell without cropping. Wide panes make sprites wider. | 1,672 × 896 |
+| Integer | Largest whole-number zoom rounded to cell boundaries. Uses Fit when pixel measurements are unavailable or the pane is too small for 1×. | 1,200 × 800 (5×) |
+
+The player uses [OpenTUI image negotiation](https://opentui.com/docs/components/image/#rendering-protocol) on each connection. [Rex](https://www.superlogical.com/rex/docs/what-is-rex) uses libghostty and runs a persistent server. [Ghostty](https://ghostty.org/docs/features) supports Kitty graphics. The player relies on reported support and pane measurements, so the same save travels between terminals. The layout reflows on resize and when pixel measurements arrive.
+
+- **Sharp** pre-scales with nearest-neighbor sampling to avoid [Ghostty's linear image filtering](https://github.com/ghostty-org/ghostty/blob/main/src/renderer/shaders/shaders.metal#L769-L780). Kitty uploads use zlib compression. Above 1.5 million destination pixels, the player sends a 6× image and lets the terminal finish scaling. This bounds each upload within OpenTUI's default frame budget.
+- **P** switches [Scale2x](https://www.scale2x.it/algorithm) on or off. The filter smooths corners using nearby colors in a 480 × 320 intermediate frame. It can change letter shapes. It starts off, and the choice is saved per game. Look for **Scale2x** in the status bar when active. It applies in Sharp mode when both dimensions are enlarged and the terminal reports pixels.
+- **Fast** sends the original 240 × 160 picture for the terminal to scale. Try it over slow connections. The terminal may soften edges.
+- **Blocks** uses true-color Unicode cells. If graphics are unavailable, the player switches here automatically. OpenTUI also defaults to blocks inside tmux. For full detail in this mode, allow 240 columns by 80 game rows at a 2:1 cell ratio. Smaller panes approximate four quadrants with two colors per cell.
+
+Daylight, Sunset and Pocket can use Kitty or Sixel. Midnight and the original preview scenes intentionally use terminal glyphs. If a terminal accepts the protocol probe but displays a blank image, press **G** twice from Sharp to force Blocks. Video transport is chosen again each time you attach. Use a larger pane if a small font loses detail.
+
+## Try it without a game file
+
+- `termgba --preview` opens the original village and battle studies. V changes scenes. The clock and water animation demonstrate the controls.
+- `termgba --test-rom` runs a small original GBA program on mGBA. Hold Space to accelerate the moving stripe. Hold X to turn the stripe amber. Try detaching mid-screen and reopening with `termgba`.
+- `npm run build` generates `compare.html`, a standalone visual comparison with a simulated clock. Only the terminal player runs ROMs.
+
+## Session storage
+
+The session stops when detached. No background server is needed. The player saves locally on clean exit and focus loss and every five seconds. Force termination may lose the last interval. Each checkpoint contains mGBA state, its last displayed frame, cartridge memory and display preferences. The player resumes at 1×, even after detaching during fast-forward.
+
+The default data directory is `~/Library/Application Support/termgba`. The ROM's SHA-256 digest identifies its files. Back up both the checkpoint JSON and the separate cartridge save (`.srm`). Use the in-game Save command for portable progress. The JSON is authoritative for resume. The ROM must still be available. Set `TERMGBA_HOME` to use a different state directory.
+
+## Build and verify
+
+TermGBA uses Node’s experimental FFI. After the quick start, run these checks from the repository root. The pseudo-terminal test needs Python 3.
+
+```sh
+npm run build
+npm test
+npm run test:pcm
+python3 kitty-pty.py
+```
+
+The core build fetches [libretro/mGBA](https://github.com/libretro/mgba/tree/0756cfb071bf1031b60777cfa02efa360a015c32) into `~/Developer/termgba-mgba` if missing. It builds an isolated source copy in `.native` and enables the savedata flag during restore so the cartridge save continues to reflect writes immediately after reattaching. The source checkout stays unmodified. mGBA's license files remain in the checkout. The local build and session data stay out of Git.
+
+The Python check uses a private pseudo-terminal and temporary save directory. It decompresses the actual Kitty uploads, checks the test ROM's colors, verifies image placement through a resize, and confirms detach saves and releases the lock. It uses only the Python 3 standard library.
+
+The moving stripe and preview are silent. Run `npm run test:audio` to send a short 512 Hz diagnostic tone to the Mac at 1% game volume. It counts frames consumed at normal speed, during fast-forward and after mute. It does not record audio or open a game save.
+
+See the [backlog](BACKLOG.md) for deferred work.

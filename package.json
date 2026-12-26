@@ -1,0 +1,16 @@
+{
+  "name": "termgba",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node --experimental-ffi terminal.mjs",
+    "build": "node --experimental-ffi build.mjs",
+    "test": "node --experimental-ffi test.mjs && node --experimental-ffi --test *.test.mjs",
+    "core": "sh build-core.sh",
+    "test:audio": "node --experimental-ffi audio-check.mjs",
+    "test:pcm": "cc -std=c11 -O2 -Wall -Wextra -Werror -framework AudioToolbox -framework AudioUnit sound-test.c -o .native/check-pcm && .native/check-pcm"
+  },
+  "dependencies": {
+    "@opentui/core": "0.9.19"
+  }
+}
