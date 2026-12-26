@@ -45,7 +45,7 @@ export function attach(arg,{dir=home,now}={}) {
       game=openGame(rom,saved?.game)
     }
     const clock=playback({now,start:saved?.frames,fps:game?.fps,run:game?.run})
-    const ui={style:saved?.style??0,scene:saved?.scene??0}
+    const ui={scene:saved?.scene??0}
     if (['Fit','Fill','Integer'].includes(saved?.layout)) ui.layout=saved.layout
     if (saved?.hideHud===true) ui.hideHud=true
     if (saved?.smooth===true) ui.smooth=true

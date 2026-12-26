@@ -81,6 +81,10 @@ tames [game.gba | --menu | library | --resume | --resume-paused | resume <id>]
 tames [--video blocks] [--test-rom | --preview]
 tames list [--json]   tames doctor [--json]   tames config show|check
 
+Open game   tames "path/to/game.gba"
+Try demo    tames --test-rom
+Art preview tames --preview
+
 Quote paths with spaces. Use tames -- -game.gba for a leading dash.
 Arrows move. X/Z are A/B. A/S are L/R. Enter starts. Backspace selects.
 Hold Space for 4×. M mutes or retries sound. Minus and plus adjust game volume.

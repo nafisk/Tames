@@ -1,8 +1,8 @@
 import {FrameBufferRenderable, ImageRenderable, NativeImagePool, resolveImageRenderProtocol} from '@opentui/core'
-import {gameCells, previewCells, pixelFilter} from './cells.mjs'
+import {gameCells, previewCells} from './cells.mjs'
 import {fitCells} from './fallback.mjs'
 import {paintCells} from './renderer.mjs'
-import {scale2x} from './scale2x.mjs'
+import {rasterPlan} from './raster.mjs'
 
 const W = 240, H = 160
 export const layouts = ['Fit', 'Fill', 'Integer']
@@ -65,17 +65,18 @@ export function viewport(cols, rows, resolution, layout='Fit', hideHud=false, so
 
 // OpenTUI's default output frame budget is 8 MiB. Leave room for base64,
 // the status line and protocol overhead even on uncompressible images.
-export function uploadSize({pixelWidth:w, pixelHeight:h}, mode) {
-  if (mode === 'Fast' || w < W || h < H) return {width:W, height:H}
+export function uploadSize({pixelWidth:w, pixelHeight:h}, mode, width=W, height=H) {
+  if (mode === 'Fast' || !w || !h) return {width, height}
   if (w * h <= 1_500_000) return {width:w, height:h}
-  return {width:W*6, height:H*6}
+  return {width, height}
 }
 
 export function display(renderer, game) {
   const source = game && Buffer.from(game.pixels.buffer, game.pixels.byteOffset, game.pixels.byteLength)
   const previous = game && Buffer.alloc(source.length)
-  const filter = game && pixelFilter()
-  let surface, pool, expanded, expandedBytes, last, skipped=false, failed=false, mode=0
+  const nativeWidth = game?.width ?? W, nativeHeight = game?.height ?? H
+  if (game && game.pixels.length !== nativeWidth * nativeHeight) throw RangeError('Invalid frame size.')
+  let surface, pool, raster, planKey, last, skipped=false, failed=false, mode=0
 
   function nextMode() {
     mode = (mode + 1) % videoModes.length
@@ -85,7 +86,7 @@ export function display(renderer, game) {
   function dispose() {
     pool?.dispose()
     pool = undefined
-    expanded = expandedBytes = undefined
+    raster = planKey = undefined
   }
   function replace(options, graphics) {
     surface?.destroy()
@@ -99,45 +100,28 @@ export function display(renderer, game) {
     }
     renderer.root.add(surface)
   }
-  function publish(style, size, smooth, padding) {
-    const width = smooth ? W*2 : W, height = smooth ? H*2 : H
-    if (pool?.width !== width) {
+  function publish(size, smooth, padding) {
+    const next = [size.width, size.height, smooth, padding?.left, padding?.top,
+      padding?.right, padding?.bottom].join('/')
+    if (next !== planKey) {
       dispose()
-      pool = new NativeImagePool({width, height, capacity:3, owner:renderer.nativeScene.resourceContext})
-      if (smooth) {
-        expanded = new Uint32Array(width * height)
-        expandedBytes = new Uint8Array(expanded.buffer)
-      }
+      raster = rasterPlan(nativeWidth, nativeHeight, size, smooth, padding)
+      pool = new NativeImagePool({width:raster.width, height:raster.height,
+        capacity:3, owner:renderer.nativeScene.resourceContext})
+      planKey = next
     }
-    let pixels = style === 0 ? source : filter(style, game.pixels)
-    if (smooth) {
-      const colors = style === 0 ? game.pixels : new Uint32Array(pixels.buffer, pixels.byteOffset, W*H)
-      scale2x(colors, W, expanded)
-      pixels = expandedBytes
-    }
-    // mGBA's XRGB8888 has an unused high byte. Supply opaque alpha explicitly.
+    const pixels = raster.render(game.pixels)
     const frame = pool.publishPixels(pixels, {format:'bgra8', alpha:'opaque'})
-    if (!frame) return false // The renderer still holds every slot. Try the latest frame next tick.
-    let scaled, padded
+    if (!frame) return false // Retry the newest picture when a slot is free.
     try {
-      if (size.width !== width || size.height !== height)
-        scaled = frame.resize({...size, kernel:'nearest'})
-      if (padding)
-        padded = (scaled ?? frame).extend({...padding, background:[14,23,30,255]})
-      surface.source = padded ?? scaled ?? frame
+      surface.source = frame
       return true
-    } finally {
-      padded?.dispose()
-      scaled?.dispose()
-      frame.dispose()
-    }
+    } finally { frame.dispose() }
   }
   function draw(ui, frames, hideHud, force=false) {
     const {width:cols, height:rows, resolution, capabilities} = renderer
     const video = videoModes[mode]
-    // Midnight deliberately uses terminal characters. Keep text previews on
-    // the same path as their original gallery, even in graphical terminals.
-    const protocol = game && ui.style !== 3 && !failed && video !== 'Blocks'
+    const protocol = game && !failed && video !== 'Blocks'
       ? resolveImageRenderProtocol('auto', capabilities, resolution?.width > 0 && resolution.height > 0) : 'blocks'
     const graphics = protocol !== 'blocks'
     const canPad = graphics && video === 'Sharp'
@@ -146,9 +130,11 @@ export function display(renderer, game) {
       box = viewport(cols, rows, resolution, ui.layout, hideHud, game, false)
     const {left, top, width, height, pixelWidth, pixelHeight, contentWidth, contentHeight} = box
     // Avoid decimating Scale2x back to 1× on tiny panes or while probing.
-    const smooth = !!ui.smooth && graphics && video === 'Sharp' && pixelWidth > W && pixelHeight > H
+    const capped = video === 'Sharp' && pixelWidth * pixelHeight > 1_500_000
+    const smooth = !!ui.smooth && graphics && !capped && video === 'Sharp' &&
+      contentWidth > nativeWidth && contentHeight > nativeHeight
     const geometry = [width,height,left,top,protocol].join('/')
-    const key = [geometry,pixelWidth,pixelHeight,contentWidth,contentHeight,ui.style,ui.scene,video,smooth].join('/')
+    const key = [geometry,pixelWidth,pixelHeight,contentWidth,contentHeight,ui.scene,video,smooth].join('/')
     const frame = game ? frames : Math.floor(frames/12)
     const changed = force || key !== last?.key
     const redraw = changed || skipped || (last?.frame !== frame && (!game || !source.equals(previous)))
@@ -156,8 +142,9 @@ export function display(renderer, game) {
       if (graphics) {
         try {
           if (last?.geometry !== geometry) replace({left,top,width,height}, true)
-          const size = box.padding ? {width:contentWidth,height:contentHeight} : uploadSize(box, video)
-          skipped = !publish(ui.style, size, smooth, box.padding)
+          const size = box.padding ? {width:contentWidth,height:contentHeight} :
+            uploadSize(box, video, nativeWidth, nativeHeight)
+          skipped = !publish(size, smooth, box.padding)
         } catch {
           // A failed allocation or protocol switch must not take the emulator down.
           failed = true
@@ -166,7 +153,7 @@ export function display(renderer, game) {
         }
       } else {
         if (last?.geometry !== geometry) replace({left,top,width,height}, false)
-        const cells = game ? gameCells(ui.style, game.pixels) : previewCells(ui.style, ui.scene, frames)
+        const cells = game ? gameCells(game.pixels, nativeWidth, nativeHeight) : previewCells(ui.scene, frames)
         paintCells(surface, fitCells(cells, width, height))
         skipped = false
       }
@@ -174,11 +161,12 @@ export function display(renderer, game) {
     }
     last = {geometry, key, frame}
     const output = graphics && pixelWidth ? contentWidth+'×'+contentHeight : width+'×'+height+' cells'
-    const method = graphics ? (protocol === 'kitty' ? 'Kitty' : 'Sixel')+' '+video+(smooth?' Scale2x':'') : failed ? 'Blocks (retry G)' : 'Blocks'
+    const method = graphics ? (protocol === 'kitty' ? 'Kitty' : 'Sixel')+' '+
+      (capped ? 'Fast (size limit)' : video)+(smooth?' Scale2x':'') : failed ? 'Blocks (retry G)' : 'Blocks'
     return {method, output, protocol, box}
   }
   function visible(show) {
     if (surface) surface.visible = show
   }
-  return {draw, nextMode, dispose, visible}
+  return {draw, nextMode, dispose, visible, get sharp() { return videoModes[mode] === 'Sharp' }}
 }

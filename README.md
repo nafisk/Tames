@@ -44,7 +44,6 @@ Press **D** to save the exact game state and return to your shell. Run **tames**
 | X / Z | GBA A / B |
 | A / S | Left / right shoulder |
 | Enter / Backspace | Start / Select |
-| 1–4 | Daylight, Sunset, Pocket, Midnight |
 | F | Cycle Fit, Fill and Integer |
 | H | Hide or restore the one-line status bar |
 | G | Cycle Sharp, Fast and Blocks during a game |
@@ -69,16 +68,16 @@ The [GBA screen](https://github.com/libretro/mgba/blob/0756cfb071bf1031b60777cfa
 | --- | --- | --- |
 | Fit (default) | Largest complete 3:2 picture, centered to the nearest cell | 1,344 × 896 |
 | Fill | Stretch to every cell without cropping. Wide panes make sprites wider. | 1,672 × 896 |
-| Integer | Largest whole-number zoom rounded to cell boundaries. Uses Fit when pixel measurements are unavailable or the pane is too small for 1×. | 1,200 × 800 (5×) |
+| Integer | Largest whole-number zoom with padding inside whole cells. Uses Fit when pixel measurements are unavailable or the pane is too small for 1×. | 1,200 × 800 (5×) |
 
 The player uses [OpenTUI image negotiation](https://opentui.com/docs/components/image/#rendering-protocol) on each connection. [Rex](https://www.superlogical.com/rex/docs/what-is-rex) uses libghostty and runs a persistent server. [Ghostty](https://ghostty.org/docs/features) supports Kitty graphics. The player relies on reported support and pane measurements, so the same save travels between terminals. The layout reflows on resize and when pixel measurements arrive.
 
-- **Sharp** pre-scales with nearest-neighbor sampling to avoid [Ghostty's linear image filtering](https://github.com/ghostty-org/ghostty/blob/main/src/renderer/shaders/shaders.metal#L769-L780). Kitty uploads use zlib compression. Above 1.5 million destination pixels, the player sends a 6× image and lets the terminal finish scaling. This bounds each upload within OpenTUI's default frame budget.
+- **Sharp** pre-scales with nearest-neighbor sampling to avoid [Ghostty's linear image filtering](https://github.com/ghostty-org/ghostty/blob/main/src/renderer/shaders/shaders.metal#L769-L780). Kitty uploads use zlib compression. Above 1.5 million destination pixels, the player sends the native image for terminal scaling and labels the size limit. This bounds each upload within OpenTUI's default frame budget.
 - **P** switches [Scale2x](https://www.scale2x.it/algorithm) on or off. The filter smooths corners using nearby colors in a 480 × 320 intermediate frame. It can change letter shapes. It starts off, and the choice is saved per game. Look for **Scale2x** in the status bar when active. It applies in Sharp mode when both dimensions are enlarged and the terminal reports pixels.
 - **Fast** sends the original 240 × 160 picture for the terminal to scale. Try it over slow connections. The terminal may soften edges.
 - **Blocks** uses true-color Unicode cells. If graphics are unavailable, the player switches here automatically. OpenTUI also defaults to blocks inside tmux. For full detail in this mode, allow 240 columns by 80 game rows at a 2:1 cell ratio. Smaller panes approximate four quadrants with two colors per cell.
 
-Daylight, Sunset and Pocket can use Kitty or Sixel. Midnight and the original preview scenes intentionally use terminal glyphs. If a terminal accepts the protocol probe but displays a blank image, press **G** twice from Sharp to force Blocks. Video transport is chosen again each time you attach. Use a larger pane if a small font loses detail.
+Games use their original colors, including older checkpoints. Press **G** twice from Sharp for text blocks, or start with `tames --video blocks --resume`.
 
 ## Try it without a game file
 
@@ -86,7 +85,7 @@ Each built-in keeps its own progress under `demos/`. Reopen it with the same fla
 
 - `tames --preview` opens the original village and battle studies. V changes scenes. The clock and water animation demonstrate the controls.
 - `tames --test-rom` runs a small original GBA program on mGBA. Hold Space to accelerate the moving stripe. Hold X to turn the stripe amber. Try detaching mid-screen and reopening with `tames --test-rom`.
-- `npm run build` generates `compare.html`, a standalone visual comparison with a simulated clock. Only the terminal player runs ROMs.
+- `npm run build` generates `compare.html`, a standalone preview of both scenes in original colors. Only the terminal player runs ROMs.
 
 ## Session storage
 

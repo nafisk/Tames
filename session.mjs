@@ -63,7 +63,8 @@ export function openSession(id, dir=home) {
     },
     save(data) {
       if (closed) throw Error('Session is closed')
-      atomic(file, JSON.stringify({...data,id,version:1}))
+      // Older v1 readers require this field. Always write original colors.
+      atomic(file, JSON.stringify({...data,id,version:1,style:0}))
     },
     close() {
       if (closed) return

@@ -78,7 +78,7 @@ test('OpenTUI handles Kitty reports, blur, resize and detach without sticky inpu
   view.mockInput.pressKey('d')
   await view.renderer.closed
   const restored=attach('--preview',{dir})
-  assert.deepEqual(restored.ui,{style:2,scene:1})
+  assert.deepEqual(restored.ui,{scene:1})
   assert.equal(restored.clock.speed(),1)
   restored.close()
 })
@@ -157,7 +157,7 @@ test('real mGBA runs at 1×/4×/1×, restores frames, input and cartridge data a
   assert.equal(second(),239)
   p.clock.key(space,false)
   assert.equal(second(),60)
-  p.ui.style=1
+  p.ui.volume=70
   p.clock.key({name:'x',source:'kitty'},true)
   p.clock.key(space,true)
   second()
@@ -173,7 +173,7 @@ test('real mGBA runs at 1×/4×/1×, restores frames, input and cartridge data a
     p=attach(i%2?'--resume':undefined,opts)
     assert.equal(p.clock.frames,frames)
     assert.equal(p.clock.speed(),1)
-    assert.equal(p.ui.style,1)
+    assert.equal(p.ui.volume,70)
     assert.deepEqual(p.game.pixels,image)
     assert.deepEqual(p.game.ram(),ram)
     assert.ok([59,60].includes(second()))

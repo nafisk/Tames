@@ -20,6 +20,7 @@ for (const style of [0, 1, 2, 3]) {
     const clock = frameClock()
     const resumed = attach('--resume', {dir, now: clock.now})
     try {
+      assert.equal(Object.hasOwn(resumed.ui, 'style'), false)
       assert.deepEqual(sample(resumed), saved)
       for (const key of ['layout', 'smooth', 'hideHud', 'muted', 'volume'])
         assert.equal(resumed.ui[key], prefs[key])
@@ -31,6 +32,7 @@ for (const style of [0, 1, 2, 3]) {
         assert.equal(actual.pixels[actual.ram[0] * 240], pressed ? 0xffba18 : 0x4afbbd)
       }
       resumed.save()
+      assert.equal(JSON.parse(read(id + '.json')).style, 0)
     } finally {
       resumed.close()
     }

@@ -84,7 +84,7 @@ test('a paused restore waits through focus and resize and consumes the wake key'
   const levels=[]
   const game={pixels:new Uint32Array(240*160),setVolume:value=>{levels.push(value);return 0}}
   const clock=playback({start:95,now:()=>now})
-  const p={ui:{style:0,hideHud:true},game,clock}
+  const p={ui:{hideHud:true},game,clock}
   showPreview(v.renderer,p,true,true)
   now+=1000
   v.renderer.emit('blur')
