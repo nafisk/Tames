@@ -34,9 +34,11 @@ export async function createView({width, height, measure}) {
         picture.clear()
         body.content = ''
         break
-      case 'frame':
+      case 'frame': {
         body.content = ''
-        return picture.show(data)
+        const {session, branch, geometry, sequence} = data
+        return {...await picture.show(data), session, branch, geometry, sequence}
+      }
       case 'metrics': return metrics ? metrics.report().video : null
       case 'reply':
         if (!Buffer.isBuffer(data) || data.length > 8192 || data[0] !== 27)
