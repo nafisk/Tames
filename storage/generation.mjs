@@ -34,14 +34,14 @@ export function prepareGeneration(snapshot) {
   const capture = ownCapture(snapshot)
   // No live buffer or mutable metadata escapes this closure. A retry
   // stages the same frame without re-reading the emulator.
-  return (lock, parent = null) => stageOwned(lock, capture, parent)
+  return (lock, parent = null, renamed) => stageOwned(lock, capture, parent, renamed)
 }
 
 export function stageGeneration(lock, snapshot, parent = null) {
   return prepareGeneration(snapshot)(lock, parent)
 }
 
-function stageOwned(lock, capture, parent) {
+function stageOwned(lock, capture, parent, renamed) {
   const game = ownedGame(lock)
   if (Object.hasOwn(capture, 'game')) checkGame(capture.game, game)
   const id = randomBytes(16).toString('hex')
@@ -65,6 +65,7 @@ function stageOwned(lock, capture, parent) {
   }
   // A failed directory sync can leave a complete but unreferenced copy.
   // It must never advance the checkpoint or trigger cleanup on its own.
+  renamed?.(ref)
   syncDirectory(dir)
   lock.assertHeld()
   return ref
