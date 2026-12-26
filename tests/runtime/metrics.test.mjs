@@ -1,19 +1,19 @@
-import {presentToMemory} from '../../fixtures/presentation.mjs'
+import {presentToMemory} from '../fixtures/presentation.mjs'
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {spawnSync} from 'node:child_process'
 import {join} from 'node:path'
 import {measurements, measureWriter} from '../../host/metrics.mjs'
 import {openRunner} from '../../host/controller.mjs'
-import {storageFixture} from '../../fixtures/storage.mjs'
-import {keypadRom, keypadLog} from '../../fixtures/keypad.mjs'
+import {storageFixture} from '../fixtures/storage.mjs'
+import {keypadRom, keypadLog} from '../fixtures/keypad.mjs'
 import {lockGame} from '../../storage/lock.mjs'
 import {initializeIndex} from '../../storage/index.mjs'
 import {readGeneration} from '../../storage/generation.mjs'
 
 test('the native writer agrees with all bytes read from a physical PTY including teardown', t => {
   const f = storageFixture(t)
-  const fixture = name => join(import.meta.dirname, '../../fixtures', name)
+  const fixture = name => join(import.meta.dirname, '../fixtures', name)
   const result = spawnSync('python3', [fixture('shutdown-pty.py'), process.execPath,
     fixture('supervised.mjs'), f.dir, 'measure'], {env: f.env, cwd: f.root, encoding: 'utf8', timeout: 25000})
   assert.equal(result.status, 0, result.stderr)

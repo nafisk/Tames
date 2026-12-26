@@ -94,11 +94,12 @@ try {
   console.log((first+rest)+' tests passed across '+(serial.length+parallel.length)+' files')
   count('npm run test:install','npm','run','test:install')
   check('npm run test:pcm','npm','run','test:pcm')
-  for (const script of ['kitty-pty.py','fixtures/host-pty.py','fixtures/pane-pty.py',
-    'fixtures/pane-pty.py --home','fixtures/pane-pty.py --library',
-    'fixtures/matrix-pty.py','fixtures/library-pty.py','fixtures/candidate-pty.py','fixtures/upgrade-pty.py'])
-    check(script,'python3',...script.split(' '))
-  check('blocked terminal','node','--experimental-ffi','docs/measure.mjs','--stall')
+  check('kitty-pty.py','python3',join(source,'tools/checks/kitty-pty.py'))
+  for (const [script,...args] of [['host-pty.py'], ['pane-pty.py'],
+    ['pane-pty.py','--home'], ['pane-pty.py','--library'], ['matrix-pty.py'],
+    ['library-pty.py'], ['candidate-pty.py'], ['upgrade-pty.py']])
+    check([script,...args].join(' '),'python3',join(source,'tests/fixtures',script),...args)
+  check('blocked terminal','node','--experimental-ffi','tools/checks/measure.mjs','--stall')
   console.log('Automated checks passed. Verify live hardware and upgrades separately.')
 } catch (error) {
   const detail=error instanceof Failure ? error.message :

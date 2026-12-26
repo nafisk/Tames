@@ -5,7 +5,7 @@ import {chmodSync, linkSync, readFileSync, renameSync, statSync, symlinkSync,
 import {homedir} from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
-import {storageFixture} from '../../fixtures/storage.mjs'
+import {storageFixture} from '../fixtures/storage.mjs'
 import {storageRoot} from '../../session.mjs'
 import {lockGame} from '../../storage/lock.mjs'
 
@@ -13,7 +13,7 @@ const game = {system: 'gba', digest: 'a'.repeat(64)}
 const other = {...game, digest: 'b'.repeat(64)}
 
 function contender(t, env) {
-  const child = fork(new URL('../../fixtures/lock-holder.mjs', import.meta.url), [], {
+  const child = fork(new URL('../fixtures/lock-holder.mjs', import.meta.url), [], {
     env, timeout: 10000, killSignal: 'SIGKILL'
   })
   const exit = new Promise(resolve => child.once('exit', (code, signal) => resolve({code, signal})))

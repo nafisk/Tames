@@ -2,8 +2,8 @@ import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {gameRunner} from '../../host/runner.mjs'
 import {gba} from '../../host/profile.mjs'
-import {simulated, testConsole} from '../../fixtures/console.mjs'
-import {clockRom} from '../../fixtures/cartridges.mjs'
+import {simulated, testConsole} from '../fixtures/console.mjs'
+import {clockRom} from '../fixtures/cartridges.mjs'
 import {mgba} from '../../mgba.mjs'
 
 for (const profile of [gba, simulated]) {

@@ -106,7 +106,7 @@ test('a paused restore waits through focus and resize and consumes the wake key'
 test('the host routes stereo exactly once and mGBA keeps stepping after output disconnects', async () => {
   const {dlopen} = await import('node:ffi')
   const {mgba} = await import('../../mgba.mjs')
-  const {audioRom} = await import('../../audio-fixture.mjs')
+  const {audioRom} = await import('../../tools/checks/audio-fixture.mjs')
   const size = {arguments: [], return: 'uint32'}
   const {lib, functions: sink} = dlopen(join(import.meta.dirname, '../../.native/bridge.dylib'), {
     sound_configure: {arguments: ['uint32', 'double', 'uint32'], return: 'int32'},
@@ -139,7 +139,7 @@ test('the host routes stereo exactly once and mGBA keeps stepping after output d
 test('restore suppresses only the hardware prefix and resets converter history without changing game state', async () => {
   const {mgba} = await import('../../mgba.mjs')
   const {sealSnapshot} = await import('../../host/snapshot.mjs')
-  const {audioRom} = await import('../../audio-fixture.mjs')
+  const {audioRom} = await import('../../tools/checks/audio-fixture.mjs')
   const {testRom} = await import('../../test-rom.mjs')
   for (const rom of [testRom(), audioRom()]) {
     const game = mgba.open(rom)
@@ -178,7 +178,7 @@ test('restore suppresses only the hardware prefix and resets converter history w
 
 test('a full hardware reset starts with the same stereo as cold boot', async () => {
   const {mgba} = await import('../../mgba.mjs')
-  const {audioRom} = await import('../../audio-fixture.mjs')
+  const {audioRom} = await import('../../tools/checks/audio-fixture.mjs')
   const game = mgba.open(audioRom())
   try {
     const cold = game.step().samples
@@ -189,9 +189,9 @@ test('a full hardware reset starts with the same stereo as cold boot', async () 
 })
 
 import {gameAudio, stereoOutput} from '../../host/audio.mjs'
-import {storageFixture} from '../../fixtures/storage.mjs'
+import {storageFixture} from '../fixtures/storage.mjs'
 import {openSettings} from '../../settings.mjs'
-import {simulated} from '../../fixtures/console.mjs'
+import {simulated} from '../fixtures/console.mjs'
 import {readFileSync, writeFileSync} from 'node:fs'
 
 const audioPlayer = {describe: () => simulated, resetAudio() {}}
@@ -318,7 +318,7 @@ for (const [from, to, freshPairs] of [[0, 1, 1095], [3, 0, 1096]]) {
 
 test('endurance fixture produces a short stereo marker followed by silence', async () => {
   const {mgba} = await import('../../mgba.mjs')
-  const {audioRom} = await import('../../audio-fixture.mjs')
+  const {audioRom} = await import('../../tools/checks/audio-fixture.mjs')
   const game = mgba.open(audioRom({onsetOnly: true}))
   try {
     let distinct = false
@@ -337,7 +337,7 @@ test('endurance fixture produces a short stereo marker followed by silence', asy
 for (const change of ['speed', 'mute', 'pause', 'device', 'during step', 'retry', 'detach', 'restore']) {
   test(change + ' discards the queued, partial and hardware markers on both channels', async () => {
     const {mgba} = await import('../../mgba.mjs')
-    const {audioRom} = await import('../../audio-fixture.mjs')
+    const {audioRom} = await import('../../tools/checks/audio-fixture.mjs')
     const {sealSnapshot} = await import('../../host/snapshot.mjs')
     const game = mgba.open(audioRom({onsetOnly: true}))
     let audio, output, changed = false, available = true, resets = 0

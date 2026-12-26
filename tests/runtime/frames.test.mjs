@@ -1,4 +1,4 @@
-import {presentToMemory} from '../../fixtures/presentation.mjs'
+import {presentToMemory} from '../fixtures/presentation.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {openSync, closeSync, readFileSync} from 'node:fs'
@@ -6,8 +6,8 @@ import {join} from 'node:path'
 import {frameDelivery} from '../../host/frames.mjs'
 import {measurements} from '../../host/metrics.mjs'
 import {openRunner, openView} from '../../host/controller.mjs'
-import {storageFixture} from '../../fixtures/storage.mjs'
-import {keypadRom} from '../../fixtures/keypad.mjs'
+import {storageFixture} from '../fixtures/storage.mjs'
+import {keypadRom} from '../fixtures/keypad.mjs'
 
 const identity = {session: 'one', branch: 'a', geometry: 1}
 function picture(n, epoch=1, color=n) {

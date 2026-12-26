@@ -22,7 +22,7 @@ Use a built [candidate](candidate.md) on the reference Mac. The live measurement
 
 ```sh
 node --experimental-ffi --test tests/ui/controls.test.mjs tests/terminal/input.test.mjs tests/ui/bindings.test.mjs tests/runtime/runner.test.mjs tests/runtime/lifecycle.test.mjs tests/runtime/metrics.test.mjs
-node --experimental-ffi docs/measure.mjs --play
+node --experimental-ffi tools/checks/measure.mjs --play
 ```
 
 ## Blocked terminal and delayed redraws
@@ -51,8 +51,8 @@ Core Audio consumed 355,816 silent stereo pairs during the first stall. The seco
 The first trial kept the terminal blocked for another 5.3 seconds after shrinking it to 10 × 4. Both runs checked the first acknowledged game picture after recovery, a consumed wake key, and no replay of paused time. The first run blocked output again for detach. Both reopened paused with the saved frame number, exact picture hash and entire keypad log. The shell settings matched and no game child remained.
 
 ```sh
-node --experimental-ffi docs/measure.mjs --stall
-node --experimental-ffi docs/measure.mjs --stall --device
+node --experimental-ffi tools/checks/measure.mjs --stall
+node --experimental-ffi tools/checks/measure.mjs --stall --device
 ```
 
 The first command uses silent sinks throughout. The second opens the Mac's current audio device for the blocked run. Keep these checks separate from other launch tests because the migration safety check looks for older players across processes.

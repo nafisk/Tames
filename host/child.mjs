@@ -70,7 +70,7 @@ async function open(data) {
   scripted = data.scripted === true
   let adapter
   if (data.system === 'simulated' && scripted) {
-    fixture = (await import('../fixtures/console.mjs')).testConsole()
+    fixture = (await import('../tests/fixtures/console.mjs')).testConsole()
     adapter = fixture.adapter
   } else if (!data.system || data.system === 'gba') {
     adapter = (await import('../mgba.mjs')).mgba

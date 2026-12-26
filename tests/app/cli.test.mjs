@@ -6,9 +6,9 @@ import {chmodSync, existsSync, symlinkSync, writeFileSync} from 'node:fs'
 import {libraryEntry, updateCatalog} from '../../library/catalog.mjs'
 import {inspectCommand} from '../../inspection.mjs'
 import {openRunner} from '../../host/controller.mjs'
-import {keypadRom} from '../../fixtures/keypad.mjs'
+import {keypadRom} from '../fixtures/keypad.mjs'
 import {parseCommand} from '../../cli.mjs'
-import {storageFixture} from '../../fixtures/storage.mjs'
+import {storageFixture} from '../fixtures/storage.mjs'
 
 const flags = {}
 for (const name of ['tames', 'termgba']) {
@@ -84,7 +84,7 @@ test('invalid invocations and help work with only the parser installed and no FF
 
 function shell(f, args, {mode, env = f.env, status = 0} = {}) {
   const cmd = [process.execPath, join(import.meta.dirname, '../../terminal.mjs'), ...args]
-  if (mode) cmd.unshift('python3', join(import.meta.dirname, '../../fixtures/inspection-pty.py'), mode)
+  if (mode) cmd.unshift('python3', join(import.meta.dirname, '../fixtures/inspection-pty.py'), mode)
   const {status: code, stdout, stderr, error} = spawnSync(cmd[0], cmd.slice(1), {
     cwd: f.root, encoding: 'utf8', env, timeout: 10000})
   assert.ifError(error)

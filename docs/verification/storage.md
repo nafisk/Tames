@@ -36,7 +36,7 @@ Start with the [candidate prerequisites](candidate.md). Use an isolated home. Th
 
 ```sh
 npm test
-python3 fixtures/candidate-pty.py
-node --experimental-ffi fixtures/full-volume.mjs
+python3 tests/fixtures/candidate-pty.py
+node --experimental-ffi tests/fixtures/full-volume.mjs
 TAMES_WORKER_STRESS=1 node --experimental-ffi --test --test-name-pattern='integrated autosave worker' tests/data/storage/retention.test.mjs
 ```

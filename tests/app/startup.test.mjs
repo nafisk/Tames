@@ -5,10 +5,10 @@ import {join} from 'node:path'
 import {coldPicture, presentFirst} from '../../host/startup.mjs'
 import {frameDelivery} from '../../host/frames.mjs'
 import {openRunner, openView} from '../../host/controller.mjs'
-import {storageFixture} from '../../fixtures/storage.mjs'
-import {keypadLog, keypadRom} from '../../fixtures/keypad.mjs'
-import {simulated} from '../../fixtures/console.mjs'
-import {presentToMemory} from '../../fixtures/presentation.mjs'
+import {storageFixture} from '../fixtures/storage.mjs'
+import {keypadLog, keypadRom} from '../fixtures/keypad.mjs'
+import {simulated} from '../fixtures/console.mjs'
+import {presentToMemory} from '../fixtures/presentation.mjs'
 
 const options = {pane: {epoch: 2}, video: 'Blocks'}
 function heldView() {

@@ -3,11 +3,11 @@ import {test} from 'node:test'
 import {execFileSync} from 'node:child_process'
 import {gba, systemProfile, systems} from '../../host/profile.mjs'
 import {adapterFor} from '../../host/adapter.mjs'
-import {build} from '../../fixtures/records.mjs'
+import {build} from '../fixtures/records.mjs'
 import {mgba, openGame} from '../../mgba.mjs'
 import {testRom} from '../../test-rom.mjs'
 import {retroPad} from '../../host/mgba-input.mjs'
-import {testConsole, simulated} from '../../fixtures/console.mjs'
+import {testConsole, simulated} from '../fixtures/console.mjs'
 
 const profile = systemProfile({...gba, id: 'test', extension: '.test', name: 'Test system',
   width: 320, height: 240, aspect: 4 / 3, fps: 60, sampleRate: 30000, clock: 'none',
