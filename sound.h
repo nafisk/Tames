@@ -8,6 +8,10 @@
 enum sound_sink { SOUND_SILENT, SOUND_OFFLINE, SOUND_DEVICE };
 int sound_configure(unsigned sink, double sample_rate, unsigned percent);
 unsigned sound_depth(void);
+unsigned sound_room(void); // Safe number of additional input stereo frames.
+void sound_drift(int enabled);
+int sound_correction(void);
+unsigned sound_saturation(void);
 unsigned sound_drops(void);
 unsigned sound_underruns(void);
 unsigned sound_first(void); // One-based output frame of first nonzero PCM, zero while waiting.

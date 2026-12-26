@@ -34,6 +34,87 @@ static void check_rate(double hz) {
     assert(!sound_depth() && sound_underruns() == 1 && sound_drops() == 13);
 }
 
+static void drift_test(int ppm, bool irregular) {
+    enum { HZ = 65536, SECONDS = 1800, CLOCK = 16777216, STEP = 280896 };
+    const unsigned sizes[] = {64, 384, 192, 512, 256, 96, 288};
+    int16_t input[2 * 1100], output[2 * 512];
+    for (int i = 0; i < 1100; ++i) {
+        input[i*2] = 10 + i;
+        input[i*2+1] = -input[i*2];
+    }
+    assert(!sound_configure(SOUND_OFFLINE, HZ, 100));
+    sound_drift(1);
+    assert(CAPACITY == 8192 && prefill == 3276);
+    unsigned steps = 0, generated = 0, pulled = 0, calls = 0;
+    unsigned high = 0, low = CAPACITY, startup_caps = 0;
+    double device_hz = HZ * (1.0 + (double)ppm / PPM);
+    bool started = false;
+    while (true) {
+        // Deadlines derive only from the two independent clocks. Neither
+        // the correction nor the buffer level can change the step count.
+        const uint64_t cycles = (uint64_t)(steps + 1) * STEP;
+        const unsigned count = irregular ? sizes[calls % 7] : 256;
+        const double device_time = (pulled + count) / device_hz;
+        if ((double)cycles / CLOCK <= device_time) {
+            if (cycles > (uint64_t)SECONDS * CLOCK) break;
+            unsigned due = (unsigned)(cycles / (CLOCK / HZ));
+            assert(due - generated <= 1100 && sound_room() >= due - generated);
+            sound_write(input, due - generated);
+            generated = due;
+            ++steps;
+            if (sound_depth() > high) high = sound_depth();
+            assert(sound_correction() >= -250 && sound_correction() <= 250);
+            if (cycles <= (uint64_t)60 * CLOCK) startup_caps = sound_saturation();
+        } else {
+            if (device_time > SECONDS) break;
+            unsigned read = sound_read(output, count);
+            if (!started && read) {
+                assert(sound_first() == pulled + 1);
+                assert(device_time >= .049 && device_time < .080);
+                started = true;
+            }
+            if (started) {
+                assert(read == count);
+                if (sound_depth() < low) low = sound_depth();
+                for (unsigned i = 0; i < read; ++i)
+                    assert(output[i*2] > 0 && output[i*2] == -output[i*2+1]);
+            }
+            ++calls;
+            pulled += count;
+        }
+    }
+    assert(steps == (uint64_t)SECONDS * CLOCK / STEP);
+    assert(started && low && high < CAPACITY);
+    assert(sound_underruns() == 0 && sound_drops() == 0);
+    // The first callback can drain an entire quantum right after prefill.
+    // The correction may hit its cap while settling, never in steady state.
+    assert(sound_saturation() == startup_caps);
+    assert(sound_correction() >= ppm - 15 && sound_correction() <= ppm + 15);
+    printf("1800s %+d ppm %s, %u game frames, depth %u..%u, %u startup caps, "
+        "correction %+d ppm, zero gaps/drops\n", ppm, irregular ? "irregular" : "fixed",
+        steps, low, high, startup_caps, sound_correction());
+    sound_speed(4);
+    assert(!sound_depth() && !sound_correction() && !phase && !have_prior);
+    sound_close();
+}
+
+static void capacity_test(void) {
+    int16_t input[2 * 1100] = {0};
+    assert(!sound_configure(SOUND_OFFLINE, 65536, 100));
+    sound_drift(1);
+    for (unsigned speed = 1; speed <= 4; speed *= 4) {
+        sound_speed(speed);
+        unsigned steps = 0;
+        while (sound_room() >= 1100) {
+            sound_write(input, 1100);
+            ++steps;
+        }
+        assert(steps == CAPACITY * speed / 1100 && !sound_drops());
+        assert(sound_read(input, 1100) == 1100 && sound_room() >= 1100);
+    }
+    sound_close();
+}
+
 int main(void) {
     AudioUnitRenderActionFlags flags = 0;
     int16_t out[8];
@@ -91,4 +172,9 @@ int main(void) {
     check_rate(30000);
     assert(sound_configure(SOUND_OFFLINE, 0, 50) == kAudio_ParamError);
     puts("Offline stereo, depth, first sound, starvation, drops and silent sink passed at both rates.");
+    capacity_test();
+    for (int ppm = -50; ppm <= 50; ppm += 100) {
+        drift_test(ppm, false);
+        drift_test(ppm, true);
+    }
 }

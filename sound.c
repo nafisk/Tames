@@ -22,6 +22,11 @@ static unsigned prefill;
 static bool primed;  // Owned by the output callback while the unit is running.
 static unsigned factor = 1, partial;
 static int sum_l, sum_r;
+enum { PPM = 1000000, LIMIT = 250 };
+static bool adaptive, have_prior;
+static unsigned phase, saturation, initial_played;
+static double filtered;
+static int correction, prior_l, prior_r;
 
 // One consumer per stream. Offline reads exercise exactly the same gain,
 // prefill and underflow rules as the real-time device.
@@ -94,19 +99,53 @@ unsigned sound_played(void) {
     return atomic_load_explicit(&played, memory_order_relaxed);
 }
 
+void sound_drift(int enabled) {
+    adaptive = enabled != 0;
+    phase = saturation = 0;
+    correction = 0;
+    filtered = prefill;
+    initial_played = sound_played();
+    have_prior = false;
+}
+
+int sound_correction(void) { return correction; }
+unsigned sound_saturation(void) { return saturation; }
+
+unsigned sound_room(void) {
+    if (sink == SOUND_SILENT) return UINT32_MAX;
+    unsigned free_frames = CAPACITY - sound_depth();
+    // Reserve the worst possible expansion including fractional carry.
+    if (adaptive) free_frames = (unsigned)((uint64_t)free_frames * PPM / (PPM + LIMIT));
+    unsigned inputs = free_frames * factor;
+    return inputs > partial ? inputs - partial : 0;
+}
+
+static void track_depth(unsigned depth, size_t frames) {
+    if (!adaptive || sound_played() == initial_played) return;
+    double midpoint = depth + (double)frames / (2 * factor);
+    filtered += .02 * (midpoint - filtered);
+    double adjust = (prefill - filtered) * 50000.0 / rate;
+    if (adjust < -LIMIT || adjust > LIMIT) ++saturation;
+    correction = adjust < -LIMIT ? -LIMIT : adjust > LIMIT ? LIMIT : (int)adjust;
+}
+
 void sound_speed(unsigned speed) {
     unsigned next = speed == 4 ? 4 : 1;
     if (factor == next) return;
+    bool restore_drift = adaptive;
     unsigned previous = sink, gain = volume;
     sound_close();
     if (previous != SOUND_SILENT) sound_configure(previous, rate, gain);
     factor = next;
+    sound_drift(restore_drift);
 }
 
 void sound_write(const int16_t *stereo, size_t frames) {
     if (sink == SOUND_SILENT || !stereo) return;
     unsigned write = atomic_load_explicit(&head, memory_order_relaxed);
     unsigned space = CAPACITY - (write - atomic_load_explicit(&tail, memory_order_acquire));
+    track_depth(CAPACITY - space, frames);
+    const unsigned stride = PPM + correction;
     // A full queue drops excess samples rather than blocking input. At 4x,
     // average consecutive groups of four in each channel. Carry incomplete
     // groups across libretro callbacks, which aren't necessarily frame-aligned.
@@ -114,12 +153,26 @@ void sound_write(const int16_t *stereo, size_t frames) {
         sum_l += stereo[2*i];
         sum_r += stereo[2*i+1];
         if (++partial != factor) continue;
-        if (space) {
-            queue[write & MASK][0] = (int16_t)(sum_l / (int)factor);
-            queue[write & MASK][1] = (int16_t)(sum_r / (int)factor);
-            ++write;
+        int left = sum_l / (int)factor, right = sum_r / (int)factor;
+        if (!have_prior) {
+            prior_l = left;
+            prior_r = right;
+            have_prior = true;
+        }
+        // Both channels cross an output boundary together. Interpolate
+        // between adjacent pairs, including across producer bursts.
+        phase += stride;
+        while (phase >= PPM) {
+            phase -= PPM;
+            if (!space) { ++drops; continue; }
+            int16_t *out = queue[write++ & MASK];
             --space;
-        } else ++drops;
+            double mix = (double)phase / stride;
+            out[0] = (int16_t)(left + (prior_l - left) * mix);
+            out[1] = (int16_t)(right + (prior_r - right) * mix);
+        }
+        prior_l = left;
+        prior_r = right;
         partial = 0;
         sum_l = sum_r = 0;
     }
@@ -147,6 +200,7 @@ void sound_close(void) {
     factor = 1;
     partial = 0;
     sum_l = sum_r = 0;
+    sound_drift(0);
 }
 
 int sound_set(double sample_rate, unsigned percent) {
@@ -167,6 +221,7 @@ int sound_configure(unsigned kind, double sample_rate, unsigned percent) {
     rate = sample_rate;
     prefill = (unsigned)(sample_rate * .05);
     if (prefill > CAPACITY / 2) prefill = CAPACITY / 2;
+    sound_drift(kind == SOUND_DEVICE);
     drops = rendered = first = underruns = 0;
     if (kind == SOUND_OFFLINE) {
         sink = kind;
