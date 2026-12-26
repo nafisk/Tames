@@ -97,7 +97,46 @@ test('a stale receipt, changed archive or redirected cache is never a cache hit'
   assert.equal(verifyCache(dir, key), false)
 })
 
-import {verifyInputs} from './native/inputs.mjs'
+import {abi3Files, inputDigest, stageNativeInputs, verifyInputs, verifyNativeInputs,
+  verifyStagedInputs} from './native/inputs.mjs'
+
+test('the ABI 3 pin follows bytes through a move and covers the compiler staging directory', t => {
+  const {dir, root} = storageFixture(t)
+  const relocated = {}
+  for (const [id, file] of Object.entries(abi3Files).reverse()) {
+    const name = 'moved ' + Object.keys(relocated).length
+    fs.copyFileSync(file, join(root, name))
+    relocated[id] = name
+  }
+  const original = verifyNativeInputs()
+  assert.deepEqual(verifyNativeInputs(root, relocated), original)
+  assert.match(original['bridge.c'].toString(), /#include "native\/frame\.h"/)
+  assert.equal(fingerprintId(expectedBuild), '8d97d2147564111db91b53c859ad4af3b2a6c47150274da094ee7737f6a52a8d')
+  stageNativeInputs(dir)
+  verifyStagedInputs(dir)
+  for (const [id, bytes] of Object.entries(original)) {
+    const staged = join(dir, id)
+    assert.deepEqual(fs.readFileSync(staged), Buffer.from(bytes))
+    const altered = Buffer.from(bytes)
+    altered[0] ^= 1
+    fs.writeFileSync(staged, altered)
+    assert.throws(() => verifyStagedInputs(dir), /fingerprint/)
+    fs.writeFileSync(staged, bytes)
+    if (!relocated[id]) continue
+    const file = join(root, relocated[id])
+    fs.writeFileSync(file, altered)
+    assert.throws(() => verifyNativeInputs(root, relocated), /fingerprint/)
+    fs.writeFileSync(file, bytes)
+  }
+  verifyStagedInputs(dir)
+})
+
+test('input order is immaterial and length prefixes protect both names and bytes', () => {
+  assert.equal(inputDigest({b:'1', a:'2'}), inputDigest({a:'2', b:'1'}))
+  assert.notEqual(inputDigest({a:'bc'}), inputDigest({ab:'c'}))
+  assert.notEqual(inputDigest({a:'b', c:'d'}), inputDigest({a:'bcd'}))
+})
+
 test('source and installed OpenTUI inputs agree, including the native platform package',t=>{
   verifyInputs(process.cwd())
   const {root}=storageFixture(t)

@@ -2,7 +2,8 @@ import fs from 'node:fs'
 import {execFileSync} from 'node:child_process'
 import {join} from 'node:path'
 import {checksum, fingerprintId} from '../storage/schema.mjs'
-import {cmakeOptions, expectedBuild, patchBattery, patchRestore} from './compat.mjs'
+import {bridgeFlags, bridgeFrameworks, cmakeOptions, expectedBuild, patchBattery, patchRestore} from './compat.mjs'
+import {stageNativeInputs, verifyNativeInputs, verifyStagedInputs} from './inputs.mjs'
 
 function cachedArchive(dir, key) {
   if (!fs.lstatSync(dir, {throwIfNoEntry: false})?.isDirectory()) return false
@@ -17,10 +18,14 @@ function cachedArchive(dir, key) {
   return fs.readFileSync(receipt, 'utf8') === JSON.stringify({key, hash: checksum(bytes)}) && bytes
 }
 
-export const verifyCache=(dir,key)=>!!cachedArchive(dir,key)
+export function verifyCache(dir, key) {
+  verifyNativeInputs()
+  return !!cachedArchive(dir, key)
+}
 
 export function prepareCore(source, stage, native) {
-  const {revision, serialization} = expectedBuild
+  const {revision} = expectedBuild
+  stageNativeInputs(stage)
   const env = {...process.env, GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1'}
   for (const name of ['CFLAGS', 'CXXFLAGS', 'CPPFLAGS', 'LDFLAGS', 'CMAKE_TOOLCHAIN_FILE',
     'CMAKE_GENERATOR', 'CMAKE_BUILD_TYPE', 'CC', 'CXX']) delete env[name]
@@ -36,8 +41,9 @@ export function prepareCore(source, stage, native) {
   fs.writeFileSync(libretro, patchRestore(fs.readFileSync(libretro, 'utf8')))
   const battery = join(src, 'src/gba/savedata.c')
   fs.writeFileSync(battery, patchBattery(fs.readFileSync(battery, 'utf8')))
-  const build = {...expectedBuild, patch: checksum(fs.readFileSync(libretro))}
-  const key = fingerprintId(build)
+  if (checksum(fs.readFileSync(libretro)) !== expectedBuild.patch) throw Error('Unexpected restore patch fingerprint')
+  verifyStagedInputs(stage)
+  const key = fingerprintId(expectedBuild)
   const cache = join(native, 'core-' + key)
   const dest = join(stage, 'mgba_libretro.a')
   const verified=cachedArchive(cache,key)
@@ -56,9 +62,10 @@ export function prepareCore(source, stage, native) {
     if (!fs.lstatSync(cache, {throwIfNoEntry: false})) fs.renameSync(fresh, cache)
     else console.warn('Ignored a stale native cache. Kept the original for inspection.')
   }
-  fs.writeFileSync(join(stage, 'build-info.h'),
-    '#define TAMES_BUILD_JSON ' + JSON.stringify(JSON.stringify(build)) + '\n' +
-    '#define TAMES_STATE_VERSION ' + serialization + 'u\n')
+  verifyStagedInputs(stage)
+  run('cc', ...bridgeFlags, '-I' + stage, '-I' + join(src, 'src/platform/libretro'),
+    join(stage, 'bridge.c'), join(stage, 'sound.c'), dest,
+    ...bridgeFrameworks.flatMap(name => ['-framework', name]), '-o', join(stage, 'bridge.dylib'))
 }
 
 if (import.meta.main) prepareCore(...process.argv.slice(2))

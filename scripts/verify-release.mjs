@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import {homedir, tmpdir} from 'node:os'
 import {join, resolve} from 'node:path'
 import {expectedBuild} from '../native/compat.mjs'
+import {verifyNativeInputs} from '../native/inputs.mjs'
 import {suiteInventory} from './suites.mjs'
 
 const root=resolve(import.meta.dirname,'..')
@@ -74,6 +75,8 @@ try {
   run(root,'git','clone','--quiet','--local','--no-hardlinks','--no-checkout','--',root,source)
   run(source,'git','checkout','--quiet','--detach',revision)
   inspectFiles()
+  stage='native inputs'
+  verifyNativeInputs(source)
   stage='suite inventory'
   const {smoke,serial,parallel}=suiteInventory(source)
   check('npm ci offline','npm','ci','--offline','--ignore-scripts','--no-audit','--no-fund')
