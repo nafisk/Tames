@@ -271,21 +271,22 @@ export function exportSave(lock, ref, destination, kind = 'cartridge') {
 
 // A first save may have failed before any generation exists. This path
 // never initializes an index or changes the live resume target.
-export function exportFrozen(lock, snapshot, destination) {
+export function exportFrozen(lock, snapshot, destination, kind='checkpoint') {
+  if (!['cartridge','checkpoint'].includes(kind)) throw Error('Unknown backup type.')
   const game = ownedGame(lock)
   checkGame(snapshot.game, game)
   const capture = ownCapture(snapshot)
   const id = randomBytes(16).toString('hex')
   const record = describeGeneration(game, id, null, capture)
   const manifest = decodeRecord(record, 'manifest', game, id)
-  return exportCopy(lock, destination, 'checkpoint', {id, hash: checksum(record)},
+  return exportCopy(lock, destination, kind, {id, hash: checksum(record)},
     {manifest, payloads: capture.payloads})
 }
 
 // Called by the frozen owner with the live core closed. The trial opens
 // a disposable instance and cannot autosave. A running session supplies
 // its last frozen moment too, even if it has never saved successfully.
-export function prepareAdoption(lock, {adapter, rom, source, backup, frozen}) {
+export function prepareAdoption(lock, {adapter, rom, source, backup, frozen, expectedHash}) {
   const game = ownedGame(lock)
   checkGame(game, {system: adapter.profile.id, digest: checksum(rom)})
   const initial = classifyIndexes(lock)
@@ -297,6 +298,8 @@ export function prepareAdoption(lock, {adapter, rom, source, backup, frozen}) {
   let evidence
   try { evidence = read() }
   catch { return unavailable('unverified-cartridge') }
+  if (expectedHash !== undefined && evidence.ref.hash !== expectedHash)
+    return unavailable('unverified-cartridge')
   if (external && evidence.header.kind !== 'cartridge') return unavailable('expected-cartridge')
   if (!external && !initial.current.index?.histories.some(row =>
     row.current.id === file.id && row.current.hash === file.hash)) return unavailable('unverified-cartridge')

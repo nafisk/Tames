@@ -84,6 +84,10 @@ export async function checkpointService(player, {root, game, session, onFailure,
         message.result?.sequence !== job.sequence || message.result?.session !== session))
       return fail(storageError('ESTALE'))
     state = message.status
+    if (job.op==='slots') {
+      sequence = Math.max(sequence,state.sequence)
+      if (message.result?.position) nextSave=message.result.position.activeMs+5000
+    }
     if (job.op === 'resume') nextSave = job.activeMs + 5000
     if (metrics && job.started !== undefined)
       metrics.save(performance.now() - job.started, message.result?.outcome)
@@ -196,6 +200,17 @@ export async function checkpointService(player, {root, game, session, onFailure,
     return result
   }
 
+  async function drain() {
+    while (active) await active.reply.promise
+    if (!presented || closing || exited || failed || state.closed) throw storageError('EORDER')
+  }
+  async function slots(receipt) {
+    await drain()
+    const job={op:'slots',id:++serial,kind:'slots',receipt,reply:Promise.withResolvers()}
+    send(job)
+    return job.reply.promise
+  }
+
   function operation(op, receipt, activeMs) {
     if (active || closing || exited || (op === 'retry' ? !state.failed : !state.paused))
       throw storageError('EORDER')
@@ -265,7 +280,8 @@ export async function checkpointService(player, {root, game, session, onFailure,
   }
   return Object.freeze({status, takeResume, save:(kind,timing) => save(kind,timing), automatic, close,
     get preparation() { return preparation },
-    attach, activate, publish, preference, recover, park: timing => save('manual',timing,true),
+    attach, activate, publish, preference, drain, slots, recover, park: timing => save('manual',timing,true),
+    releaseCore() { player=undefined },
     retry: () => operation('retry'),
     resumeBranch: (receipt, timing) => operation('resume', receipt, timing?.activeMs)})
 }

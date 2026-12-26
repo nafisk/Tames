@@ -8,6 +8,7 @@ import {checkpointService} from './checkpoints.mjs'
 import {measurements} from './metrics.mjs'
 import {acceptsPresentation} from './startup.mjs'
 import {requireCapability} from './adapter.mjs'
+import {captureMoment,sealSnapshot} from './snapshot.mjs'
 
 const [session, branch] = process.argv.slice(2)
 if (!process.send || !session || !branch) throw Error('Private game channel required.')
@@ -15,6 +16,7 @@ if (!process.send || !session || !branch) throw Error('Private game channel requ
 let player, lock, runner, life, timer, frame, fixture, audio, saves, input
 let metrics, restored = false, pendingPicture, activity, finalReceipt
 let activate, reopen, parked, rollback = false
+let slotAction,slotPending
 let sequence = 0, last = 0, clock = 0, scripted = false, ended = false
 const origin = Number(process.hrtime.bigint()) / 1e6
 const now = () => scripted ? clock : Number(process.hrtime.bigint()) / 1e6 - origin
@@ -104,11 +106,77 @@ async function open(data) {
     if (!saves && !lock) lock = lockGame(game,data.root)
     return start(data, adapter, game, saves?.takeResume())
   }
-  reopen = resume => {
+  reopen = (resume,menuReasons) => {
     player = adapter.open(data.rom)
     saves.attach(player)
-    rollback = true
-    return start(data, adapter, game, resume)
+    rollback = !menuReasons
+    if (!menuReasons) return start(data, adapter, game, resume)
+    const ready=start({...data,resumePaused:menuReasons.includes('wake')},adapter,game,resume)
+    life.event('menu')
+    if (menuReasons.includes('blur')) life.event('blur')
+    if (menuReasons.includes('tiny')) life.event('resize',{columns:0,rows:0})
+    life.event('presented')
+    return ready
+  }
+  slotAction=async request=>{
+    const {action}=request
+    const timing=life.status()
+    if (!timing.reasons.includes('menu') || timing.reasons.some(r=>['present','switch','shutdown'].includes(r)) ||
+        saves?.status().failed || finalReceipt) throw Error('Pause before using slots.')
+    const transfer=['load','undo','trial','adopt'].includes(action)
+    if (!slotPending) {
+      const details=player.describe()
+      requireCapability(details,'slots')
+      if (['exit','copy','retry'].includes(action)) return {status:'unavailable'}
+      if (['inspect','trial','adopt'].includes(action)) requireCapability(details,'import-memory')
+      if (action==='export' && request.kind==='cartridge') requireCapability(details,'export-memory')
+      await saves.drain()
+      const at={frameNumber:timing.frameNumber,activeMs:timing.activeMs,capturedAt:Date.now()}
+      const capture=transfer || ['read','save','replace','export'].includes(action)?
+        captureMoment(player,at):undefined
+      request={...request,timing:at,rom:transfer?data.rom:undefined,snapshot:capture && sealSnapshot(capture)}
+      if (action==='read') request.snapshot=undefined
+      if (transfer) {
+        // The locked worker may now use the single native instance for
+        // a trial or a protected load. The source stays sealed in RAM.
+        slotPending={...at,snapshot:request.snapshot}
+        clearTimeout(timer)
+        audio.close()
+        player.close()
+        saves.releaseCore()
+        player=undefined
+      } else slotPending={}
+      if (action==='read') {
+        const {payloads,clock,cartridge}=capture
+        const result=await saves.slots(request)
+        slotPending=undefined
+        return {...result,game,clock,cartridge,portable:details.portableMemory,
+          size:payloads.battery?.length ?? 0,bytes:Object.values(payloads).reduce((n,b)=>n+b.length,0)}
+      }
+    } else if (action==='copy') {
+      return saves.slots({action,destination:request.destination})
+    } else if (action!=='retry') return {status:'uncertain'}
+    const result=slotPending.decided ?? await saves.slots(request)
+    if (result.status==='uncertain') return result
+    if (!player) {
+      const position=result.position ?? slotPending
+      for (const [part,bytes] of Object.entries(position.snapshot.payloads))
+        if (!Buffer.isBuffer(bytes)) position.snapshot.payloads[part]=Buffer.from(bytes)
+      // Never repeat a committed load when reopening the local core fails.
+      try { reopen(position,timing.reasons) }
+      catch {
+        slotPending.decided=result
+        clearTimeout(timer)
+        audio?.close()
+        player?.close()
+        saves.releaseCore()
+        player=undefined
+        return {status:'uncertain'}
+      }
+      delete result.position
+    }
+    slotPending=undefined
+    return result
   }
   return data.standby ? {game, reserved:true} : activate()
 }
@@ -180,6 +248,19 @@ async function dispatch(command) {
     if (parked && action === 'release-source') {
       await release()
       return reply(command,'result',{released:true}, () => stop())
+    }
+    if (slotPending && action==='event' && ['blur','focus','resize'].includes(data.type)) {
+      life.event(data.type,{...data,at})
+      return reply(command,'result',{pending:true})
+    }
+    if (action==='slots' && slotPending && data.action==='exit' && data.confirmed==='exit') {
+      await release(true)
+      return reply(command,'result',{result:{status:'discarded'}},()=>stop())
+    }
+    if (action==='slots' && slotAction && !parked) return reply(command,'result',{result:await slotAction(data)})
+    if (slotPending) {
+      if (action==='status') return reply(command,'result',{pending:true})
+      throw Error('Resolve the slot change before continuing.')
     }
     if (!player) throw Error('No open game.')
     if (finalReceipt && !['status','close','metrics'].includes(action))
