@@ -36,7 +36,9 @@ def read_terminal(scale, delay=False):
         if not scale:
             continue
         if image:
-            reply = b"EINVAL:refused" if scale in ("deny", "sixel") else b"OK"
+            if scale == "sixel":
+                continue
+            reply = b"EINVAL:refused" if scale == "deny" else b"OK"
             os.write(master, b"\x1b_Gi=" + image + b";" + reply + b"\x1b\\")
         elif kind == b"14t":
             if delay:
@@ -50,7 +52,7 @@ def read_terminal(scale, delay=False):
         elif kind == b"?1004$p":
             os.write(master, b"\x1b[?1004;1$y")
         else:
-            os.write(master, b"\x1b[?1;4c" if scale == "sixel" else b"\x1b[?1;2c")
+            os.write(master, b"\x1b[?64;1;4;22c" if scale == "sixel" else b"\x1b[?1;2c")
 
 def doctor(mode):
     captured.clear()
@@ -194,7 +196,9 @@ with tempfile.TemporaryDirectory() as root:
                     assert output["video"] == "Blocks" and "retry" in output["method"], result
                     assert b"a=t," not in captured[mark:]
                     if mode == "sixel":
-                        assert result["graphics"] == "sixel"
+                        assert result["graphics"] == result["protocol"] == "sixel"
+                        assert "Sixel size limit" in output["method"]
+                        assert not re.search(rb"\x1bP[0-9;]*q",captured[mark:])
             os.write(master, b"d")
             assert child.wait(timeout=5) == 0
         finally:

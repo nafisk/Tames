@@ -319,3 +319,21 @@ test('large Sharp falls back to native without smoothing and reduced Blocks reta
   for (const line of lines) for (const span of line.spans) assert.equal(rgbToHex(span.bg), '#123456')
   assert.equal(player.ui.smooth, true)
 })
+
+test('Sixel receives all four original RGB colors before palette reduction',async t=>{
+  const {view,player,caps,image,start,setPixels}=await fixture(t)
+  view.resize(64,20)
+  setPixels({width:256,height:140})
+  Object.assign(caps,{kitty_graphics:false,sixel:true})
+  Object.assign(player.ui,{video:'Sharp',layout:'Fill'})
+  const colors=[0xffef372a,0xff0dec72,0xff1524ea,0xffefaa05]
+  const source=Uint32Array.from({length:240*160},(_,i)=>colors[Math.floor(i%240/64)])
+  player.game.pixels.set(source)
+  const screen=start()
+  assert.equal(screen.draw(true).protocol,'sixel')
+  await view.renderOnce()
+  const raw=image().raw()
+  assert.deepEqual([raw.width,raw.height],[256,133])
+  verifyNearest(raw,source,240,160)
+  assert.deepEqual(player.game.pixels,source)
+})

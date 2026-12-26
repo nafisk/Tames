@@ -37,18 +37,19 @@ def record(folder):
 
 class Terminal:
     def __init__(self, env, args=(), name="tames", size=(80,24), graphics=True, releases=True, checkout=ROOT,
-                 executable=None):
+                 executable=None,cell=(8,16)):
         self.master,self.slave = pty.openpty()
         self.original = termios.tcgetattr(self.slave)
         self.pending,self.output = bytearray(),bytearray()
         self.graphics,self.releases = graphics,releases
+        self.cw,self.ch=cell
         self.resize(*size, notify=False)
         self.child = subprocess.Popen([executable or checkout/".native"/"bin"/name, *args], cwd=checkout, env=env, stdin=self.slave,
             stdout=self.slave, stderr=subprocess.PIPE, start_new_session=True)
 
     def resize(self, cols, rows, notify=True):
         self.cols,self.rows = cols,rows
-        fcntl.ioctl(self.slave,termios.TIOCSWINSZ,struct.pack("HHHH",rows,cols,cols*8,rows*16))
+        fcntl.ioctl(self.slave,termios.TIOCSWINSZ,struct.pack("HHHH",rows,cols,cols*self.cw,rows*self.ch))
         if notify:
             self.child.send_signal(signal.SIGWINCH)
 
@@ -74,16 +75,18 @@ class Terminal:
             image,kind = match.groups()
             del self.pending[:match.end()]
             if image:
-                self.send(b"\x1b_Gi="+image+(b";OK\x1b\\" if self.graphics else b";EINVAL\x1b\\"))
+                if self.graphics=='sixel':
+                    continue  # A Sixel-only terminal ignores Kitty APCs.
+                self.send(b"\x1b_Gi="+image+(b";OK\x1b\\" if self.graphics is True else b";EINVAL\x1b\\"))
             elif kind==b"14t":
-                self.send(f"\x1b[4;{self.rows*16};{self.cols*8}t".encode())
+                self.send(f"\x1b[4;{self.rows*self.ch};{self.cols*self.cw}t".encode())
             elif kind==b"?u":
                 if self.releases:
                     self.send(b"\x1b[?11u")
             elif kind==b"?1004$p":
                 self.send(b"\x1b[?1004;1$y")
             else:
-                self.send(b"\x1b[?1;2c")
+                self.send(b"\x1b[?64;1;4;22c" if self.graphics=='sixel' else b"\x1b[?1;2c")
         if len(self.pending)>16384:
             del self.pending[:-8192]
 

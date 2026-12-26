@@ -16,6 +16,7 @@ import termios
 import time
 import zlib
 from fixtures.candidate import Terminal, record, command
+from fixtures.raster import check_rasters
 
 
 def resize(fd, cols, rows):
@@ -143,6 +144,7 @@ def check_forced_text(env):
 
 
 def main():
+    check_rasters()
     with tempfile.TemporaryDirectory(prefix="termgba-pty-") as home:
         env = dict(PATH=os.environ["PATH"], HOME=home, TERMGBA_HOME=home,
                    TERM="xterm-256color", TERM_PROGRAM="rex", COLORTERM="truecolor")
