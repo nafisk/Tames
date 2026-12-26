@@ -2,6 +2,12 @@
 
 Use [93782b6](https://github.com/nafisk/Tames/commit/93782b61f4d8bbf9ed053a74699d96744f434d23) for historical save fixtures. It writes version 1 checkpoints with four possible appearance values and lets a saved demo become the resume target. A separate local experiment removes filters and saves only style zero. Generating fixtures from the published revision preserves all four cases.
 
+## Generate fixtures for migration tests
+
+From the current source tree, run `node --experimental-ffi --test v1.test.mjs`. Keep the pinned Tames commit in local Git history and the mGBA checkout in the location below. The first run builds a private copy of the old writer and bridge in `.native`. The generator uses only local Git objects. It creates each game and its saves inside a temporary directory and removes them after the test.
+
+For each historical style the test compares a restored session with uninterrupted play. It checks the saved picture, the fixture's response to the next six inputs, the cartridge bytes after a new write and the result of reopening a second time.
+
 ## Reference environment
 
 The reference run used macOS 27.2.1 on arm64, Node 26.13.0, npm 11.20.0, OpenTUI 0.9.19, Git 2.56.1, CMake 4.4.5, Apple Clang 21.0.0, macOS SDK 27.3 and Python 3.11.0. It reused installed JavaScript dependencies with the same lockfile and rebuilt the native bridge from pinned source.
