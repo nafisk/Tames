@@ -8,8 +8,12 @@ if (!isMainThread && workerData?.root && process.env.TAMES_HOME === workerData.r
   const sync = fs.fsyncSync
   fs.fsyncSync = fd => {
     if (fs.existsSync(marker)) {
+      const scenario = fs.readFileSync(marker, 'utf8')
       fs.unlinkSync(marker)
-      process.kill(process.pid, 'SIGKILL')
+      if (scenario === 'double-term') {
+        process.kill(process.pid, 'SIGTERM')
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 120)
+      } else process.kill(process.pid, 'SIGKILL')
     }
     return sync(fd)
   }

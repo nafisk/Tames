@@ -23,8 +23,8 @@ if (process.argv[3] === 'measure') {
 }
 await runner.request('event', {type: 'presented'})
 const sample = await runner.request('advance', {}, 75)
-if (process.argv[3] === 'interrupt')
-  writeFileSync(join(root, 'interrupt-final-checkpoint'), '', {flag: 'wx'})
+if (['interrupt', 'double-term'].includes(process.argv[3]))
+  writeFileSync(join(root, 'interrupt-final-checkpoint'), process.argv[3], {flag: 'wx'})
 report({view: view.pid, runner: runner.pid, frame: sample.status.frameNumber, raw: process.stdin.isRaw})
 const result = await owner.closed
 lockGame(runner.ready.game, root).close()

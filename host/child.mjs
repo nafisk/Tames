@@ -40,9 +40,11 @@ async function stop(code = 0) {
 process.once('disconnect', () => stop())
 // The foreground controller owns the final save for process-group signals.
 for (const signal of ['SIGHUP', 'SIGINT', 'SIGQUIT']) process.on(signal, () => {})
-process.once('SIGTERM', () => {
-  // Allow the parent's matching TERM to reach the ordered close first.
-  setTimeout(() => { if (!life?.status().reasons.includes('shutdown')) stop(1) }, 500).unref()
+let termination
+process.on('SIGTERM', () => {
+  // Give the controller its full save window. Repeat signals must neither
+  // reset that deadline nor restore SIG_DFL in the middle of publication.
+  termination ??= setTimeout(() => stop(1), 2500).unref()
 })
 
 async function advance(until) {
