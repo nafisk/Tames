@@ -55,9 +55,10 @@ async function component(probe, fix) {
 
 export async function doctor({env = process.env, root = storageRoot(env), terminal = {}, probes = {},
   liveAudio, liveBuild} = {}) {
+  const {audio:audioPath,...coreProbes} = probes
   const [build, audio] = await Promise.all([
-    component(() => liveBuild ?? inspectBuild(probes), 'Run npm run core from the Tames checkout.'),
-    component(() => liveAudio ?? inspectAudio(probes), 'Run sh build-core.sh --audio-probe and check Mac sound settings.')
+    component(() => liveBuild ?? inspectBuild(coreProbes), 'Run npm run core from the Tames checkout.'),
+    component(() => liveAudio ?? inspectAudio({audio:audioPath,run:probes.run}), 'Run sh build-core.sh --audio-probe and check Mac sound settings.')
   ])
   return {build, storage: storage(env, root), ...terminalReport(terminal), audio}
 }

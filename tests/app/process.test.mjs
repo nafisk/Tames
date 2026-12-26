@@ -13,6 +13,7 @@ import {storageFixture} from '../fixtures/storage.mjs'
 import {keypadRom, keypadLog} from '../fixtures/keypad.mjs'
 import {simulated} from '../fixtures/console.mjs'
 import {lockGame} from '../../src/data/lock.mjs'
+import {prepareBoundary} from '../../src/systems/registry.mjs'
 
 async function play(t, root, settings = {}) {
   const client = await openRunner({root, rom: keypadRom(), scripted: true, audioSink: 'silent', ...settings})
@@ -84,8 +85,12 @@ test('a duplicate operation and stale session or branch never mutate game state'
   const replies = []
   child.on('message', msg => replies.push(msg))
   const result = once(child, 'message')
-  send(1, 'open', {origin: 0, purpose: 'play', rom: keypadRom(), root: dir, scripted: true})
-  assert.equal((await result)[0].type, 'ready')
+  const rom = keypadRom(), system = 'gba'
+  const {identity} = prepareBoundary({system, rom})
+  send(1, 'open', {origin: 0, purpose: 'play', rom:new Uint8Array(rom), root: dir, scripted: true, system, identity})
+  const [ready] = await result
+  assert.equal(ready.type, 'ready')
+  assert.deepEqual(ready.identity, identity)
   const done = once(child, 'message')
   send(1, 'event', {type: 'presented'})
   send(2, 'event', {type: 'menu'}, {session: 'previous'})
@@ -247,4 +252,129 @@ test('a stopped OpenTUI child cannot block controller input or a real GBA tap', 
   assert.ok(bytes.lastIndexOf('\x1b[?1004$p') > bytes.indexOf('screen054'))
   assert.ok(bytes.includes('\x1b[?1049h') && bytes.includes('\x1b[?1049l'))
   await runner.close()
+})
+
+test('a runner refuses changed ROM and build identities and injected paths before any save', async t => {
+  const {dir, snapshot} = storageFixture(t)
+  const rom = keypadRom(), system = 'gba'
+  const {identity} = prepareBoundary({rom, system})
+  const options = {rom, system, identity, root:dir, scripted:true}
+  const before = snapshot()
+  for (const change of [
+    {identity:{...identity, digest:'0'.repeat(64)}},
+    {identity:{...identity, buildId:'0'.repeat(64)}},
+    {system:'unknown'},
+    {identity:{...identity, bridge:'../bridge.dylib'}},
+    {module:'../untrusted.mjs'},
+    {route:{bridge:'../untrusted.dylib'}}
+  ]) {
+    await assert.rejects(openRunner({...options, ...change}))
+    const child = fork(new URL('../../src/app/v1-entry.mjs', import.meta.url), ['runner', 'session', 'branch'],
+      {serialization:'advanced', stdio:['ignore', 'ignore', 'ignore', 'ipc']})
+    const exit = once(child, 'exit')
+    const timeout = setTimeout(() => child.kill('SIGKILL'), 5000).unref()
+    try {
+      const result = once(child, 'message')
+      child.send({session:'session', branch:'branch', action:'open', sequence:1, at:0,
+        data:{...options, ...change, purpose:'play', origin:0}})
+      const [reply] = await Promise.race([result, exit.then(() => { throw Error('Missing rejection.') })])
+      assert.equal(reply.type, 'failure')
+      assert.deepEqual(await exit, [1, null])
+    } finally {
+      clearTimeout(timeout)
+      if (child.connected) child.disconnect()
+      await exit
+    }
+    assert.deepEqual(snapshot(), before)
+  }
+})
+
+test('the save worker checks a launch identity before claiming any files', async t => {
+  const {Worker} = await import('node:worker_threads')
+  const {dir, snapshot} = storageFixture(t)
+  const {game,identity,descriptor} = prepareBoundary({system:'gba',rom:keypadRom()})
+  const before = snapshot()
+  const request = {game,identity,root:dir,build:descriptor.defaultBuild,session:'worker'}
+  const {testRom} = await import('../../src/diagnostics/test-rom.mjs')
+  const {writeFileSync} = await import('node:fs')
+  const path = join(dir,'..','different.gba')
+  writeFileSync(path,testRom())
+  const wrong = {...request.build,abi:request.build.abi+1}
+  const {fingerprintId} = await import('../../src/contracts/records.mjs')
+  for (const change of [
+    {identity:{...identity,digest:'0'.repeat(64)}},
+    {build:wrong},
+    {build:wrong,identity:{...identity,buildId:fingerprintId(wrong)}},
+    {bridge:'../alternate.dylib'},
+    {module:'../untrusted.mjs'},
+    {route:{demo:true}},
+    {route:{module:'../another.mjs',demo:true}},
+    {standby:true,route:{path}},
+    {game:{...game,system:'other'},identity:{...identity,system:'other'}},
+    {identity:{...identity,module:'../another.mjs'}}
+  ]) {
+    const worker = new Worker(new URL('../../src/data/worker-entry.mjs',import.meta.url),
+      {workerData:{...request,...change}})
+    try {
+      const [reply] = await once(worker,'message')
+      assert.ok(reply.error)
+      assert.deepEqual(snapshot(),before)
+    } finally { await worker.terminate() }
+  }
+})
+
+test('the save worker refuses a foreign capture before changing the active history', async t => {
+  const {Worker} = await import('node:worker_threads')
+  const {dir, snapshot} = storageFixture(t)
+  const {game,identity,descriptor} = prepareBoundary({system:'gba',rom:keypadRom()})
+  const build = descriptor.defaultBuild
+  const worker = new Worker(new URL('../../src/data/worker-entry.mjs',import.meta.url),
+    {workerData:{game,identity,root:dir,build,session:'writer'}})
+  try {
+    const [{ready,status}] = await once(worker,'message')
+    assert.equal(ready,true)
+    const before = snapshot()
+    let id=0
+    for (const bad of [{game,build:{...build,abi:build.abi+1}}, {game:{...game,digest:'0'.repeat(64)},build}]) {
+      for (const op of ['submit','slots','copy']) {
+        const response = once(worker,'message')
+        worker.postMessage({id:++id,op,request:{...status,kind:'manual',sequence:1,action:'save',snapshot:bad}})
+        const [reply] = await response
+        assert.equal(reply.error,bad.game===game?'EINCOMPATIBLE':'EIDENTITY')
+        assert.equal(reply.status.failed,false)
+        assert.deepEqual(snapshot(),before)
+      }
+    }
+  } finally { await worker.terminate() }
+})
+
+test('recovery refuses an unknown game or a changed identity before performing an action', async t => {
+  const {recoveryOwner} = await import('../../src/app/recovery.mjs')
+  const {dir,snapshot} = storageFixture(t)
+  const {identity,game} = prepareBoundary({system:'gba',rom:keypadRom()})
+  const before = snapshot()
+  assert.throws(()=>recoveryOwner(dir,{game:{...game,system:'other'}}),{code:'EUNSUPPORTED'})
+  const child = fork(new URL('../../src/app/v1-entry.mjs',import.meta.url),['recovery'],
+    {serialization:'advanced',stdio:['ignore','ignore','ignore','ipc']})
+  const exit = once(child,'exit')
+  const timer = setTimeout(()=>child.kill('SIGKILL'),5000).unref()
+  async function send(op,id) {
+    const next = once(child,'message')
+    child.send({op,data:{root:dir,inspectOnly:true},identity:id})
+    const [reply] = await Promise.race([next,exit.then(()=>{throw Error('No recovery reply.')})])
+    return reply
+  }
+  try {
+    assert.equal((await send('open',{...identity,system:'other'})).error.code,'EUNSUPPORTED')
+    assert.deepEqual(snapshot(),before)
+    assert.deepEqual((await send('open',identity)).identity,identity)
+    const held = snapshot()
+    assert.equal((await send('cancel',{...identity,digest:'0'.repeat(64)})).error.code,'EIDENTITY')
+    assert.deepEqual(snapshot(),held)
+    assert.deepEqual((await send('cancel',identity)).identity,identity)
+  } finally {
+    clearTimeout(timer)
+    if (child.connected) child.disconnect()
+    await exit
+  }
 })

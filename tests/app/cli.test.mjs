@@ -147,7 +147,7 @@ test('inspection excludes raw probe errors and damaged catalog data', async t =>
   assert.doesNotMatch(response.out, /SECRET/)
   assert.equal(JSON.parse(response.out).audio.status, 'failed')
   const missing = await inspectCommand(parseCommand(['doctor', '--json']),
-    {env: f.env, probes: {bridge: join(f.root, 'SECRET')}})
+    {env: f.env, probes: {run:async () => ({status:'missing',output:'SECRET'})}})
   assert.equal(JSON.parse(missing.out).build.status, 'missing')
   writeFileSync(join(f.dir, 'library.json'), 'SECRET', {mode: 0o600})
   const before = f.snapshot()

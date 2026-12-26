@@ -1,5 +1,6 @@
 import {Worker, isMarkedAsUntransferable} from 'node:worker_threads'
 import {sealSnapshot} from '../contracts/snapshot.mjs'
+import {boundaryIdentity, checkBoundary} from '../contracts/records.mjs'
 import {captureMoment} from './snapshot.mjs'
 import {recoveryFailure} from '../data/storage/recovery.mjs'
 
@@ -12,7 +13,9 @@ function storageError(code) {
 export async function checkpointService(player, {root, game, session, onFailure, metrics, route, build, standby = false,
   launch = workerData => new Worker(new URL('../data/worker-entry.mjs', import.meta.url), {workerData})}) {
   if (!route && !player.describe().snapshots) return null
-  const worker = launch({root, game, session, build: route ? build : player.describe().build, route, standby})
+  const native = route ? build : player.describe().build
+  const identity = boundaryIdentity(game,native)
+  const worker = launch({root, game, identity, session, build:native, route, standby})
   let preparation, presented = !route, failedMoment, reserved = false
   const claim = standby && Promise.withResolvers()
   const ready = Promise.withResolvers(), joined = Promise.withResolvers()
@@ -61,6 +64,10 @@ export async function checkpointService(player, {root, game, session, onFailure,
 
   worker.on('message', message => {
     if (!state) {
+      if (message.ready || message.reserved) {
+        try { checkBoundary(message.identity,identity) }
+        catch (error) { return fail(error) }
+      }
       if (standby && message.reserved && message.session === session && !reserved) {
         reserved = true
         claim.resolve()

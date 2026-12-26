@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {join} from 'node:path'
 import {chmodSync, symlinkSync} from 'node:fs'
 import {doctor} from '../../src/app/doctor.mjs'
-import {capture} from '../../src/app/probe.mjs'
+import {capture, inspectBuild} from '../../src/app/probe.mjs'
 import {expectedBuild} from '../../src/systems/mgba/compat.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
 
@@ -23,7 +23,7 @@ test('the real build is measured in isolation without a game, storage writes or 
     assert.ok(result[name].fix)
   }
   assert.ok(['available', 'no-output', 'failed', 'timeout'].includes(result.audio.status))
-  const absent = await doctor({env: f.env, probes: {bridge: join(f.root, 'missing')}})
+  const absent = await doctor({env: f.env, probes: fake(() => ({status:'missing'}))})
   assert.equal(absent.build.status, 'missing')
   assert.ok(absent.build.fix)
   assert.notEqual(absent.audio.status, 'missing')
@@ -81,4 +81,21 @@ test('save location is a label, and unsafe or unused storage stays untouched', a
   assert.ok(unsafe.fix)
   assert.equal(unsafe.status, 'unavailable')
   assert.deepEqual(f.snapshot(), [])
+})
+
+test('a build probe only sends a built-in system ID to the subprocess', async () => {
+  for (const request of [{bridge:'../bad.dylib'}, {audio:'other'}, {system:'../bridge.dylib'}, {system:'simulated'},
+    {system:'gba',module:'other.mjs'}]) {
+    const result = await inspectBuild({...request,run:()=>assert.fail('Unexpected process')})
+    assert.equal(result.status,'incompatible')
+  }
+  const status = await inspectBuild({run:async (command,args) => {
+    assert.equal(command,process.execPath)
+    assert.equal(args.at(-1),'gba')
+    const {status,output} = await capture(command,[...args.slice(0,-1),'../bridge.dylib'])
+    assert.equal(status,'failed')
+    assert.equal(output,undefined)
+    return ok(healthy)
+  }})
+  assert.equal(status.status,'ready')
 })

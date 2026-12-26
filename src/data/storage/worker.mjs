@@ -10,19 +10,31 @@ import {inspectRecovery, readRecoveryChoice} from './recovery.mjs'
 import {saveWriter} from './writer.mjs'
 import {generationSnapshot} from '../../contracts/snapshot.mjs'
 import {slotService} from './slot-service.mjs'
+import {boundaryIdentity, checkBoundary, checkGame, checkWorkerFields} from '../../contracts/records.mjs'
+import {registry} from '../../systems/registry.mjs'
 
-export async function runStorageWorker(port, workerData, prepareLaunch) {
-  const {game, build, root = home, session, route} = workerData
+export async function runStorageWorker(port, workerData, prepareLaunch, systems = registry) {
+  const {game, build, identity, root = home, session, route} = workerData
   let lock, writer, launch, published, preferences, slots
   function status() {
     return {...writer.status(), uncertain: publicationPending(lock) || !!published,
       launchCommitted: ['target','recorded','library-failed'].includes(published?.status)}
   }
   async function open() {
+    checkBoundary(identity,boundaryIdentity(game,build))
+    checkWorkerFields(workerData)
+    const {profile} = systems.verifyBoundary(identity,{build})
+    // Refuse a different destination before asking the source to park.
+    // Launch rechecks the file under the lock after activation.
+    if (route?.demo) {
+      const {testRom} = await import('../../diagnostics/test-rom.mjs')
+      if (game.system !== 'gba') throw Error('Invalid diagnostic route.')
+      checkGame(profile.identify(testRom()),game)
+    } else if (route) checkGame(profile.probe(route.path).identity,game)
     lock = lockGame(game, root)
     if (workerData.standby) {
       // Claim the destination without opening even a temporary migration core.
-      port.postMessage({reserved:true, session})
+      port.postMessage({reserved:true, session, identity})
       const start = await new Promise(resolve => port.once('message', resolve))
       if (start?.op !== 'activate' || start.session !== session) throw Error('Reservation cancelled.')
       lock.assertHeld()
@@ -43,7 +55,7 @@ export async function runStorageWorker(port, workerData, prepareLaunch) {
       resume = {frameNumber, activeMs, snapshot: generationSnapshot(current, report.checkpoint.ref)}
     }
     writer = saveWriter(lock, {session, compress: true})
-    port.postMessage({ready: true, status: status(), resume, launch: launch?.details})
+    port.postMessage({ready: true, identity, status: status(), resume, launch: launch?.details})
   }
 
   try {
@@ -51,6 +63,10 @@ export async function runStorageWorker(port, workerData, prepareLaunch) {
     port.on('message', async ({id, op, request}) => {
       try {
         let result
+        const snapshot = op === 'present' ? request : request?.snapshot
+        if (snapshot) checkBoundary(boundaryIdentity(snapshot.game,snapshot.build),identity)
+        if (op === 'slots' && request?.rom !== undefined)
+          systems.verifyBoundary(identity,{rom:request.rom})
         if (op === 'release') {
           lock.close({abandon: request.abandon})
           port.close()

@@ -1,18 +1,18 @@
 import {fork} from 'node:child_process'
 import {dirname} from 'node:path'
 import {verifyRestoredMoment} from '../runtime/snapshot.mjs'
-import {readGba} from '../systems/identity.mjs'
-import {expectedBuild} from '../systems/mgba/compat.mjs'
+import {resolveSystem, verifyBoundary} from '../systems/registry.mjs'
 import {lockGame} from '../data/lock.mjs'
 import {beginMigration,verifyBarrier,checkLegacyInputs,legacyInputs} from '../data/upgrade/legacy.mjs'
 import {classifyIndexes} from '../data/storage/index.mjs'
 import {recoveryOptions,restoreEarlier} from '../data/storage/recovery.mjs'
 import {backupGame,prepareAdoption} from '../data/storage/portable.mjs'
-import {checkGame} from '../contracts/records.mjs'
+import {boundaryIdentity, checkBoundary, checkGame} from '../contracts/records.mjs'
 
 // The controller never opens a core or stores recovery bytes. A single
 // short-lived child owns the game until confirmation or cancellation.
 export function recoveryOwner(root,entry,{inspectOnly=false}={}) {
+  const identity=boundaryIdentity(entry.game,resolveSystem(entry.game.system).defaultBuildId)
   const child=fork(new URL('./v1-entry.mjs',import.meta.url),['recovery'],{execArgv:['--experimental-ffi'],
     stdio:['ignore','ignore','ignore','ipc'],serialization:'advanced'})
   let pending,closed=false
@@ -29,19 +29,22 @@ export function recoveryOwner(root,entry,{inspectOnly=false}={}) {
     const job=pending
     pending=undefined
     if (reply.error) job?.reject(Object.assign(Error('Recovery unavailable.'),reply.error))
-    else job?.resolve(reply.value)
+    else {
+      try { checkBoundary(reply.identity,identity); job?.resolve(reply.value) }
+      catch (error) { job?.reject(error); void close() }
+    }
   })
   function request(op,data={}) {
     if (closed || pending) throw Error('Finish the current recovery action first.')
     pending=Promise.withResolvers()
-    child.send({op,data},error=>{if(error) child.kill()})
+    child.send({op,data,identity},error=>{if(error) child.kill()})
     return pending.promise
   }
   async function close() {
     if (!closed && child.connected) { closed=true; child.disconnect() }
     await exit.promise
   }
-  const ready=request('open',{root,game:entry.game,path:entry.path,inspectOnly}).catch(async error=>{
+  const ready=request('open',{root,path:entry.path,inspectOnly}).catch(async error=>{
     await close()
     throw error
   })
@@ -49,9 +52,9 @@ export function recoveryOwner(root,entry,{inspectOnly=false}={}) {
 }
 
 export function startRecovery() {
-  let lock,game,path,details,trial,inspectOnly
+  let lock,game,path,details,trial,inspectOnly,identity,descriptor
   function file() {
-    const data=readGba(path)
+    const data=descriptor.profile.probe(path)
     checkGame(data.identity,game)
     return data.rom
   }
@@ -70,22 +73,29 @@ export function startRecovery() {
       lock.assertHeld()
     } finally { migration.close() }
   }
-  async function run(op,data) {
+  async function run(op,data,received) {
     if (op==='open' && !lock) {
-      game=data.game
+      const verified=verifyBoundary(received)
+      game=verified.game
+      identity=verified.identity
+      descriptor=verified.descriptor
       path=data.path
       inspectOnly=data.inspectOnly
       lock=lockGame(game,data.root)
-      details=recoveryOptions(lock,expectedBuild)
+      details=recoveryOptions(lock,descriptor.defaultBuild)
       return details
     }
+    if (!lock) throw Error('No recovery owner.')
+    checkBoundary(received,identity)
     if (op==='copy') return backupGame(lock,data.destination)
     if (op==='cancel') { trial?.cancel(); trial=undefined; return }
     if (op==='restore' && details.earlier) {
       guard()
       const {mgba,nativeBuild}=await import('../systems/mgba/mgba.mjs')
       const rom=file()
-      return restoreEarlier(lock,{build:nativeBuild(),shown:details.report,
+      const build=nativeBuild()
+      verifyBoundary(identity,{build})
+      return restoreEarlier(lock,{build,shown:details.report,
         verify:(position,ref)=>verifyRestoredMoment(mgba,rom,position,ref),
         destination:data.destination,confirmed:data.confirmed})
     }
@@ -110,10 +120,10 @@ export function startRecovery() {
     }
     throw Error('Recovery action unavailable.')
   }
-  process.on('message',async ({op,data})=>{
+  process.on('message',async ({op,data,identity:received})=>{
     try {
-      const value=await run(op,data)
-      if (process.connected) process.send({value})
+      const value=await run(op,data,received)
+      if (process.connected) process.send({value,identity})
     } catch(error) {
       if (process.connected) process.send({error:{code:error.code??'ERECOVERY',owner:error.owner}})
     }

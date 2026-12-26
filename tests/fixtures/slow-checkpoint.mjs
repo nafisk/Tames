@@ -5,6 +5,9 @@ import {syncBuiltinESMExports} from 'node:module'
 import {workerData} from 'node:worker_threads'
 
 const gate = new Int32Array(workerData.gate)
+const {fail} = workerData
+delete workerData.gate
+delete workerData.fail
 const compress = zlib.deflateRawSync, sync = fs.fsyncSync
 function wait(stage) {
   Atomics.store(gate, 0, stage)
@@ -26,7 +29,7 @@ zlib.deflateRawSync = (...args) => {
 fs.fsyncSync = fd => {
   if (writing && Atomics.load(gate, 0) === 1) {
     wait(2)
-    if (workerData.fail) throw Object.assign(Error('Disk full'), {code: 'ENOSPC'})
+    if (fail) throw Object.assign(Error('Disk full'), {code: 'ENOSPC'})
   }
   return sync(fd)
 }

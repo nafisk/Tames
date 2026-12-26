@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import {homedir} from 'node:os'
 import {extname, isAbsolute, join, resolve} from 'node:path'
-import {systems} from '../../systems/profile.mjs'
+import {profileForExtension} from '../../systems/registry.mjs'
 import {home} from '../root.mjs'
 import {starterForGame} from '../../../starters/registry.mjs'
 import {gameKey, libraryEntry, peekCatalog, updateCatalog} from './catalog.mjs'
@@ -30,7 +30,7 @@ function stage(path, expectedSystem) {
     if (stat.isSymbolicLink()) return {path, status: 'skipped', reason: 'Link'}
     if (!stat.isFile())
       return {path, status: 'skipped', reason: stat.isDirectory() ? 'Nested folder' : 'Not a regular file'}
-    const profile = systems.find(system => system.extension === extname(path).toLowerCase())
+    const profile = profileForExtension(extname(path))
     if (!profile) return {path, status: 'unsupported', reason: 'Unsupported file type'}
     if (expectedSystem && profile.id !== expectedSystem)
       return {path, status: 'unsupported', reason: 'Different console (' + profile.name + ')'}

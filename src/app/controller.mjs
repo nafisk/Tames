@@ -1,5 +1,7 @@
 import {fork} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
+import {checkBoundary, checkGame, checkRunnerFields} from '../contracts/records.mjs'
+import {prepareBoundary, verifyBoundary} from '../systems/registry.mjs'
 
 const monotonic = () => Number(process.hrtime.bigint()) / 1e6
 
@@ -13,6 +15,24 @@ export function matchesReply(request, reply) {
 // anything. Each play or recovery session gets one private IPC endpoint.
 export async function openRunner({purpose = 'play', scripted = false, onSaveFailure, ...options}) {
   if (!['play', 'recovery'].includes(purpose)) throw RangeError('Invalid runner purpose.')
+  checkRunnerFields(options)
+  const {system = 'gba', rom} = options
+  const prepared = scripted && system === 'simulated' ? null : prepareBoundary({system, rom})
+  if (options.identity !== undefined) checkBoundary(options.identity, prepared?.identity)
+  const identity = prepared?.identity
+  function checked(reply) {
+    if (prepared) {
+      checkBoundary(reply.identity, identity)
+      checkGame(reply.game, prepared.game)
+      if (reply.type !== 'ready' || !!reply.reserved !== (reply.action === 'open' && !!options.standby))
+        throw Error('Unexpected runner readiness.')
+      if (!reply.reserved) {
+        if (reply.info?.system !== system || !reply.info.build) throw Error('Missing adapter identity.')
+        verifyBoundary(reply.identity, {build:reply.info.build})
+      }
+    }
+    return reply
+  }
   const session = randomUUID(), branch = randomUUID()
   const origin = scripted ? 0 : monotonic()
   const now = () => monotonic() - origin
@@ -52,7 +72,10 @@ export async function openRunner({purpose = 'play', scripted = false, onSaveFail
     if (!op || !matchesReply(op.request, reply)) return
     pending.delete(reply.sequence)
     if (reply.type === 'failure') op.reject(Object.assign(Error(reply.message), reply))
-    else op.resolve(reply)
+    else if (['open', 'activate', 'rollback'].includes(op.request.action)) {
+      try { op.resolve(checked(reply)) }
+      catch (error) { op.reject(error); stop() }
+    } else op.resolve(reply)
   })
 
   async function request(action, data = {}, at = scripted ? last : now()) {
@@ -103,7 +126,7 @@ export async function openRunner({purpose = 'play', scripted = false, onSaveFail
   }
   const deadline = setTimeout(stop, 10000).unref()
   try {
-    let ready = await request('open', {...options, purpose, scripted, origin})
+    let ready = await request('open', {...options, system, identity, purpose, scripted, origin})
     async function activate() {
       if (!ready.reserved) throw Error('No reserved game.')
       const timer = setTimeout(stop,10000).unref()

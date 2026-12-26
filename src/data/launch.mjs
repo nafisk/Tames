@@ -9,7 +9,7 @@ import {readActivity, recordOpen} from './storage/activity.mjs'
 import {classifyIndexes, retryPublication} from './storage/index.mjs'
 import {resolveTransition} from './storage/transition.mjs'
 import {inspectRecovery, recoveryFailure} from './storage/recovery.mjs'
-import {readGba, validateGba} from '../systems/identity.mjs'
+import {profileFor} from '../systems/registry.mjs'
 import {ownedGame} from './lock.mjs'
 import {checkGame, checksum} from '../contracts/records.mjs'
 
@@ -31,7 +31,7 @@ export async function reserveLaunch(lock, options = {}) {
 export async function reservePath(lock, file, build) {
   const game = ownedGame(lock)
   checkGame(file.identity, game)
-  validateGba(file.rom)
+  profileFor(game.system).validate(file.rom)
   if (!isAbsolute(file.location) || checksum(file.rom) !== game.digest)
     throw Object.assign(Error('The game file changed.'), {code: 'EIDENTITY'})
   const root = dirname(dirname(dirname(lock.dir)))
@@ -106,7 +106,7 @@ export async function prepareLaunch(lock, build, route) {
   const game = ownedGame(lock)
   let file
   if (!route.demo) {
-    file = readGba(route.path)
+    file = profileFor(game.system).probe(route.path)
     checkGame(file.identity, game)
   }
   const indexes = classifyIndexes(lock)
@@ -153,7 +153,7 @@ export async function prepareLaunch(lock, build, route) {
   const details = {settings, initial, warning: ticket?.explanation}
   async function publish(snapshot) {
     if (file) {
-      try { checkGame(readGba(file.location).identity, game) }
+      try { checkGame(profileFor(game.system).probe(file.location).identity, game) }
       catch { throw Object.assign(Error('Game changed before launch.'), {code:'EIDENTITY'}) }
     }
     const result = await finishLaunch(lock, ticket, {presented:true, path:file?.location,

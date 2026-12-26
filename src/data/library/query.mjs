@@ -1,5 +1,5 @@
 import {basename, extname} from 'node:path'
-import {systems} from '../../systems/profile.mjs'
+import {hasSystem, profileFor} from '../../systems/registry.mjs'
 import {starterForGame, starters} from '../../../starters/registry.mjs'
 import {checkGame} from '../../contracts/records.mjs'
 import {gameKey, peekCatalog, updateCatalog} from './catalog.mjs'
@@ -114,8 +114,8 @@ export function rememberView(root, view, selected, scroll) {
 
 // Used on deliberate selection, never from the browse loop.
 export function rowAction(row, {available = true, recovery} = {}) {
-  const system = systems.find(item => item.id === row.game.system)
-  if (!system) return 'Check setup'
+  if (!hasSystem(row.game.system)) return 'Check setup'
+  const system = profileFor(row.game.system)
   const starter = starterForGame(row.game)
   if (!starter) {
     if (!row.path) return 'Locate'
@@ -132,8 +132,8 @@ export async function locate(root, game, path) {
   checkGame(game)
   const key = gameKey(game)
   const before = visibleEntry(peekCatalog(root), key)
-  const system = systems.find(item => item.id === game.system)
-  if (!system) return {status: 'unsupported', actions: ['cancel']}
+  if (!hasSystem(game.system)) return {status: 'unsupported', actions: ['cancel']}
+  const system = profileFor(game.system)
   const file = system.probe(path)
   if (gameKey(file.identity) !== key) return {status: 'mismatch', actions: ['add', 'cancel']}
   await updateCatalog(root, data => {

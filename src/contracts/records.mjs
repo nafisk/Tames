@@ -55,6 +55,70 @@ export function checkRef(ref) {
   hash(ref.hash)
 }
 
+const runnerFields = new Set(['root', 'rom', 'route', 'resumePaused', 'standby', 'audioSink',
+  'preferences', 'measure', 'speedMode', 'system', 'identity', 'purpose', 'origin', 'scripted'])
+
+const routeFields = new Set(['direct', 'demo', 'resume', 'path', 'choice', 'flags'])
+const workerFields = new Set(['root','game','identity','session','build','route','standby'])
+
+export function checkWorkerFields(input) {
+  if (!input || Object.getPrototypeOf(input) !== Object.prototype ||
+      Object.keys(input).some(key => !workerFields.has(key)))
+    throw TypeError('Unexpected storage option.')
+  checkLaunchRoute(input.route)
+}
+
+export function checkRunnerFields(input) {
+  if (!input || Object.getPrototypeOf(input) !== Object.prototype ||
+      Object.keys(input).some(key => !runnerFields.has(key)))
+    throw TypeError('Unexpected runner option.')
+  checkLaunchRoute(input.route)
+}
+
+function checkLaunchRoute(route) {
+  if (route !== undefined && (!route || Object.getPrototypeOf(route) !== Object.prototype ||
+      Object.keys(route).some(key => !routeFields.has(key)) ||
+      ['direct','demo','resume'].some(key => route[key] !== undefined && typeof route[key] !== 'boolean') ||
+      (route.demo ? route.path !== undefined : typeof route.path !== 'string')))
+    throw TypeError('Unexpected launch option.')
+}
+
+export function checkSystem(value) {
+  token(value)
+  return value
+}
+
+export function checkBuildId(value) {
+  hash(value)
+  return value
+}
+
+// Carry {system, digest, buildId} across process boundaries. Both ends
+// reject unexpected fields such as bridge paths or module specifiers.
+export function boundaryIdentity(game, build) {
+  checkGame(game)
+  const buildId = typeof build === 'string' ? checkBuildId(build) : fingerprintId(build)
+  return Object.freeze({system: game.system, digest: game.digest, buildId})
+}
+
+export function checkBoundary(value, expected = value) {
+  fields(value, ['system', 'digest', 'buildId'])
+  token(value.system)
+  hash(value.digest)
+  hash(value.buildId)
+  if (expected !== value) {
+    fields(expected, ['system', 'digest', 'buildId'])
+    token(expected.system)
+    hash(expected.digest)
+    hash(expected.buildId)
+    if (value.system !== expected.system || value.digest !== expected.digest)
+      throw Object.assign(Error('Mismatched game identity'), {code: 'EIDENTITY'})
+    if (value.buildId !== expected.buildId)
+      throw Object.assign(Error('Mismatched native build identity'), {code: 'EINCOMPATIBLE'})
+  }
+  return Object.freeze({system: value.system, digest: value.digest, buildId: value.buildId})
+}
+
 export function fingerprintId(build) {
   const keys = ['adapter', 'revision', 'patch', 'abi', 'serialization', 'options']
   fields(build, keys)
