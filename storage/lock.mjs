@@ -136,6 +136,10 @@ export function lockCatalog(root = home) {
   return acquire(privateDirectory(root), 'catalog.lock')
 }
 
+export function lockSettings(root = home) {
+  return acquire(privateDirectory(root), 'settings.lock')
+}
+
 const games = new WeakMap()
 const protectedGames = new WeakSet()
 
