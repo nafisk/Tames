@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import {join} from 'node:path'
 import {classifyIndexes} from './index.mjs'
+import {checkPrivateDirectory} from './files.mjs'
 import {ownedGame} from './lock.mjs'
 import {readGeneration} from './read.mjs'
 import {checksum, decodeRecord, fingerprintId, readGenerationPart} from './schema.mjs'
@@ -88,7 +89,15 @@ export function inspectRecovery(lock, build) {
   if (state.empty) return result('new', 'open', 'none')
   if (state.paired && revision === 0) {
     const staged = join(lock.dir, 'generations')
-    if (fs.lstatSync(staged, {throwIfNoEntry: false})) return recoveryFailure('damaged-checkpoint')
+    // A failed first write removes its temporary stage but can leave
+    // the private parent. Any surviving entry remains recovery evidence.
+    try {
+      if (fs.lstatSync(staged, {throwIfNoEntry:false})) {
+        checkPrivateDirectory(staged)
+        if (fs.readdirSync(staged).length) return recoveryFailure('damaged-checkpoint')
+        lock.assertHeld()
+      }
+    } catch { return recoveryFailure('damaged-checkpoint') }
     return result('new', 'open', 'none', {revision})
   }
 
