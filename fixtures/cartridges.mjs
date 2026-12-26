@@ -58,7 +58,13 @@ function parallel(size) {
     boot,
     update: isFlash ? program(1, '#0x3c') : 'mov r0, #0x3c\nstrb r0, [r9, #1]',
     // B expands a small flash device without writing to its second bank.
-    expand: size === 65536 ? bank(1) + bank(0) : ''
+    expand: size === 65536 ? bank(1) + `
+      tst r6, #4
+      beq 4f
+      ${program(0, '#0xa5')}
+      ${program(65535, '#0x93')}
+    4:
+    ` + bank(0) : ''
   }
 }
 

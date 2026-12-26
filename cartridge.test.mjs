@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {inflateRawSync} from 'node:zlib'
+import {deflateRawSync, inflateRawSync} from 'node:zlib'
 import {cartridges, cartridgeRom} from './fixtures/cartridges.mjs'
 import {keypadLog, keypadRom} from './fixtures/keypad.mjs'
-import {mgba, openGame} from './mgba.mjs'
+import {mgba, openGame, restoreCheckpoint} from './mgba.mjs'
 import {testRom} from './test-rom.mjs'
 
 for (const {id, type, size} of cartridges) {
@@ -88,4 +88,76 @@ test('new fixture generation is deterministic and leaves the original v1 cartrid
   assert.deepEqual(keypadRom(), keypadRom())
   assert.deepEqual(testRom(), original)
   assert.throws(() => cartridgeRom('unknown'), /Unknown test/)
+})
+
+test('restore of a small flash save erases the entire later second bank', () => {
+  const rom = cartridgeRom('flash64')
+  const game = openGame(rom)
+  let small, initial, lower
+  try {
+    initial = game.checkpoint()
+    assert.equal(game.describe().memory, 'undetected')
+    assert.equal(game.ram().length, 131072)
+    game.run(12, 0)
+    small = game.checkpoint()
+    lower = game.ram()
+    assert.equal(lower.length, 65536)
+    game.run(3, 1 | 4) // B + Select writes both ends of bank one.
+    assert.equal(game.ram()[65536], 0xa5)
+    assert.equal(game.ram()[131071], 0x93)
+  } finally { game.close() }
+
+  for (const saved of [small, initial]) {
+    const restored = openGame(rom, saved)
+    try {
+      assert.equal(restored.describe().memory, saved === initial ? 'undetected' : 'flash')
+      restored.run(12, 1) // B expands, without writing.
+      const actual = restored.ram()
+      assert.equal(actual.length, 131072)
+      assert.deepEqual(actual.subarray(0, 65536), lower)
+      assert.ok(actual.subarray(65536).every(byte => byte === 0xff))
+      assert.equal(restored.describe().memory, 'flash')
+    } finally { restored.close() }
+  }
+})
+
+test('apparent native success with wrong bytes, type or length never permits play or saving', () => {
+  const rom = cartridgeRom('flash128')
+  const game = openGame(rom)
+  let saved, ram
+  try {
+    game.run(10, 0)
+    saved = game.checkpoint()
+    ram = game.ram()
+  } finally { game.close() }
+  const screen = Buffer.alloc(240 * 160 * 4)
+  for (const fault of ['bytes', 'length', 'type', 'read']) {
+    const calls = []
+    const core = {
+      gba_write_ram(bytes) { calls.push('seed'); assert.deepEqual(bytes, ram); return 1 },
+      gba_restore() { calls.push('restore'); return 1 },
+      gba_ram_size: () => fault === 'length' ? 65536 : 131072,
+      gba_ram_type: () => fault === 'type' ? -1 : 3,
+      gba_read_ram(dst) {
+        ram.copy(dst)
+        if (fault === 'bytes') dst[65536] ^= 1
+        return fault !== 'read'
+      },
+      gba_seed_frame() { calls.push('publish'); return 1 },
+      gba_step() { calls.push('step') }, gba_save() { calls.push('autosave') }
+    }
+    assert.throws(() => restoreCheckpoint(core, saved, saved.fingerprint, screen), /cartridge memory/)
+    assert.deepEqual(calls, ['seed', 'restore'])
+    assert.ok(screen.every(byte => byte === 0))
+  }
+
+  // The native state also embeds save bytes. Even a syntactically valid
+  // compressed peer must agree before the first write to the new core.
+  const wrong = Buffer.from(ram)
+  wrong[65536] ^= 1
+  const changed = {...saved, ram: deflateRawSync(wrong).toString('base64')}
+  assert.throws(() => restoreCheckpoint({}, changed, saved.fingerprint, screen), /disagree/)
+  assert.throws(() => openGame(rom, changed), /disagree/)
+  const clean = openGame(rom, saved)
+  try { assert.deepEqual(clean.ram(), ram) } finally { clean.close() }
 })
