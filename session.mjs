@@ -4,8 +4,11 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 
 // Use one directory for both launchers so existing checkpoints and locks stay visible.
-export const home = process.env.TAMES_HOME || process.env.TERMGBA_HOME ||
-  join(homedir(), 'Library', 'Application Support', 'termgba')
+export function storageRoot(env = process.env) {
+  return env.TAMES_HOME || env.TERMGBA_HOME ||
+    join(homedir(), 'Library', 'Application Support', 'termgba')
+}
+export const home = storageRoot()
 
 // Never truncate a working checkpoint, including if the process stops mid-write.
 export function atomic(path, bytes) {
