@@ -82,6 +82,14 @@ export async function switchGame(source, request, options) {
     if (status.saves?.failed) return {...source,screen:'recovery',switched:false,report:status.saves.recovery}
     await runner.request('event',{type:'cancelSwitch'})
     return {...source,switched:false,cancelled,failure:cancelled ? undefined : result}
+  } catch (error) {
+    // A previously admitted autosave can fail between the Library key
+    // and the first switch command. Keep that source and its lock live.
+    if (!parked && !left && error.session===runner.ready.session && error.saves?.failed) {
+      await candidate?.disconnect()
+      return {...source,screen:'recovery',switched:false,report:error.saves.recovery}
+    }
+    throw error
   } finally {
     switching.delete(runner)
   }

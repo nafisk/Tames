@@ -813,6 +813,10 @@ test('portable save review, failed backup, cancel and adoption preserve the froz
   await proposed.handle({type:'cancel'})
   assert.deepEqual(await memory(),current)
   assert.equal(play.status.frameNumber,position)
+  await trial(join(f.root,'unconfirmed'))
+  const refreshed=await play.slots({action:'read'})
+  assert.equal((await play.slots({action:'adopt',confirmed:'adopt',revision:refreshed.revision})).status,'unavailable')
+  assert.deepEqual(await memory(),current)
   const backup=join(f.root,'backup')
   const final=await trial(backup)
   assert.deepEqual(fs.readFileSync(join(backup,'frozen','battery.srm')),current)
@@ -830,6 +834,30 @@ test('portable save review, failed backup, cancel and adoption preserve the froz
   check(restarted)
   assert.deepEqual((await restarted.runner.request('memory')).result,booted)
   await finish(restarted)
+})
+
+test('a delayed trial returns to adoption review after retry, with Cancel still available',async()=>{
+  const history=[]
+  const state={status:'ready',revision:1,slots:[],portable:true}
+  const play={info:{snapshots:true},title:'Fixture',async slots({action}){
+    history.push(action)
+    if (action==='read') return state
+    if (action==='inspect') return {header:{game:{system:'gba',digest:'a'.repeat(64)},
+      cartridge:'sram',size:32768,clock:'none',ref:{hash:'b'.repeat(64)}}}
+    if (action==='trial') return {status:'uncertain'}
+    if (action==='retry') return {verified:true,explanation:'Start from the in-game save.'}
+    if (action==='cancel') return {status:'cancelled'}
+    assert.fail(action)
+  }}
+  const portable=selectById(await slotsMenu(play),'portable')
+  const backup=await enterPath(selectById(portable,'import'),'/source')
+  const interrupted=await selectById(await enterPath(backup,'/backup'),'accept')
+  assert.equal(interrupted.screen,'slot-retry')
+  const confirm=await selectById(interrupted,'retry')
+  assert.equal(confirm.owner,'confirm')
+  assert.match(confirm.model.consequence,/Start from the in-game save/)
+  await selectById(confirm,'cancel')
+  assert.deepEqual(history,['read','inspect','trial','retry','cancel','read'])
 })
 
 test('a clock game offers a complete checkpoint and the owner denies a forced cartridge export',async t=>{

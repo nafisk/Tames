@@ -336,3 +336,27 @@ test('slot publication failure allows copy, blocks saves and completes exactly o
   assert.equal((await runner.close()).code,0)
   assert.ok(runner.receipt)
 })
+
+import {switchGame} from './host/switch.mjs'
+test('an autosave failing during Library selection still owns the source through Retry and detach',async t=>{
+  const f=setup(t)
+  const source=await f.open(undefined,'silent')
+  const {runner,game}=source
+  await runner.request('advance',{},315)
+  f.fail('stage')
+  await runner.request('event',{type:'blur'})
+  const frozen=await f.frozen
+  const outcome=await switchGame(source,{kind:'demo',demo:'stripe-v1'},{
+    resolve:()=>assert.fail('destination must not open')})
+  assert.equal(outcome.screen,'recovery')
+  assert.equal(outcome.runner,runner)
+  assert.throws(()=>lockGame(game,f.dir),{code:'EBUSY'})
+  assert.equal((await runner.request('recover',{action:'retry'})).saves.failed,false)
+  assert.equal((await runner.close()).code,0)
+  assert.ok(runner.receipt)
+  const lock=lockGame(game,f.dir)
+  try {
+    const ref=initializeIndex(lock).histories[0].current
+    assert.equal(readGeneration(lock,ref).manifest.frameNumber,frozen.status.frameNumber)
+  } finally { lock.close() }
+})

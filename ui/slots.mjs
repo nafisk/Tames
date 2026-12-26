@@ -37,31 +37,31 @@ export async function slotsMenu(play,{selected,warning}={}) {
   if (state.status!=='ready') return menu('slots',{title:'Save slots',warning:'Could not verify the save list.',
     items:[{id:'slots',label:'Retry'},{id:'pause',label:'Back'}]},{back:'pause'})
   const back=()=>slotsMenu(play,{selected})
-  function interrupted(message='Save unconfirmed. The game stays paused.') {
+  function interrupted(review,message='Save unconfirmed. The game stays paused.') {
     const page=menu('slot-retry',{title:'Check save',warning:message,failed:true,
       items:[{id:'retry',label:'Retry'},{id:'copy',label:'Copy files'},{id:'exit',label:'Exit without saving'}],
       hint:'Enter Choose    Game paused'},{select:({id})=>{
-        if (id==='copy') return pathField({title:'Copy files to a new folder',cancel:()=>interrupted(),
+        if (id==='copy') return pathField({title:'Copy files to a new folder',cancel:()=>interrupted(review),
           async submit(destination) {
             const result=await play.slots({action:'copy',destination})
-            return interrupted(result.status==='copied'?'Files verified. Playability unknown.':'Copy failed. Try a new folder.')
+            return interrupted(review,result.status==='copied'?'Files verified. Playability unknown.':'Copy failed. Try a new folder.')
           }})
         if (id==='exit') return decision({title:'Exit without saving',label:'Exit without saving',
           consequence:'Unsaved play will be lost. Tames will check the interrupted save on the next open.',
-          cancel:()=>interrupted(),accept:async()=>{
+          cancel:()=>interrupted(review),accept:async()=>{
             const result=await play.slots({action:'exit',confirmed:'exit'})
-            return result.status==='discarded'?{kind:'discarded'}:interrupted()
+            return result.status==='discarded'?{kind:'discarded'}:interrupted(review)
           }})
-        return run({action:'retry'})
+        return run({action:'retry'},review)
       }})
     const handle=page.handle
     page.handle=command=>command?.type==='cancel'?undefined:handle(command)
     return page
   }
-  async function run(request) {
+  async function run(request,review) {
     const result=await play.slots({...request,revision:state.revision})
-    if (result.status==='uncertain') return interrupted()
-    if (result.verified) return result
+    if (result.status==='uncertain') return interrupted(review)
+    if (result.verified && review) return review(result)
     const message=({unavailable:'Could not verify this change. Previous progress kept.',
       stale:'Saves changed. Review the current list.',locked:'Unlock this slot first.',
       copied:'Copy saved and verified.'})[result.status]

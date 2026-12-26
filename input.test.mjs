@@ -291,3 +291,18 @@ test('a new measurement expires unanswered probes even if nobody polled the prev
     assert.equal(probes.shutdown().toString(), '\x1b[<u')
   }
 })
+
+test('fresh Play detach survives the resize receipt gap without arming a confirmation',()=>{
+  const f=screen()
+  f.route(size(160,48),1)
+  assert.equal(f.tap('return'),undefined)
+  assert.equal(f.tap('d').data.action,'detach')
+  f.show('confirm')
+  f.route(size(),2)
+  assert.equal(f.tap('d'),undefined)
+  assert.equal(f.send('return'),undefined)
+  f.paint()
+  assert.equal(f.send('return','repeat'),undefined)
+  f.send('return','release')
+  assert.equal(f.tap('return').owner,'confirm')
+})
