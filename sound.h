@@ -7,6 +7,7 @@
 // The emulation thread owns the output device and is the only producer.
 enum sound_sink { SOUND_SILENT, SOUND_OFFLINE, SOUND_DEVICE };
 int sound_configure(unsigned sink, double sample_rate, unsigned percent);
+int sound_start(unsigned sink, double sample_rate, unsigned percent, unsigned speed);
 unsigned sound_depth(void);
 unsigned sound_room(void); // Safe number of additional input stereo frames.
 void sound_drift(int enabled);

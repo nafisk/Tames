@@ -207,6 +207,14 @@ int sound_set(double sample_rate, unsigned percent) {
     return sound_configure(SOUND_DEVICE, sample_rate, percent);
 }
 
+int sound_start(unsigned kind, double sample_rate, unsigned percent, unsigned speed) {
+    if (speed != 1 && speed != 4) return kAudio_ParamError;
+    sound_close();
+    int result = sound_configure(kind, sample_rate, percent);
+    if (!result) factor = speed;
+    return result;
+}
+
 int sound_configure(unsigned kind, double sample_rate, unsigned percent) {
     if (kind > SOUND_DEVICE || percent > 100) return kAudio_ParamError;
     if (!percent || kind == SOUND_SILENT) {

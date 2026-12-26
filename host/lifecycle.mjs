@@ -1,6 +1,6 @@
 // The runner owns pause state. UI actions can remove only their own reason.
 // The first picture must be acknowledged even for a normal, unpaused open.
-export function lifecycle(runner, {resumePaused = false, resetAudio = () => {}} = {}) {
+export function lifecycle(runner, {resumePaused = false, resetAudio = () => {}, control} = {}) {
   const reasons = new Set(['present'])
   if (resumePaused) reasons.add('wake')
 
@@ -74,6 +74,7 @@ export function lifecycle(runner, {resumePaused = false, resetAudio = () => {}} 
     }
     if (reasons.size) return 'paused'
     if (['menu', 'detach', 'wake'].includes(edge.action)) return 'ignored'
+    if (control?.(edge, fresh)) return 'control'
     return runner.post(edge) ? 'posted' : 'ignored'
   }
 
