@@ -23,6 +23,14 @@ if (!isMainThread && workerData?.root && workerData.root === process.env.TAMES_H
     if (published) publishing = false
     if (fs.existsSync(marker)) {
       const mode = fs.readFileSync(marker, 'utf8')
+      if (mode === 'hold' && !directory) {
+        const wait = new Int32Array(new SharedArrayBuffer(4))
+        const deadline = Date.now() + 8000
+        while (fs.existsSync(marker)) {
+          if (Date.now() >= deadline) throw Error('Test did not release the older autosave.')
+          Atomics.wait(wait, 0, 0, 10)
+        }
+      }
       const reopening = directory && !published && fs.fstatSync(fd).ino === gameDirectory
       if ((mode === 'stage' && !directory) || (mode === 'sync' && published) ||
           (mode === 'reopen' && reopening)) {

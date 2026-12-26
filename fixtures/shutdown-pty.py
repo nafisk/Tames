@@ -52,6 +52,8 @@ def line():
 
 if case in ('interrupt', 'double-term'):
     os.environ['NODE_OPTIONS'] = '--import=' + Path(fixture).with_name('cut-detach.mjs').as_uri()
+if case == 'retry':
+    os.environ['NODE_OPTIONS'] = '--import=' + Path(fixture).with_name('save-fault.mjs').as_uri()
 with subprocess.Popen([node, fixture, root, case], stdin=slave, stdout=slave,
                       stderr=subprocess.PIPE, preexec_fn=attach, bufsize=0) as child:
     try:
@@ -70,6 +72,15 @@ with subprocess.Popen([node, fixture, root, case], stdin=slave, stdout=slave,
             os.killpg(child.pid, signal.SIGTERM)
         elif case in ('detach', 'interrupt', 'measure'):
             os.write(master, b'dd')
+        elif case == 'retry':
+            os.write(master, b'd')
+            blocked = line()
+            assert blocked == {'closed': False, 'saved': False, 'reason': 'storage',
+                               'raw': True, 'uncertain': True, 'locked': True}, blocked
+            assert not termios.tcgetattr(slave)[3] & termios.ICANON
+            for name in ('view', 'runner'):
+                os.kill(ready[name], 0)
+            os.write(master, b'r')
         result = line()
         for name in ('view', 'runner'):
             try:

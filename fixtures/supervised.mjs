@@ -14,7 +14,16 @@ function report(data) { process.stderr.write(JSON.stringify(data) + '\n') }
 const runner = await openRunner({root, rom: keypadRom(), scripted: true, audioSink: 'offline'})
 const probes = terminalProbes()
 const owner = await openTerminal({runner, probes, output: {measure: process.argv[3] === 'measure'}, onBytes(bytes) {
-  if (bytes.includes(100)) owner.close()
+  if (bytes.includes(100)) owner.close().then(async state => {
+    if (state.closed) return
+    const {saves} = await runner.request('status')
+    let locked = false
+    try { lockGame(runner.ready.game, root).close() }
+    catch (error) { locked = error.code === 'EBUSY' }
+    report({...state, raw: !!process.stdin.isRaw, uncertain:saves.uncertain, locked})
+  })
+  if (bytes.includes(114) && process.argv[3] === 'retry')
+    runner.request('recover',{action:'retry'}).then(() => owner.close())
 }})
 const {view} = owner
 await view.request('control', probes.begin(0))
@@ -24,6 +33,7 @@ if (process.argv[3] === 'measure') {
 }
 await presentToMemory(runner)
 const sample = await runner.request('advance', {}, 75)
+if (process.argv[3] === 'retry') writeFileSync(join(root, 'test-save-fault'),'sync',{flag:'wx'})
 if (['interrupt', 'double-term'].includes(process.argv[3]))
   writeFileSync(join(root, 'interrupt-final-checkpoint'), process.argv[3], {flag: 'wx'})
 report({view: view.pid, runner: runner.pid, frame: sample.status.frameNumber, raw: process.stdin.isRaw})

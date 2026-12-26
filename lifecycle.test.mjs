@@ -184,7 +184,7 @@ function terminalCase(f, scenario) {
   return state
 }
 
-for (const scenario of ['detach', 'signal', 'term', 'double-term', 'view', 'runner', 'hangup', 'view-hangup']) {
+for (const scenario of ['detach', 'retry', 'signal', 'term', 'double-term', 'view', 'runner', 'hangup', 'view-hangup']) {
   test('foreground PTY leaves no orphan or duplicate mode changes on ' + scenario, async t => {
     const f = storageFixture(t)
     const state = terminalCase(f, scenario)
@@ -196,6 +196,7 @@ for (const scenario of ['detach', 'signal', 'term', 'double-term', 'view', 'runn
     assert.equal(resumed.ready.resumed, state.saved)
     // One neutral boot frame plus four frames of active play.
     assert.equal(resumed.ready.status.frameNumber, state.saved ? 5 : 0)
+    if (scenario === 'retry') assert.equal(resumed.ready.saves.revision, 1)
     await resumed.close()
   })
 }

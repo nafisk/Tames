@@ -79,17 +79,20 @@ export async function openRunner({purpose = 'play', scripted = false, onSaveFail
   }
 
   let closingResult, receipt, measurements
-  function close() {
+  function close({leaveWithoutSaving = false} = {}) {
     if (closingResult) return closingResult
     if (closing) return closed
-    const ack = request('close')
+    const ack = request('close', {leaveWithoutSaving:leaveWithoutSaving === true})
     closing = true
     // A clean close waits for durable publication. Only an abandoned
     // parent channel has a forced shutdown deadline.
     closingResult = ack.then(reply => {
       measurements = reply.measurements
-      if (reply.receipt?.outcome === 'committed' && reply.receipt.session === session)
-        receipt = reply.receipt
+      const saved = reply.receipt, state = reply.saves
+      if (saved?.outcome === 'committed' && saved.session === session &&
+          state?.session === session && state.closed && !state.failed && !state.uncertain &&
+          saved.branch === state.branch && saved.sequence === state.sequence &&
+          saved.revision === state.revision) receipt = saved
       return closed
     }, error => {
       closingResult = undefined
