@@ -179,3 +179,29 @@ test('a failed rollback picture leaves an independently resumable source',async 
   assert.equal(next.first.status.activeMs,110)
   await next.runner.close()
 })
+
+for (const rollback of [false,true]) test('shutdown during '+(rollback?'rollback':'adoption')+' releases both game owners',
+  {timeout:8000}, async t => {
+    const f = fixture(t)
+    const a = await f.open()
+    if (rollback) f.options.view.request = async () => { throw Error('Terminal closed.') }
+    let destination, attempted = false
+    try {
+      await assert.rejects(switchGame(a,f.b,{...f.options,setRunner(next) {
+        attempted = true
+        destination = next
+        throw Error('Terminal is closing.')
+      }}),/Terminal is closing/)
+      assert.equal(attempted,true)
+      assert.equal(!!destination,!rollback)
+      for (const game of [a.game,f.b.identity]) lockGame(game,f.dir).close()
+      for (const client of [a.runner,destination].filter(Boolean)) {
+        await client.closed
+        assert.throws(() => process.kill(client.pid,0),{code:'ESRCH'})
+      }
+      const expected = rollback ? a.game : f.b.identity
+      assert.equal(f.target().key,gameKey(expected))
+    } finally {
+      await Promise.all([a.runner.disconnect(),destination?.disconnect()])
+    }
+  })
