@@ -8,7 +8,7 @@ import {test} from 'node:test'
 import {storageFixture} from '../fixtures/storage.mjs'
 import {nativeBuild, openGame, restoreCheckpoint} from '../../mgba.mjs'
 import {expectedBuild, patchBattery, patchRestore, verifyBuild} from '../../native/compat.mjs'
-import {verifyCache} from '../../native/build.mjs'
+import {verifyCache} from '../../scripts/build.mjs'
 import {checksum, fingerprintId} from '../../storage/schema.mjs'
 import {testRom} from '../../test-rom.mjs'
 
@@ -98,7 +98,7 @@ test('a stale receipt, changed archive or redirected cache is never a cache hit'
 })
 
 import {abi3Files, inputDigest, stageNativeInputs, verifyInputs, verifyNativeInputs,
-  verifyStagedInputs} from '../../native/inputs.mjs'
+  verifyStagedInputs} from '../../scripts/inputs.mjs'
 
 test('the ABI 3 pin follows bytes through a move and covers the compiler staging directory', t => {
   const {dir, root} = storageFixture(t)

@@ -13,7 +13,7 @@
     "test:install": "node scripts/suites.mjs install",
     "verify:release": "node scripts/verify-release.mjs",
     "test:audio": "node --experimental-ffi tools/checks/audio-check.mjs",
-    "test:pcm": "cc -std=c11 -O2 -Wall -Wextra -Werror -framework AudioToolbox -framework AudioUnit -framework CoreAudio sound-test.c -o .native/check-pcm && .native/check-pcm"
+    "test:pcm": "cc -std=c11 -O2 -Wall -Wextra -Werror -framework AudioToolbox -framework AudioUnit -framework CoreAudio -Inative/audio tests/native/sound-test.c -o .native/check-pcm && .native/check-pcm"
   },
   "dependencies": {
     "@opentui/core": "0.9.19"

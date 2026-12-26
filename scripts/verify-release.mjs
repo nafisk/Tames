@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import {homedir, tmpdir} from 'node:os'
 import {join, resolve} from 'node:path'
 import {expectedBuild} from '../native/compat.mjs'
-import {verifyNativeInputs} from '../native/inputs.mjs'
+import {verifyNativeInputs} from './inputs.mjs'
 import {suiteInventory} from './suites.mjs'
 import {sourcePath} from './verify-layout.mjs'
 

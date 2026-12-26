@@ -37,7 +37,7 @@ Keep a registry of explicitly supported systems. The shared interface handles so
 | Owner | Contract | First extraction |
 | --- | --- | --- |
 | System profile | File types, size bounds, logical buttons, default bindings, optional firmware and memory kinds | Move GBA constants out of [player.mjs](player.mjs), [playback.mjs](playback.mjs) and [display.mjs](display.mjs). |
-| Core adapter | Open, report capabilities and build identity, step with a pad mask, copy video and PCM, read or write battery and clock data, optionally snapshot, restore, reset and close | Wrap [mgba.mjs](mgba.mjs) and [bridge.c](bridge.c). Reject a second live open. Keep the prior pixel format if negotiation fails. |
+| Core adapter | Open, report capabilities and build identity, step with a pad mask, copy video and PCM, read or write battery and clock data, optionally snapshot, restore, reset and close | Wrap [mgba.mjs](mgba.mjs) and [native/mgba/bridge.c](native/mgba/bridge.c). Reject a second live open. Keep the prior pixel format if negotiation fails. |
 | Session runner | Exclusive ownership of the core, emulation time, input events, pause reasons and checkpoint boundaries | A single owner serializes native calls. Give workers immutable copies for storage and drawing. Native globals are shared by threads. Use process isolation if simultaneous games are ever needed. |
 | Terminal and audio | Choose an output per attachment, display the latest frame, deliver PCM at the negotiated rate and route keys to one active screen | Keep OpenTUI in the frontend and Core Audio behind an output interface. A headless runner uses neither. |
 
