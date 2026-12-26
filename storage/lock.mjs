@@ -6,7 +6,7 @@ import {home} from '../session.mjs'
 // Darwin's <sys/fcntl.h>. Node forwards numeric open flags to libuv but
 // does not expose O_EXLOCK or O_NOFOLLOW_ANY in fs.constants.
 const O_EXLOCK = 0x20
-const O_NOFOLLOW_ANY = 0x20000000
+export const O_NOFOLLOW_ANY = 0x20000000
 // Darwin rejects combining O_NOFOLLOW_ANY with the final-component flag.
 const safe = constants.O_NONBLOCK | O_NOFOLLOW_ANY
 

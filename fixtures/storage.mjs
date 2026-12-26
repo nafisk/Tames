@@ -34,7 +34,7 @@ export function storageFixture(t) {
   // A child owns each hook. No application code or other test sees a patched fs.
   function writer(options = {}) {
     const script = fileURLToPath(new URL('./storage-writer.mjs', import.meta.url))
-    const child = spawn(process.execPath, [script, JSON.stringify(options)], {
+    const child = spawn(process.execPath, ['--experimental-ffi', script, JSON.stringify(options)], {
       cwd: root, env, stdio: ['pipe', 'pipe', 'pipe'], timeout: 15000, killSignal: 'SIGKILL'
     })
     let errors = ''

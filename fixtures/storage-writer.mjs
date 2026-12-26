@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import {syncBuiltinESMExports} from 'node:module'
 import {join} from 'node:path'
 
-const {operation = 'renameSync', when = 'before', occurrence = 1, error, text = 'new'} =
+const {operation = 'renameSync', when = 'before', occurrence = 1, error, text = 'new', scenario} =
   JSON.parse(process.argv[2])
 const {HOME, TAMES_HOME, TERMGBA_HOME} = process.env
 if (fs.realpathSync(HOME) !== process.cwd() || TAMES_HOME !== join(HOME, 'data') ||
@@ -31,7 +31,16 @@ fs[operation] = function (...args) {
 syncBuiltinESMExports()
 const {atomic, home} = await import('../session.mjs')
 try {
-  atomic(join(home, 'checkpoint'), text)
+  const game = {system: 'gba', digest: 'a'.repeat(64)}
+  if (scenario === 'offline') {
+    const {stageOffline} = await import('../storage/offline.mjs')
+    stageOffline(game, home, join(HOME, 'upgrade'))
+  } else if (scenario === 'barrier') {
+    const {beginMigration} = await import('../storage/legacy.mjs')
+    const owner = beginMigration(home)
+    try { owner.fence(game) }
+    finally { owner.close() }
+  } else atomic(join(home, 'checkpoint'), text)
   send({saved: true})
 } catch (cause) {
   if (!error || cause.code !== error) throw cause
