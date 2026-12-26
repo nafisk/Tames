@@ -8,26 +8,36 @@ Play a Game Boy Advance game in a terminal on an Apple silicon Mac. Tames runs [
 
 ## Quick start
 
-Use Node.js 26.4 or later in the 26.x line with npm, CMake, Apple Clang and Git with support for `clone --revision`. Rex and Ghostty support graphics and key releases. Use a local, uncompressed game file you have permission to play. No commercial games, BIOS files or saves are included.
+Use an Apple silicon Mac with the Xcode command line tools, arm64 Node.js 26.13.0, npm 11.20.0, CMake and Git with support for `clone --revision`. The tested toolchain uses Apple Clang 21, CMake 4.4.5 and Git 2.56.1. Use a local, uncompressed game file you have permission to play. No commercial games, BIOS files or saves are included.
 
 ```sh
 git clone https://github.com/nafisk/Tames.git
 cd Tames
+git rev-parse HEAD
 npm ci --ignore-scripts
 npm run core
-./terminal.mjs --test-rom
+./.native/bin/tames doctor
+./.native/bin/termgba --test-rom
 ```
 
 The original test program shows a moving stripe. Hold **X** to change its color or **Space** to accelerate. Press **D** to exit. Run `./terminal.mjs "/path/to/game.gba"` to play your own game.
 
-To use the shorter command shown below, add the executable to a directory on your PATH. This example leaves any existing launcher in place.
+The build creates two commands in this checkout. After checking the demo, put this directory first in your current shell. Existing launchers stay in place.
 
 ```sh
-mkdir -p "$HOME/.local/bin"
-ln -s "$PWD/terminal.mjs" "$HOME/.local/bin/tames"
+export PATH="$PWD/.native/bin:$PATH"
+command -v tames termgba
 ```
 
-If you already use `termgba`, keep the existing launcher pointed at the same `terminal.mjs`. Both commands share saves and session locks.
+Both commands use the same `terminal.mjs`, saves and session locks. Record the printed Git revision. To reproduce it in a fresh clone, run `git switch --detach <revision>` before installing dependencies. OpenTUI 0.9.19 and its platform library are pinned in the npm lockfile. Setup can download those packages and the pinned mGBA source. Gameplay works offline.
+
+### Update or roll back
+
+1. Detach and stop all older players. Keep the previous checkout and make an offline copy of the complete save directory, including any legacy files.
+2. Build the new revision in a separate directory. Check its local commands before changing your PATH. For a rehearsal, set `TAMES_HOME` to a disposable copy of the data first. Run `npm run test:install` to test a clean checkout of HEAD using your local npm cache and mGBA source.
+3. If the update fails, use the previous checkout's commands. Run older versions only on a separate, compatible copy of the saves. For v1, set `TERMGBA_HOME` to that same copy as well. Preserve the newer data and keep its directory out of reach of older players.
+
+The build applies the restore, cartridge clock and audio changes in a private source copy. It checks their hashes, the build options and the cached archive, then loads the staged bridge to verify its fingerprint before replacement. An incompatible state needs its matching build. If the core is unavailable, `npm run core -- --audio-probe` builds the independent audio and terminal checks.
 
 ## Play and resume
 

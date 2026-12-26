@@ -4,7 +4,7 @@ import {join} from 'node:path'
 import {checksum, fingerprintId} from '../storage/schema.mjs'
 import {cmakeOptions, expectedBuild, patchBattery, patchRestore} from './compat.mjs'
 
-export function verifyCache(dir, key) {
+function cachedArchive(dir, key) {
   if (!fs.lstatSync(dir, {throwIfNoEntry: false})?.isDirectory()) return false
   const file = join(dir, 'mgba_libretro.a')
   const receipt = join(dir, 'receipt.json')
@@ -13,8 +13,11 @@ export function verifyCache(dir, key) {
     if (!stat?.isFile() || stat.nlink !== 1) return false
   }
   if (fs.statSync(receipt).size > 512) return false
-  return fs.readFileSync(receipt, 'utf8') === JSON.stringify({key, hash: checksum(fs.readFileSync(file))})
+  const bytes=fs.readFileSync(file)
+  return fs.readFileSync(receipt, 'utf8') === JSON.stringify({key, hash: checksum(bytes)}) && bytes
 }
+
+export const verifyCache=(dir,key)=>!!cachedArchive(dir,key)
 
 export function prepareCore(source, stage, native) {
   const {revision, serialization} = expectedBuild
@@ -37,8 +40,9 @@ export function prepareCore(source, stage, native) {
   const key = fingerprintId(build)
   const cache = join(native, 'core-' + key)
   const dest = join(stage, 'mgba_libretro.a')
-  if (verifyCache(cache, key)) {
-    fs.copyFileSync(join(cache, 'mgba_libretro.a'), dest)
+  const verified=cachedArchive(cache,key)
+  if (verified) {
+    fs.writeFileSync(dest,verified,{flag:'wx'})
     console.log('Verified cached mGBA archive', key)
   } else {
     const work = join(stage, 'core')
