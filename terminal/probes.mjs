@@ -47,3 +47,24 @@ export function terminalProbes({keyboard = 220, focus = 250, pixels = 300} = {})
   }
   return {begin, observe, result, shutdown}
 }
+
+// Keep the id distinct from OpenTUI's startup query. DA1 option 4 is
+// the Sixel capability. A generic DA reply cannot establish Kitty support.
+let nextId = 42000
+export function graphicsProbe() {
+  const id = ++nextId, prefix = '\x1b_Gi=' + id + ';'
+  const query = '\x1b_Ga=q,i=' + id + ',s=1,v=1,f=24,t=d;AAAA\x1b\\' + csi + 'c'
+  let kitty, sixel
+  function observe(raw) {
+    if (raw.startsWith(prefix) && raw.endsWith('\x1b\\'))
+      kitty ??= raw.slice(prefix.length, -2) === 'OK'
+    const da = /^\x1b\[\?(\d+(?:;\d+){1,32})c$/.exec(raw)
+    if (da) sixel ??= da[1].split(';').slice(1).includes('4')
+  }
+  function result() {
+    if (kitty) return 'kitty'
+    if (sixel) return 'sixel'
+    return kitty === false ? 'unsupported' : 'untested'
+  }
+  return {observe, result, query: Buffer.from(query)}
+}

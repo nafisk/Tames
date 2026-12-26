@@ -2,7 +2,7 @@ import {fork} from 'node:child_process'
 
 // fd 1 belongs to OpenTUI. Only commands, replies and acknowledgments
 // cross this IPC channel. No terminal bytes flow back through the parent.
-export async function openView({fd = 1, width = 80, height = 24, measure = false} = {}) {
+export async function openView({fd = 1, width = 80, height = 24, measure = false, deferred = false} = {}) {
   const child = fork(new URL('../ui/view.mjs', import.meta.url), [], {
     stdio: ['ignore', fd, 'ignore', 'ipc'], execArgv: ['--experimental-ffi'],
     serialization: 'advanced'
@@ -60,7 +60,7 @@ export async function openView({fd = 1, width = 80, height = 24, measure = false
   }
   const deadline = setTimeout(stop, 5000).unref()
   try {
-    const ready = await request('start', {width, height, measure})
+    const ready = deferred ? null : await request('start', {width, height, measure})
     return Object.freeze({ready, pid: child.pid, request, close, closed: exit.promise, disconnect: stop,
       get measurements() { return measurements }})
   } catch (error) {
