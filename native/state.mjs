@@ -11,7 +11,8 @@ const typedBuild = 'd4b716c01abbd033bb0a80f20f7237b203d8c5fda923c2c082634bafadda
 // Deliberately pin the tested destination. Bumping the native ABI alone
 // must never authorize converting an old save to an untested destination.
 const clockBuild = 'c6cebfec53a4fceaa19ee7d03f3770e6f6f8834d18dd40cb99030d2be50f2f34'
-const legacyDestination = '9f51a210513b703dac299ea033120e6cc2b1a48e7946c20a823c2b0b02674fc3'
+const audioBuild = '9f51a210513b703dac299ea033120e6cc2b1a48e7946c20a823c2b0b02674fc3'
+const legacyDestination = '8d97d2147564111db91b53c859ad4af3b2a6c47150274da094ee7737f6a52a8d'
 
 function unpack(encoded, limit) {
   if (typeof encoded !== 'string' || !encoded.length || encoded.length > 4 * Math.ceil((limit + 1024) / 3))
@@ -78,7 +79,7 @@ export function validateState(state, ram, clock, expectedKind) {
 export function decodeCheckpoint(saved, build) {
   const actual = fingerprintId(build)
   const required = Object.hasOwn(saved, 'fingerprint') ? fingerprintId(saved.fingerprint) : legacyBuild
-  const testedSource = required === clockBuild ||
+  const testedSource = required === clockBuild || required === audioBuild ||
     ([legacyBuild, typedBuild].includes(required) && saved.clock == null)
   if (actual !== fingerprintId(expectedBuild) || saved.build !== build.revision ||
       (required !== actual && (actual !== legacyDestination || !testedSource)))

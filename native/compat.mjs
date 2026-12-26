@@ -11,7 +11,7 @@ const batteryPatch = '1380565eb817d387e52eeb5c0b304536817a6779d8e8913330a0b45d6f
 // Fingerprint both translation units and the cartridge clock wire format.
 export const expectedBuild = Object.freeze({
   adapter: 'mgba', revision: '0756cfb071bf1031b60777cfa02efa360a015c32',
-  patch: '6553e2b09a96ff818384af56d7ebd5e8feaa1a3ae0436b3f582aa04c7474fae1',
+  patch: 'dab354b21956a6f5ec3f4db58730a6b5d594597239056138de5869285fb7144c',
   abi: 3, serialization: 11,
   options: checksum(JSON.stringify({cmakeOptions, bios: 'internal', coreOptions: 'defaults',
     batteryPatch, clock: 'RTC1:offset-i64le:last-latch-i64le'}))
@@ -40,11 +40,20 @@ export function patchRestore(original) {
   // 128 KiB flash. Read the live enum from this pinned translation unit.
   const converter = 'static struct LibretroAudioConverter audioConverter;'
   const convert = 'audioConverterProcess(&audioConverter, coreSamples, read, audioSampleBuffer);'
-  if (original.split(converter).length !== 2 || original.split(convert).length !== 2)
+  const rateChange = 'static void _audioRateChanged(struct mAVStream* stream, unsigned rate) {'
+  if ([converter, 'size_t produced = ' + convert, rateChange].some(site => original.split(site).length !== 2))
     throw Error('Unexpected mGBA audio source')
   const patched = original.replace(before, after)
-    .replace(converter, converter + '\nstatic size_t tamesPrefix;')
+    .replace(converter, converter + '\nstatic size_t tamesPrefix;\nstatic bool tamesAwaitingBlock;')
+    .replace(rateChange, rateChange + `
+    // SOUNDBIAS rescales sampleIndex without rewriting the incomplete
+    // block. Once that block is queued its old prefix is immutable.
+    if (tamesAwaitingBlock && core->platform(core) == mPLATFORM_GBA &&
+        !mAudioBufferAvailable(core->getAudioBuffer(core))) {
+        tamesPrefix = ((struct GBA*) core->board)->audio.sampleIndex;
+    }`)
     .replace('size_t produced = ' + convert, `size_t skip = read < tamesPrefix ? read : tamesPrefix;
+            tamesAwaitingBlock = false;
             tamesPrefix -= skip;
             if (read == skip) continue;
             size_t produced = audioConverterProcess(&audioConverter, coreSamples + 2 * skip,
@@ -54,6 +63,7 @@ void tames_reset_audio(int hardwareReset) {
     // The frontend still has to seed the full 128 KiB mapping before
     // cartridge detection narrows it. A cold stream has nothing to drain.
     if (deferredSetup) {
+        tamesAwaitingBlock = false;
         tamesPrefix = 0;
         return;
     }
@@ -64,6 +74,7 @@ void tames_reset_audio(int hardwareReset) {
     // part when the next block arrives, leaving sampleIndex and time alone.
     struct GBAAudio* audio = &((struct GBA*) core->board)->audio;
     tamesPrefix = audio->sampleIndex;
+    tamesAwaitingBlock = !hardwareReset;
     // A full console reset schedules an immediate block before generating
     // new samples. Only that reset can discard the old hardware contents.
     if (hardwareReset) memset(audio->currentSamples, 0, sizeof(audio->currentSamples));
