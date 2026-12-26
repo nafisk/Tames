@@ -1,0 +1,78 @@
+// The runner owns pause state. UI actions can remove only their own reason.
+// The first picture must be acknowledged even for a normal, unpaused open.
+export function lifecycle(runner, {resumePaused = false, resetAudio = () => {}} = {}) {
+  const reasons = new Set(['present'])
+  if (resumePaused) reasons.add('wake')
+
+  function status() {
+    return {...runner.status(), reasons: [...reasons]}
+  }
+  function sync() {
+    if (reasons.size) runner.pause()
+    else runner.resume()
+    resetAudio(reasons.size > 0)
+  }
+  sync()
+
+  function change(reason, hold) {
+    if (hold === reasons.has(reason)) return false
+    if (hold) reasons.add(reason)
+    else reasons.delete(reason)
+    if (reason === 'blur' || reason === 'tiny') reasons.add('wake')
+    return true
+  }
+
+  function event(type, details = {}) {
+    let changed = false
+    switch (type) {
+      case 'presented': changed = change('present', false); break
+      case 'blur': changed = change('blur', true); break
+      case 'focus': changed = change('blur', false); break
+      case 'resize': {
+        const {columns, rows} = details
+        if (![columns, rows].every(n => Number.isSafeInteger(n) && n >= 0))
+          throw RangeError('Invalid terminal size.')
+        change('tiny', columns < 12 || rows < 5)
+        changed = true // Every resize invalidates the previous key state.
+        break
+      }
+      case 'menu': changed = change('menu', true); break
+      case 'back': changed = change('menu', false); break
+      case 'resume':
+        if (!details.repeated && reasons.has('menu')) {
+          changed = change('menu', false)
+          if (reasons.size === 1) reasons.delete('wake')
+        }
+        break
+      case 'restore': changed = change('restore', true); break
+      case 'restored': changed = change('restore', false); break
+      case 'saveFailed': changed = change('storage', true); break
+      case 'resolved': changed = change('storage', false); break
+      case 'switch': changed = change('switch', true); break
+      case 'cancelSwitch': changed = change('switch', false); break
+      case 'detach': changed = change('shutdown', true); break
+      case 'cancelDetach': changed = change('shutdown', false); break
+      default: throw RangeError('Unknown session event.')
+    }
+    if (changed) sync()
+    return status()
+  }
+
+  function key(edge) {
+    const fresh = edge.down === true && !edge.repeated
+    if (fresh && (edge.action === 'menu' || edge.action === 'detach')) {
+      event(edge.action)
+      return edge.action
+    }
+    if (reasons.size === 1 && reasons.has('wake') && fresh) {
+      reasons.delete('wake')
+      sync()
+      return 'consumed'
+    }
+    if (reasons.size) return 'paused'
+    if (['menu', 'detach', 'wake'].includes(edge.action)) return 'ignored'
+    return runner.post(edge) ? 'posted' : 'ignored'
+  }
+
+  return Object.freeze({status, event, key})
+}
