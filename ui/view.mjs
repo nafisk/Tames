@@ -2,6 +2,8 @@ import {PassThrough} from 'node:stream'
 import {createCliRenderer, NativeSession, TextRenderable, resolveImageRenderProtocol} from '@opentui/core'
 import {measurements, measureWriter} from '../host/metrics.mjs'
 import {pictures} from './picture.mjs'
+import {layout, screenText} from './layout.mjs'
+import {submitPicture} from '../terminal/video.mjs'
 
 export async function createView({width, height, measure}) {
   const replies = new PassThrough()
@@ -30,6 +32,18 @@ export async function createView({width, height, measure}) {
     const before = metrics && type === 'text' && state()
     switch (type) {
       case 'info': return info()
+      case 'screen': {
+        const {epoch,model} = data
+        const {columns,rows} = info()
+        const page = layout(model,{columns,rows,widthMethod:renderer.widthMethod})
+        const start = state()
+        picture.clear()
+        body.content = screenText(page,model.color !== false && !process.env.NO_COLOR)
+        const submitted = await submitPicture({renderer,state,before:start,
+          failed:() => renderer.width !== columns || renderer.height !== rows})
+        const {tiny,accepts,top,count,selectedRow,wide} = page
+        return {epoch,submitted,columns,rows,tiny,accepts,top,count,selectedRow,wide}
+      }
       case 'clear':
         picture.clear()
         body.content = ''
