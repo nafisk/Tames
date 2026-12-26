@@ -10,7 +10,7 @@ function instant(value) {
 // Schedule samples from their ordinal, so rounding each tick cannot discard
 // a fraction of a frame or accumulate a bias at non-integer rates.
 export function gameRunner(player, {now = () => performance.now(), frameNumber = 0, activeMs = 0,
-  paused = false, sleepMs = 1000, onFrame = () => {}, yieldStep = yieldTurn} = {}) {
+  paused = false, sleepMs = 1000, onFrame = () => {}, yieldStep = yieldTurn, input} = {}) {
   const {fps} = timing(player.describe())
   if (![frameNumber, activeMs].every(n => Number.isSafeInteger(n) && n >= 0) ||
       !Number.isFinite(sleepMs) || sleepMs <= 0) throw RangeError('Invalid runner timing.')
@@ -24,6 +24,7 @@ export function gameRunner(player, {now = () => performance.now(), frameNumber =
   function interrupt(frozen, time = now()) {
     cursor = Math.max(cursor, instant(time))
     ++epoch
+    input?.clear(cursor)
     paused = frozen
     speed = 1
     return status()
@@ -54,7 +55,7 @@ export function gameRunner(player, {now = () => performance.now(), frameNumber =
         gameMs = step ? next : gameMs + delta * speed
         cursor = end
         if (!step) break
-        const frame = player.step()
+        const frame = player.step(input?.sample(cursor, frameNumber + 1))
         ++frameNumber
         onFrame(frame, status())
         if (branch === epoch && cursor < until) await yieldStep()
@@ -62,6 +63,7 @@ export function gameRunner(player, {now = () => performance.now(), frameNumber =
       return status()
     } finally { advancing = false }
   }
-  return Object.freeze({advance, status, setSpeed, pause: time => interrupt(true, time),
+  return Object.freeze({advance, status, setSpeed, post: event => !paused && !!input?.post(event),
+    pause: time => interrupt(true, time),
     resume: time => interrupt(false, time)})
 }

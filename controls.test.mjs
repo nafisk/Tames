@@ -1,8 +1,11 @@
 import {test} from 'node:test'
-import {equal} from 'node:assert/strict'
+import {deepEqual, equal, throws} from 'node:assert/strict'
 import {parseKeypress} from '@opentui/core'
-import {openGame} from './mgba.mjs'
-import {playback} from './playback.mjs'
+import {mgba, openGame} from './mgba.mjs'
+import {inputTimeline, playback} from './playback.mjs'
+import {gba} from './host/profile.mjs'
+import {gameRunner} from './host/runner.mjs'
+import {keypadRom, keypadLog} from './fixtures/keypad.mjs'
 import {testRom} from './test-rom.mjs'
 
 // Reuse the fixture's cartridge header. This ARM loop copies the active-low
@@ -52,4 +55,90 @@ test('Kitty key presses and releases reach all ten GBA buttons through mGBA',t=>
   equal(pressed(),0x311,'X + A + S + Right')
   clock.reset()
   equal(pressed(),0)
+})
+
+// Expected bit order comes from the hardware register captured by the
+// fixture, independently of the adapter's libretro bit translation.
+const physical = ['x', 'z', 'backspace', 'return', 'right', 'left', 'up', 'down', 's', 'a']
+async function sweep(bindings) {
+  const player = mgba.open(keypadRom())
+  try {
+    player.step()
+    player.step()
+    const start = keypadLog(player.readMemory()).count
+    const dt = 1000 / player.describe().fps
+    const input = inputTimeline(gba, {controllerOrigin: 7000, runnerOrigin: 6000})
+    const runner = gameRunner(player, {input, now: () => 1000})
+    const expected = []
+    for (const [bit, key] of physical.entries()) {
+      const action = Object.keys(bindings).find(name => bindings[name] === key)
+      for (let ms = 0; ms <= 16; ms++) {
+        const at = expected.length * dt + ms
+        runner.post({action, at, down: true})
+        runner.post({action, at: at + 5, down: false})
+        expected.push(1 << bit, 0)
+        await runner.advance(1000 + expected.length * dt)
+      }
+    }
+    const {samples} = keypadLog(player.readMemory())
+    return {expected, actual: samples.slice(start)}
+  } finally { player.close() }
+}
+
+test('the hardware register sees every 5 ms tap at offsets 0–16 ms for all ten keys', async () => {
+  const normal = await sweep(gba.bindings)
+  deepEqual(normal.actual, normal.expected)
+  const swapped = await sweep({...gba.bindings, l: 's', r: 'a'})
+  throws(() => deepEqual(swapped.actual, swapped.expected))
+  equal(swapped.actual[8 * 34], 512)
+})
+
+test('repeat, chords and separate taps are sampled once per button per frame', async t => {
+  const player = mgba.open(keypadRom())
+  t.after(() => player.close())
+  player.step()
+  player.step()
+  const start = keypadLog(player.readMemory()).count
+  const seen = []
+  const input = inputTimeline(gba, {onApplied: event => seen.push(event)})
+  const runner = gameRunner(player, {input, now: () => 0})
+  const send = (action, at, down, repeated = false) => runner.post({action, at, down, repeated})
+  send('a', 0, true)
+  send('right', 0, true)
+  send('l', 0, true)
+  send('a', 1, true, true)
+  send('a', 3, false)
+  send('a', 6, true)
+  send('a', 8, false)
+  send('l', 19, false)
+  send('right', 52, false)
+  await runner.advance(80)
+  deepEqual(keypadLog(player.readMemory()).samples.slice(start), [529, 16, 17, 0])
+  deepEqual(seen.filter(event => event.action === 'a').map(e => e.frameNumber), [1, 2, 3, 4])
+  deepEqual(input.status(), {pending: 0, late: 0})
+})
+
+test('edges received during catch-up reach the next sample and late delivery is counted', async () => {
+  const samples = [], applied = []
+  const input = inputTimeline(gba, {onApplied: edge => applied.push(edge)})
+  const runner = gameRunner({describe: () => gba, step: held => samples.push(held)}, {
+    input, now: () => 0, yieldStep() {
+      if (samples.length === 1) {
+        runner.post({action: 'b', at: 8, down: true})
+        runner.post({action: 'b', at: 36, down: false})
+      }
+    }
+  })
+  await runner.advance(55)
+  deepEqual(samples, [[], ['b'], []])
+  equal(input.status().late, 1)
+  equal(applied[0].frameNumber, 2)
+  throws(() => runner.post({action: 'a', at: 2, down: true}), /order/)
+  runner.post({action: 'a', at: 60, down: true})
+  runner.pause(61)
+  equal(runner.post({action: 'l', at: 70, down: true}), false)
+  runner.resume(80)
+  equal(runner.post({action: 'l', at: 79, down: true}), false)
+  await runner.advance(100)
+  deepEqual(samples.at(-1), [])
 })
