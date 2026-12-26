@@ -45,7 +45,8 @@ export function checkGame(game, expected = game) {
   fields(game, ['system', 'digest'])
   token(game.system)
   hash(game.digest)
-  expect(game.system === expected.system && game.digest === expected.digest, 'game identity')
+  if (game.system !== expected.system || game.digest !== expected.digest)
+    throw Object.assign(Error('Invalid save game identity'), {code: 'EIDENTITY'})
 }
 
 // The manifest hash binds a reference to the captured bytes. A generation
