@@ -86,7 +86,11 @@ export function adapterFor(profile, driver) {
         resetAudio() { live(); return core.resetAudio() },
         reset() { live(); return core.reset() },
         capture() { return perform('capture', () => core.capture()) },
-        restore(state) { return perform('restore', () => core.restore(state)) },
+        restore(state) {
+          const frame = perform('restore', () => core.restore(state))
+          info = describe(profile, core)
+          return frame
+        },
         readMemory() { return perform('read-memory', () => core.readMemory()) },
         seedMemory(bytes) { return perform('seed-memory', () => core.seedMemory(bytes)) }
       })
