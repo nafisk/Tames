@@ -89,8 +89,8 @@ function installBarrier(lock, game, recheck) {
   verifyBarrier(lock.dir, game)
 }
 
-export function beginMigration(root = home) {
-  const lock = lockMigration(root)
+export function beginMigration(root = home,{inspect=false}={}) {
+  const lock = lockMigration(root,inspect)
   function recheck() {
     lock.assertHeld()
     requireStopped()
@@ -98,7 +98,7 @@ export function beginMigration(root = home) {
   }
   try {
     recheck()
-    return {dir: lock.dir, recheck, fence: game => installBarrier(lock, game, recheck), close: lock.close}
+    return {dir: lock.dir, recheck, fence: inspect?undefined:game => installBarrier(lock, game, recheck), close: lock.close}
   } catch (error) {
     lock.close()
     throw error

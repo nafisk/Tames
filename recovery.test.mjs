@@ -154,3 +154,50 @@ test('only an empty private folder is harmless before the first save', t => {
   assert.equal(f.inspect().reason,'damaged-checkpoint')
   assert.deepEqual(f.snapshot(),before)
 })
+
+import {recoveryOptions} from './storage/recovery.mjs'
+import {commitTransition,resolveTransition,restoredIndex} from './storage/transition.mjs'
+import {classifyIndexes} from './storage/index.mjs'
+import {limits} from './storage/schema.mjs'
+
+for (const name of ['game.json','game.previous.json']) {
+  test('oversized '+name+' permits no recovery writes or unreplayable journal',t=>{
+    const f=setup(t)
+    const path=join(f.lock.dir,name)
+    fs.truncateSync(path,limits.index+1)
+    const state=classifyIndexes(f.lock)
+    const base=state.current.index ?? state.previous.index
+    const ref=base.histories[0].current
+    assert.equal(recoveryOptions(f.lock,build).earlier,false)
+    assert.throws(()=>commitTransition(f.lock,'restore',base,restoredIndex(base,ref),undefined,ref))
+    assert.equal(fs.existsSync(join(f.lock.dir,'transition.json')),false)
+    assert.equal(resolveTransition(f.lock).outcome,'none')
+  })
+}
+
+for (const after of [false,true]) test('interrupted predecessor recovery resolves twice, after rename='+after,t=>{
+  const f=setup(t)
+  fs.unlinkSync(f.file(2))
+  const ref=f.refs[0]
+  const base=classifyIndexes(f.lock).current.index
+  const next=restoredIndex(base,ref)
+  const dest=join(f.lock.dir,'game.json')
+  const rename=fs.renameSync
+  const fault=t.mock.method(fs,'renameSync',(from,to)=>{
+    if (dest!==to) return rename(from,to)
+    if (after) rename(from,to)
+    throw Error('interrupted recovery')
+  })
+  assert.throws(()=>commitTransition(f.lock,'restore',base,next,undefined,ref),/interrupted recovery/)
+  fault.mock.restore()
+  f.lock.close({abandon:true})
+  for (let i=0;i<2;++i) {
+    const lock=lockGame(game,f.dir)
+    try {
+      const resolved=resolveTransition(lock)
+      assert.equal(resolved.outcome,i?'none':after?'completed':'rolled-back')
+      assert.deepEqual(classifyIndexes(lock).current.index,after?next:base)
+      assert.deepEqual(fs.readFileSync(f.file(1)),capture(1).payloads.state)
+    } finally { lock.close() }
+  }
+})

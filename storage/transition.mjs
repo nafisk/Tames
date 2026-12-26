@@ -16,9 +16,9 @@ const active = new WeakMap()
 // index itself is the commit point, not the presence of the candidate here.
 function pack(id, operation, before, after, previous, orphan) {
   checkId(id)
-  if (operation === 'adopt') checkRef(orphan)
+  if (operation === 'adopt' || operation === 'restore') checkRef(orphan)
   else if (orphan !== undefined) throw Error('Unexpected orphan reference')
-  if (!['load', 'undo', 'import', 'adopt'].includes(operation) ||
+  if (!['load', 'undo', 'import', 'adopt', 'restore'].includes(operation) ||
       (previous !== null && (typeof previous !== 'string' || !/^[0-9a-f]{64}$/.test(previous))))
     throw Error('Invalid transition metadata')
   const record = {version: 1, id, operation, previous, orphan,
@@ -40,12 +40,46 @@ function unpack(bytes, game) {
   return {id, operation, previous, before, after, prior, candidate, orphan}
 }
 
-// Only adoption can start from a missing state file. Reverify every
+// Restore may select only an existing reference in the authoritative
+// index. It cannot synthesize a new generation or drop a slot, migration
+// record or undo point. Reconstruct this exact change on journal replay.
+export function restoredIndex(prior,ref) {
+  checkRef(ref)
+  const same=value=>value?.id===ref.id && value.hash===ref.hash
+  const next=structuredClone(prior)
+  const history=next.histories.find(item=>same(item.previous) || same(item.current))
+  if (!history) throw Error('No indexed predecessor.')
+  if (same(history.previous)) {
+    history.current=history.previous
+    history.previous=null
+  }
+  if (!next.pins.some(same)) next.pins.push({...ref})
+  next.revision++
+  return next
+}
+
+export function checkRestoreIndexes(lock,state) {
+  if (state.journal || state.uncertain || !state.usable ||
+      (!state.paired && state.current.bytes && state.previous.bytes))
+    throw Error('Conflicting save indexes.')
+  // Never publish a journal whose recovery would require moving an
+  // unsafe or oversized object. Recheck immediately before publication.
+  for (const [copy,name] of [[state.current,'game.json'],[state.previous,'game.previous.json']])
+    if (copy.status==='invalid') readPrivate(join(lock.dir,name),limits.index)
+  lock.assertHeld()
+}
+
+// Adoption can start from a missing state file. Reverify every
 // surviving byte on replay. An alias from a slot, undo, migration or pin
 // still has to pass normal verification. No other damage is excused.
 function verifyPrior(lock, change) {
   const {prior, candidate, orphan} = change
   if (!orphan) return verifyReferences(lock, prior)
+  if (change.operation==='restore') {
+    const expected=restoredIndex(prior,orphan)
+    if (!encodeRecord(expected).equals(change.after)) throw Error('Restore changed unrelated progress.')
+    return verifyReferences(lock,expected)
+  }
   const bytes = readGenerationPart(lock.dir, orphan.id, 'manifest')
   if (checksum(bytes) !== orphan.hash) throw Error('Changed orphan manifest.')
   const manifest = decodeRecord(bytes, 'manifest', ownedGame(lock), orphan.id)
@@ -113,14 +147,17 @@ function finish(lock, entry, outcome, change) {
 
 export function commitTransition(lock, operation, base, candidate, id = randomBytes(16).toString('hex'), orphan) {
   const state = classifyIndexes(lock)
-  if (!state.writable || !state.current.bytes.equals(encodeRecord(base)))
+  const repair=operation==='restore' && !state.journal && !state.uncertain &&
+    state.usable && (!state.current.bytes || !state.previous.bytes)
+  const before=state.current.bytes ?? state.previous.bytes
+  if ((!state.writable && !repair) || !before?.equals(encodeRecord(base)))
     throw Error('Resolve earlier changes before changing position')
-  const before = state.current.bytes
   const after = encodeRecord(candidate)
   const bytes = pack(id, operation, before, after, state.previous.bytes ? checksum(state.previous.bytes) : null, orphan)
   const change = unpack(bytes, ownedGame(lock))
   verifyPrior(lock, change)
   verifyReferences(lock, change.candidate)
+  if (operation==='restore') checkRestoreIndexes(lock,classifyIndexes(lock))
   const file = join(lock.dir, journal)
   const temp = join(lock.dir, '.transition-' + randomUUID())
   const entry = hold(lock, bytes)
@@ -135,12 +172,14 @@ export function commitTransition(lock, operation, base, candidate, id = randomBy
   }
   syncDirectory(lock.dir)
   requireJournal(lock, bytes)
+  if (repair && state.previous.status==='invalid') preserveDamaged(lock,'game.previous.json')
   if (!state.previous.bytes?.equals(before)) {
     replaceIndex(lock, 'game.previous.json', state.previous.bytes, before)
     syncDirectory(lock.dir)
   }
   requireJournal(lock, bytes)
-  replaceIndex(lock, 'game.json', before, after)
+  if (repair && state.current.status==='invalid') preserveDamaged(lock,'game.json')
+  replaceIndex(lock, 'game.json', state.current.bytes, after)
   return finish(lock, entry, 'completed', change)
 }
 

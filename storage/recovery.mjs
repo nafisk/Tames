@@ -1,6 +1,9 @@
 import fs from 'node:fs'
 import {join} from 'node:path'
-import {classifyIndexes} from './index.mjs'
+import {classifyIndexes,verifyReferences} from './index.mjs'
+import {checkRestoreIndexes,commitTransition,restoredIndex} from './transition.mjs'
+import {backupGame,cartridgeEvidence} from './portable.mjs'
+import {verifyRestoredMoment} from '../host/snapshot.mjs'
 import {checkPrivateDirectory} from './files.mjs'
 import {ownedGame} from './lock.mjs'
 import {readGeneration} from './read.mjs'
@@ -123,8 +126,11 @@ export function inspectRecovery(lock, build) {
     }
   }
   const seen = new Set([latest?.current.id])
-  let earlier
+  // If only the fallback index was damaged, prefer the latest verified
+  // position in the surviving primary over an unnecessary rewind.
+  let earlier=!state.paired && !previous ? match?.choice : undefined
   for (const ref of [latest?.previous, older?.current, older?.previous]) {
+    if (earlier) break
     if (!ref || seen.has(ref.id)) continue
     seen.add(ref.id)
     earlier = readChoice(lock, ref, key, match?.activeMs)?.choice
@@ -146,4 +152,48 @@ export function readRecoveryChoice(lock, build, shown, action) {
       !ref || ref.id !== shown[field]?.ref.id || ref.hash !== shown[field]?.ref.hash)
     throw Error('Recovery choices changed. Inspect the files again.')
   return readGeneration(lock, ref)
+}
+
+function checkedRestore(lock,build,shown) {
+  const position=readRecoveryChoice(lock,build,shown,'restore-earlier')
+  const state=classifyIndexes(lock)
+  checkRestoreIndexes(lock,state)
+  const base=state.current.index ?? state.previous.index
+  const next=restoredIndex(base,shown.earlier.ref)
+  verifyReferences(lock,next)
+  return {position,base,next}
+}
+
+// Offer only actions we could actually commit. Unverified cartridge bytes
+// remain available for a raw backup without a boot or a replacement.
+export function recoveryOptions(lock,build) {
+  const report=inspectRecovery(lock,build)
+  const state=classifyIndexes(lock)
+  let earlier=false,cartridge
+  if (report.earlier) {
+    try { checkedRestore(lock,build,report); earlier=true } catch {}
+  }
+  const ref=state.current.index?.histories.find(h=>h.fingerprint===fingerprintId(build))?.current
+  if (ref && !['ready','new'].includes(report.reason)) {
+    try {
+      const {manifest,battery}=cartridgeEvidence(lock,ref)
+      const type=manifest.cartridge, size=battery.length
+      const eligible=state.writable && manifest.clock==='none' && ['sram','flash','eeprom'].includes(type) &&
+        manifest.payloads.battery.decoded===size && checksum(battery)===manifest.payloads.battery.hash &&
+        !fs.lstatSync(join(lock.dir,'generations',ref.id,'state.bin'),{throwIfNoEntry:false})
+      cartridge={ref,type,size,clock:manifest.clock,capturedAt:manifest.capturedAt,eligible}
+    } catch {}
+  }
+  return {report,earlier,cartridge,indexes:[state.current.status,state.previous.status]}
+}
+
+export function restoreEarlier(lock,{build,adapter,rom,shown,destination,confirmed}) {
+  if (confirmed!=='restore-earlier') throw Error('Confirm the exact earlier position.')
+  const {position}=checkedRestore(lock,build,shown)
+  const ref=shown.earlier.ref
+  verifyRestoredMoment(adapter,rom,position,ref)
+  const copy=backupGame(lock,destination)
+  const {base,next}=checkedRestore(lock,build,shown)
+  const result=commitTransition(lock,'restore',base,next,undefined,ref)
+  return {outcome:result.outcome,ref,backup:copy.destination}
 }
