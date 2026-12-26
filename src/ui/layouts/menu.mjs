@@ -1,0 +1,181 @@
+import {clean} from './width.mjs'
+import {renderFooter} from './footer.mjs'
+import {listWindow, previewPanel} from './library.mjs'
+
+export function menuLayout(model, surface, footer) {
+  const {columns, rows, width, wrap, put, putPill, putInput, finish, selected, total} = surface
+  const {items} = model
+  const hasAside = !!model.aside && Boolean(model.aside.art || model.aside.lines?.length || model.aside.pairs?.length)
+  const wide = Boolean(columns >= 96 && rows >= 22 && hasAside)
+  const isForm = model.mode === 'form'
+  const shortMenu = !wide && !isForm && items.length <= 6 && !model.field && !model.requireDescription
+  const stageW = wide
+    ? Math.min(columns - 4, 100)
+    : isForm ? Math.min(columns - 2, 56)
+    : shortMenu ? Math.min(columns - 2, columns >= 74 ? 50 : 46)
+    : Math.min(columns - 2, 72)
+
+  const left = Math.floor((columns - stageW) / 2)
+  const usable = stageW
+  const gutter = wide ? 4 : 0
+  const size = wide
+    ? Math.min(usable - gutter - 34, model.leftWidth ?? Math.floor((usable - gutter) * 0.44))
+    : usable
+
+  // Suppress duplicate subtitle whenever kickerRight fits on the header line
+  const kr = model.kickerRight ? clean(model.kickerRight) : ''
+  const kickerFits = Boolean(kr && (wide || width(clean(model.title)) + width(kr) + 3 <= usable))
+  const showSubtitle = Boolean(model.subtitle && rows >= 8 && !(kickerFits && clean(model.subtitle) === kr))
+
+  const details = []
+  if (showSubtitle) details.push({text:model.subtitle, tone:'quiet'})
+  if (model.description && !model.fixedNote && (rows >= 8 || model.requireDescription)) {
+    const message = clean(model.description)
+    const wrapped = wrap(message, size)
+    if (model.requireDescription && (!wrapped || wrapped.length > rows - 4)) return enlarge()
+    const tone = isForm ? 'quiet' : 'detail'
+    for (const text of (wrapped ?? [message]).slice(0, model.requireDescription ? rows : Math.max(1, rows - 10)))
+      details.push({text, tone})
+  }
+  const hasField = model.field != null
+  if (model.warning || model.consequence) {
+    const warning = clean(model.warning), consequence = clean(model.consequence)
+    for (const message of [warning, consequence].filter(Boolean)) {
+      const paragraphs = wrap(message, size)
+      if (!paragraphs) return enlarge()
+      for (const text of paragraphs) details.push({text, tone:'error'})
+    }
+  }
+
+  function enlarge() {
+    put(left, Math.min(1, rows - 1), model.failed ? 'Save failed' : model.title, 'error', size)
+    put(left, Math.min(2, rows - 1), size < 19 ? 'Enlarge' : 'Enlarge to continue', 'hint', size)
+    put(left, rows - 1, 'Esc Back', 'hint')
+    return finish({accepts:false})
+  }
+
+  const fixedNoteRows = model.fixedNote ? 2 : 0
+  const headerGap = rows >= 16 ? 1 : 0
+  const fieldRows = hasField ? 2 : 0
+  const noticeRows = model.notice && !fixedNoteRows ? 2 : 0
+  const footerGap = rows >= 18 ? 3 : 2
+  const maxContentRows = rows - 2 - footerGap - 1 - 1 - headerGap - details.length - fieldRows - fixedNoteRows - noticeRows
+  if (maxContentRows < 1 || (model.consequence && maxContentRows < items.length)) return enlarge()
+
+  const {top, count, stride, itemsSpan, relOffsets} = listWindow(model, surface, maxContentRows)
+  const leftBlockH = 1 + headerGap + details.length + (details.length && hasField ? 1 : 0) + fieldRows +
+    (hasField ? 1 : (details.length ? 1 : 0)) + itemsSpan + fixedNoteRows + noticeRows
+
+  // Compose stage height tightly around actual content (and preview when wide)
+  const previewH = wide ? (model.aside.pairs?.length
+    ? Math.min(18, model.aside.pairs.length * 2 - 1 + (model.aside.label ? 2 : 0))
+    : Math.min(rows - 7, 16)) : 0
+  const bodyH = wide ? Math.max(leftBlockH, previewH + (model.aside.label ? 2 : 0)) : leftBlockH
+  const totalStageH = bodyH + footerGap + 1
+  const stageTop = Math.max(rows >= 14 ? 1 : 0, Math.floor((rows - totalStageH) / 2))
+  const bottom = Math.min(rows - 1, stageTop + bodyH + footerGap)
+
+  // Vertically center short left column against right preview on Library & Pause
+  const leftTop = wide && model.centerLeft && bodyH > leftBlockH
+    ? stageTop + Math.floor((bodyH - leftBlockH) / 2)
+    : stageTop
+
+  // Place the title and its count within the same content bounds.
+  const headY = leftTop
+  put(left, headY, model.title, 'title', size)
+  if (kickerFits) {
+    if (wide && !model.centerLeft) {
+      put(left + usable - width(kr), headY, kr, 'quiet', usable - size - 2)
+    } else if (wide && model.centerLeft) {
+      // Place kicker snugly above title or right-aligned inside left column when centered
+      if (width(clean(model.title)) + width(kr) + 2 <= size) {
+        put(left + size - width(kr), headY, kr, 'quiet', size)
+      } else {
+        put(left, Math.max(0, headY - 1), kr, 'detail', size)
+      }
+    } else {
+      put(left + usable - width(kr), headY, kr, 'quiet', usable)
+    }
+  }
+
+  let dy = headY + 1 + headerGap
+  for (const detail of details) put(left, dy++, detail.text, detail.tone, size)
+  if (hasField) {
+    if (details.length) dy++
+    putInput(left, dy, size, model.field, model.placeholder)
+    dy += 2
+  } else if (details.length && rows >= 14) {
+    dy++
+  }
+
+  const first = dy
+  const visible = []
+  for (let idx = 0; idx < count; ++idx) {
+    const i = top + idx
+    const item = items[i - (model.itemOffset ?? 0)], current = i === selected
+    const action = clean(item.action)
+    const meter = clean(item.meter)
+    const rightNeed = (action ? width(action) + 1 : 0) + (meter ? width(meter) + 1 : 0)
+    const room = size - 4 - rightNeed
+    const full = clean(item.label)
+    const label = width(full) > room && item.shortLabel && !model.consequence ? clean(item.shortLabel) : full
+    if (current && (room < 1 || (model.consequence && width(label) > room))) return enlarge()
+    visible.push({label, action, meter, disabled:item.disabled, accent:item.accent, room, current,
+      y:first + relOffsets[idx]})
+  }
+
+  for (const {label, action, meter, disabled, accent, room, current, y} of visible) {
+    if (current) {
+      if (model.compactAction) {
+        put(left, y, '▸', 'selected', 2)
+        put(left + 2, y, label, 'selected', size - 2)
+      } else {
+        putPill(left, y, size, '▸', label, action, meter)
+      }
+    } else {
+      const tone = disabled ? 'muted' : accent ? 'detail' : 'text'
+      put(left + 3, y, label, tone, room)
+      const rightX = left + size - 1
+      const aw = action ? width(action) : 0
+      const mw = meter ? width(meter) : 0
+      const ax = rightX - aw
+      const mx = ax - (action && meter ? 1 : 0) - mw
+      if (meter) {
+        const filled = meter.match(/^█+/)?.[0] ?? ''
+        const empty = meter.slice(filled.length)
+        const startX = Math.max(left + 4, mx)
+        if (filled) put(startX, y, filled, 'barFill', width(filled))
+        if (empty) put(startX + width(filled), y, empty, 'barEmpty', width(empty))
+      }
+      if (action) {
+        put(Math.max(left + 4, ax), y, action, disabled ? 'muted' : 'quiet', aw)
+      }
+    }
+  }
+
+  const afterItemsY = first + itemsSpan
+  if (model.fixedNote) {
+    const noteText = model.notice || model.description
+    if (noteText) {
+      const wrapped = wrap(clean(noteText), size) ?? []
+      for (let i = 0; i < Math.min(2, wrapped.length); i++) {
+        put(left, afterItemsY + 1 + i, wrapped[i], model.notice ? 'detail' : 'quiet', size)
+      }
+    }
+  } else if (model.notice) {
+    const wrapped = wrap(clean(model.notice), size) ?? []
+    for (let i = 0; i < Math.min(2, wrapped.length); i++) {
+      if (afterItemsY + 1 + i < bottom) put(left, afterItemsY + 1 + i, wrapped[i], 'detail', size)
+    }
+  } else if (count < total && rows >= 14) {
+    put(left, bottom - 1, (selected + 1) + ' / ' + total, 'quiet', size)
+  }
+
+  renderFooter(put, width, left, bottom, usable, model, footer)
+  const {preview, art} = wide
+    ? previewPanel(model, surface, {left, size, gutter, usable, stageTop, bodyH, bottom})
+    : {}
+
+  const selectedRow = visible.find(row => row.current)?.y
+  return finish({wide, accepts:true, top, count, selected, selectedRow, left, first, stride, preview, art})
+}

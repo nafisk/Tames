@@ -2,17 +2,84 @@ import test from 'node:test'
 import {libraryActions,libraryPages} from '../../src/app/library.mjs'
 import {navigation, playSession, recoveryMenu} from '../../src/app/routes.mjs'
 import {execFileSync} from 'node:child_process'
+import {createHash} from 'node:crypto'
 import {pathField} from '../../src/ui/decision.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import {join} from 'node:path'
 import {storageFixture} from '../fixtures/storage.mjs'
 import {openView} from '../../src/app/controller.mjs'
-import {layout,cellTools} from '../../src/ui/layouts/layout.mjs'
+import {layout,cellTools,screenText} from '../../src/ui/layouts/layout.mjs'
 import {inputFocus} from '../../src/ui/controls/focus.mjs'
 import {paintScreen} from '../../src/ui/screen.mjs'
 
 const {openMenu} = libraryPages
+
+// Stable models from the pre-redesign layout. The snapshots include exact
+// text, styled chunks, focus, scroll, artwork rectangles and visible actions.
+const footer = [{key:'↑ ↓',label:'Move'},{key:'Enter',label:'Choose'},{key:'Esc',label:'Back'}]
+const samples = {
+  home:{mode:'home',title:'Tames',selected:1,aside:{art:'home'},footer,
+    items:['Select console','Settings','Quit'].map(label=>({label}))},
+  consoles:{mode:'deck',title:'Select console',selected:1,aside:{art:'deck'},footer,
+    notice:'Choose Game Boy Advance.',
+    items:[{label:'Game Boy Advance',art:'gba',action:'3 games'},
+      {label:'Game Boy Color',art:'gbc',action:'Coming soon',disabled:true},
+      {label:'Game Boy',art:'gb',action:'Coming soon',disabled:true}]},
+  library:{title:'Game Boy Advance',kickerRight:'120 games',selected:89,top:41,total:120,itemOffset:24,
+    field:{before:'東京 a\u0301',after:' 🗝️'},aside:{art:'frame',label:'Played 12 min'},footer,
+    items:Array.from({length:96},(_,i)=>({label:(i+24)+' 東京🗝️a\u0301'.repeat(12),action:i===65?'Resume':'Play'}))},
+  settings:{title:'Settings',kickerRight:'This game',fixedNote:true,description:'Adjust volume.',
+    aside:{pairs:[['A','Z'],['B','X']],label:'Controls'},selected:1,footer,
+    items:[{label:'Renderer',action:'Sharp'},{label:'Volume',meter:'████░░',action:'60%',groupBreak:true}]},
+  confirm:{mode:'form',title:'Restore checkpoint',consequence:'Preserve a backup before replacing this position.',
+    items:[{label:'Cancel'},{label:'Restore'}],selected:0,footer}
+}
+function captureLayout(model,columns,rows) {
+  const page = layout(model,{columns,rows})
+  const plain = screenText(page,false)
+  assert.equal(plain,page.plain.join('\n'))
+  assert.doesNotMatch(plain,/\x1b/)
+  assert.ok(page.accepts && page.selected === model.selected && page.plain[page.selectedRow].trim())
+  if (model === samples.library) {
+    assert.ok(page.top > 0 && page.top <= page.selected && page.top + page.count > page.selected)
+    assert.match(page.plain[page.selectedRow],/89 東京.*Resume/)
+    assert.doesNotMatch(plain,/\uFFFD/)
+  }
+  return createHash('sha256').update(JSON.stringify([page,plain,screenText(page,true)])).digest('hex')
+}
+
+// Captured from 225d1f265ccaa5f84e0a4b628b0fbd1c32e617e4 before extraction.
+const snapshots = {
+  home:[
+    '89804fd8eac563f6dfec1a8136c067cea0ae84fa2c72c9fafdd7ac8ab659714b',
+    '1d8a0c9ba6a4b41140d08d9e6c7b6051d1be4f0e0ce6aa725c6f86479e586dc1'
+  ],
+  consoles:[
+    '853feabd6256db8c60675d95d391bbed4691224291669680ddaae12e0923300e',
+    '88150883b46bb0d57c92deff4979fb2ed91033c714421534d2728aa48b821d6a'
+  ],
+  library:[
+    'f18e0f7bc1015891af36c86b2d41cccfb7bfbf0fa9ee5dd510154397ab15ca19',
+    'ca06ef34e57e2409f277a5e204465031c249f513e29ccd6ef6af77bc73c8e7a5'
+  ],
+  settings:[
+    'd52077d5191496af41c3ac004ddf52a04caa0fa7ebd1c481b366fa972783ea4a',
+    '1185faf6d4cd9150a3901252a0cd690cbc7684e16f35b8fcff998183c0b06020'
+  ],
+  confirm:[
+    'b8585073a185ba74dabea5b135f948e68758725c2ad8dc5d3bb1a0fc302c680e',
+    '6fc58c9e1af20a0fd2bda540d584c0006782cb73d2a923990efa04639e1f550b'
+  ]
+}
+
+for (const [name,model] of Object.entries(samples)) {
+  for (const [i,[columns,rows]] of [[64,20],[209,56]].entries()) {
+    test(name+' preserves focus, text and style at '+columns+' × '+rows, () => {
+      assert.equal(captureLayout(model,columns,rows),snapshots[name][i])
+    })
+  }
+}
 
 const library = {
   title:'Library', subtitle:'Recently played', playing:true, selected:89, color:false,

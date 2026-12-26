@@ -1,0 +1,72 @@
+import {clean} from './width.mjs'
+
+// The library sends a slice of a longer list. Keep focus and scroll in
+// absolute row numbers while indexing only the entries we received.
+export function listWindow(model, {rows, total, selected}, maxContentRows) {
+  const {items} = model
+  const isForm = model.mode === 'form'
+  const hasGroups = items.some(item => item.groupBreak)
+  const stride = !isForm && !hasGroups && total > 0 && total <= 6 && maxContentRows >= total * 2 && rows >= 20 ? 2 : 1
+  const groupGapCount = hasGroups ? items.filter(item => item.groupBreak).length : 0
+  const capacity = hasGroups
+    ? Math.max(1, Math.min(items.length, maxContentRows - groupGapCount))
+    : Math.max(1, Math.min(items.length, Math.ceil(maxContentRows / stride)))
+  const top = Math.max(model.itemOffset ?? 0, Math.min(Math.max(0, total - capacity), selected,
+    Math.max(model.top ?? 0, selected - capacity + 1)))
+  const count = Math.min(capacity, items.length + (model.itemOffset ?? 0) - top)
+
+  // Compute vertical span of the visible items (including group breaks)
+  const relOffsets = []
+  let cursorRel = 0
+  for (let i = top; i < top + count; ++i) {
+    const item = items[i - (model.itemOffset ?? 0)]
+    if (i > top && item.groupBreak) cursorRel += 1
+    relOffsets.push(cursorRel)
+    cursorRel += stride
+  }
+  const itemsSpan = relOffsets.length ? (relOffsets.at(-1) + 1) : 0
+  return {top, count, stride, itemsSpan, relOffsets}
+}
+
+export function previewPanel(model, {put, width}, {left, size, gutter, usable, stageTop, bodyH, bottom}) {
+  let art
+  const x = left + size + gutter
+  const w = usable - size - gutter
+  const topPanel = stageTop
+  const h = Math.max(4, bodyH)
+  const preview = {x, y:topPanel, width:w, height:h}
+
+  if (model.aside.pairs?.length) {
+    const pairStride = h >= model.aside.pairs.length * 2 ? 2 : 1
+    const pairsH = (model.aside.pairs.length - 1) * pairStride + 1 + (model.aside.label ? 2 : 0)
+    const py0 = topPanel + Math.max(0, Math.floor((h - pairsH) / 2))
+    const ruleEnd = py0 + (model.aside.pairs.length - 1) * pairStride
+    for (let r = py0; r <= ruleEnd && r < bottom - 1; r++) put(x, r, '┆', 'rule', 1)
+    for (let i = 0; i < model.aside.pairs.length; i++) {
+      const [k, v] = model.aside.pairs[i]
+      const ry = py0 + i * pairStride
+      if (ry >= bottom - 1) break
+      const vw = width(clean(v))
+      put(x + 3, ry, k, 'quiet', Math.max(1, w - 4 - vw))
+      put(x + w - vw, ry, v, 'detail', vw)
+    }
+    if (model.aside.label) {
+      const ly = Math.min(bottom - 2, ruleEnd + 2)
+      put(x + 3, ly, model.aside.label, 'muted', w - 3)
+    }
+  } else if (model.aside.art) {
+    const imgH = Math.max(4, h - 2)
+    const imgArea = {image:model.aside.art, x, y:topPanel, width:w, height:imgH, align:'center'}
+    art = {[model.aside.art]: imgArea}
+    if (model.aside.label) {
+      const lbl = clean(model.aside.label)
+      const lx = x + Math.max(0, Math.floor((w - Math.min(w, width(lbl))) / 2))
+      put(lx, topPanel + imgH + 1, lbl, 'quiet', w)
+    }
+  } else if (model.aside.lines?.length) {
+    for (const [i, line] of model.aside.lines.slice(0, h).entries())
+      put(x, topPanel + i, line, 'quiet', w)
+    if (model.aside.label) put(x, topPanel + h, model.aside.label, 'detail', w)
+  }
+  return {preview, art}
+}
