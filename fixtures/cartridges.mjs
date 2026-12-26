@@ -208,6 +208,11 @@ export function clockRom() {
   2: tst r6, #2
     beq 3f
     ${bank(1)}
+    tst r6, #4
+    beq 4f
+    ${program(0, '#0xa5')}
+    ${program(65535, '#0x93')}
+  4:
     ${bank(0)}
   3: mov r0, #7
     strh r0, [r11, #2]

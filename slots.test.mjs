@@ -5,12 +5,13 @@ import {game, capture, build} from './fixtures/records.mjs'
 import {lockGame} from './storage/lock.mjs'
 import {initializeIndex, publishIndex, checkpointIndex} from './storage/index.mjs'
 import {stageGeneration} from './storage/generation.mjs'
-import {editSlot, loadSlot, readSlots} from './storage/slots.mjs'
+import {dismissUndo, editSlot, loadSlot, readSlots, undoLoad} from './storage/slots.mjs'
 import fs from 'node:fs'
 import {join} from 'node:path'
 import {readGeneration} from './storage/generation.mjs'
 import {saveWriter} from './storage/writer.mjs'
-import {captureMoment, generationSnapshot} from './host/snapshot.mjs'
+import {captureMoment, generationSnapshot, sealSnapshot} from './host/snapshot.mjs'
+import {clockRom} from './fixtures/cartridges.mjs'
 import {mgba} from './mgba.mjs'
 import {testRom} from './test-rom.mjs'
 import {checksum} from './storage/schema.mjs'
@@ -285,4 +286,90 @@ test('a failed native load with a failed first reopen stays frozen until the sou
   assert.deepEqual(result.player.readMemory(), source.payloads.battery)
   assert.deepEqual(current().undo, before.undo)
   assert.equal(context.writer.status().paused, false)
+})
+
+test('undo after detach and fresh play restores the upper bank, clock offset, latch and exact picture', async t => {
+  let now = new Date(2026, 11, 25, 14, 32, 57).getTime()
+  const {context, current, play, load, restart, read, build} =
+    session(t, clockRom(), {civilTime: () => now})
+  const changed = context.player.capture()
+  changed.payloads.clock.writeBigInt64LE(3797n, 4)
+  context.player.restore(sealSnapshot(changed))
+  play(30)
+  const source = play(4, ['b', 'select'])
+  assert.equal(source.payloads.battery[65536], 0xa5)
+  assert.equal(source.payloads.battery[131071], 0x93)
+  assert.equal(source.payloads.clock.readBigInt64LE(4), 3797n)
+  assert.equal((await load(1)).status, 'completed')
+  const undo = current().undo
+  assert.deepEqual(readSlots(context.lock, build).undo.frame, source.payloads.frame)
+  assert.equal(context.player.readMemory().length, 65536)
+  const expanded = play(3, ['b'])
+  assert.ok(expanded.payloads.battery.subarray(65536).every(byte => byte === 0xff))
+  const status = context.writer.status()
+  await context.writer.submit({...status, sequence: status.sequence + 1, kind: 'detach', snapshot: expanded})
+  now += 13 * 3600000
+  restart()
+  const recent = play(4, ['a'])
+  assert.deepEqual(current().undo, undo)
+  const result = await undoLoad(context, {revision: current().revision})
+  assert.equal(result.status, 'completed')
+  assert.equal(current().undo, null)
+  assert.deepEqual(current().histories[0].current, undo)
+  assert.deepEqual(read(current().histories[0].previous).payloads, recent.payloads)
+  assert.deepEqual(Buffer.from(result.frame.pixels.buffer), source.payloads.frame)
+  assert.deepEqual(context.player.readMemory(), source.payloads.battery)
+  assert.deepEqual(context.player.capture().payloads.clock, source.payloads.clock)
+  // The ARM program reads the hardware clock over GPIO into work RAM.
+  const date = new Date(now - 3797000)
+  const expected = [date.getFullYear() % 100, date.getMonth() + 1, date.getDate(), date.getDay(),
+    date.getHours(), date.getMinutes(), date.getSeconds()].map(n => 16 * Math.floor(n / 10) + n % 10)
+  const after = play(4)
+  assert.deepEqual([...after.payloads.state.subarray(0x21000, 0x21007)], expected)
+  assert.equal(after.payloads.battery[65536], 0xa5)
+  await assert.rejects(undoLoad(context, {revision: current().revision}), {code: 'ESTALE'})
+})
+
+test('failed undo after native injection leaves both the latest unsaved play and the original undo recoverable', async t => {
+  const {context, current, play, load, restart, read} = session(t)
+  const original = play(5)
+  await load(1)
+  const undo = current().undo
+  await assert.rejects(undoLoad(context, {revision: current().revision - 1}), {code: 'ESTALE'})
+  const recent = play(2, ['a'])
+  const adapter = context.player
+  let injected = false
+  context.player = {...adapter, restore(snapshot) {
+    adapter.restore(snapshot)
+    injected = adapter.readMemory().equals(original.payloads.battery)
+    throw Error('verification failed after injection')
+  }}
+  const result = await undoLoad(context, {revision: current().revision})
+  assert.equal(injected, true)
+  assert.equal(result.status, 'rolled-back')
+  context.player = result.player
+  assert.deepEqual(context.player.readMemory(), recent.payloads.battery)
+  restart()
+  assert.deepEqual(read(current().histories[0].current).payloads, recent.payloads)
+  assert.deepEqual(current().undo, undo)
+  assert.deepEqual(read(undo).payloads, original.payloads)
+  const retry = await undoLoad(context, {revision: current().revision})
+  assert.equal(retry.status, 'completed')
+  assert.deepEqual(context.player.readMemory(), original.payloads.battery)
+  assert.equal(current().undo, null)
+})
+
+test('explicit dismissal only clears the displayed undo and never changes the automatic position', async t => {
+  const {context, current, play, load, restart} = session(t)
+  play(3)
+  await load(1)
+  const stale = current()
+  play(4)
+  await load(2)
+  const before = current()
+  assert.throws(() => dismissUndo(context.lock, stale), {code: 'ESTALE'})
+  assert.deepEqual(current(), before)
+  dismissUndo(context.lock, before)
+  restart()
+  assert.deepEqual(current(), {...before, revision: before.revision + 1, undo: null})
 })
