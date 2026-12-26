@@ -3,9 +3,10 @@ import {dirname, join} from 'node:path'
 import {mgba, nativeBuild} from '../mgba.mjs'
 import {generationSnapshot} from '../host/snapshot.mjs'
 import {openSettings} from '../settings.mjs'
-import {validateGba} from '../identity.mjs'
-import {ownedGame} from './lock.mjs'
-import {beginMigration, checkLegacyInputs, decodeLegacy, legacyInputs} from './legacy.mjs'
+import {readGba, validateGba} from '../identity.mjs'
+import {gameKey, libraryEntry, readCatalog, updateCatalog} from '../library/catalog.mjs'
+import {lockGame, ownedGame} from './lock.mjs'
+import {beginMigration, checkLegacyInputs, decodeLegacy, decodeLegacyPointer, legacyInputs} from './legacy.mjs'
 import {checkPrivateDirectory, readPrivate, renameExclusive, syncDirectory, writeNew} from './files.mjs'
 import {checkpointIndex, classifyIndexes, initializeIndex, publishIndex} from './index.mjs'
 import {readGeneration, stageGeneration} from './generation.mjs'
@@ -122,4 +123,144 @@ export function convertLegacy(lock, rom) {
     checkLegacyInputs(legacyInputs(root, game), index.migration)
     return {rollback, index, current: latest}
   } finally { source.close() }
+}
+
+function oldPointer(root) {
+  const main = join(root, 'last.json')
+  const offline = join(root, 'rollback')
+  const path = exists(main) ? main : exists(join(offline, 'original.pid')) ? join(offline, 'last.json') : null
+  if (!path || !exists(path)) return null
+  const bytes = readPrivate(path, 65536)
+  const target = decodeLegacyPointer(bytes)
+  return {hash: checksum(bytes), target, demo: target ? null : JSON.parse(bytes).id}
+}
+
+function locateFile(game, paths) {
+  for (const path of new Set(paths.filter(Boolean))) {
+    try {
+      const file = readGba(path)
+      if (file.identity.digest === game.digest) return file
+    } catch { /* Keep the old checkpoint available through Locate. */ }
+  }
+  return null
+}
+
+// Compare both independent records before doing any native or catalog work.
+// The format fence remains in place when the short migration lock is released.
+function evidence(lock, root, known) {
+  const game = ownedGame(lock)
+  const owner = beginMigration(root)
+  try {
+    owner.fence(game)
+    const inputs = legacyInputs(root, game)
+    const index = classifyIndexes(lock).current.index
+    if (known) checkLegacyInputs(inputs, known)
+    if (index?.migration) checkLegacyInputs(inputs, index.migration)
+    if (known?.status === 'registered' && (!index?.migration ||
+        index.migration.phase === 'staged' || index.migration.revision < known.revision)) conflict()
+    if (!inputs.checkpoint && !inputs.battery) conflict()
+    owner.recheck()
+    return {checkpoint: inputs.checkpoint && checksum(inputs.checkpoint),
+      battery: inputs.battery && checksum(inputs.battery), capturedAt: inputs.capturedAt}
+  } finally { owner.close() }
+}
+
+async function register(root, game, pointer, provided) {
+  const key = gameKey(game)
+  const lock = lockGame(game, root)
+  try {
+    const before = await readCatalog(root)
+    const known = before.entries.find(row => gameKey(row.game) === key)
+    const last = pointer?.target?.game.digest === game.digest && !before.legacyPointer
+    if (known?.hidden) {
+      if (last) await updateCatalog(root, data => {
+        if (data.legacyPointer) return false
+        data.legacyPointer = {hash: pointer.hash, disposition: 'superseded'}
+      })
+      return 'hidden'
+    }
+    const {checkpoint, battery, capturedAt} = evidence(lock, root, known?.legacy)
+    if (known?.legacy?.status === 'registered' && !last) return 'registered'
+    const file = locateFile(game, [known?.path, provided, last && pointer.target.path])
+    const verified = file && convertLegacy(lock, file.rom)
+    if (file && (!verified || verified.index.migration.checkpoint !== checkpoint ||
+        verified.index.migration.battery !== battery)) conflict()
+    const status = verified ? 'registered' : 'locate'
+    const revision = verified?.index.migration.revision ?? 0
+    const legacy = {checkpoint, battery, status, revision}
+    if (last && oldPointer(root)?.hash !== pointer.hash) conflict()
+    await updateCatalog(root, catalog => {
+      lock.assertHeld()
+      let row = catalog.entries.find(item => gameKey(item.game) === key)
+      if (row?.hidden) {
+        if (!last || catalog.legacyPointer) return false
+        catalog.legacyPointer = {hash: pointer.hash, disposition: 'superseded'}
+        return
+      }
+      if (row?.visibility !== known?.visibility || row?.path !== known?.path)
+        throw Object.assign(Error('Library changed. Retry registration.'), {code: 'ESTALE'})
+      if (row?.legacy?.status === 'registered' && !verified) return false
+      if (!row) {
+        row = libraryEntry(game, file?.location ?? null, catalog.revision + 1)
+        catalog.entries.push(row)
+      }
+      const consume = last && verified && !catalog.legacyPointer
+      if (!consume && row.legacy?.status === status && row.legacy.revision === revision) return false
+      row.legacy = legacy
+      if (file) row.path = file.location
+      if (consume) {
+        const first = catalog.nextOrder === 1 && !catalog.target && !catalog.cleared &&
+          !row.activity && !verified.index.activity
+        catalog.legacyPointer = {hash: pointer.hash, disposition: first ? 'resumed' : 'superseded'}
+        if (first) {
+          const order = catalog.nextOrder++
+          row.activity = {order, playedAt: capturedAt}
+          catalog.target = {key, order}
+        }
+      }
+    })
+    return status
+  } finally { lock.close({abandon: true}) }
+}
+
+// Only inspect the old flat save directory. Never search the user's disk
+// for games or assign a path without verifying its complete identity.
+export async function migrateLibrary(root, paths = []) {
+  const catalog = await readCatalog(root)
+  root = fs.realpathSync(root)
+  const provided = new Map()
+  for (const path of paths) {
+    const file = readGba(path)
+    provided.set(file.identity.digest, file.location)
+  }
+  const results = []
+  let pointer
+  try { pointer = oldPointer(root) }
+  catch { results.push({status: 'invalid-pointer'}) }
+  if (pointer && !pointer.target && !catalog.legacyPointer) {
+    await updateCatalog(root, data => {
+      if (data.legacyPointer) return false
+      data.legacyPointer = {hash: pointer.hash, disposition: 'demo'}
+      if (typeof pointer.demo === 'string' && /^[a-f0-9]{64}$/.test(pointer.demo))
+        data.legacyPointer.demoDigest = pointer.demo
+    })
+  }
+  const titles = new Set()
+  for (const name of fs.readdirSync(root).sort()) {
+    const match = /^([a-f0-9]{64})\.(json|srm)$/.exec(name)
+    if (match && match[1] !== pointer?.demo && match[1] !== catalog.legacyPointer?.demoDigest)
+      titles.add(match[1])
+  }
+  for (const row of catalog.entries) if (row.legacy && !row.hidden) titles.add(row.game.digest)
+  for (const digest of titles) {
+    const game = {system: 'gba', digest}
+    try {
+      const status = await register(root, game, pointer, provided.get(digest))
+      results.push({game, status})
+    } catch (error) {
+      // Damage or a busy owner for one title cannot suppress another.
+      results.push({game, status: 'recover', code: error.code ?? 'ERECOVERY'})
+    }
+  }
+  return results
 }
