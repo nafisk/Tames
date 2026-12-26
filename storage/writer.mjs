@@ -1,8 +1,11 @@
 import {randomUUID} from 'node:crypto'
 import {setImmediate as yieldTurn} from 'node:timers/promises'
-import {prepareGeneration} from './generation.mjs'
+import {join} from 'node:path'
+import {prepareGeneration, readGeneration} from './generation.mjs'
+import {syncDirectory} from './files.mjs'
 import {checkpointIndex, classifyIndexes, initializeIndex, publishIndex, retryPublication} from './index.mjs'
 import {fingerprintId} from './schema.mjs'
+import {pruneGenerations, retainGeneration} from './retention.mjs'
 
 const kinds = ['autosave', 'manual', 'detach', 'switch', 'barrier']
 
@@ -12,7 +15,7 @@ export function saveWriter(lock, {schedule = yieldTurn} = {}) {
   const session = randomUUID()
   let revision = initializeIndex(lock).revision
   let branch = 0, sequence = 0
-  let active, queued, failed, paused, closed = false
+  let active, queued, failed, paused, closed = false, cleanupDue = true
 
   function status() {
     return {session, branch, revision, sequence, active: active?.kind ?? null,
@@ -29,7 +32,7 @@ export function saveWriter(lock, {schedule = yieldTurn} = {}) {
     try {
       await schedule(job.sequence)
       confirm(job)
-      let outcome
+      let outcome, cleanup
       if (job.kind === 'barrier') {
         if (initializeIndex(lock).revision !== job.expected) throw Error('Save revision changed')
         paused = job.sequence
@@ -41,19 +44,38 @@ export function saveWriter(lock, {schedule = yieldTurn} = {}) {
         } else {
           const base = initializeIndex(lock)
           if (base.revision !== job.expected) throw Error('Save revision changed')
+          if (cleanupDue && !job.staged) {
+            // Reclaim a prior abandoned stage before retrying a full disk.
+            // Cleanup failure cannot cancel a save that can still succeed.
+            try { pruneGenerations(lock) } catch {}
+          }
           const current = base.histories.find(h => h.fingerprint === job.key)?.current
-          const ref = job.stage(lock, current?.id)
+          if (job.staged) {
+            // Repeat the failed durability barrier without needing a
+            // second generation's worth of free disk space.
+            syncDirectory(join(lock.dir, 'generations'))
+            const {manifest} = readGeneration(lock, job.staged)
+            if (manifest.parent !== (current?.id ?? null)) throw Error('Staged save parent changed.')
+          } else job.stage(lock, current?.id, ref => {
+            job.staged = ref
+            job.release = retainGeneration(lock, ref)
+          })
           confirm(job)
           job.publishing = true
-          index = publishIndex(lock, base, checkpointIndex(base, job.build, ref))
+          index = publishIndex(lock, base, checkpointIndex(base, job.build, job.staged))
         }
         confirm(job)
+        job.release?.()
         revision = index.revision
         if (job.kind === 'detach' || job.kind === 'switch') closed = true
         outcome = 'committed'
+        try { cleanup = pruneGenerations(lock).status }
+        catch { cleanup = 'paused' }
+        cleanupDue = cleanup !== 'complete'
       }
-      job.reply.resolve({outcome, session, branch, sequence: job.sequence, revision})
+      job.reply.resolve({outcome, session, branch, sequence: job.sequence, revision, cleanup})
     } catch (error) {
+      cleanupDue = true
       failed = job
       job.reply.reject(error)
       queued?.reply.reject(Error('Earlier save failed. Retry that save first.'))
