@@ -4,9 +4,9 @@ import fs from 'node:fs'
 import {join} from 'node:path'
 import {storageFixture} from '../fixtures/storage.mjs'
 import {openView} from '../../src/app/controller.mjs'
-import {layout,cellTools} from '../../ui/layout.mjs'
-import {inputFocus} from '../../ui/focus.mjs'
-import {paintScreen} from '../../ui/screen.mjs'
+import {layout,cellTools} from '../../src/ui/layouts/layout.mjs'
+import {inputFocus} from '../../src/ui/controls/focus.mjs'
+import {paintScreen} from '../../src/ui/screen.mjs'
 
 const library = {
   title:'Library', subtitle:'Recently played', playing:true, selected:89, color:false,
@@ -154,11 +154,11 @@ test('a burst of resizes submits only the current screen after a stalled repaint
   assert.equal(tap('return').owner,'confirm')
 })
 
-import {openMenu,repairMenu} from '../../ui/home.mjs'
-import {checkSetup} from '../../ui/setup.mjs'
+import {openMenu,repairMenu} from '../../src/ui/screens/home.mjs'
+import {checkSetup} from '../../src/ui/screens/setup.mjs'
 import {parseCommand} from '../../src/app/cli.mjs'
-import {imageBox} from '../../ui/illustrations.mjs'
-import {homeArt} from '../../ui/home-art.mjs'
+import {imageBox} from '../../src/terminal/view/illustrations.mjs'
+import {homeArt} from '../../src/ui/home-art.mjs'
 import {expectedBuild} from '../../src/systems/mgba/compat.mjs'
 import {libraryEntry,updateCatalog} from '../../src/data/library/catalog.mjs'
 import {hideGame} from '../../src/data/library/activity.mjs'
@@ -244,9 +244,9 @@ test('the wide menu uses local banner, handheld and traveler artwork without a d
   assert.match(small.plain.join(' '),/Games for your Terminal.*▸ Settings/)
 })
 
-import {pauseMenu} from '../../ui/pause.mjs'
-import {overlay} from '../../ui/feedback.mjs'
-import {playSession} from '../../ui/play.mjs'
+import {pauseMenu} from '../../src/ui/screens/pause.mjs'
+import {overlay} from '../../src/ui/feedback.mjs'
+import {playSession} from '../../src/ui/screens/play.mjs'
 import {resolveSettings} from '../../src/data/settings.mjs'
 
 test('a remapped detach chord changes help and wake input, with Ctrl+D and Cmd+D still available',async()=>{

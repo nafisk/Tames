@@ -1,6 +1,6 @@
 import {basename} from 'node:path'
-import {previewSelection} from '../src/data/library/import.mjs'
-import {menu} from './menu.mjs'
+import {previewSelection} from '../../data/library/import.mjs'
+import {menu} from '../menu.mjs'
 
 export function reviewAdd(path, input, root, {system} = {}) {
   return review(previewSelection(path, input, root, {system, copy:true}), false, system)

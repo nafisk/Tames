@@ -1,9 +1,9 @@
 import {basename,extname} from 'node:path'
-import {videoOptions} from '../src/app/launch.mjs'
-import {bindings} from './bindings.mjs'
-import {inputFocus} from './focus.mjs'
+import {videoOptions} from '../../app/launch.mjs'
+import {bindings} from '../controls/bindings.mjs'
+import {inputFocus} from '../controls/focus.mjs'
 import {pauseMenu,leaveDecision} from './pause.mjs'
-import {capability} from '../src/systems/adapter.mjs'
+import {capability} from '../../systems/adapter.mjs'
 
 const titleOf=game=>game.entry?.title || (game.demo?'Tames demo':
   game.path?basename(game.path,extname(game.path)):'Game')

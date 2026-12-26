@@ -412,9 +412,9 @@ for (const phase of ['source', 'target']) {
 }
 
 import {slotService} from '../../../src/data/storage/slot-service.mjs'
-import {slotsMenu} from '../../../ui/slots.mjs'
-import {layout} from '../../../ui/layout.mjs'
-import {inputFocus} from '../../../ui/focus.mjs'
+import {slotsMenu} from '../../../src/ui/screens/slots.mjs'
+import {layout} from '../../../src/ui/layouts/layout.mjs'
+import {inputFocus} from '../../../src/ui/controls/focus.mjs'
 
 test('failure before a slot edit retries only the barrier, then permits autosave and detach',async t=>{
   const {dir}=storageFixture(t)

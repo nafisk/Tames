@@ -1,7 +1,7 @@
 import {readFile,writeFile} from 'node:fs/promises'
 import assert from 'node:assert/strict'
-import {makeCells} from '../../cells.mjs'
-import {capture} from '../../renderer.mjs'
+import {makeCells} from '../../src/terminal/cells.mjs'
+import {capture} from '../../src/terminal/renderer.mjs'
 
 // Export the original RGB rows from the same half-blocks OpenTUI displays.
 const scenes=[]

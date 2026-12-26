@@ -256,8 +256,8 @@ test('a passive browse or cancelled add never creates the library or replays a p
   assert.ok(fs.existsSync(pending))
 })
 
-import {library} from '../../ui/library.mjs'
-import {layout} from '../../ui/layout.mjs'
+import {library} from '../../src/ui/screens/library.mjs'
+import {layout} from '../../src/ui/layouts/layout.mjs'
 import {readPreview} from '../../src/data/library/preview.mjs'
 import {build} from '../fixtures/records.mjs'
 const press=(page,name)=>page.handle({type:'ui',key:{name}})

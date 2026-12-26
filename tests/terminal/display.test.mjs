@@ -5,12 +5,12 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {createTestRenderer} from '@opentui/core/testing'
 import {ImageRenderable, NativeImagePool, rgbToHex} from '@opentui/core'
-import {showPreview} from '../../ui/preview.mjs'
+import {showPreview} from '../../src/ui/screens/preview.mjs'
 import {playback} from '../../src/runtime/playback.mjs'
 import {attach} from '../../src/diagnostics/player.mjs'
-import {display, pictureSize, viewport, uploadSize} from '../../display.mjs'
-import {gameCells} from '../../cells.mjs'
-import {fitCells} from '../../fallback.mjs'
+import {display, pictureSize, viewport, uploadSize} from '../../src/terminal/display.mjs'
+import {gameCells} from '../../src/terminal/cells.mjs'
+import {fitCells} from '../../src/terminal/fallback.mjs'
 
 const rex={width:1672,height:896}
 const dimensions=({pixelWidth,pixelHeight})=>[pixelWidth,pixelHeight]

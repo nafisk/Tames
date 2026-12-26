@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {imageBytes, preflight, rendererLimit, submitPicture} from '../../terminal/video.mjs'
-import {graphicsProbe} from '../../terminal/probes.mjs'
+import {imageBytes, preflight, rendererLimit, submitPicture} from '../../src/terminal/video.mjs'
+import {graphicsProbe} from '../../src/terminal/probes.mjs'
 
 const base = Object.freeze({columns: 209, rows: 56, width: 1320, height: 880,
   sourceWidth: 240, sourceHeight: 160, capacity: 8323072, protocol: 'kitty', video: 'Sharp'})

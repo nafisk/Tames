@@ -1,8 +1,8 @@
 import {TextRenderable} from '@opentui/core'
 import {display, videoModes, layouts} from '../display.mjs'
-import {submitPicture} from '../terminal/video.mjs'
-import {cellTools} from './layout.mjs'
-import {overlay} from './feedback.mjs'
+import {submitPicture} from '../video.mjs'
+import {cellTools} from '../../ui/layouts/layout.mjs'
+import {overlay} from '../../ui/feedback.mjs'
 
 export function pictures(renderer, state, metrics) {
   const footer = new TextRenderable(renderer, {

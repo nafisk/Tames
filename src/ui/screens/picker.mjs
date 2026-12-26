@@ -1,10 +1,10 @@
 import fs from 'node:fs'
 import {dirname,extname,join,resolve} from 'node:path'
-import {openVerified} from '../src/app/controller.mjs'
-import {pastedPath} from '../src/data/library/import.mjs'
-import {menu} from './menu.mjs'
+import {openVerified} from '../../app/controller.mjs'
+import {pastedPath} from '../../data/library/import.mjs'
+import {menu} from '../menu.mjs'
 import {reviewAdd} from './import.mjs'
-import {textField} from './field.mjs'
+import {textField} from '../field.mjs'
 
 function choices(directory,adding) {
   const items = []

@@ -22,12 +22,12 @@ import {browse} from '../../src/data/library/query.mjs'
 import {resolveLaunch} from '../../src/app/launch.mjs'
 import {openVerified} from '../../src/app/controller.mjs'
 import {parseCommand} from '../../src/app/cli.mjs'
-import {openMenu} from '../../ui/home.mjs'
-import {consoleMenu} from '../../ui/console.mjs'
-import {library} from '../../ui/library.mjs'
-import {addGameScreen} from '../../ui/add.mjs'
-import {navigation} from '../../ui/navigation.mjs'
-import {layout} from '../../ui/layout.mjs'
+import {openMenu} from '../../src/ui/screens/home.mjs'
+import {consoleMenu} from '../../src/ui/screens/console.mjs'
+import {library} from '../../src/ui/screens/library.mjs'
+import {addGameScreen} from '../../src/ui/screens/add.mjs'
+import {navigation} from '../../src/ui/navigation.mjs'
+import {layout} from '../../src/ui/layouts/layout.mjs'
 
 const hit = (page, name, extra = {}) => page.handle({type: 'ui', key: {name, ...extra}})
 const cancel = page => page.handle({type: 'cancel'})

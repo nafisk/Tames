@@ -87,6 +87,6 @@ async function run() {
 }
 
 if (import.meta.main) await run()
-else if (process.send && process.argv[1]?.endsWith('/ui/view.mjs')) observeIPC(true)
+else if (process.send && process.argv[1]?.endsWith('/src/terminal/view/view.mjs')) observeIPC(true)
 else if (process.send && process.argv[1]?.endsWith('/src/app/v1-entry.mjs') && process.argv[2]==='runner')
   observeIPC(false)

@@ -1,5 +1,5 @@
-import {menu} from './menu.mjs'
-import {pathField,decision} from './decision.mjs'
+import {menu} from '../menu.mjs'
+import {pathField,decision} from '../decision.mjs'
 
 function describe(data,size) {
   const {game,cartridge,clock}=data

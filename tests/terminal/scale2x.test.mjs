@@ -2,8 +2,8 @@ import {test} from 'node:test'
 import {strict as assert} from 'node:assert'
 import {createTestRenderer} from '@opentui/core/testing'
 import {ImageRenderable} from '@opentui/core'
-import {scale2x} from '../../scale2x.mjs'
-import {display} from '../../display.mjs'
+import {scale2x} from '../../src/terminal/scale2x.mjs'
+import {display} from '../../src/terminal/display.mjs'
 
 test('Scale2x rounds only matching diagonal corners and never changes the source',()=>{
   const source=Uint32Array.of(0,1,0, 1,7,2, 0,2,0)
