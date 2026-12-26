@@ -96,10 +96,12 @@ if (import.meta.main && process.send) {
       return report
     }
     if (op==='adopt' && trial && data.confirmed==='adopt') {
-      guard()
-      file()
+      // One confirmation consumes its trial even if ownership or the
+      // game path changes while the user is reviewing the backup.
       const next=trial
       trial=undefined
+      try { guard(); file() }
+      catch (error) { next.cancel(); throw error }
       const {outcome,ref,backup}=next.confirm()
       return {outcome,ref,backup}
     }
