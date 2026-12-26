@@ -7,6 +7,7 @@ import {build} from './fixtures/records.mjs'
 import {mgba, openGame} from './mgba.mjs'
 import {testRom} from './test-rom.mjs'
 import {retroPad} from './host/mgba-input.mjs'
+import {testConsole, simulated} from './fixtures/console.mjs'
 
 const profile = systemProfile({...gba, id: 'test', extension: '.test', name: 'Test system',
   width: 320, height: 240, aspect: 4 / 3, fps: 60, sampleRate: 30000, clock: 'none',
@@ -158,4 +159,76 @@ test('invalid ROMs, partial restore failures and repeated close leave no native 
     reopened.run(10, 0)
     assert.equal(reopened.ram()[1], 1)
   } finally { reopened.close() }
+})
+
+test('scripted console trace handles the first repeat, row padding, aspect changes and stereo timing', () => {
+  const {adapter, stats} = testConsole()
+  assert.ok(!systems.includes(simulated))
+  const {rom, identity} = adapter.probe('fixture.sim')
+  assert.equal(identity.system, 'simulated')
+  assert.throws(() => adapter.probe('fixture.gba'))
+  const session = adapter.open(rom)
+  try {
+    const trace = [[], ['jump'], ['duck'], ['duck', 'dash'], ['jump', 'dash'], []]
+    const steps = trace.map(keys => session.step(keys))
+    assert.deepEqual(steps.map(s => s.buttons), [0, 1, 2, 6, 5, 0])
+    assert.deepEqual(steps.map(s => s.duplicate), [false, false, true, true, false, false])
+    assert.equal(steps[0].pixels, null)
+    assert.equal(steps[1].pixels.length, 320 * 240)
+    assert.equal(steps[1].pixels[0], 0xff020100)
+    assert.equal(steps[1].pixels[320], 0xff020101)
+    assert.equal(steps[1].pixels.at(-1), 0xff0240ef)
+    assert.deepEqual(steps[2].pixels, steps[1].pixels)
+    assert.deepEqual(steps[3].pixels, steps[1].pixels)
+    assert.equal(steps[2].geometryChanged, false)
+    assert.equal(steps[3].geometryChanged, true)
+    assert.equal(steps[3].aspect, 16 / 9)
+    assert.equal(steps[4].pixels[0], 0xff050500)
+    assert.equal(steps[5].pixels.at(-1), 0xff063fef)
+    assert.equal(session.describe().aspect, 16 / 9)
+    assert.deepEqual([...steps[3].samples.slice(0, 4)], [400, -7000, 401, -7001])
+    assert.deepEqual([...steps[3].samples.slice(-2)], [899, -7499])
+    let pairs = steps.reduce((total, s) => total + s.samples.length / 2, 0)
+    while (stats.steps < 60) pairs += session.step().samples.length / 2
+    assert.equal(pairs, 30000)
+    assert.equal(session.describe().fps, 60)
+    session.resetAudio()
+    assert.equal(stats.audioResets, 1)
+    session.reset()
+    assert.equal(session.step().pixels, null)
+    assert.deepEqual(session.step(['jump']).pixels, steps[1].pixels)
+  } finally { session.close() }
+  assert.equal(stats.closes, 1)
+  assert.equal(stats.serializationAttempts, 0)
+})
+
+test('switching from GBA to simulated and back preserves the GBA trace and never serializes the test console', () => {
+  function runGba() {
+    const player = mgba.open(testRom())
+    try {
+      const trace = []
+      for (let i = 0; i < 12; ++i) {
+        const {pixels, samples} = player.step(i % 2 ? ['a'] : [])
+        trace.push({pixels, samples, pos: player.readMemory()[0]})
+      }
+      return trace
+    } finally { player.close() }
+  }
+  const first = runGba()
+  const {adapter, stats} = testConsole()
+  const session = adapter.open(adapter.probe('fixture.sim').rom)
+  try {
+    assert.equal(session.describe().snapshots, false)
+    for (const action of ['autosave', 'detach', 'slots', 'undo', 'switch-rollback']) {
+      const check = session.capability(action)
+      assert.equal(check.enabled, false)
+      assert.match(check.reason, /exact positions/)
+      assert.throws(() => session.perform(action, session.capture), {code: 'EUNSUPPORTED'})
+    }
+    assert.throws(() => session.restore({}), {code: 'EUNSUPPORTED'})
+    assert.equal(session.step(['dash']).buttons, 4)
+    assert.ok(session.capability('leave-without-saving').enabled)
+  } finally { session.close() }
+  assert.deepEqual(runGba(), first)
+  assert.equal(stats.serializationAttempts, 0)
 })
