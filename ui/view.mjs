@@ -3,6 +3,7 @@ import {createCliRenderer, NativeSession, TextRenderable, resolveImageRenderProt
 import {measurements, measureWriter} from '../host/metrics.mjs'
 import {pictures} from './picture.mjs'
 import {layout, screenText} from './layout.mjs'
+import {illustrations} from './illustrations.mjs'
 import {submitPicture} from '../terminal/video.mjs'
 
 export async function createView({width, height, measure}) {
@@ -22,6 +23,7 @@ export async function createView({width, height, measure}) {
   let keyboard = false
   renderer.root.add(body)
   const picture = pictures(renderer, state, metrics)
+  const art = illustrations(renderer)
   function info() {
     return {columns: renderer.width, rows: renderer.height, pixels: renderer.resolution,
       protocol: resolveImageRenderProtocol('auto', renderer.capabilities, !!renderer.resolution),
@@ -34,21 +36,39 @@ export async function createView({width, height, measure}) {
       case 'info': return info()
       case 'screen': {
         const {epoch,model} = data
-        const {columns,rows} = info()
-        const page = layout(model,{columns,rows,widthMethod:renderer.widthMethod})
-        const start = state()
+        const pane = info()
+        const {columns,rows} = pane
+        const color = model.color !== false && !process.env.NO_COLOR
+        const dimensions = {columns,rows,widthMethod:renderer.widthMethod}
         picture.clear()
-        body.content = screenText(page,model.color !== false && !process.env.NO_COLOR)
-        const submitted = await submitPicture({renderer,state,before:start,
-          failed:() => renderer.width !== columns || renderer.height !== rows})
+        const plain = model.aside?.art ? {...model,aside:undefined} : model
+        const graphics = color && pane.pixels && ['kitty','sixel'].includes(pane.protocol)
+        let page = layout(graphics?model:plain,dimensions)
+        async function draw() {
+          const start = state()
+          if (!await art.place(page,pane)) return false
+          body.content = screenText(page,color)
+          return submitPicture({renderer,state,before:start,
+            failed:() => art.failed || renderer.width !== columns || renderer.height !== rows})
+        }
+        let submitted
+        try { submitted = await draw() }
+        catch (error) { if (!page.art) throw error }
+        if (!submitted && page.art) {
+          art.clear()
+          page = layout(plain,dimensions)
+          submitted = await draw()
+        }
         const {tiny,accepts,top,count,selectedRow,wide} = page
-        return {epoch,submitted,columns,rows,tiny,accepts,top,count,selectedRow,wide}
+        return {epoch,submitted,columns,rows,tiny,accepts,top,count,selectedRow,wide,art:!!page.art}
       }
       case 'clear':
+        art.clear()
         picture.clear()
         body.content = ''
         break
       case 'frame': {
+        art.clear()
         body.content = ''
         const {session, branch, geometry, sequence, ticket} = data
         return {...await picture.show(data), session, branch, geometry, sequence, ticket}
@@ -60,6 +80,7 @@ export async function createView({width, height, measure}) {
         replies.write(data)
         return info()
       case 'text':
+        art.clear()
         if (typeof data !== 'string' || data.length > 65536) throw Error('Invalid view text.')
         picture.clear()
         body.content = data.replace(/[\p{Cc}\p{Bidi_Control}]/gu, char => char === '\n' ? char : '')
@@ -92,6 +113,7 @@ export async function createView({width, height, measure}) {
     try {
       if (keyboard) await run('control', Buffer.from('\x1b[<u'))
     } finally {
+      art.clear()
       picture.clear()
       renderer.destroy()
       try { await renderer.closed }

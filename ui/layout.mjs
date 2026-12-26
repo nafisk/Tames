@@ -72,6 +72,9 @@ export function layout(model,{columns,rows,widthMethod}) {
   const left = Math.floor((columns-span)/2)+pad
   const usable = span-2*pad
   const size = wide ? Math.floor(usable*0.47) : usable
+  const illustrated = wide && model.aside.art === 'home' && !model.warning
+  const logoRows = illustrated ? Math.min(7,Math.floor(rows/7)) : 0
+  const indent = illustrated ? 7 : 0
   const margin = rows >= 24 ? 2 : rows >= 12 ? 1 : 0
   const bottom = rows-1-margin
   const items = model.items
@@ -79,6 +82,11 @@ export function layout(model,{columns,rows,widthMethod}) {
   const gap = rows >= 18 ? 1 : 0
   const details = []
   if (model.subtitle && rows >= 8) details.push({text:model.subtitle,tone:'quiet'})
+  if (model.description && rows >= 8) {
+    const message = clean(model.description)
+    for (const text of (wrap(message,size) ?? [message]).slice(0,rows-6))
+      details.push({text,tone:'detail'})
+  }
   if (model.field != null) details.push({text:model.field,tone:'detail'})
   if (model.warning || model.consequence) {
     const warning = clean(model.warning), consequence = clean(model.consequence)
@@ -94,10 +102,11 @@ export function layout(model,{columns,rows,widthMethod}) {
     put(left,bottom,'Esc Back','hint')
     return finish({accepts:false})
   }
-  const start = margin+1+details.length+gap
+  const start = margin+1+details.length+gap+logoRows+(illustrated?2:0)
   const space = bottom-start-gap
   if (space < 1 || (model.consequence && space < items.length)) return enlarge()
-  const stride = items.length && space >= items.length*2 && rows >= 18 ? 2 : 1
+  const stride = illustrated && space >= items.length*3 ? Math.min(4,Math.floor(space/items.length)) :
+    items.length && space >= items.length*2 && rows >= 18 ? 2 : 1
   const capacity = Math.max(1,Math.ceil(space/stride))
   const top = Math.max(0,Math.min(Math.max(0,items.length-capacity),selected,
     Math.max(model.top ?? 0,selected-capacity+1)))
@@ -108,19 +117,19 @@ export function layout(model,{columns,rows,widthMethod}) {
   for (let i=top; i<top+count; ++i) {
     const item = items[i], current = i === selected
     const action = clean(item.action)
-    const room = size-2-(action ? width(action)+1 : 0)
+    const room = size-indent-2-(action ? width(action)+1 : 0)
     const full = clean(item.label)
     const label = width(full) > room && item.shortLabel && !model.consequence ? clean(item.shortLabel) : full
     if (current && (room < 1 || (model.consequence && width(label)>room))) return enlarge()
     visible.push({label,action,room,current,y:first+(i-top)*stride})
   }
-  put(left,margin+offset,model.title,'title',size)
+  if (!illustrated) put(left,margin+offset,model.title,'title',size)
   for (const [i,detail] of details.entries())
-    put(left,margin+offset+1+i,detail.text,detail.tone,size)
+    put(left,margin+offset+logoRows+1+i,detail.text,detail.tone,size)
   for (const {label,action,room,current,y} of visible) {
     const tone = current?'selected':'text'
-    if (current) put(left,y,'>',tone)
-    put(left+2,y,label,tone,room)
+    if (current) put(left+indent,y,'>',tone)
+    put(left+indent+2,y,label,tone,room)
     if (action) put(left+Math.max(2,size-width(action)),y,action,current?tone:'quiet',size-2)
   }
   if (count < items.length && gap) put(left,bottom-1,(selected+1)+' / '+items.length,'quiet',size)
@@ -135,8 +144,13 @@ export function layout(model,{columns,rows,widthMethod}) {
       put(x,margin+i,line,'quiet',w)
     put(x,bottom-2,model.aside.label,'detail',w)
   }
-  return finish({wide,accepts:true,top,count,selected,selectedRow:visible.find(row=>row.current)?.y,
-    left,first,stride,preview})
+  const selectedRow = visible.find(row=>row.current)?.y
+  const art = illustrated && selectedRow !== undefined ? {
+    handheld:preview,
+    logo:{x:left,y:margin+offset,width:size-2,height:logoRows},
+    traveler:{x:left,y:selectedRow-1,width:5,height:3}
+  } : undefined
+  return finish({wide,accepts:true,top,count,selected,selectedRow,left,first,stride,preview,art})
 }
 
 export function screenText(page,color = true) {

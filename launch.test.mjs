@@ -293,3 +293,42 @@ test('direct reopen with a read-only library still requires an independently ver
   assert.equal(fs.existsSync(barrier),false)
   assert.deepEqual(f.catalog(),before)
 })
+
+test('Home and Library reconcile v1 once and repair never restores a hidden title', async t => {
+  const {openMenu,repairFromMenu} = await import('./ui/home.mjs')
+  const f = fixture(t,await createV1(t,3))
+  const calls = []
+  const options = {root:f.dir,async reconcile(root) {
+    const result = await reconcileLibrary(root)
+    calls.push(result[0]?.status)
+    return result
+  }}
+  const home = await openMenu(parseCommand(['--menu']),options)
+  assert.ok(home.model.items.some(item=>item.id==='library'))
+  assert.deepEqual(calls,['registered'])
+  const before = f.catalog()
+  const game = join(f.dir,'games','gba',f.id)
+  const missing = await openMenu(parseCommand([]),{root:f.dir,inspect:async()=>({status:'missing'})})
+  assert.equal(missing.screen,'setup')
+  assert.equal(missing.report.build.status,'missing')
+  assert.match(missing.model.description,/npm run core/)
+  const index = fs.readFileSync(join(game,'game.json'))
+  const listing = await openMenu(parseCommand(['library']),options)
+  assert.equal(listing.catalog.entries[0].legacy.status,'registered')
+  assert.deepEqual(f.catalog(),before)
+  assert.deepEqual(fs.readFileSync(join(game,'game.json')),index)
+  await hideGame(f.dir,f.game)
+  const hidden = f.catalog()
+  for (const back of ['home','recovery']) {
+    fs.writeFileSync(join(f.dir,'library.json'),'corrupt')
+    const repair = await openMenu(parseCommand(['--menu']),options)
+    assert.ok(repair.model.items.some(item=>item.id==='repair'))
+    const page = await repairFromMenu({...options,back})
+    assert.equal(page.screen,'home')
+    assert.equal(calls.at(-1),'hidden')
+    assert.ok(!page.model.items.some(item=>item.id==='library'||item.id==='repair'))
+    assert.deepEqual(f.catalog(),hidden)
+    assert.deepEqual(fs.readFileSync(join(game,'game.json')),index)
+  }
+  assert.equal((await openMenu(parseCommand([]),options)).screen,'home')
+})
