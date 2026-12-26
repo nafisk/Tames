@@ -1,0 +1,139 @@
+import fs from 'node:fs'
+import {join} from 'node:path'
+import {classifyIndexes} from './index.mjs'
+import {ownedGame} from './lock.mjs'
+import {readGeneration} from './read.mjs'
+import {checksum, decodeRecord, fingerprintId, readGenerationPart} from './schema.mjs'
+
+// The shell and menus share this vocabulary. Never use an exception's text
+// as display text: it can contain paths, escape sequences or game data.
+const reasons = {
+  'no-history': ['No game has been played yet.', ['home']],
+  'missing-game': ['The game file is missing.', ['locate', 'cancel']],
+  'setup': ['The emulator is unavailable.', ['check-setup', 'cancel']],
+  'busy': ['Another session owns this game. Detach it first.', ['retry', 'cancel']],
+  'lost-indexes': ['No usable save index remains. Inspect or copy the files elsewhere.', ['inspect', 'copy']],
+  'damaged-index': ['A save index is missing or damaged.', ['inspect', 'copy', 'cancel']],
+  'missing-checkpoint': ['A checkpoint file is missing.', ['copy', 'cancel']],
+  'damaged-checkpoint': ['The checkpoint could not be verified.', ['copy', 'cancel']],
+  'wrong-game': ['The checkpoint belongs to another game.', ['copy', 'cancel']],
+  'incompatible': ['This checkpoint requires another emulator build.', ['check-setup', 'copy', 'cancel']],
+  'conflict': ['The saved copies disagree. Keep both originals.', ['copy', 'cancel']],
+  'unverified-cartridge': ['The cartridge or its clock data could not be verified.', ['copy', 'cancel']],
+  'memory-mismatch': ['The restored memory differs from the save. Play is paused.', ['copy', 'cancel']],
+  'uncertain': ['The save is not confirmed. Keep play paused.', ['retry', 'copy', 'confirm-exit']],
+  'save-failed': ['Saving failed. Play is paused.', ['retry', 'copy', 'resume-1x', 'confirm-exit']],
+  'new': ['No previous save exists.', ['start']],
+  'ready': ['Checkpoint verified.', ['resume']]
+}
+
+function result(reason, operation, durability, {owner, checkpoint, earlier, requiredBuild, revision} = {}) {
+  const [message, allowed] = reasons[reason]
+  const actions = earlier ? ['restore-earlier', ...allowed] : [...allowed]
+  const explanation = message + (owner ? ' Reported PID ' + owner + '.' : '') +
+    (durability === 'none' && operation === 'save' ? ' No verified save exists.' : '')
+  return Object.freeze({reason, operation, durability, explanation, actions: Object.freeze(actions),
+    owner, checkpoint, earlier, requiredBuild, revision})
+}
+
+export function recoveryFailure(reason, {operation = 'open', owner, durability = 'unknown'} = {}) {
+  if (!Object.hasOwn(reasons, reason) || ['new', 'ready'].includes(reason) ||
+      !['open', 'resume', 'save', 'load', 'undo', 'import', 'switch', 'detach'].includes(operation) ||
+      !['unknown', 'none', 'verified'].includes(durability)) throw Error('Invalid recovery result')
+  return result(reason, operation, durability, {
+    owner: reason === 'busy' && Number.isSafeInteger(owner) && owner > 0 ? owner : undefined
+  })
+}
+
+export function openFailure(error) {
+  if (error?.code === 'EBUSY') return recoveryFailure('busy', {owner: error.owner})
+  if (error?.code === 'ENOENT') return recoveryFailure('missing-game')
+  if (error?.code === 'ERECOVERY') return recoveryFailure('lost-indexes')
+  if (error?.code === 'EIDENTITY') return recoveryFailure('wrong-game')
+  return recoveryFailure('setup')
+}
+
+function readChoice(lock, ref, key, newer) {
+  let manifest
+  try {
+    const bytes = readGenerationPart(lock.dir, ref.id, 'manifest')
+    if (checksum(bytes) !== ref.hash) throw Error('Changed manifest')
+    manifest = decodeRecord(bytes, 'manifest', ownedGame(lock), ref.id)
+    if (fingerprintId(manifest.build) !== key)
+      return {reason: 'incompatible', requiredBuild: Object.freeze(manifest.build)}
+    readGeneration(lock, ref)
+    const loss = newer == null ? null : newer - manifest.activeMs
+    return {choice: Object.freeze({ref: Object.freeze({...ref}), capturedAt: manifest.capturedAt,
+      frameNumber: manifest.frameNumber, activeMs: manifest.activeMs, lossMs: loss >= 0 ? loss : null})}
+  } catch (error) {
+    lock.assertHeld()
+    const reason = error.code === 'ENOENT' ? 'missing-checkpoint' :
+      error.code === 'EIDENTITY' ? 'wrong-game' : 'damaged-checkpoint'
+    return {reason, activeMs: manifest?.activeMs}
+  }
+}
+
+function history(index, key) {
+  return index?.histories.find(item => item.fingerprint === key)
+}
+
+export function inspectRecovery(lock, build) {
+  const state = classifyIndexes(lock)
+  if (state.readOnly) return recoveryFailure('lost-indexes')
+  if (state.journal || state.uncertain) return recoveryFailure('uncertain')
+  const current = state.current.index
+  const previous = state.previous.index
+  const revision = current?.revision ?? previous?.revision
+  if (state.empty) return result('new', 'open', 'none')
+  if (state.paired && revision === 0) {
+    const staged = join(lock.dir, 'generations')
+    if (fs.lstatSync(staged, {throwIfNoEntry: false})) return recoveryFailure('damaged-checkpoint')
+    return result('new', 'open', 'none', {revision})
+  }
+
+  const key = fingerprintId(build)
+  const latest = history(current, key)
+  const older = history(previous, key)
+  const match = latest && readChoice(lock, latest.current, key)
+  if (state.paired && match?.choice)
+    return result('ready', 'resume', 'verified', {revision, checkpoint: match.choice})
+
+  let reason = state.paired ? match?.reason : 'damaged-index'
+  let requiredBuild = match?.requiredBuild
+  if (!reason) {
+    // A different adapter history must never silently cold-boot this game.
+    reason = 'damaged-checkpoint'
+    for (const entry of current.histories) {
+      const other = readChoice(lock, entry.current, entry.fingerprint)
+      if (!other.choice) continue
+      const {manifest} = readGeneration(lock, entry.current)
+      requiredBuild = Object.freeze(manifest.build)
+      reason = 'incompatible'
+      break
+    }
+  }
+  const seen = new Set([latest?.current.id])
+  let earlier
+  for (const ref of [latest?.previous, older?.current, older?.previous]) {
+    if (!ref || seen.has(ref.id)) continue
+    seen.add(ref.id)
+    earlier = readChoice(lock, ref, key, match?.activeMs)?.choice
+    if (earlier) break
+  }
+  return result(reason, 'resume', earlier || match?.choice ? 'verified' : 'unknown',
+    {revision, earlier, requiredBuild})
+}
+
+// A menu can outlive a damaged file or a library change. Verify again
+// under the same game lock and only return the bytes the player chose.
+export function readRecoveryChoice(lock, build, shown, action) {
+  if (!['restore-earlier', 'resume'].includes(action) || !shown.actions.includes(action))
+    throw Error('Recovery action unavailable')
+  const now = inspectRecovery(lock, build)
+  const field = action === 'resume' ? 'checkpoint' : 'earlier'
+  const ref = now[field]?.ref
+  if (!now.actions.includes(action) || now.revision !== shown.revision ||
+      !ref || ref.id !== shown[field]?.ref.id || ref.hash !== shown[field]?.ref.hash)
+    throw Error('Recovery choices changed. Inspect the files again.')
+  return readGeneration(lock, ref)
+}

@@ -10,14 +10,14 @@ export function verifyGeneration(dir, game, ref) {
   if (checksum(data) !== ref.hash) throw Error('Changed generation manifest')
   const manifest = decodeRecord(data, 'manifest', game, ref.id)
   const payloads = {}
-  if (fs.readdirSync(dir).length !== Object.keys(manifest.payloads).length + 1)
-    throw Error('Unexpected generation files')
   for (const [part, meta] of Object.entries(manifest.payloads)) {
     const bytes = readPrivate(join(dir, filenames[part]), meta.stored)
     if (bytes.length !== meta.stored || checksum(bytes) !== meta.hash)
       throw Error('Invalid generation payload: ' + part)
     payloads[part] = bytes
   }
+  if (fs.readdirSync(dir).length !== Object.keys(manifest.payloads).length + 1)
+    throw Error('Unexpected generation files')
   return {manifest, payloads}
 }
 
