@@ -1,5 +1,4 @@
 import fs from 'node:fs'
-import {dlopen} from 'node:ffi'
 import {isAbsolute} from 'node:path'
 import {O_NOFOLLOW_ANY} from './lock.mjs'
 
@@ -7,11 +6,13 @@ import {O_NOFOLLOW_ANY} from './lock.mjs'
 // canonical data root so O_NOFOLLOW_ANY can reject links in any component.
 const safe = O_NOFOLLOW_ANY | fs.constants.O_NONBLOCK
 const RENAME_EXCL = 0x00000004
-const system = dlopen('/usr/lib/libSystem.B.dylib', {
-  renamex_np: {arguments: ['buffer', 'buffer', 'uint32'], return: 'int32'}
-})
+let system
 
 export function renameExclusive(source, target) {
+  // Browsing profiles and evaluating actions need no native handles.
+  system ??= process.getBuiltinModule('node:ffi').dlopen('/usr/lib/libSystem.B.dylib', {
+    renamex_np: {arguments: ['buffer', 'buffer', 'uint32'], return: 'int32'}
+  })
   const path = name => {
     if (!isAbsolute(name) || name.includes('\0')) throw Error('Invalid storage path')
     return Buffer.from(name + '\0')
