@@ -1,11 +1,13 @@
-import {gba} from '../../systems/profile.mjs'
+import {gbaBindings} from '../../contracts/bindings.mjs'
+
+const defaultButtons = Object.freeze(Object.keys(gbaBindings))
 
 // The stack belongs to the controller, never the renderer. A paint token
 // identifies the controls that were actually visible when input arrived.
 const scroll = new Set(['up', 'down', 'pageup', 'pagedown'])
 const modifiers = new Set(['shift', 'ctrl', 'control', 'alt', 'meta', 'super', 'hyper'])
 
-export function inputFocus({owner = 'play', wake = false, source = 'legacy', resolve, profile = gba} = {}) {
+export function inputFocus({owner = 'play', wake = false, source = 'legacy', resolve, profile} = {}) {
   const stack = [owner], held = new Map()
   let epoch = 1, painted = 0, focused = true, tiny = false, failed = false, accepts = true
   let interruptedDepth
@@ -155,7 +157,7 @@ export function inputFocus({owner = 'play', wake = false, source = 'legacy', res
     }
     if (!action) return
     if (repeated && (entry.source !== 'legacy' || !entry.hold)) return
-    entry.hold = action === 'fastForward' || profile.buttons.includes(action)
+    entry.hold = action === 'fastForward' || (profile?.buttons ?? defaultButtons).includes(action)
     return send(action)
   }
   function resume() {

@@ -1,6 +1,7 @@
 import test from 'node:test'
 import {libraryActions,libraryPages} from '../../src/app/library.mjs'
-import {navigation} from '../../src/app/routes.mjs'
+import {navigation, playSession, recoveryMenu} from '../../src/app/routes.mjs'
+import {execFileSync} from 'node:child_process'
 import {pathField} from '../../src/ui/decision.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -160,7 +161,7 @@ test('a burst of resizes submits only the current screen after a stalled repaint
 })
 
 import {repairMenu} from '../../src/ui/screens/home.mjs'
-import {checkSetup} from '../../src/ui/screens/setup.mjs'
+import {checkSetup, previewSettings, settingsMenu} from '../../src/app/preferences.mjs'
 import {parseCommand} from '../../src/app/cli.mjs'
 import {imageBox} from '../../src/terminal/view/illustrations.mjs'
 import {homeArt} from '../../src/ui/home-art.mjs'
@@ -342,8 +343,104 @@ test('the wide menu uses local banner, handheld and traveler artwork without a d
 
 import {pauseMenu} from '../../src/ui/screens/pause.mjs'
 import {overlay} from '../../src/ui/feedback.mjs'
-import {playSession} from '../../src/ui/screens/play.mjs'
 import {resolveSettings} from '../../src/data/settings.mjs'
+
+test('all UI modules reach only UI, pure contracts and OpenTUI', () => {
+  // Parse the imports without executing services. Traverse re-exports and
+  // otherwise unreachable pages too, including the diagnostic preview.
+  const root = new URL('../../src/',import.meta.url)
+  const script = `
+    import {SourceTextModule} from 'node:vm'
+    import {readFileSync,readdirSync} from 'node:fs'
+    const root = process.argv[1], seen = new Set()
+    function visit(url) {
+      if (seen.has(url.href)) return
+      if (![root+'ui/',root+'contracts/'].some(prefix=>url.href.startsWith(prefix)))
+        throw Error('UI service dependency '+url.href)
+      seen.add(url.href)
+      const text = readFileSync(url,'utf8')
+      if (/\\b(?:import\\s*\\(|require\\s*\\(|new\\s+Worker\\b)/.test(text))
+        throw Error('Dynamic UI service entry '+url.href)
+      for (const {specifier} of new SourceTextModule(text).moduleRequests) {
+        if (specifier==='@opentui/core') continue
+        if (!specifier.startsWith('.')) throw Error('External UI dependency '+specifier)
+        visit(new URL(specifier,url))
+      }
+    }
+    const ui = new URL('ui/',root)
+    for (const path of readdirSync(ui,{recursive:true}))
+      if (path.endsWith('.mjs')) visit(new URL(path,ui))
+    process.stdout.write(JSON.stringify([...seen].map(url=>url.slice(root.length))))
+  `
+  const seen = JSON.parse(execFileSync(process.execPath,
+    ['--experimental-vm-modules','--input-type=module','-e',script,root.href], {encoding:'utf8'}))
+  for (const path of ['ui/navigation.mjs','ui/screens/preview.mjs','ui/screens/play.mjs','contracts/bindings.mjs'])
+    assert.ok(seen.includes(path),path)
+})
+
+test('settings and setup use supplied reports and distinguish untested audio from no output',async () => {
+  const settings = resolveSettings()
+  const pane = {source:'kitty',protocol:'blocks',audio:{status:'untested'}}
+  const calls = []
+  const page = await settingsMenu({pane,
+    preferences:{command(command) {
+      calls.push(command.op)
+      return {...settings,choices:{user:{values:settings.requested}},errors:[]}
+    }},
+    preview(report,terminal) {
+      calls.push('preview')
+      assert.equal(terminal,pane)
+      return previewSettings(report,terminal)
+    }
+  })
+  assert.equal(page.preview.actual.muted,false)
+  assert.equal(page.preview.reasons.muted,undefined)
+  assert.deepEqual(calls,['read','preview'])
+  assert.equal(cancel(page).kind,'home')
+  const muted = previewSettings(settings,{...pane,audio:{status:'no-output'}})
+  assert.equal(muted.actual.muted,true)
+  assert.match(muted.reasons.muted,/unavailable/)
+  const report = Object.fromEntries(['build','storage','graphics','pixels','focus','releases','audio']
+    .map(key=>[key,{status:'available'}]))
+  const setup = await checkSetup({pane, diagnose({liveAudio,terminal}) {
+    assert.equal(terminal,pane)
+    assert.equal(liveAudio,undefined)
+    return report
+  }})
+  assert.equal(setup.report.audio.status,'available')
+  assert.equal(press(setup,'return').kind,'retry-setup')
+})
+
+test('an offline recovery trial gets a separate confirmation and closes its owner once',async () => {
+  const calls = []
+  const entry = {game:identity,path:'/fixture/one.gba'}
+  const page = await recoveryMenu({entry,open:()=>({
+    ready:{report:{reason:'missing-checkpoint',explanation:'Missing.',actions:[]},
+      indexes:['missing','verified'],cartridge:{eligible:true,size:64,clock:'none',type:'test',capturedAt:0}},
+    request(action,data) {
+      calls.push([action,data])
+      if (action==='trial') return {verified:true,explanation:'Trial succeeded.'}
+      if (action==='adopt') return {outcome:'completed',ref:'verified'}
+    },
+    close() { calls.push(['close']) }
+  })})
+  assert.deepEqual(page.model.items.map(item=>item.id),['trial','inspect','copy','cancel'])
+  press(page,'down')
+  const inspect = await press(page,'return')
+  assert.match(inspect.model.description,/Index missing/)
+  const trial = await press(cancel(inspect),'return')
+  trial.handle({type:'paste',text:'/backup'})
+  assert.deepEqual(calls,[])
+  const decision = await press(trial,'return')
+  assert.equal(decision.model.items[decision.model.selected].id,'cancel')
+  assert.deepEqual(calls,[['trial',{destination:'/backup'}]])
+  press(decision,'down')
+  const result = await press(decision,'return')
+  assert.equal(result.kind,'retry')
+  assert.equal(result.ref,'verified')
+  await page.close()
+  assert.deepEqual(calls.slice(1),[['adopt',{confirmed:'adopt'}],['close']])
+})
 
 test('a remapped detach chord changes help and wake input, with Ctrl+D and Cmd+D still available',async()=>{
   const status={reasons:['wake'],paused:true,speed:1}

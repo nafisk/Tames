@@ -1,7 +1,3 @@
-import {openSettings} from '../../data/settings.mjs'
-import {viewport} from '../../terminal/geometry.mjs'
-import {videoOptions} from '../../app/launch.mjs'
-import {preflight} from '../../terminal/video.mjs'
 import {bindings} from '../controls/bindings.mjs'
 import {controls, controlMap} from '../controls/controls.mjs'
 import {menu} from '../menu.mjs'
@@ -43,36 +39,6 @@ function keyReference(report) {
     ['Pause', 'Esc'],
     ['Detach', first('detach')]
   ]
-}
-
-export function previewSettings(settings, pane = {}, frame = {width:240, height:160}) {
-  const {video, layout, hideHud} = videoOptions(settings, pane)
-  const {columns = 80, rows = 24, pixels, capacity} = pane.state ?? {}
-  const boxFor = exact => viewport(Math.max(1, columns), Math.max(1, rows), pixels, layout, hideHud, frame, exact)
-  const check = box => preflight({protocol:pane.protocol, video, columns, rows, capacity, reason:pane.reason,
-    width:box.pixelWidth, height:box.pixelHeight, sourceWidth:frame.width, sourceHeight:frame.height})
-  let box = boxFor(video === 'Sharp')
-  let plan = check(box)
-  if (box.layout === 'Integer' && plan.video !== 'Sharp') {
-    box = boxFor(false)
-    plan = check(box)
-  }
-  if (hideHud && plan.reason)
-    return previewSettings({...settings, requested:{...settings.requested, statusRow:true}}, pane, frame)
-  const actual = {...settings.actual, layout:box.layout.toLowerCase(), video:plan.video.toLowerCase()}
-  const reasons = {...settings.reasons}
-  if (box.reason) reasons.layout = box.reason
-  if (plan.reason) reasons.video = plan.reason
-  if (actual.smooth && (plan.video !== 'Sharp' || box.contentWidth <= frame.width || box.contentHeight <= frame.height)) {
-    actual.smooth = false
-    reasons.smooth = 'Smoothing needs enlarged Sharp output.'
-  }
-  if (pane.audio && pane.audio.status !== 'available') {
-    actual.muted = true
-    reasons.muted = 'Audio output unavailable. Retry audio.'
-  }
-  const size = plan.protocol === 'blocks' ? box.width + '×' + box.height + ' cells' : box.contentWidth + '×' + box.contentHeight
-  return {box, plan, actual, reasons, size, caption:frame.width + '×' + frame.height + ' → ' + size + ' · ' + plan.video}
 }
 
 function resetDialog(report, scope, apply, back) {
@@ -120,19 +86,16 @@ export function settingsChoice(report, {apply, back = 'home'} = {}) {
   })
 }
 
-export async function settingsMenu({play, root, pane, frame, preferences, scope = play ? 'game' : 'user',
-  selected, back = play ? 'pause' : 'home', warning} = {}) {
-  const source = preferences ?? (!play && openSettings({root}))
-  const access = play ? play.preferences : source.command
+export async function settingsMenu({playing, frame, access, previewFor, legacy,
+  scope = playing ? 'game' : 'user', selected, back = playing ? 'pause' : 'home', warning}) {
   let report = await access({op:'read'})
   if (!report.choices[scope]) scope = 'user'
-  const legacy = pane?.source !== 'kitty'
 
   function render(field, problem) {
     if (!report.choices[scope]) scope = 'user'
     if (report.needsChoice) return settingsChoice(report, {back, apply:choice =>
       change(typeof choice === 'string' ? {op:'choose', value:choice} : choice)})
-    const preview = previewSettings(report, pane, frame)
+    const preview = previewFor(report)
     const items = report.choices.game ? [{id:'scope', label:'Apply to', action:'< ' + scopeLabel(scope) + ' >'}] : []
     for (const [id, label] of Object.entries(fields)) {
       items.push({id, label, groupBreak:groupStarts.has(id), ...formatField(id, preview.actual[id])})
@@ -157,7 +120,7 @@ export async function settingsMenu({play, root, pane, frame, preferences, scope 
       items,
       selected: items.findIndex(item => item.id === field),
       warning: message,
-      playing: !!play,
+      playing,
       aside,
       hint: '↑ ↓ Move    ← → Adjust    Backspace Reset    Esc Back',
       shortHint: '← → Adjust    Esc Back'

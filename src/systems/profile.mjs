@@ -1,4 +1,5 @@
 import {readGba} from './identity.mjs'
+import {gbaBindings} from '../contracts/bindings.mjs'
 
 function requireValue(ok, field) {
   if (!ok) throw TypeError('Invalid system ' + field)
@@ -43,8 +44,7 @@ export const gba = systemProfile({
   fps: 16777216 / 280896, width: 240, height: 160, aspect: 3 / 2,
   sampleRate: 65536, channels: 2, clock: 'optional',
   memory: ['none', 'undetected', 'eeprom', 'sram', 'flash'],
-  bindings: {up: 'up', down: 'down', left: 'left', right: 'right',
-    a: 'z', b: 'x', l: 'a', r: 's', start: 'return', select: 'backspace'}
+  bindings: gbaBindings
 })
 
 export const systems = Object.freeze([gba])

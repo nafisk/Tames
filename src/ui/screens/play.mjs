@@ -1,36 +1,28 @@
-import {basename,extname} from 'node:path'
-import {videoOptions} from '../../app/launch.mjs'
 import {bindings} from '../controls/bindings.mjs'
 import {inputFocus} from '../controls/focus.mjs'
 import {pauseMenu,leaveDecision} from './pause.mjs'
-import {capability} from '../../systems/adapter.mjs'
 
-const titleOf=game=>game.entry?.title || (game.demo?'Tames demo':
-  game.path?basename(game.path,extname(game.path)):'Game')
-
-export function playSession(game,{pane,now=()=>performance.now()}={}) {
-  const {runner,delivery,first}=game
-  let {settings}=game
+export function playScreen({title, info, snapshots, resumed, first, warning:gameWarning,
+  settings:initial, pane, now, videoFor, changed, controls, frames}) {
+  let settings=initial
   let keys=bindings(settings),status=first.status,audio=first.audio,output=first.picture
   let note,until=0,latest=0,force=true
-  const title=titleOf(game)
-  const snapshots=capability(runner.ready.info,'detach').enabled
   const exit=snapshots?'Detach':'Leave'
   const focus=inputFocus({source:pane.source,wake:status.reasons.includes('wake'),
-    profile:runner.ready.info.buttons?runner.ready.info:undefined,resolve:key=>keys.resolve(key)})
+    profile:info,resolve:key=>keys.resolve(key)})
   focus.presented(focus.status().epoch)
   function flash(text,duration=1400) { note=text; until=now()+duration }
-  if (runner.ready.resumed) flash('Resumed')
+  if (resumed) flash('Resumed')
   function warning() {
     const warnings=[]
     if (status.reasons.includes('storage')) warnings.push('Save failed')
     if (audio.failed) warnings.push('Audio off · '+keys.name('mute')+' Retry')
     if (settings.temporaryOnly) warnings.push('Temporary settings · '+settings.errors[0].field)
-    if (game.warning) warnings.push(game.warning)
+    if (gameWarning) warnings.push(gameWarning)
     return warnings.join(' · ')
   }
   function picture() {
-    const video=videoOptions(settings,pane)
+    const video=videoFor(settings,pane)
     const help=keys.hint('play',exit)
     const wake=status.reasons.includes('wake')
     const error=warning()
@@ -50,14 +42,14 @@ export function playSession(game,{pane,now=()=>performance.now()}={}) {
     audio=reply.audio
     if (reply.settings) {
       settings=reply.settings
-      game.settings=settings
+      changed(settings)
       keys=bindings(settings)
     }
   }
   async function draw() {
     if (focus.status().owner!=='play' || !focus.status().focused || focus.status().tiny) return
     const epoch=focus.status().epoch
-    const result=await delivery.pull(runner,{...picture(),observe:update})
+    const result=await frames.pull({...picture(),observe:update})
     if (result.submitted && epoch===focus.status().epoch) {
       force=false
       output=result
@@ -66,29 +58,29 @@ export function playSession(game,{pane,now=()=>performance.now()}={}) {
     return result
   }
   async function preferences(command) {
-    const reply=await runner.request('settings',command)
+    const reply=await controls.preferences(command)
     update(reply)
     return settings
   }
   async function slots(command) {
-    const reply=await runner.request('slots',command)
+    const reply=await controls.slots(command)
     update(reply)
     if (reply.result.status==='completed') {
-      delivery.invalidate()
+      frames.invalidate()
       force=true
     }
     return reply.result
   }
   async function pause() {
-    const shot=await runner.request('picture',{geometry:pane.epoch})
-    const frame={...shot.result,id:runner.ready.session+'-'+shot.sequence}
+    const shot=await controls.picture(pane.epoch)
+    const frame={...shot.result,id:frames.id(shot.sequence)}
     return pauseMenu({title,focus,frame,activeMs:status.activeMs,legacy:pane.source!=='kitty',
       warning:warning(),snapshots})
   }
   function resize(next) {
     pane=next
-    focus.keyboard(pane.source,runner.now())
-    delivery.bind({session:runner.ready.session,branch:runner.ready.branch,geometry:pane.epoch})
+    focus.keyboard(pane.source,controls.now())
+    frames.bind(pane.epoch)
     force=true
   }
   async function dispatch(command,at) {
@@ -96,19 +88,19 @@ export function playSession(game,{pane,now=()=>performance.now()}={}) {
     if (!['key','event'].includes(command.type)) return command
     const {data}=command
     if (!snapshots && command.type==='key' && data.action==='detach') {
-      update(await runner.request('event',{type:'menu'},at))
-      delivery.invalidate()
+      update(await controls.input('event',{type:'menu'},at))
+      frames.invalidate()
       return leaveDecision(()=>({kind:'leave'}),pause)
     }
     // A Blocks fallback advertises G as Retry. Keep that gesture separate
     // from cycling the user's preferred renderer, even across slow probes.
     const retry=command.type==='key' && data.action==='video' &&
       output.protocol==='blocks' && !!output.reason
-    const reply=await runner.request(command.type,retry?{...data,retry}:data,at)
+    const reply=await controls.input(command.type,retry?{...data,retry}:data,at)
     update(reply)
     if (reply.saves?.failed) return {kind:'recovery',report:reply.saves.recovery}
     if (reply.result==='menu') {
-      delivery.invalidate()
+      frames.invalidate()
       return pause()
     }
     if (reply.result==='detach') return {kind:'detach'}
@@ -132,11 +124,11 @@ export function playSession(game,{pane,now=()=>performance.now()}={}) {
       return {kind:retry?'retry-video':'play'}
     }
   }
-  function input(event,at=runner.now()) {
+  function input(event,at=controls.now()) {
     return dispatch(focus.route(event,at),at)
   }
   return {input,dispatch,focus,draw,picture,resize,update,preferences,slots,pause,
-    info:runner.ready.info,
+    info,
     resume:()=>dispatch(focus.resume()),get output(){return output},get settings(){return settings},
     get status(){return status},get audio(){return audio},get title(){return title}}
 }
