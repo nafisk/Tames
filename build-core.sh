@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-cd "$(dirname "$0")"
+cd -P "$(dirname "$0")"
 src="$HOME/Developer/termgba-mgba"
 rev=0756cfb071bf1031b60777cfa02efa360a015c32
 if [ ! -d "$src" ]; then

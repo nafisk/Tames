@@ -181,10 +181,10 @@ export function showPreview(renderer,player={ui:{style:0,scene:0},clock:playback
 async function main(){
   const arg=process.argv[2]
   if(arg==='--help'||arg==='-h'){
-    console.log('termgba [game.gba | --resume | --resume-paused | --preview | --test-rom]\nArrows move. X/Z = A/B. A/S = L/R. Enter starts. Backspace selects.\nM toggles sound. - and + change game volume. P toggles Scale2x in Sharp mode.\nF cycles Fit / Fill / Integer. H toggles the status bar. G cycles Sharp / Fast / Blocks.\nD detaches. Run termgba again to resume. Hold Space for 4×. Release for 1×.')
+    console.log('Tames — Games for your Terminal\n\ntames [game.gba | --resume | --resume-paused | --preview | --test-rom]\nArrows move. X/Z = A/B. A/S = L/R. Enter starts. Backspace selects.\nM toggles sound. - and + change game volume. P toggles Scale2x in Sharp mode.\nF cycles Fit / Fill / Integer. H toggles the status bar. G cycles Sharp / Fast / Blocks.\nD detaches. Run tames again to resume. Hold Space for 4×. Release for 1×.')
     return
   }
-  if(!process.stdout.isTTY || !process.stdin.isTTY)throw Error('Start termgba in an interactive terminal such as Rex or Ghostty.')
+  if(!process.stdout.isTTY || !process.stdin.isTTY)throw Error('Start tames in an interactive terminal such as Rex or Ghostty.')
   const waitForKey=arg==='--resume-paused'
   const player=attach(waitForKey?'--resume':arg)
   let renderer,view
@@ -202,4 +202,4 @@ async function main(){
     else {renderer?.destroy();player.close()}
   }
 }
-if(import.meta.main)main().catch(e=>{console.error('termgba: '+e.message);process.exitCode=1})
+if(import.meta.main)main().catch(e=>{console.error('tames: '+e.message);process.exitCode=1})

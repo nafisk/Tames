@@ -1,5 +1,6 @@
 {
-  "name": "termgba",
+  "name": "tames",
+  "description": "Games for your Terminal",
   "private": true,
   "type": "module",
   "scripts": {

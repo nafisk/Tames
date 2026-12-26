@@ -1,4 +1,4 @@
-# TermGBA backlog
+# Tames backlog
 
 The [roadmap](ROADMAP.md) gives the order of work, dependencies and release checks.
 

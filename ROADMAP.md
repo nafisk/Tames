@@ -1,4 +1,4 @@
-# TermGBA roadmap
+# Tames roadmap
 
 **First promise** — Open a local game, play with responsive controls and sound, press **D**, and pick up at the same frame in another terminal. If anything fails, the last good save survives.
 

@@ -1,6 +1,8 @@
-# TermGBA
+# Tames
 
-Play a Game Boy Advance game in a terminal on an Apple silicon Mac. TermGBA runs [mGBA](https://github.com/libretro/mgba) locally, draws the game through [OpenTUI](https://opentui.com/) and plays stereo audio through Core Audio. Detach with **D** and reopen the same game from another terminal.
+**Games for your Terminal**
+
+Play a Game Boy Advance game in a terminal on an Apple silicon Mac. Tames runs [mGBA](https://github.com/libretro/mgba) locally, draws the game through [OpenTUI](https://opentui.com/) and plays stereo audio through Core Audio. Detach with **D** and reopen the same game from another terminal.
 
 [Roadmap](ROADMAP.md) · [Research and benchmarks](docs/RESEARCH.md) · [Proposed terminal experience](docs/TERMINAL.md)
 
@@ -9,8 +11,8 @@ Play a Game Boy Advance game in a terminal on an Apple silicon Mac. TermGBA runs
 Use Node.js 26.4 or later in the 26.x line with npm, CMake, Apple Clang and Git with support for `clone --revision`. Rex and Ghostty support graphics and key releases. Use a local, uncompressed game file you have permission to play. No commercial games, BIOS files or saves are included.
 
 ```sh
-git clone https://github.com/nafisk/TermGBA.git
-cd TermGBA
+git clone https://github.com/nafisk/Tames.git
+cd Tames
 npm ci --ignore-scripts
 npm run core
 ./terminal.mjs --test-rom
@@ -22,16 +24,18 @@ To use the shorter command shown below, add the executable to a directory on you
 
 ```sh
 mkdir -p "$HOME/.local/bin"
-ln -s "$PWD/terminal.mjs" "$HOME/.local/bin/termgba"
+ln -s "$PWD/terminal.mjs" "$HOME/.local/bin/tames"
 ```
+
+If you already use `termgba`, keep the existing launcher pointed at the same `terminal.mjs`. Both commands share saves and session locks.
 
 ## Play and resume
 
 ```sh
-termgba "/path/to/game.gba"
+tames "/path/to/game.gba"
 ```
 
-Press **D** to save the exact game state and return to your shell. Run **termgba** by itself to pick up the last session, even in a new terminal. Use `termgba --resume-paused` to load the picture and wait for a key before the game and sound start. Each ROM gets its own checkpoint. If you move a file, pass its new path once. The same ROM contents reopen the same checkpoint.
+Press **D** to save the exact game state and return to your shell. Run **tames** by itself to pick up the last session, even in a new terminal. Use `tames --resume-paused` to load the picture and wait for a key before the game and sound start. Each ROM gets its own checkpoint. If you move a file, pass its new path once. The same ROM contents reopen the same checkpoint.
 
 | Keys | Action |
 | --- | --- |
@@ -80,21 +84,21 @@ Daylight, Sunset and Pocket can use Kitty or Sixel. Midnight and the original pr
 
 The two built-in demos currently become the most recent session when saved. Pass your game's path again to reopen its own checkpoint.
 
-- `termgba --preview` opens the original village and battle studies. V changes scenes. The clock and water animation demonstrate the controls.
-- `termgba --test-rom` runs a small original GBA program on mGBA. Hold Space to accelerate the moving stripe. Hold X to turn the stripe amber. Try detaching mid-screen and reopening with `termgba`.
+- `tames --preview` opens the original village and battle studies. V changes scenes. The clock and water animation demonstrate the controls.
+- `tames --test-rom` runs a small original GBA program on mGBA. Hold Space to accelerate the moving stripe. Hold X to turn the stripe amber. Try detaching mid-screen and reopening with `tames`.
 - `npm run build` generates `compare.html`, a standalone visual comparison with a simulated clock. Only the terminal player runs ROMs.
 
 ## Session storage
 
 The session stops when detached. No background server is needed. The player saves locally on clean exit and focus loss and every five seconds. Force termination may lose the last interval. Each checkpoint contains mGBA state, its last displayed frame, cartridge memory and display preferences. The player resumes at 1×, even after detaching during fast-forward.
 
-The default data directory is `~/Library/Application Support/termgba`. The ROM's SHA-256 digest identifies its files. Back up both the checkpoint JSON and the separate cartridge save (`.srm`). Use the in-game Save command for portable progress. The JSON is authoritative for resume. The ROM must still be available. Set `TERMGBA_HOME` to use a different state directory.
+The default data directory is `~/Library/Application Support/termgba`. The ROM's SHA-256 digest identifies its files. Back up both the checkpoint JSON and the separate cartridge save (`.srm`). Use the in-game Save command for portable progress. The JSON is authoritative for resume. The ROM must still be available. Set `TAMES_HOME` to use a different state directory. The older `TERMGBA_HOME` still works when `TAMES_HOME` is unset or empty.
 
-**Missing checkpoint?** If the cartridge save survives without its matching JSON, TermGBA stops before starting the game. Back up the entire save directory and restore the matching checkpoint from the same backup as the cartridge save. If you have only the `.srm`, keep it safe. This version cannot import it on its own.
+**Missing checkpoint?** If the cartridge save survives without its matching JSON, Tames stops before starting the game. Back up the entire save directory and restore the matching checkpoint from the same backup as the cartridge save. If you have only the `.srm`, keep it safe. This version cannot import it on its own.
 
 ## Build and verify
 
-TermGBA uses Node’s experimental FFI. After the quick start, run these checks from the repository root. The pseudo-terminal test needs Python 3.
+Tames uses Node’s experimental FFI. After the quick start, run these checks from the repository root. The pseudo-terminal test needs Python 3.
 
 ```sh
 npm run build

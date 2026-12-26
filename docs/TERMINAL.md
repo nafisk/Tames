@@ -4,23 +4,23 @@ This is a design for the [roadmap](../ROADMAP.md). See the [README](../README.md
 
 ## The first minute
 
-1. Launch `termgba` in a fresh install. A small home screen offers **Open game**, **Try the demo**, **Controls**, **Settings** and **Check setup**. One line says what files work and where saves live. The demo uses the original test program. The art studies remain an explicit preview.
+1. Launch `tames` in a fresh install. A small home screen offers **Open game**, **Try the demo**, **Controls**, **Settings** and **Check setup**. One line says what files work and where saves live. The demo uses the original test program. The art studies remain an explicit preview.
 2. Paste a path or browse a directory. Accept spaces and conventional dropped-file quoting without executing a shell command. Import means remembering a path. Nothing gets copied or scanned unless requested. Show what a rejected file needs, keeping the picker open.
 3. Play immediately. The default is Daylight, Sharp, aspect-preserving Fit, stereo at 60%, and the familiar X/Z and A/S keys. Show a first-run hint for the menu. Press **D** to save and return to the shell with a short resume command.
-4. Launch `termgba` again to continue. A long gap, different terminal or a missing screen size must not advance unattended frames during setup. `--resume-paused` always waits for a fresh press, which is consumed by the player.
+4. Launch `tames` again to continue. A long gap, different terminal or a missing screen size must not advance unattended frames during setup. `--resume-paused` always waits for a fresh press, which is consumed by the player.
 
 ### Command behavior
 
 | Proposed invocation | Result |
 | --- | --- |
-| `termgba` | Resume the last real game. On first run, show Home. If a previous game needs attention, show Recovery. |
-| `termgba "path/to/game.gba"` | Open by content identity. Update its path only after successful load. |
-| `termgba --menu` | Always open Home. Search recents with `/`. Never guess between similar titles. |
-| `termgba list` and `termgba resume <id>` | Select a specific local session. Display short unique IDs and reject ambiguous prefixes. |
-| `termgba --video blocks --resume` | Recover from a blank image for this attachment without editing settings. |
-| `termgba doctor` | Show detected image support, pixel size, key events, host audio, state directory and build compatibility. Explain the chosen fallback and one corrective action. |
-| `termgba config show` and `termgba config check` | Report effective settings and their sources, or validate without opening a game. |
-| `termgba --help`, `termgba list --json`, `termgba doctor --json` | Allow redirected output without taking over the terminal. Never print ROM contents, save data or cheat values. Redact full paths by default. |
+| `tames` | Resume the last real game. On first run, show Home. If a previous game needs attention, show Recovery. |
+| `tames "path/to/game.gba"` | Open by content identity. Update its path only after successful load. |
+| `tames --menu` | Always open Home. Search recents with `/`. Never guess between similar titles. |
+| `tames list` and `tames resume <id>` | Select a specific local session. Display short unique IDs and reject ambiguous prefixes. |
+| `tames --video blocks --resume` | Recover from a blank image for this attachment without editing settings. |
+| `tames doctor` | Show detected image support, pixel size, key events, host audio, state directory and build compatibility. Explain the chosen fallback and one corrective action. |
+| `tames config show` and `tames config check` | Report effective settings and their sources, or validate without opening a game. |
+| `tames --help`, `tames list --json`, `tames doctor --json` | Allow redirected output without taking over the terminal. Never print ROM contents, save data or cheat values. Redact full paths by default. |
 
 Keep `--preview`, `--test-rom`, `--resume` and `--resume-paused`. Reject unknown flags, extra arguments and conflicting launch modes before opening a session. Separate command parsing from native initialization so diagnostics can explain a missing build.
 

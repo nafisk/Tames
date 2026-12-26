@@ -3,7 +3,9 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 
-export const home = process.env.TERMGBA_HOME || join(homedir(), 'Library', 'Application Support', 'termgba')
+// Use one directory for both launchers so existing checkpoints and locks stay visible.
+export const home = process.env.TAMES_HOME || process.env.TERMGBA_HOME ||
+  join(homedir(), 'Library', 'Application Support', 'termgba')
 
 // Never truncate a working checkpoint, including if the process stops mid-write.
 export function atomic(path, bytes) {

@@ -1,20 +1,20 @@
-# What to borrow for TermGBA
+# What to borrow for Tames
 
-This is the evidence behind the [roadmap](../ROADMAP.md). Code links in the findings point to [the reviewed player](https://github.com/nafisk/TermGBA/tree/0b107bef9862b909ca48385d9d809a0468faee36). A finding describes that version. A target describes future work.
+This is the evidence behind the [roadmap](../ROADMAP.md). Code links in the findings point to [the reviewed player](https://github.com/nafisk/Tames/tree/0b107bef9862b909ca48385d9d809a0468faee36). A finding describes that version. A target describes future work.
 
 ## Findings from the player
 
 | Finding | How to reproduce with temporary data | Consequence |
 | --- | --- | --- |
-| Cartridge recovery is one-way | Run the original test program for 60 frames in a temporary directory. Save and close. Set aside the session JSON, leave the 32 KiB cartridge file in place, then open the same program for four frames and save. The fixture’s saved row changed from 58 to 2. | [The loader](https://github.com/nafisk/TermGBA/blob/0b107be/player.mjs#L23-L51) does not import a surviving battery file. A fresh session can overwrite it. Protect both files before implementing more save features. |
-| Demos can take over resume | Save the test program, save the art preview in the same temporary directory, then attach with no argument. The preview wins. | [Every save updates one pointer](https://github.com/nafisk/TermGBA/blob/0b107be/player.mjs#L42-L52). Track the last real game independently. Keep explicit demo resume working. |
-| A short press can vanish | With a fresh [playback clock](https://github.com/nafisk/TermGBA/blob/0b107be/playback.mjs#L9-L39) per trial, press X at each integer offset from 0 through 16 ms, release 5 ms later and advance another 32 ms. In 12 of 17 synthetic trials the game received no pressed frame. Z, S, Start and Left gave the same result. | The bindings pass the hardware register test, but one mask per interval can lose both edges. This deterministic stress test cannot estimate how often a person misses a tap. |
-| The core is global | [Opening a second handle](https://github.com/nafisk/TermGBA/blob/0b107be/bridge.c#L83-L118) closes the first. [Dimensions and memory limits](https://github.com/nafisk/TermGBA/blob/0b107be/mgba.mjs#L20-L48) are fixed in several layers. | A library browser must read metadata without opening a second live game. Reject overlapping opens before exposing a generic adapter. |
-| A stall can exhaust the sound buffer | The [scheduler](https://github.com/nafisk/TermGBA/blob/0b107be/playback.mjs#L9-L29) allows up to 150 ms of catch-up. The [PCM queue](https://github.com/nafisk/TermGBA/blob/0b107be/sound.c#L9-L75) holds 8,192 frames at 65,536 Hz, or 125 ms. | This is a capacity mismatch. Instrument drops and starvation before tuning. It does not by itself prove an audible glitch. |
+| Cartridge recovery is one-way | Run the original test program for 60 frames in a temporary directory. Save and close. Set aside the session JSON, leave the 32 KiB cartridge file in place, then open the same program for four frames and save. The fixture’s saved row changed from 58 to 2. | [The loader](https://github.com/nafisk/Tames/blob/0b107be/player.mjs#L23-L51) does not import a surviving battery file. A fresh session can overwrite it. Protect both files before implementing more save features. |
+| Demos can take over resume | Save the test program, save the art preview in the same temporary directory, then attach with no argument. The preview wins. | [Every save updates one pointer](https://github.com/nafisk/Tames/blob/0b107be/player.mjs#L42-L52). Track the last real game independently. Keep explicit demo resume working. |
+| A short press can vanish | With a fresh [playback clock](https://github.com/nafisk/Tames/blob/0b107be/playback.mjs#L9-L39) per trial, press X at each integer offset from 0 through 16 ms, release 5 ms later and advance another 32 ms. In 12 of 17 synthetic trials the game received no pressed frame. Z, S, Start and Left gave the same result. | The bindings pass the hardware register test, but one mask per interval can lose both edges. This deterministic stress test cannot estimate how often a person misses a tap. |
+| The core is global | [Opening a second handle](https://github.com/nafisk/Tames/blob/0b107be/bridge.c#L83-L118) closes the first. [Dimensions and memory limits](https://github.com/nafisk/Tames/blob/0b107be/mgba.mjs#L20-L48) are fixed in several layers. | A library browser must read metadata without opening a second live game. Reject overlapping opens before exposing a generic adapter. |
+| A stall can exhaust the sound buffer | The [scheduler](https://github.com/nafisk/Tames/blob/0b107be/playback.mjs#L9-L29) allows up to 150 ms of catch-up. The [PCM queue](https://github.com/nafisk/Tames/blob/0b107be/sound.c#L9-L75) holds 8,192 frames at 65,536 Hz, or 125 ms. | This is a capacity mismatch. Instrument drops and starvation before tuning. It does not by itself prove an audible glitch. |
 
 **Since the review** — [The guard](../player.mjs) now blocks the first failure. The [test](../resume.test.mjs) checks the save bytes, resume pointer and lock after all three launch paths. Automatic recovery remains on the roadmap.
 
-Use `mkdtemp` or set `TERMGBA_HOME` to a fresh private directory for experiments. Never conduct missing-file or interruption tests in the normal save directory.
+Use `mkdtemp` or set `TAMES_HOME` to a fresh private directory for experiments. Never conduct missing-file or interruption tests in the normal save directory.
 
 ## Where a frame goes
 
@@ -48,7 +48,7 @@ The test excludes real terminal writes, GPU presentation, speaker playback, save
 
 These are design precedents. No additional emulator is bundled or required.
 
-| Implementation and primary evidence | Decision for TermGBA |
+| Implementation and primary evidence | Decision for Tames |
 | --- | --- |
 | [Libretro lifecycle](https://docs.libretro.com/development/cores/developing-cores/) and [test core](https://github.com/libretro/libretro-samples/blob/7c2ad112d7a5176de2191e473369668da8946b16/tests/test/libretro-test.c#L134-L166) | Keep a single owner for each core, negotiate audio and video timing, and prove geometry changes with a tiny fixture before trying another console. |
 | [OpenEmu plugins](https://github.com/OpenEmu/OpenEmu#readme), [control mapping](https://github.com/OpenEmu/OpenEmu/wiki/User-guide:-Preferences:-Controls) and [ares GBA profile](https://github.com/ares-emulator/ares/blob/620acad1fa87ad7e04abc1994621e21932693064/desktop-ui/emulator/game-boy-advance.cpp) | Give the system its own button vocabulary, file policy and firmware requirements. Keep the terminal UI and library independent of the core. Register known adapters at build time. |
