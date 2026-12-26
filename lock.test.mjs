@@ -40,6 +40,7 @@ test('choose the first nonempty home and retain the legacy default', () => {
   assert.equal(storageRoot({TAMES_HOME: '/one', TERMGBA_HOME: '/two'}), '/one')
   assert.equal(storageRoot({TAMES_HOME: '', TERMGBA_HOME: '/two'}), '/two')
   assert.equal(storageRoot({}), join(homedir(), 'Library', 'Application Support', 'termgba'))
+  assert.equal(storageRoot({HOME: '/local'}), '/local/Library/Application Support/termgba')
 })
 
 test('two processes race for one game, a third opens another, and death permits reopen', async t => {

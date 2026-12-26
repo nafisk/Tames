@@ -3,6 +3,7 @@ import {doctor} from './doctor.mjs'
 import {peekCatalog} from './library/catalog.mjs'
 import {browse} from './library/query.mjs'
 import {openSettings, resolveSettings} from './settings.mjs'
+import {storageRoot} from './session.mjs'
 
 // Shell output may end up in a bug report. Never fall back to a filename,
 // expose a full digest or interpolate a field from an invalid config file.
@@ -46,7 +47,7 @@ function configProblem({field, code}) {
   return 'User configuration · ' + label + ' · ' + code + '. Check config.json or reset in Settings.'
 }
 
-export async function inspectCommand(request, {root, env, probes, terminal} = {}) {
+export async function inspectCommand(request, {env = process.env, root = storageRoot(env), probes, terminal} = {}) {
   const {kind, json} = request
   try {
     if (kind === 'list') {
@@ -55,7 +56,7 @@ export async function inspectCommand(request, {root, env, probes, terminal} = {}
       return {out: json ? JSON.stringify({version: 1, games}) : text}
     }
     if (kind === 'doctor') {
-      const report = await doctor({env, probes, terminal: json ? {} : terminal})
+      const report = await doctor({root, env, probes, terminal: json ? {} : terminal})
       return {out: json ? JSON.stringify({version: 1, ...report}) : setupText(report)}
     }
     if (kind === 'config') {
