@@ -103,8 +103,15 @@ export async function openRunner({purpose = 'play', scripted = false, onSaveFail
   }
   const deadline = setTimeout(stop, 10000).unref()
   try {
-    const ready = await request('open', {...options, purpose, scripted, origin})
-    return Object.freeze({ready, request, close, closed, disconnect: stop, now, pid: child.pid,
+    let ready = await request('open', {...options, purpose, scripted, origin})
+    async function activate() {
+      if (!ready.reserved) throw Error('No reserved game.')
+      const timer = setTimeout(stop,10000).unref()
+      try { ready = await request('activate') }
+      finally { clearTimeout(timer) }
+    }
+    return Object.freeze({get ready() { return ready }, activate, request, close, closed, disconnect: stop,
+      now, pid: child.pid,
       get receipt() { return receipt }, get measurements() { return measurements }})
   } catch (error) {
     await stop()

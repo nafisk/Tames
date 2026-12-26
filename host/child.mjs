@@ -14,6 +14,7 @@ if (!process.send || !session || !branch) throw Error('Private game channel requ
 
 let player, lock, runner, life, timer, frame, fixture, audio, saves
 let metrics, restored = false, pendingPicture, activity, finalReceipt
+let activate, reopen, parked, rollback = false
 let sequence = 0, last = 0, clock = 0, scripted = false, ended = false
 const origin = Number(process.hrtime.bigint()) / 1e6
 const now = () => scripted ? clock : Number(process.hrtime.bigint()) / 1e6 - origin
@@ -86,17 +87,33 @@ async function open(data) {
     // close before the live core acquires the native instance.
     const {nativeBuild} = await import('../mgba.mjs')
     const build = nativeBuild()
-    saves = await checkpointService(null, {...storage, build, route:data.route})
+    saves = await checkpointService(null, {...storage, build, route:data.route, standby:data.standby})
+    if (ended) return release(true)
+  } else if (data.standby) {
+    if (!fixture) throw Error('A verified route is required for a game reservation.')
+    lock = lockGame(game,data.root)
+  }
+  activate = async () => {
+    activate = undefined
+    if (data.standby && saves) await saves.activate()
     if (ended) return release(true)
     player = adapter.open(data.rom)
-    saves.attach(player)
-  } else {
-    player = adapter.open(data.rom)
-    saves = await checkpointService(player, storage)
+    if (saves) saves.attach(player)
+    else saves = await checkpointService(player, storage)
+    if (ended) return release(true)
+    if (!saves && !lock) lock = lockGame(game,data.root)
+    return start(data, adapter, game, saves?.takeResume())
   }
-  if (ended) return release(true)
-  if (!saves) lock = lockGame(game, data.root)
-  const resume = saves?.takeResume()
+  reopen = resume => {
+    player = adapter.open(data.rom)
+    saves.attach(player)
+    rollback = true
+    return start(data, adapter, game, resume)
+  }
+  return data.standby ? {game, reserved:true} : activate()
+}
+
+function start(data, adapter, game, resume) {
   if (resume) {
     restored = true
     frame = player.restore(resume.snapshot)
@@ -115,7 +132,7 @@ async function open(data) {
       frame = value
       audio.write(value.samples)
     }})
-  life = lifecycle(runner, {resumePaused: data.resumePaused || data.purpose === 'recovery',
+  life = lifecycle(runner, {resumePaused: rollback || data.resumePaused || data.purpose === 'recovery',
     resetAudio: audio.pause, control: audio.control})
   if (!scripted) timer = setTimeout(tick, 0)
   return {game, info: player.describe(), resumed: !!resume, preparation: saves?.preparation}
@@ -145,11 +162,41 @@ async function dispatch(command) {
       const ready = await open(data)
       return reply(command, 'ready', ready)
     }
+    if (action === 'activate' && activate) return reply(command, 'ready', await activate())
+    if (parked && action === 'status') return reply(command,'result',{parked:!player})
+    if (parked && action === 'event' && ['blur','focus','resize'].includes(data.type)) {
+      life.event(data.type,{...data,at})
+      return reply(command,'result',{parked:true})
+    }
+    if (parked && action === 'rollback') {
+      const reasons = life.status().reasons
+      const ready = reopen(parked)
+      if (reasons.includes('blur')) life.event('blur')
+      if (reasons.includes('tiny')) life.event('resize',{columns:0,rows:0})
+      parked = undefined
+      return reply(command,'ready',ready)
+    }
+    if (parked && action === 'release-source') {
+      await release()
+      return reply(command,'result',{released:true}, () => stop())
+    }
     if (!player) throw Error('No open game.')
     if (finalReceipt && !['status','close','metrics'].includes(action))
       throw Error('The final save is complete.')
     let result
     switch (action) {
+      case 'park': {
+        const timing = life.status()
+        if (!saves || !timing.reasons.includes('switch') || timing.reasons.includes('present') ||
+            !frame?.pixels || saves.status().failed) throw Error('Switch is unavailable.')
+        parked = await saves.park(timing)
+        clearTimeout(timer)
+        audio.close()
+        player.close()
+        player = undefined
+        result = {parked:true}
+        break
+      }
       case 'status': break
       case 'picture': {
         if (!Number.isSafeInteger(data.geometry) || data.geometry < 0) throw Error('Invalid geometry.')
@@ -185,6 +232,7 @@ async function dispatch(command) {
         }
         if (saves.status().closed) finalReceipt = result
         else life.event('cancelDetach', {at})
+        life.event('cancelSwitch', {at})
         life.event('resolved', {at})
         break
       }
@@ -195,7 +243,7 @@ async function dispatch(command) {
           throw Error('Resolve the save failure first.')
         if (data.type === 'presented' && !acceptsPresentation(pendingPicture, data.receipt, session, branch))
           throw Error('Unverified presentation.')
-        if (data.type === 'presented' && saves?.preparation) {
+        if (data.type === 'presented' && saves?.preparation && !rollback) {
           try { activity = await saves.publish(life.status()) }
           catch (error) {
             if (!saves.status().failed || error.code === 'EIDENTITY') throw error
@@ -236,7 +284,7 @@ async function dispatch(command) {
     }
     reply(command, 'result', {result})
   } catch (error) {
-    const opening = action === 'open' && sequence === 1
+    const opening = (action === 'open' && sequence === 1) || (action === 'activate' && !life)
     if (opening) await release(true)
     reply(command, 'failure', {code: error.code ?? 'ERUNNER', owner:error.owner, report:error.report,
       settings:error.settings, message: opening ?

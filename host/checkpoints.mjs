@@ -1,5 +1,5 @@
 import {Worker, isMarkedAsUntransferable} from 'node:worker_threads'
-import {captureMoment} from './snapshot.mjs'
+import {captureMoment, sealSnapshot} from './snapshot.mjs'
 import {recoveryFailure} from '../storage/recovery.mjs'
 
 function storageError(code) {
@@ -8,18 +8,19 @@ function storageError(code) {
 
 // Coalesce on the producing side. A worker blocked in fsync cannot drain
 // messages, so posting every snapshot there would create an unbounded queue.
-export async function checkpointService(player, {root, game, session, onFailure, metrics, route, build,
+export async function checkpointService(player, {root, game, session, onFailure, metrics, route, build, standby = false,
   launch = workerData => new Worker(new URL('../storage/worker.mjs', import.meta.url), {workerData})}) {
   if (!route && !player.describe().snapshots) return null
-  const worker = launch({root, game, session, build: route ? build : player.describe().build, route})
-  let preparation, presented = !route, failedMoment
+  const worker = launch({root, game, session, build: route ? build : player.describe().build, route, standby})
+  let preparation, presented = !route, failedMoment, reserved = false
+  const claim = standby && Promise.withResolvers()
   const ready = Promise.withResolvers(), joined = Promise.withResolvers()
   let state, active, queued, failed, closing = false, exited = false
   let nextSave, sequence = 0, serial = 0
 
   function status() {
     return {...state, sequence, active: active?.kind ?? null, pending: queued?.kind ?? null,
-      failed: !!failed, nextSave, recovery: failed ? recoveryFailure(
+      failed: !!failed, nextSave, recovery: failed && state ? recoveryFailure(
         state.uncertain || exited ? 'uncertain' : 'save-failed', {operation:'save',
           durability:state.revision || state.launchCommitted ? 'verified' : 'none'}) : undefined}
   }
@@ -31,7 +32,8 @@ export async function checkpointService(player, {root, game, session, onFailure,
     active?.reply.reject(error)
     queued?.reply.reject(error)
     active = queued = undefined
-    if (!state) ready.reject(error)
+    if (!state && standby && !reserved) claim.reject(error)
+    else if (!state) ready.reject(error)
     else if (first && !closing) onFailure?.(error)
   }
   worker.on('error', () => fail(storageError('EWORKER')))
@@ -47,7 +49,7 @@ export async function checkpointService(player, {root, game, session, onFailure,
       {session, branch: state.branch, revision: state.revision, kind: job.kind,
         sequence: job.sequence, snapshot: job.snapshot} : job.receipt
     const transfer = new Set()
-    for (const bytes of Object.values(job.snapshot?.payloads ?? {})) {
+    for (const bytes of Object.values(job.keep ? {} : (job.snapshot?.payloads ?? {}))) {
       const buffer = bytes.buffer
       if (buffer instanceof ArrayBuffer && buffer.byteLength === bytes.byteLength &&
           !isMarkedAsUntransferable(buffer)) transfer.add(buffer)
@@ -58,6 +60,11 @@ export async function checkpointService(player, {root, game, session, onFailure,
 
   worker.on('message', message => {
     if (!state) {
+      if (standby && message.reserved && message.session === session && !reserved) {
+        reserved = true
+        claim.resolve()
+        return
+      }
       if (!message.ready || message.status?.session !== session)
         return fail(Object.assign(storageError(message.error ?? 'EWORKER'),
           {owner:message.owner, report:message.report, settings:message.settings}))
@@ -90,11 +97,24 @@ export async function checkpointService(player, {root, game, session, onFailure,
   })
 
   let resume
-  try {
+  async function initialize() {
     resume = await ready.promise
     // The structured clone format transmits Buffer instances as Uint8Arrays.
     if (resume) for (const [name, view] of Object.entries(resume.snapshot.payloads))
       resume.snapshot.payloads[name] = Buffer.from(view.buffer, view.byteOffset, view.byteLength)
+  }
+  async function activate() {
+    if (!reserved || closing || exited) throw storageError('EORDER')
+    reserved = false
+    standby = false
+    worker.postMessage({op:'activate', session})
+    await initialize()
+  }
+  try {
+    if (standby) {
+      ready.promise.catch(() => {})
+      await claim.promise
+    } else await initialize()
   } catch (error) {
     closing = true
     await worker.terminate()
@@ -116,7 +136,7 @@ export async function checkpointService(player, {root, game, session, onFailure,
     return result
   }
 
-  function save(kind, timing) {
+  function save(kind, timing, keep = false) {
     if (!['autosave', 'manual', 'barrier', 'switch', 'detach'].includes(kind) ||
         !presented || closing || failed || state.closed || state.paused ||
         (active && active.kind !== 'autosave') || (queued && queued.kind !== 'autosave'))
@@ -134,7 +154,7 @@ export async function checkpointService(player, {root, game, session, onFailure,
       onFailure?.(error)
       return Promise.reject(error)
     }
-    const job = {op: 'submit', id: ++serial, sequence: ++sequence, kind, snapshot, started,
+    const job = {op: 'submit', id: ++serial, sequence: ++sequence, kind, snapshot, started, keep,
       moment: snapshot && {frameNumber:timing.frameNumber, activeMs:timing.activeMs},
       reply: Promise.withResolvers()}
     if (active) {
@@ -143,7 +163,11 @@ export async function checkpointService(player, {root, game, session, onFailure,
       queued?.reply.resolve({outcome: 'superseded', sequence: queued.sequence, branch: state.branch, session})
       queued = job
     } else send(job)
-    return job.reply.promise
+    return keep ? job.reply.promise.then(receipt => {
+      if (receipt.outcome !== 'committed') throw storageError('EORDER')
+      player = undefined
+      return {snapshot:sealSnapshot(snapshot), frameNumber:timing.frameNumber, activeMs:timing.activeMs}
+    }) : job.reply.promise
   }
 
   function automatic(timing, blur = false) {
@@ -206,7 +230,9 @@ export async function checkpointService(player, {root, game, session, onFailure,
     if (closing || exited) return joined.promise
     if (!abandon && (active || failed)) throw storageError('EORDER')
     closing = true
-    if (abandon && active) {
+    if (reserved) {
+      worker.postMessage({op:'cancel'})
+    } else if (abandon && active) {
       fail(storageError('ECLOSED'))
       await worker.terminate()
     } else worker.postMessage({op: 'release', request: {abandon}})
@@ -219,10 +245,12 @@ export async function checkpointService(player, {root, game, session, onFailure,
     return initial
   }
   function attach(core) {
-    if (player || !preparation || !core.describe().snapshots) throw storageError('EORDER')
+    if (player || !state || !core.describe().snapshots) throw storageError('EORDER')
     player = core
   }
-  return Object.freeze({status, takeResume, save, automatic, close, preparation, attach, publish, recover,
+  return Object.freeze({status, takeResume, save:(kind,timing) => save(kind,timing), automatic, close,
+    get preparation() { return preparation },
+    attach, activate, publish, recover, park: timing => save('manual',timing,true),
     retry: () => operation('retry'),
     resumeBranch: (receipt, timing) => operation('resume', receipt, timing?.activeMs)})
 }

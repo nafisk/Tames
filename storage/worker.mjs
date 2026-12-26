@@ -19,6 +19,13 @@ function status() {
 }
 async function open() {
   lock = lockGame(game, root)
+  if (workerData.standby) {
+    // Claim the destination without opening even a temporary migration core.
+    port.postMessage({reserved:true, session})
+    const start = await new Promise(resolve => port.once('message', resolve))
+    if (start?.op !== 'activate' || start.session !== session) throw Error('Reservation cancelled.')
+    lock.assertHeld()
+  }
   if (route) {
     const {prepareLaunch} = await import('./launch.mjs')
     launch = await prepareLaunch(lock, build, route)
