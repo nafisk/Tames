@@ -167,3 +167,44 @@ test('a compact review either shows the full selected reason or blocks confirmat
     if (result.accepts) assert.ok(result.plain.join(' ').replace(/\s+/g,' ').includes(reason))
   }
 })
+
+test('an unreadable child retains the working directory and sibling choices',async t=>{
+  const f=folder(t)
+  const child=join(f.cwd,'Locked')
+  fs.mkdirSync(child)
+  f.write('Sibling.gba')
+  const page=picker('open',f.options)
+  const items=page.model.items
+  hit(page,'down')
+  fs.chmodSync(child,0)
+  try {
+    await hit(page,'return')
+    assert.match(page.model.warning,/Cannot list/)
+    assert.deepEqual(page.model.items,items)
+    hit(page,'down')
+    assert.equal(page.model.items[page.model.selected].label,'Sibling.gba')
+    const blocked=picker('open',{...f.options,cwd:child})
+    assert.equal(blocked.model.items[0].label,'..')
+    await hit(blocked,'return')
+    assert.equal(blocked.model.subtitle,f.cwd)
+  } finally { fs.chmodSync(child,0o700) }
+})
+
+test('a legacy field preserves quick duplicate letters without repeating confirmation',t=>{
+  const f=folder(t)
+  const page=picker('open',f.options)
+  const focus=inputFocus({source:'legacy',owner:'field',resolve:()=>{}})
+  focus.presented(focus.status().epoch)
+  let at=0
+  const send=name=>focus.route({type:'key',key:{name}},at+=20)
+  for (const letter of '/tmp/book.gba') page.handle(send(letter))
+  assert.equal(page.value,'/tmp/book.gba')
+  page.handle(send('backspace'))
+  page.handle(send('backspace'))
+  assert.equal(page.value,'/tmp/book.g')
+  assert.equal(send('return').type,'ui')
+  assert.equal(send('return'),undefined)
+  focus.push('confirm')
+  focus.presented(focus.status().epoch)
+  assert.equal(send('return'),undefined)
+})
