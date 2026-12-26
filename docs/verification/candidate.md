@@ -9,12 +9,12 @@ Run from the repository root after the source build. The legacy tests also need 
 ```sh
 npm test
 npm run test:pcm
-python3 kitty-pty.py
-python3 fixtures/candidate-pty.py
-python3 fixtures/pane-pty.py
-python3 fixtures/pane-pty.py --home
-python3 fixtures/pane-pty.py --library
-sandbox-exec -p '(version 1)(allow default)(deny network*)' python3 fixtures/candidate-pty.py
+python3 tools/checks/kitty-pty.py
+python3 tests/fixtures/candidate-pty.py
+python3 tests/fixtures/pane-pty.py
+python3 tests/fixtures/pane-pty.py --home
+python3 tests/fixtures/pane-pty.py --library
+sandbox-exec -p '(version 1)(allow default)(deny network*)' python3 tests/fixtures/candidate-pty.py
 ```
 
 ## Observed

@@ -6,7 +6,7 @@ import {execFileSync,spawnSync} from 'node:child_process'
 import fs from 'node:fs'
 import {homedir} from 'node:os'
 import {join} from 'node:path'
-import {storageFixture} from '../../fixtures/storage.mjs'
+import {storageFixture} from '../fixtures/storage.mjs'
 import {expectedBuild} from '../../native/compat.mjs'
 import {fingerprintId,checksum} from '../../storage/schema.mjs'
 

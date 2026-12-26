@@ -26,6 +26,6 @@ These checks cover the bytes presented to the terminal. Human perception and fin
 
 ```sh
 node --experimental-ffi --test --test-concurrency=1 tests/terminal/display.test.mjs tests/terminal/scale2x.test.mjs tests/terminal/video.test.mjs tests/runtime/frames.test.mjs tests/terminal/input.test.mjs tests/terminal/pane.test.mjs tests/data/settings.test.mjs tests/app/launch.test.mjs
-python3 kitty-pty.py
-python3 fixtures/pane-pty.py
+python3 tools/checks/kitty-pty.py
+python3 tests/fixtures/pane-pty.py
 ```

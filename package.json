@@ -7,12 +7,12 @@
   "packageManager": "npm@11.20.0",
   "scripts": {
     "start": "node --experimental-ffi terminal.mjs",
-    "build": "node --experimental-ffi build.mjs",
+    "build": "node --experimental-ffi tools/preview/build.mjs",
     "test": "node scripts/suites.mjs",
     "core": "sh build-core.sh",
     "test:install": "node scripts/suites.mjs install",
     "verify:release": "node scripts/verify-release.mjs",
-    "test:audio": "node --experimental-ffi audio-check.mjs",
+    "test:audio": "node --experimental-ffi tools/checks/audio-check.mjs",
     "test:pcm": "cc -std=c11 -O2 -Wall -Wextra -Werror -framework AudioToolbox -framework AudioUnit -framework CoreAudio sound-test.c -o .native/check-pcm && .native/check-pcm"
   },
   "dependencies": {

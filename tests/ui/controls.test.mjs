@@ -5,12 +5,12 @@ import {mgba, openGame} from '../../mgba.mjs'
 import {inputTimeline, playback} from '../../playback.mjs'
 import {gba} from '../../host/profile.mjs'
 import {gameRunner} from '../../host/runner.mjs'
-import {keypadRom, keypadLog} from '../../fixtures/keypad.mjs'
+import {keypadRom, keypadLog} from '../fixtures/keypad.mjs'
 import {testRom} from '../../test-rom.mjs'
 import {terminalInput} from '../../terminal/input.mjs'
 import {inputFocus} from '../../ui/focus.mjs'
 import {bindings} from '../../ui/bindings.mjs'
-import {simulated} from '../../fixtures/console.mjs'
+import {simulated} from '../fixtures/console.mjs'
 
 // Reuse the fixture's cartridge header. This ARM loop copies the active-low
 // KEYINPUT register to SRAM, so the test reads exactly what a game sees.

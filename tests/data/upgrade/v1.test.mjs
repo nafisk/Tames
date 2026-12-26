@@ -4,9 +4,9 @@ import {join} from 'node:path'
 import {existsSync, readFileSync} from 'node:fs'
 import {attach} from '../../../player.mjs'
 import {gba} from '../../../host/profile.mjs'
-import {createV1, frameClock, inputs, sample} from '../../../fixtures/v1.mjs'
-import {archivedPlayer} from '../../../fixtures/archived-v1.mjs'
-import {createV1Homes, reopenV1} from '../../../fixtures/v1-homes.mjs'
+import {createV1, frameClock, inputs, sample} from '../../fixtures/v1.mjs'
+import {archivedPlayer} from '../../fixtures/archived-v1.mjs'
+import {createV1Homes, reopenV1} from '../../fixtures/v1-homes.mjs'
 
 for (const style of [0, 1, 2, 3]) {
   test(`v1 style ${style} resumes and persists subsequent cartridge writes`, async t => {

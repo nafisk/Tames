@@ -18,7 +18,7 @@ Use `mkdtemp` or set `TAMES_HOME` to a fresh private directory for experiments. 
 
 ## Where a frame goes
 
-Run `node --experimental-ffi docs/measure.mjs` after building. The table records the original review. The player has since removed the recoloring and Midnight paths, so current runs omit the last row. The [measurement script](measure.mjs) uses the original moving-stripe program for CPU and state work, then pans the original field through OpenTUI's test renderer. The scenes differ, so do not add the rows to estimate a frame time.
+Run `node --experimental-ffi tools/checks/measure.mjs` after building. The table records the original review. The player has since removed the recoloring and Midnight paths, so current runs omit the last row. The [measurement script](../tools/checks/measure.mjs) uses the original moving-stripe program for CPU and state work, then pans the original field through OpenTUI's test renderer. The scenes differ, so do not add the rows to estimate a frame time.
 
 One Apple M1 Pro run with Node 26.13.0, 209 × 56 cells, 8 × 16 pixels per cell, Fit, 10 warm-up and 60 measured iterations per case. Times are milliseconds per operation.
 

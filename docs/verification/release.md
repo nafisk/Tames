@@ -32,9 +32,9 @@ The candidate is [`7dfbfd491e68200ff21e2cc1ca7db67e48933fbf`](https://github.com
 
 ## Final measurements
 
-The [normal run](../timing.mjs) used Blocks at 100 × 32 cells, a null output file and a silent audio sink. `node --experimental-ffi docs/measure.mjs --play` counted 3,589 frames in 60.1015 seconds at 1× and 14,360 in 60.1025 seconds at 4×. Both intervals applied all 20 input edges and completed 12 autosaves each.
+The [normal run](../../tools/checks/timing.mjs) used Blocks at 100 × 32 cells, a null output file and a silent audio sink. `node --experimental-ffi tools/checks/measure.mjs --play` counted 3,589 frames in 60.1015 seconds at 1× and 14,360 in 60.1025 seconds at 4×. Both intervals applied all 20 input edges and completed 12 autosaves each.
 
-The [stress test](../../fixtures/stall-pty.py) used the same grid, shrank it to 10 × 4 and restored it. `node --experimental-ffi docs/measure.mjs --stall --device` opened the default output for the blocked run. macOS reported built-in stereo at 48,000 Hz immediately before and after the exercise. The delayed run used a silent sink.
+The [stress test](../../tests/fixtures/stall-pty.py) used the same grid, shrank it to 10 × 4 and restored it. `node --experimental-ffi tools/checks/measure.mjs --stall --device` opened the default output for the blocked run. macOS reported built-in stereo at 48,000 Hz immediately before and after the exercise. The delayed run used a silent sink.
 
 | Run | Peak extra pictures / saves | Skipped draws | Submitted | Bytes written | Longest input delay | Longest save |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
@@ -52,7 +52,7 @@ The normal test awaited each draw and counted skips in the view. Stress counts a
 | A2 | Preview and demo left a byte-identical personal cartridge and its resume target alone. | [Launcher exercise](candidate.md) |
 | A3 | Content and size checks rejected changed files. Quoted paths, spaces and leading dashes reached the intended game. Registration waited for the first picture. | [File checks](../../tests/systems/identity.test.mjs), [CLI](../../tests/app/cli.test.mjs), [launch](../../tests/app/launch.test.mjs) |
 | A4 | Invalid arguments and ambiguous prefixes failed before play. The picker kept rejected paths available for editing. | [Commands](../../tests/app/cli.test.mjs), [picker](../../tests/ui/picker.test.mjs) |
-| A5 | Menu and Library opened without advancing a game. Empty views kept Add and Try demo reachable. Search started from Home. | [Screens](../../tests/ui/ui.test.mjs), [walkthrough](../../fixtures/pane-pty.py) |
+| A5 | Menu and Library opened without advancing a game. Empty views kept Add and Try demo reachable. Search started from Home. | [Screens](../../tests/ui/ui.test.mjs), [walkthrough](../../tests/fixtures/pane-pty.py) |
 | L1 | A single folder preview counted two new titles, a duplicate, an unsupported file and a skipped directory. | [Library rehearsal](library.md) |
 | L2 | Cancel preserved the original catalog. Confirm selected the first addition without starting a worker or setting a resume target. | [Import trace](library.md) |
 | L3 | The single-system list preserved favorites, ordering, selection and scroll through filtering and restart. | [Library tests](../../tests/data/library.test.mjs) |
@@ -151,7 +151,7 @@ The normal test awaited each draw and counted skips in the view. Stress counts a
 | T3 | Ten buttons at 17 offsets, each with a 5 ms tap and a release, produced 340 matching readings. | [Keypad sweep](timing.md) |
 | T4 | Independent 60-second runs counted 3,589 and 14,360 frames. Both were within 0.02% of target. | [Final measurements](#final-measurements), [method](timing.md) |
 | T5 | A solo 1× run consumed 117,969,693 stereo pairs in 1,800.086 seconds after priming with zero underruns or drops. The callback recorded onset, depth and drift. | [Reference run](audio.md) |
-| T6 | A blocked output still advanced 425 frames and consumed 354,419 stereo pairs. Recovery showed a new picture, preserved taps and detached at frame 472. | [Final measurements](#final-measurements), [stall assertions](../../fixtures/stall-pty.py) |
+| T6 | A blocked output still advanced 425 frames and consumed 354,419 stereo pairs. Recovery showed a new picture, preserved taps and detached at frame 472. | [Final measurements](#final-measurements), [stall assertions](../../tests/fixtures/stall-pty.py) |
 | T7 | All 15 launch-to-resume combinations passed at 209 × 56, 80 × 24 and 64 × 20 cells. Three real terminals and two local simulations covered Kitty, Sixel and Blocks. | [Terminal matrix](terminals.md), [zoom and retry](display.md) |
 | T8 | Each launcher browsed 1,000 generated titles without starting a game. Hide and re-add restored the same progress. | [Library exercise](library.md) |
 | T9 | OpenTUI and headless replays agreed on 12 pictures, GBA input, ID, SRAM and stereo across two system changes. | [Replay](host.md) |

@@ -29,7 +29,7 @@ Run `npm run verify:release` from a full local clone with the pinned build input
 
 ```sh
 node --experimental-ffi --test --test-concurrency=1 tests/build/build.test.mjs tests/data/upgrade/v1.test.mjs tests/data/upgrade/legacy.test.mjs tests/data/upgrade/migration.test.mjs tests/app/launch.test.mjs
-python3 fixtures/upgrade-pty.py
+python3 tests/fixtures/upgrade-pty.py
 ```
 
 An older save that needs missing clock data remains a recovery case. Keep the original copy and its matching build. For current games with clocks, retain a complete checkpoint.

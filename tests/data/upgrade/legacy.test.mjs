@@ -4,9 +4,9 @@ import childProcess, {fork} from 'node:child_process'
 import {once} from 'node:events'
 import fs, {existsSync, readFileSync, symlinkSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
-import {storageFixture} from '../../../fixtures/storage.mjs'
+import {storageFixture} from '../../fixtures/storage.mjs'
 import {beginMigration, decodeLegacy, decodeLegacyPointer, readLegacy} from '../../../storage/legacy.mjs'
-import {createV1, inputs} from '../../../fixtures/v1.mjs'
+import {createV1, inputs} from '../../fixtures/v1.mjs'
 import {mgba, nativeBuild} from '../../../mgba.mjs'
 import {checksum} from '../../../storage/schema.mjs'
 import {deflateRawSync, inflateRawSync} from 'node:zlib'
@@ -18,11 +18,11 @@ import {checkpointIndex, initializeIndex, publishIndex} from '../../../storage/i
 import {readGeneration, stageGeneration} from '../../../storage/generation.mjs'
 import {captureMoment, generationSnapshot} from '../../../host/snapshot.mjs'
 import {openSettings} from '../../../settings.mjs'
-import {cartridgeRom} from '../../../fixtures/cartridges.mjs'
+import {cartridgeRom} from '../../fixtures/cartridges.mjs'
 
 async function legacy(t, fixture, entry) {
   const script = join(fixture.root, entry)
-  symlinkSync(new URL('../../../fixtures/legacy-player.mjs', import.meta.url), script)
+  symlinkSync(new URL('../../fixtures/legacy-player.mjs', import.meta.url), script)
   const child = fork(script, ['private game name.gba', 'terminal.mjs'], {
     env: fixture.env, execArgv: ['--experimental-ffi']
   })

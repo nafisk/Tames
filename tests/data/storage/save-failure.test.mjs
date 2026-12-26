@@ -2,9 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import {join} from 'node:path'
-import {storageFixture} from '../../../fixtures/storage.mjs'
+import {storageFixture} from '../../fixtures/storage.mjs'
 import {openVerified} from '../../../host/controller.mjs'
-import {keypadRom, keypadLog} from '../../../fixtures/keypad.mjs'
+import {keypadRom, keypadLog} from '../../fixtures/keypad.mjs'
 import {parseCommand} from '../../../cli.mjs'
 import {lockGame} from '../../../storage/lock.mjs'
 import {readBackup} from '../../../storage/portable.mjs'
@@ -19,7 +19,7 @@ function setup(t) {
   const fail = mode => fs.writeFileSync(join(f.dir,'test-save-fault'), mode, {flag:'wx'})
   const frozen = Promise.withResolvers()
   async function open(during, audioSink = 'offline') {
-    const options = '--import=' + new URL('../../../fixtures/save-fault.mjs', import.meta.url)
+    const options = '--import=' + new URL('../../fixtures/save-fault.mjs', import.meta.url)
     for (const [name, value] of Object.entries({NODE_OPTIONS: options, TAMES_HOME: f.dir})) {
       const previous = process.env[name]
       process.env[name] = value

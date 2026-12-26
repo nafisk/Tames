@@ -4,7 +4,7 @@ import {join} from 'node:path'
 import {existsSync, rmSync, symlinkSync, writeFileSync} from 'node:fs'
 import {attach} from '../../player.mjs'
 import {testRom} from '../../test-rom.mjs'
-import {storageFixture} from '../../fixtures/storage.mjs'
+import {storageFixture} from '../fixtures/storage.mjs'
 
 function play(arg, dir, ms = 100) {
   let now = 0

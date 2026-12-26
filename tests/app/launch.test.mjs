@@ -2,9 +2,9 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import {join} from 'node:path'
-import {storageFixture, snapshot} from '../../fixtures/storage.mjs'
-import {createV1} from '../../fixtures/v1.mjs'
-import {keypadRom} from '../../fixtures/keypad.mjs'
+import {storageFixture, snapshot} from '../fixtures/storage.mjs'
+import {createV1} from '../fixtures/v1.mjs'
+import {keypadRom} from '../fixtures/keypad.mjs'
 import {testRom} from '../../test-rom.mjs'
 import {openVerified} from '../../host/controller.mjs'
 import {reconcileLibrary} from '../../host/reconcile.mjs'
@@ -360,7 +360,7 @@ test('Open game launches a quoted local path through the verified runner and res
   await finish(second)
 })
 
-import {keypadLog} from '../../fixtures/keypad.mjs'
+import {keypadLog} from '../fixtures/keypad.mjs'
 import {playSession} from '../../ui/play.mjs'
 
 function playFixture(result,source='kitty') {
@@ -603,7 +603,7 @@ test('game reset before launch checks the exact reviewed settings before backing
 import {recoveryMenu} from '../../ui/recovery.mjs'
 import {classifyIndexes} from '../../storage/index.mjs'
 import {readGeneration} from '../../storage/generation.mjs'
-import {cartridgeRom} from '../../fixtures/cartridges.mjs'
+import {cartridgeRom} from '../fixtures/cartridges.mjs'
 
 async function damagedGame(t,damage) {
   const f=fixture(t)
@@ -773,7 +773,7 @@ test('slot commands under the runner lock preserve Undo through detach and exact
 })
 
 import {slotsMenu} from '../../ui/slots.mjs'
-import {clockRom} from '../../fixtures/cartridges.mjs'
+import {clockRom} from '../fixtures/cartridges.mjs'
 import {readBackup} from '../../storage/portable.mjs'
 
 function selectById(page,id) {

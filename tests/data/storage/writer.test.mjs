@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import {test} from 'node:test'
-import {storageFixture} from '../../../fixtures/storage.mjs'
-import {game, capture, build} from '../../../fixtures/records.mjs'
+import {storageFixture} from '../../fixtures/storage.mjs'
+import {game, capture, build} from '../../fixtures/records.mjs'
 import {lockGame} from '../../../storage/lock.mjs'
 import {readGeneration, stageGeneration} from '../../../storage/generation.mjs'
 import {initializeIndex, checkpointIndex, publishIndex, classifyIndexes} from '../../../storage/index.mjs'
@@ -167,8 +167,8 @@ import {join} from 'node:path'
 import {checkpointService} from '../../../host/checkpoints.mjs'
 import {measurements} from '../../../host/metrics.mjs'
 import {gameRunner} from '../../../host/runner.mjs'
-import {testConsole, simulated} from '../../../fixtures/console.mjs'
-import {keypadRom} from '../../../fixtures/keypad.mjs'
+import {testConsole, simulated} from '../../fixtures/console.mjs'
+import {keypadRom} from '../../fixtures/keypad.mjs'
 import {mgba} from '../../../mgba.mjs'
 import {checksum} from '../../../storage/schema.mjs'
 import {exportSave, readBackup} from '../../../storage/portable.mjs'
@@ -183,7 +183,7 @@ async function slowStorage(t, fail = false) {
   const metrics = measurements()
   const service = await checkpointService(player, {session: 'scripted', root: f.dir, game: identity, metrics,
     onFailure: error => errors.push(error),
-    launch: data => new Worker(new URL('../../../fixtures/slow-checkpoint.mjs', import.meta.url),
+    launch: data => new Worker(new URL('../../fixtures/slow-checkpoint.mjs', import.meta.url),
       {workerData: {...data, gate: gate.buffer, fail}})})
   function release(n) {
     Atomics.store(gate, 1, n)

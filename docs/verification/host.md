@@ -21,6 +21,6 @@ Use the [candidate prerequisites and isolated home](candidate.md).
 ```sh
 node --experimental-ffi --test --test-concurrency=1 tests/app/switch.test.mjs tests/app/launch.test.mjs tests/data/storage/save-failure.test.mjs
 node --experimental-ffi --test tests/app/host.test.mjs tests/systems/adapter.test.mjs tests/app/process.test.mjs tests/runtime/runner.test.mjs tests/runtime/frames.test.mjs tests/terminal/input.test.mjs tests/ui/bindings.test.mjs tests/ui/ui.test.mjs
-python3 fixtures/host-pty.py
-python3 fixtures/candidate-pty.py
+python3 tests/fixtures/host-pty.py
+python3 tests/fixtures/candidate-pty.py
 ```

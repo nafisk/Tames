@@ -1,4 +1,4 @@
-import {presentToMemory} from '../../fixtures/presentation.mjs'
+import {presentToMemory} from '../fixtures/presentation.mjs'
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {fork, spawnSync} from 'node:child_process'
@@ -8,9 +8,9 @@ import {openRunner, matchesReply, openView, claimKeyboard} from '../../host/cont
 import {closeSync, openSync, readFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {PassThrough} from 'node:stream'
-import {storageFixture} from '../../fixtures/storage.mjs'
-import {keypadRom, keypadLog} from '../../fixtures/keypad.mjs'
-import {simulated} from '../../fixtures/console.mjs'
+import {storageFixture} from '../fixtures/storage.mjs'
+import {keypadRom, keypadLog} from '../fixtures/keypad.mjs'
+import {simulated} from '../fixtures/console.mjs'
 import {lockGame} from '../../storage/lock.mjs'
 
 async function play(t, root, settings = {}) {

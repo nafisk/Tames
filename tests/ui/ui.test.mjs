@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import {join} from 'node:path'
-import {storageFixture} from '../../fixtures/storage.mjs'
+import {storageFixture} from '../fixtures/storage.mjs'
 import {openView} from '../../host/controller.mjs'
 import {layout,cellTools} from '../../ui/layout.mjs'
 import {inputFocus} from '../../ui/focus.mjs'
@@ -162,7 +162,7 @@ import {homeArt} from '../../ui/home-art.mjs'
 import {expectedBuild} from '../../native/compat.mjs'
 import {libraryEntry,updateCatalog} from '../../library/catalog.mjs'
 import {hideGame} from '../../library/activity.mjs'
-import {game as identity} from '../../fixtures/records.mjs'
+import {game as identity} from '../fixtures/records.mjs'
 
 const press = (page,name) => page.handle({type:'ui',key:{name}})
 const cancel = page => page.handle({type:'cancel'})

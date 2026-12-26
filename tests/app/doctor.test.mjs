@@ -5,7 +5,7 @@ import {chmodSync, symlinkSync} from 'node:fs'
 import {doctor} from '../../doctor.mjs'
 import {capture} from '../../host/probe.mjs'
 import {expectedBuild} from '../../native/compat.mjs'
-import {storageFixture} from '../../fixtures/storage.mjs'
+import {storageFixture} from '../fixtures/storage.mjs'
 
 const ok = output => ({status: 'ok', output})
 const healthy = JSON.stringify(expectedBuild)

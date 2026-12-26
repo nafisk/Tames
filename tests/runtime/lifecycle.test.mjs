@@ -166,13 +166,13 @@ import {EventEmitter} from 'node:events'
 import {PassThrough} from 'node:stream'
 import {existsSync} from 'node:fs'
 import {join} from 'node:path'
-import {storageFixture} from '../../fixtures/storage.mjs'
-import {keypadRom} from '../../fixtures/keypad.mjs'
+import {storageFixture} from '../fixtures/storage.mjs'
+import {keypadRom} from '../fixtures/keypad.mjs'
 import {openRunner} from '../../host/controller.mjs'
 import {supervise} from '../../host/supervisor.mjs'
 
 function terminalCase(f, scenario) {
-  const fixture = name => join(import.meta.dirname, '../../fixtures', name)
+  const fixture = name => join(import.meta.dirname, '../fixtures', name)
   const result = spawnSync('python3', [fixture('shutdown-pty.py'), process.execPath,
     fixture('supervised.mjs'), f.dir, scenario],
     {encoding: 'utf8', env: f.env, cwd: f.root, timeout: 25000})
