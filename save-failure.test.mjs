@@ -249,3 +249,16 @@ test('a failed source sync cancels the reservation and leaves recovery with the 
   assert.equal(retry.status.frameNumber,before.status.frameNumber)
   await source.runner.close()
 })
+
+test('discarding a failed initial stage permits a clean open when nothing survived', async t => {
+  const f = setup(t)
+  const first = await f.open(() => f.fail('stage'))
+  assert.equal(first.report.durability,'none')
+  await first.runner.request('recover',{action:'confirm-exit',confirmed:true})
+  await first.runner.closed
+  assert.equal(peekCatalog(f.dir).target,null)
+  const next = await f.open()
+  assert.equal(next.runner.ready.resumed,false)
+  assert.equal(next.first.activity.status,'target')
+  await next.runner.close()
+})
