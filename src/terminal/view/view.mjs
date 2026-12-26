@@ -1,10 +1,59 @@
 import {PassThrough} from 'node:stream'
-import {createCliRenderer, NativeSession, TextRenderable, resolveImageRenderProtocol} from '@opentui/core'
+import {createCliRenderer, FrameBufferRenderable, NativeSession, TextRenderable, resolveImageRenderProtocol} from '@opentui/core'
 import {measurements, measureWriter} from '../../runtime/metrics.mjs'
 import {pictures} from './picture.mjs'
 import {layout, screenText} from '../../ui/layouts/layout.mjs'
 import {illustrations} from './illustrations.mjs'
 import {submitPicture} from '../video.mjs'
+import {fitCells} from '../fallback.mjs'
+import {paintCells} from '../renderer.mjs'
+
+// A cell picture is already composed by its caller. Keep the art, animation
+// clock and controls out of this process. Footer-only updates reuse the grid.
+export function cellPicture(renderer) {
+  let surface, line
+  function clear() {
+    surface?.destroy()
+    line?.destroy()
+    surface = line = undefined
+  }
+  function draw({box, cells, footer}) {
+    if (!box) {
+      surface?.destroy()
+      surface = undefined
+    } else if (cells) {
+      const {width, height, top, left} = box
+      if (![width,height,top,left].every(Number.isSafeInteger) || width <= 0 || height <= 0 ||
+          top < 0 || left < 0 || width + left > renderer.width || height + top > renderer.height ||
+          !Array.isArray(cells) || !cells.length || !cells[0]?.length ||
+          cells.length * cells[0].length > 65536 || !cells.every(row => Array.isArray(row) &&
+            row.length === cells[0].length && row.every(([glyph, fg, bg]) =>
+              (glyph === ' ' || glyph === '▀') && /^#[a-f0-9]{6}$/i.test(fg) && /^#[a-f0-9]{6}$/i.test(bg))))
+        throw Error('Invalid cell picture.')
+      if (surface?.width !== width || surface?.height !== height) {
+        surface?.destroy()
+        surface = new FrameBufferRenderable(renderer, {position:'absolute', width, height, top, left})
+        renderer.root.add(surface)
+      }
+      surface.top = top
+      surface.left = left
+      paintCells(surface, fitCells(cells, width, height))
+    }
+    if (footer) {
+      if (!line) {
+        line = new TextRenderable(renderer, {position:'absolute', height:1, wrapMode:'none', zIndex:1})
+        renderer.root.add(line)
+      }
+      const text = footer.text.replace(/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/gu,'').slice(0, renderer.width)
+      line.content = text
+      line.fg = footer.tone === 'error' ? '#ff907e' : footer.tone === 'fast' ? '#ffc578' : '#9beac9'
+      line.left = Math.floor((renderer.width - text.length) / 2)
+      line.top = Math.max(0, renderer.height - 1)
+    }
+    if (line) line.visible = !!footer
+  }
+  return {draw, clear}
+}
 
 export async function createView({width, height, measure}) {
   const replies = new PassThrough()
@@ -24,6 +73,7 @@ export async function createView({width, height, measure}) {
   renderer.root.add(body)
   const picture = pictures(renderer, state, metrics)
   const art = illustrations(renderer)
+  const cells = cellPicture(renderer)
   function info() {
     return {columns: renderer.width, rows: renderer.height, pixels: renderer.resolution,
       protocol: resolveImageRenderProtocol('auto', renderer.capabilities, !!renderer.resolution),
@@ -32,7 +82,15 @@ export async function createView({width, height, measure}) {
   }
   async function run(type, data) {
     const before = metrics && type === 'text' && state()
+    if (['clear','screen','frame','text'].includes(type)) cells.clear()
     switch (type) {
+      case 'cells':
+        if (data.width !== renderer.width || data.height !== renderer.height) return info()
+        art.clear()
+        picture.clear()
+        body.content = ''
+        cells.draw(data)
+        break
       case 'info': return info()
       case 'screen': {
         const {epoch,model} = data
@@ -115,6 +173,7 @@ export async function createView({width, height, measure}) {
     } finally {
       art.clear()
       picture.clear()
+      cells.clear()
       renderer.destroy()
       try { await renderer.closed }
       finally { replies.destroy(); if (restore) restore() }

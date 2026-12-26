@@ -7,7 +7,7 @@ import {createTestRenderer} from '@opentui/core/testing'
 import {parseKeypress} from '@opentui/core'
 import {attach} from '../../src/diagnostics/player.mjs'
 import {playback} from '../../src/runtime/playback.mjs'
-import {showPreview} from '../../src/ui/screens/preview.mjs'
+import {showPreview} from '../fixtures/preview.mjs'
 
 test('fast-forward sends the exact speed for each emulated interval, including raw timeout',()=>{
   let now=0

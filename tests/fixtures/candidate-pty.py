@@ -38,7 +38,15 @@ def preview_and_demo(env):
         p.wait("Field")
         p.press("v")
         p.wait("Battle")
+        p.resize(40,4)
+        p.wait("Enlarge pane")
+        p.resize(80,24)
+        p.wait("Battle")
         p.key("d")
+        p.exit()
+    with Terminal(env,["--preview"],graphics=False,releases=False) as p:
+        p.wait("Battle")
+        p.key("ctrl+d")
         p.exit()
     with Terminal(env,["--test-rom"]) as p:
         p.wait(b"a=t,")

@@ -1,5 +1,5 @@
 // Exercise the production OpenTUI writer using a known, static test card.
-import {openMeasuredTerminal} from '../../terminal.mjs'
+import {openMeasuredTerminal} from '../../src/terminal/session.mjs'
 
 const card=process.argv[2]
 const pixels=Uint32Array.from({length:240*160},(_,i)=>{

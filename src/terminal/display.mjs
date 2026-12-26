@@ -1,11 +1,11 @@
 import {FrameBufferRenderable, ImageRenderable, NativeImagePool, resolveImageRenderProtocol} from '@opentui/core'
-import {gameCells, previewCells} from './cells.mjs'
+import {gameCells} from './cells.mjs'
 import {fitCells} from './fallback.mjs'
 import {paintCells} from './renderer.mjs'
 import {rasterPlan} from './raster.mjs'
 import {preflight} from './video.mjs'
 
-import {layouts, videoModes, viewport} from './geometry.mjs'
+import {videoModes, viewport} from './geometry.mjs'
 export {layouts, videoModes, viewport, pictureSize} from './geometry.mjs'
 
 const W = 240, H = 160
@@ -19,10 +19,10 @@ export function uploadSize({pixelWidth:w, pixelHeight:h}, mode, width=W, height=
 }
 
 export function display(renderer, game) {
-  const source = game && Buffer.from(game.pixels.buffer, game.pixels.byteOffset, game.pixels.byteLength)
-  const previous = game && Buffer.alloc(source.length)
-  const nativeWidth = game?.width ?? W, nativeHeight = game?.height ?? H
-  if (game && game.pixels.length !== nativeWidth * nativeHeight) throw RangeError('Invalid frame size.')
+  const source = Buffer.from(game.pixels.buffer, game.pixels.byteOffset, game.pixels.byteLength)
+  const previous = Buffer.alloc(source.length)
+  const nativeWidth = game.width ?? W, nativeHeight = game.height ?? H
+  if (game.pixels.length !== nativeWidth * nativeHeight) throw RangeError('Invalid frame size.')
   let surface, pool, raster, planKey, last, skipped=false, failed=false, mode=0
 
   function nextMode() {
@@ -68,15 +68,15 @@ export function display(renderer, game) {
   function draw(ui, frames, hideHud, force=false, pane) {
     const {width:cols, height:rows, resolution, capabilities} = renderer
     const requested = ui.video ?? videoModes[mode]
-    const offered = game && !failed && requested !== 'Blocks'
+    const offered = !failed && requested !== 'Blocks'
       ? resolveImageRenderProtocol('auto', capabilities, resolution?.width > 0 && resolution.height > 0) : 'blocks'
     const agreed = !pane || (pane.protocol === offered && pane.state.columns === cols && pane.state.rows === rows &&
       resolution?.width === pane.pixels?.width && resolution?.height === pane.pixels?.height)
-    const check = box => preflight({protocol: agreed ? offered : 'blocks', video: game ? requested : 'Blocks',
+    const check = box => preflight({protocol: agreed ? offered : 'blocks', video: requested,
       capacity: Number(renderer.nativeSession?.maxAtomicWriteBytes), columns: cols, rows,
       width: box.pixelWidth, height: box.pixelHeight, sourceWidth: nativeWidth, sourceHeight: nativeHeight,
       reason: failed ? 'Image failed' : pane?.reason?.split(' · ')[0]})
-    let box = viewport(cols, rows, resolution, ui.layout, hideHud, game ?? {}, requested === 'Sharp')
+    let box = viewport(cols, rows, resolution, ui.layout, hideHud, game, requested === 'Sharp')
     let plan = check(box)
     if (box.layout === 'Integer' && plan.video !== 'Sharp') {
       box = viewport(cols, rows, resolution, ui.layout, hideHud, game, false)
@@ -93,10 +93,9 @@ export function display(renderer, game) {
     const smooth = !!ui.smooth && graphics && video === 'Sharp' &&
       contentWidth > nativeWidth && contentHeight > nativeHeight
     const geometry = [width,height,left,top,protocol].join('/')
-    const key = [geometry,pixelWidth,pixelHeight,contentWidth,contentHeight,ui.scene,video,smooth].join('/')
-    const frame = game ? frames : Math.floor(frames/12)
+    const key = [geometry,pixelWidth,pixelHeight,contentWidth,contentHeight,video,smooth].join('/')
     const changed = force || key !== last?.key
-    const redraw = changed || skipped || (last?.frame !== frame && (!game || !source.equals(previous)))
+    const redraw = changed || skipped || (last?.frames !== frames && !source.equals(previous))
     if (redraw) {
       if (graphics) {
         try {
@@ -112,13 +111,13 @@ export function display(renderer, game) {
         }
       } else {
         if (last?.geometry !== geometry) replace({left,top,width,height}, false)
-        const cells = game ? gameCells(game.pixels, nativeWidth, nativeHeight) : previewCells(ui.scene, frames)
+        const cells = gameCells(game.pixels, nativeWidth, nativeHeight)
         paintCells(surface, fitCells(cells, width, height))
         skipped = false
       }
-      if (game && !skipped) source.copy(previous)
+      if (!skipped) source.copy(previous)
     }
-    last = {geometry, key, frame}
+    last = {geometry, key, frames}
     const output = graphics && pixelWidth ? contentWidth+'×'+contentHeight : width+'×'+height+' cells'
     const method = graphics ? (protocol === 'kitty' ? 'Kitty' : 'Sixel')+' '+
       video+(reason ? ' ('+reason+')' : '')+(smooth?' Scale2x':'') :

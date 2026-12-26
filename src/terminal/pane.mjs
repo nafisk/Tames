@@ -37,6 +37,7 @@ export function measurePane({view, probes = terminalProbes(), events = process,
       await new Promise(resolve => setTimeout(resolve, waitMs))
     } finally { pending = undefined }
     await Promise.all(replies)
+    if (stopped) return
     const result = probes.result(Infinity)
     const state = await view.request('info')
     return {...result, state, graphics: graphics.result()}
@@ -66,6 +67,7 @@ export function measurePane({view, probes = terminalProbes(), events = process,
       await reset(dimensions)
     } else {
       await view.request('clear')
+      if (stopped || epoch !== token) return
       await view.request('resize', dimensions)
     }
     if (stopped || epoch !== token) return
@@ -75,6 +77,7 @@ export function measurePane({view, probes = terminalProbes(), events = process,
       await reset(dimensions)
       if (stopped || epoch !== token) return
       reading = await sample()
+      if (stopped || epoch !== token) return
     }
     const valid = matches(reading, dimensions)
     const protocol = valid && reading.graphics === reading.state.protocol ? reading.graphics : 'blocks'
@@ -115,8 +118,13 @@ export function measurePane({view, probes = terminalProbes(), events = process,
     invalidate(++epoch, reason, size())
     return checking ??= Promise.resolve().then(drain)
   }
-  function resize() { refresh('resize').catch(failure) }
-  function resume() { refresh('continue').catch(failure) }
+  async function remeasure(reason) {
+    // Reading the current size can fail before refresh returns a promise.
+    try { await refresh(reason) }
+    catch (error) { failure(error) }
+  }
+  function resize() { return remeasure('resize') }
+  function resume() { return remeasure('continue') }
   events.on('SIGWINCH', resize)
   events.on('SIGCONT', resume)
   function stop() {

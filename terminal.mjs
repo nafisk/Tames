@@ -1,61 +1,6 @@
 #!/usr/bin/env -S node --experimental-ffi
 import {parseCommand, help} from './src/app/cli.mjs'
 
-export async function openTerminal(options) {
-  const {openView} = await import('./src/app/controller.mjs')
-  const {supervise} = await import('./src/app/supervisor.mjs')
-  let view
-  try {
-    view = await openView(options.output)
-    const owner = supervise({...options, view})
-    return {view, ...owner}
-  } catch (error) {
-    await Promise.all([view?.disconnect(), options.runner?.disconnect()])
-    throw error
-  }
-}
-
-// Live screens share one keyboard owner. Pending probe replies are never
-// forwarded as input, even on the pause menu or during a slow repaint.
-export async function openMeasuredTerminal({onInput, pane: options = {}, ...config}) {
-  const {terminalInput} = await import('./src/terminal/input.mjs')
-  const {terminalProbes} = await import('./src/terminal/probes.mjs')
-  const {measurePane} = await import('./src/terminal/pane.mjs')
-  const probes = terminalProbes()
-  let pane, focused = true, canRecheck = true
-  const input = terminalInput(event => {
-    if (event.type === 'reply') return pane?.observe(event.raw)
-    // Ghostty reports its current focus each time the renderer enables
-    // mode 1004. An echo must not invalidate the measurement that sent it.
-    if (event.type === 'focus') {
-      if (event.focused === focused) {
-        // A reattached client may send focus-in with no preceding blur.
-        // Probe once when idle. Even late echoes cannot feed that probe
-        // back into itself without intervening input or a real transition.
-        if (focused && canRecheck && pane?.current) {
-          canRecheck = false
-          pane.refresh('reconnect').catch(failure)
-        }
-        return
-      }
-      focused = event.focused
-    }
-    canRecheck = true
-    onInput(event)
-    if (event.type === 'focus' && event.focused) pane?.refresh('focus').catch(failure)
-  })
-  // Claim raw input before OpenTUI emits any queries. Otherwise early
-  // responses can be echoed, missed or mistaken for the next measurement.
-  const output = {...config.output, deferred: true}
-  const owner = await openTerminal({...config, output, probes, onBytes: input.push})
-  function failure() { owner.force('measurement') }
-  pane = measurePane({...options, probes, view: owner.view, failure, startup: output})
-  owner.closed.then(() => { pane.stop(); input.reset() })
-  const measured = pane.refresh()
-  measured.catch(failure)
-  return {...owner, pane, measured}
-}
-
 async function main() {
   const request = parseCommand(process.argv.slice(2), process.argv[1])
   if (request.kind === 'help') return console.log(help)

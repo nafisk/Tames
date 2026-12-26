@@ -37,7 +37,7 @@ export async function openView({fd = 1, width = 80, height = 24, measure = false
     if (closing || !child.connected) throw Error('View is closed.')
     if (pending.size >= 32) throw Error('View is busy.')
     const op = Promise.withResolvers(), id = ++sequence
-    op.ordinary = type === 'frame' && data?.kind === 'ordinary'
+    op.ordinary = type === 'cells' || type === 'frame' && data?.kind === 'ordinary'
     op.metrics = type === 'metrics'
     if (measure && (type === 'text' || type === 'frame' || type === 'screen')) {
       op.picture = true

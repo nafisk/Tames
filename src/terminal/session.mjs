@@ -1,0 +1,62 @@
+import {openView} from '../app/view-channel.mjs'
+import {supervise} from '../app/supervisor.mjs'
+import {terminalInput} from './input.mjs'
+import {terminalProbes} from './probes.mjs'
+import {measurePane} from './pane.mjs'
+
+export async function openTerminal({createView = openView, ...options}) {
+  let view
+  try {
+    view = await createView(options.output)
+    const owner = supervise({...options, view})
+    return {view, ...owner}
+  } catch (error) {
+    await Promise.all([view?.disconnect(), options.runner?.disconnect()])
+    throw error
+  }
+}
+
+// Live screens share one keyboard owner. Pending probe replies are never
+// forwarded as input, even on the pause menu or during a slow repaint.
+export async function openMeasuredTerminal({onInput, pane: options = {}, ...config}) {
+  const probes = terminalProbes()
+  let pane, focused = true, canRecheck = true
+  const input = terminalInput(event => {
+    if (event.type === 'reply') return pane?.observe(event.raw)
+    // Ghostty reports its current focus each time the renderer enables
+    // mode 1004. An echo must not invalidate the measurement that sent it.
+    if (event.type === 'focus') {
+      if (event.focused === focused) {
+        // A reattached client may send focus-in with no preceding blur.
+        // Probe once when idle. Even late echoes cannot feed that probe
+        // back into itself without intervening input or a real transition.
+        if (focused && canRecheck && pane?.current) {
+          canRecheck = false
+          pane.refresh('reconnect').catch(failure)
+        }
+        return
+      }
+      focused = event.focused
+    }
+    canRecheck = true
+    onInput(event)
+    if (event.type === 'focus' && event.focused) pane?.refresh('focus').catch(failure)
+  })
+  // Claim raw input before OpenTUI emits any queries. Otherwise early
+  // responses can be echoed, missed or mistaken for the next measurement.
+  const output = {...config.output, deferred: true}
+  const owner = await openTerminal({...config, output, probes, onBytes: input.push})
+  function failure() { return owner.force('measurement') }
+  owner.closed.then(() => { pane?.stop(); input.reset() })
+  try {
+    pane = measurePane({...options, probes, view: owner.view, failure, startup: output})
+    const measured = pane.refresh()
+    measured.catch(failure)
+    return {...owner, pane, measured}
+  } catch (error) {
+    // The first size read and invalidation run synchronously, after raw
+    // mode is claimed but before the caller has an owner it can close.
+    await failure()
+    throw error
+  }
+}

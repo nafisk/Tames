@@ -8,7 +8,7 @@ import {parseKeypress} from '@opentui/core'
 import {attach} from '../../../src/diagnostics/player.mjs'
 import {playback} from '../../../src/runtime/playback.mjs'
 import {testRom} from '../../../src/diagnostics/test-rom.mjs'
-import {showPreview} from '../../../src/ui/screens/preview.mjs'
+import {showPreview} from '../../fixtures/preview.mjs'
 
 import {mgba} from '../../../src/systems/mgba/mgba.mjs'
 import {cartridges, cartridgeRom, clockRom} from '../../fixtures/cartridges.mjs'
