@@ -22,7 +22,7 @@ export function ownCapture(snapshot) {
   return {...structuredClone(metadata), payloads: copy}
 }
 
-function describe(game, id, parent, capture) {
+export function describeGeneration(game, id, parent, capture) {
   const {payloads, ...metadata} = capture
   const parts = {}
   for (const [part, bytes] of Object.entries(payloads))
@@ -45,7 +45,7 @@ function stageOwned(lock, capture, parent) {
   const game = ownedGame(lock)
   if (Object.hasOwn(capture, 'game')) checkGame(capture.game, game)
   const id = randomBytes(16).toString('hex')
-  const manifest = describe(game, id, parent, capture)
+  const manifest = describeGeneration(game, id, parent, capture)
   const ref = Object.freeze({id, hash: checksum(manifest)})
   initializeIndex(lock)
   const dir = privateDirectory(lock.dir, 'generations')
