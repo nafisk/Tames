@@ -99,3 +99,28 @@ test('late or invalid measurements cannot promote unsupported keyboard or geomet
   assert.equal(probes.result(62).pixels.width, 80)
   probes.shutdown()
 })
+
+test('truncated replies expire after inactivity without replay or swallowing detach and focus', t => {
+  t.mock.timers.enable({apis: ['setTimeout']})
+  const events = []
+  const input = terminalInput(event => events.push(event))
+  for (const prefix of ['\x1b]', '\x1bP', '\x1b_G', '\x1b[4;720;', '\x1bO', '\x1b[M']) {
+    input.push(Buffer.from(prefix))
+    t.mock.timers.tick(500)
+    input.push(Buffer.from('q\x04\x1b[O\x1b'))
+    t.mock.timers.tick(40)
+    assert.deepEqual(events.map(e => e.key?.name ?? e.type), ['q', 'd', 'focus', 'escape'])
+    assert.equal(events[1].key.ctrl, true)
+    assert.equal(events[2].focused, false)
+    events.length = 0
+  }
+  for (const part of ['\x1b]11;', 'rgb:', 'a/b/c', '\x07']) {
+    input.push(Buffer.from(part))
+    t.mock.timers.tick(200)
+  }
+  input.push(Buffer.from('\x1b[200~abc'))
+  t.mock.timers.tick(4000)
+  input.push(Buffer.from('D Q\x1b[201~'))
+  assert.deepEqual(events, [{type: 'reply', raw: '\x1b]11;rgb:a/b/c\x07'}, {type: 'paste', text: 'abcD Q'}])
+  input.reset()
+})
