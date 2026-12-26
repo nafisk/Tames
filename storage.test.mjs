@@ -3,9 +3,10 @@ import assert from 'node:assert/strict'
 import {join} from 'node:path'
 import fs, {readFileSync, writeFileSync} from 'node:fs'
 import {storageFixture, snapshot} from './fixtures/storage.mjs'
-import {game, capture} from './fixtures/records.mjs'
+import {game, capture, build} from './fixtures/records.mjs'
 import {lockGame} from './storage/lock.mjs'
-import {initializeIndex} from './storage/index.mjs'
+import {checkpointIndex, classifyIndexes, initializeIndex, publishIndex,
+  retryPublication} from './storage/index.mjs'
 import {readGeneration, stageGeneration} from './storage/generation.mjs'
 import {checksum, emptyIndex} from './storage/schema.mjs'
 
@@ -184,4 +185,137 @@ test('a closed or fabricated owner cannot stage or read and failed flushes canno
       assert.equal(checkComplete(lock), Number(occurrence === 13))
     })
   }
+})
+
+function prepare(lock, seed) {
+  const base = initializeIndex(lock)
+  const ref = stageGeneration(lock, capture(seed), base.histories[0]?.current.id)
+  return {base, ref, next: checkpointIndex(base, build, ref)}
+}
+
+function save(lock, seed) {
+  const {base, next} = prepare(lock, seed)
+  return publishIndex(lock, base, next)
+}
+
+test('first publication needs no prior save and later ones preserve a verified predecessor', t => {
+  const f = storageFixture(t)
+  withGame(f, lock => {
+    assert.equal(classifyIndexes(lock).empty, true)
+    const first = save(lock, 1)
+    assert.equal(first.revision, 1)
+    assert.equal(classifyIndexes(lock).previous.status, 'missing')
+    const second = save(lock, 2)
+    assert.deepEqual(classifyIndexes(lock).previous.index, first)
+    const third = save(lock, 3)
+    const state = classifyIndexes(lock)
+    assert.equal(state.cleanable, true)
+    assert.deepEqual(state.previous.index, second)
+    assert.deepEqual(state.current.index, third)
+    assert.deepEqual(third.histories[0].previous, second.histories[0].current)
+    assert.throws(() => publishIndex(lock, first, second), /stale/)
+    assert.throws(() => publishIndex(lock, third, {...third, revision: 7}), /stale/)
+    assert.throws(() => retryPublication(lock), /No pending/)
+  })
+})
+
+for (const [initial, failure] of [[0, 1], [1, 1], [1, 2], [2, 2]]) {
+  test('revision ' + initial + ' blocks acknowledgment until directory sync ' + failure + ' is retried', t => {
+    const f = storageFixture(t)
+    withGame(f, lock => {
+      for (let i = 1; i <= initial; i++) save(lock, i)
+      const {base, ref, next} = prepare(lock, initial + 1)
+      const expected = structuredClone(next)
+      const sync = fs.fsyncSync
+      let count = 0
+      const hook = t.mock.method(fs, 'fsyncSync', fd => {
+        if (fs.fstatSync(fd).isDirectory() && ++count >= failure) throw Error('flush denied')
+        sync(fd)
+      })
+      assert.throws(() => publishIndex(lock, base, next), /flush denied/)
+      const state = classifyIndexes(lock)
+      const visible = initial === 0 || failure === 2
+      assert.deepEqual(state.current.index, visible ? next : base)
+      assert.equal(state.uncertain, true)
+      assert.equal(state.cleanable, false)
+      assert.throws(() => lock.close(), /pending/)
+      assert.throws(() => lockGame(game, f.dir), {code: 'EBUSY'})
+      assert.throws(() => stageGeneration(lock, capture(9)), /pending/)
+      assert.throws(() => publishIndex(lock, base, next), /Pending/)
+      assert.throws(() => retryPublication(lock), /flush denied/)
+      assert.deepEqual(readGeneration(lock, ref).payloads, capture(initial + 1).payloads)
+      hook.mock.restore()
+      next.histories.length = 0
+      const retried = t.mock.method(fs, 'fsyncSync')
+      assert.deepEqual(retryPublication(lock), expected)
+      assert.ok(retried.mock.callCount() > 0)
+      retried.mock.restore()
+      const confirmed = classifyIndexes(lock)
+      assert.equal(confirmed.uncertain, false)
+      assert.equal(confirmed.cleanable, true)
+      assert.deepEqual(confirmed.current.index, expected)
+      if (initial) assert.deepEqual(confirmed.previous.index, base)
+    })
+  })
+}
+
+test('a changed payload after visible rename prevents retry confirmation', t => {
+  const f = storageFixture(t)
+  const lock = lockGame(game, f.dir)
+  try {
+    const {base, ref, next} = prepare(lock, 1)
+    const sync = fs.fsyncSync
+    const stub = t.mock.method(fs, 'fsyncSync', fd => {
+      if (fs.fstatSync(fd).isDirectory()) throw Error('sync failed')
+      sync(fd)
+    })
+    assert.throws(() => publishIndex(lock, base, next), /sync failed/)
+    stub.mock.restore()
+    writeFileSync(join(lock.dir, 'generations', ref.id, 'state.bin'), Buffer.alloc(100, 7))
+    assert.throws(() => retryPublication(lock), /payload/)
+    assert.equal(classifyIndexes(lock).cleanable, false)
+    assert.throws(() => lock.close(), /pending/)
+  } finally { lock.close({abandon: true}) }
+})
+
+test('classify both indexes independently before journal recovery with no writes on loss', t => {
+  const f = storageFixture(t)
+  withGame(f, lock => {
+    const first = save(lock, 1)
+    save(lock, 2)
+    const current = join(lock.dir, 'game.json')
+    const prior = join(lock.dir, 'game.previous.json')
+    fs.unlinkSync(current)
+    let state = classifyIndexes(lock)
+    assert.equal(state.current.status, 'missing')
+    assert.deepEqual(state.previous.index, first)
+    assert.equal(state.usable, true)
+    assert.equal(state.cleanable, false)
+    writeFileSync(current, 'bad', {mode: 0o600})
+    writeFileSync(prior, 'bad')
+    writeFileSync(join(lock.dir, 'transition.json'), 'bad')
+    const before = snapshot(lock.dir)
+    state = classifyIndexes(lock)
+    assert.equal(state.journal, true)
+    assert.equal(state.current.status, 'invalid')
+    assert.equal(state.previous.status, 'invalid')
+    assert.equal(state.readOnly, true)
+    assert.equal(state.cleanable, false)
+    assert.throws(() => initializeIndex(lock))
+    assert.deepEqual(snapshot(lock.dir), before)
+  })
+})
+
+test('a failed file flush leaves existing indexes untouched until retry', t => {
+  const f = storageFixture(t)
+  withGame(f, lock => {
+    save(lock, 1)
+    const {base, next} = prepare(lock, 2)
+    const before = snapshot(lock.dir)
+    const hook = t.mock.method(fs, 'fsyncSync', () => { throw Error('disk full') })
+    assert.throws(() => publishIndex(lock, base, next), /disk full/)
+    hook.mock.restore()
+    assert.deepEqual(snapshot(lock.dir), before)
+    assert.deepEqual(retryPublication(lock), next)
+  })
 })

@@ -2,9 +2,11 @@ import fs from 'node:fs'
 import {randomBytes} from 'node:crypto'
 import {join} from 'node:path'
 import {ownedGame, privateDirectory} from './lock.mjs'
-import {checkPrivateDirectory, readPrivate, renameExclusive, syncDirectory, writeNew} from './files.mjs'
+import {renameExclusive, syncDirectory, writeNew} from './files.mjs'
+import {verifyGeneration} from './read.mjs'
+export {readGeneration} from './read.mjs'
 import {initializeIndex} from './index.mjs'
-import {checkRef, checksum, decodeRecord, encodeRecord, filenames, limits} from './schema.mjs'
+import {checksum, encodeRecord, filenames, limits} from './schema.mjs'
 
 // Copy each view once at the frame boundary, before doing any file work.
 // Reject unbounded or shared backing storage rather than racing a producer.
@@ -28,33 +30,6 @@ function describe(game, id, parent, capture) {
   return encodeRecord({...metadata, kind: 'manifest', version: 1, game, id, parent, payloads: parts})
 }
 
-function verify(dir, game, ref) {
-  checkPrivateDirectory(dir)
-  const data = readPrivate(join(dir, 'manifest.json'), limits.manifest)
-  if (checksum(data) !== ref.hash) throw Error('Changed generation manifest')
-  const manifest = decodeRecord(data, 'manifest', game, ref.id)
-  const payloads = {}
-  if (fs.readdirSync(dir).length !== Object.keys(manifest.payloads).length + 1)
-    throw Error('Unexpected generation files')
-  for (const [part, meta] of Object.entries(manifest.payloads)) {
-    const bytes = readPrivate(join(dir, filenames[part]), meta.stored)
-    if (bytes.length !== meta.stored || checksum(bytes) !== meta.hash)
-      throw Error('Invalid generation payload: ' + part)
-    payloads[part] = bytes
-  }
-  return {manifest, payloads}
-}
-
-export function readGeneration(lock, ref) {
-  const game = ownedGame(lock)
-  checkRef(ref)
-  const dir = join(lock.dir, 'generations')
-  checkPrivateDirectory(dir)
-  const result = verify(join(dir, ref.id), game, ref)
-  lock.assertHeld()
-  return result
-}
-
 export function stageGeneration(lock, snapshot, parent = null) {
   const game = ownedGame(lock)
   const capture = ownCapture(snapshot)
@@ -69,7 +44,7 @@ export function stageGeneration(lock, snapshot, parent = null) {
     for (const [part, bytes] of Object.entries(capture.payloads))
       writeNew(join(temp, filenames[part]), bytes)
     writeNew(join(temp, 'manifest.json'), manifest)
-    verify(temp, game, ref)
+    verifyGeneration(temp, game, ref)
     syncDirectory(temp)
     lock.assertHeld()
     renameExclusive(temp, join(dir, id))
