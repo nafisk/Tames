@@ -190,3 +190,27 @@ test('first run handles macOS aliases while refusing a linked root and an unwrit
   shell(f, ['config', 'check'], {env: {...f.env, TAMES_HOME: link}, status: 1})
   assert.deepEqual(f.snapshot(), [])
 })
+
+test('all passive commands honor the same explicit root or caller environment', async t => {
+  const a = storageFixture(t), b = storageFixture(t)
+  for (const [fixture, marker] of [[a, '1'], [b, '2']]) {
+    const game = {system: 'gba', digest: marker.repeat(64)}
+    await updateCatalog(fixture.dir, data => {
+      data.entries.push(libraryEntry(game, join(fixture.root, 'SECRET.gba'), 1))
+    })
+    writeFileSync(join(fixture.dir, 'config.json'),
+      JSON.stringify({version: 1, overrides: {volume: Number(marker)}}), {mode: 0o600})
+  }
+  const probes = {run: async () => ({status: 'missing'})}
+  for (const [options, expected] of [[{env: a.env}, '1'], [{root: b.dir, env: a.env}, '2']]) {
+    const listing = await inspectCommand(parseCommand(['list', '--json']), options)
+    assert.equal(JSON.parse(listing.out).games[0].id, 'gba:' + expected.repeat(8))
+    const settings = await inspectCommand(parseCommand(['config', 'show']), options)
+    assert.equal(settings.out.match(/volume\s+(\d+)/)[1], expected)
+  }
+  for (const root of [join(b.dir, 'missing'), join('/tmp', 'tames-' + crypto.randomUUID())]) {
+    const {out} = await inspectCommand(parseCommand(['doctor', '--json']), {root, env: a.env, probes})
+    assert.equal(JSON.parse(out).storage.status, 'new')
+    assert.equal(existsSync(root), false)
+  }
+})

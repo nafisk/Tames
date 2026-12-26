@@ -1,18 +1,20 @@
-import {accessSync, constants, lstatSync} from 'node:fs'
+import {accessSync, constants, lstatSync, statSync} from 'node:fs'
 import {dirname, resolve} from 'node:path'
 import {storageRoot} from './session.mjs'
 import {inspectBuild, inspectAudio} from './host/probe.mjs'
 
-function storage(env) {
-  const location = env.TAMES_HOME ? 'TAMES_HOME' : env.TERMGBA_HOME ? 'TERMGBA_HOME'
+function storage(env, path) {
+  const location = path !== storageRoot(env) ? 'Custom save folder'
+    : env.TAMES_HOME ? 'TAMES_HOME' : env.TERMGBA_HOME ? 'TERMGBA_HOME'
     : 'Application Support (termgba)'
-  const root = resolve(storageRoot(env))
+  const root = resolve(path)
   try {
     let dir = root, stat
     while (!(stat = lstatSync(dir, {throwIfNoEntry: false}))) {
       if (dirname(dir) === dir) throw Error()
       dir = dirname(dir)
     }
+    if (dir !== root && (dir === '/tmp' || dir === '/var')) stat = statSync(dir)
     if (!stat.isDirectory() || (dir === root &&
         (stat.uid !== process.getuid() || (stat.mode & 0o022)))) throw Error()
     accessSync(dir, constants.R_OK | constants.W_OK | constants.X_OK)
@@ -51,10 +53,10 @@ async function component(probe, fix) {
   return {status: 'failed', fix}
 }
 
-export async function doctor({env = process.env, terminal = {}, probes = {}} = {}) {
+export async function doctor({env = process.env, root = storageRoot(env), terminal = {}, probes = {}} = {}) {
   const [build, audio] = await Promise.all([
     component(() => inspectBuild(probes), 'Run npm run core from the Tames checkout.'),
     component(() => inspectAudio(probes), 'Run sh build-core.sh --audio-probe and check Mac sound settings.')
   ])
-  return {build, storage: storage(env), ...terminalReport(terminal), audio}
+  return {build, storage: storage(env, root), ...terminalReport(terminal), audio}
 }
