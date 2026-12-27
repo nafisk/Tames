@@ -21,32 +21,75 @@ export async function settingsMenu({play, root, pane, frame, preferences, previe
 }
 
 export function previewSettings(settings, pane = {}, frame = {width:240, height:160}) {
-  const {video, layout, hideHud} = videoOptions(settings, pane)
+  const {video, layout, hideHud, smooth} = videoOptions(settings, pane)
   const {columns = 80, rows = 24, pixels, capacity} = pane.state ?? {}
-  const boxFor = exact => viewport(Math.max(1, columns), Math.max(1, rows), pixels, layout, hideHud, frame, exact)
-  const check = box => preflight({protocol:pane.protocol, video, columns, rows, capacity, reason:pane.reason,
-    width:box.pixelWidth, height:box.pixelHeight, sourceWidth:frame.width, sourceHeight:frame.height})
-  let box = boxFor(video === 'Sharp')
-  let plan = check(box)
-  if (box.layout === 'Integer' && plan.video !== 'Sharp') {
-    box = boxFor(false)
-    plan = check(box)
+  function measure(hidden, exact = video === 'Sharp') {
+    const box = viewport(Math.max(1, columns), Math.max(1, rows), pixels, layout, hidden, frame, exact)
+    const plan = preflight({protocol:pane.protocol, video, columns, rows, capacity,
+      reason:pane.reason?.split(' · ')[0], width:box.pixelWidth, height:box.pixelHeight,
+      sourceWidth:frame.width, sourceHeight:frame.height})
+    if (box.layout === 'Integer' && plan.video !== 'Sharp') return measure(hidden, false)
+    return {box, plan}
   }
-  if (hideHud && plan.reason)
-    return previewSettings({...settings, requested:{...settings.requested, statusRow:true}}, pane, frame)
-  const actual = {...settings.actual, layout:box.layout.toLowerCase(), video:plan.video.toLowerCase()}
+  // The display reserves a row for a renderer notice. A layout warning
+  // alone makes the footer visible without resizing the picture.
+  const first = measure(hideHud)
+  const notice = hideHud && first.plan.reason
+  const {box, plan} = notice ? measure(false) : first
+  const actual = {...settings.actual, layout:box.layout.toLowerCase(), video:plan.video.toLowerCase(),
+    statusRow:!hideHud || !!notice || !!box.reason,
+    smooth:smooth && plan.video === 'Sharp' && box.contentWidth > frame.width && box.contentHeight > frame.height}
   const reasons = {...settings.reasons}
+  for (const field of ['layout', 'video', 'statusRow', 'smooth']) delete reasons[field]
   if (box.reason) reasons.layout = box.reason
-  if (plan.reason) reasons.video = plan.reason
-  if (actual.smooth && (plan.video !== 'Sharp' || box.contentWidth <= frame.width || box.contentHeight <= frame.height)) {
-    actual.smooth = false
-    reasons.smooth = 'Smoothing needs enlarged Sharp output.'
-  }
+  if (plan.reason) reasons.video = graphicsReason(plan.reason)
+  if (hideHud && actual.statusRow) reasons.statusRow = notice ? graphicsReason(notice) : box.reason
+  if (smooth && !actual.smooth) reasons.smooth = 'Smoothing needs enlarged Sharp output.'
   const audio = measuredAudio(pane)
   if (audio && audio.status !== 'available') {
     actual.muted = true
     reasons.muted = 'Audio output unavailable. Retry audio.'
   }
-  const size = plan.protocol === 'blocks' ? box.width + '×' + box.height + ' cells' : box.contentWidth + '×' + box.contentHeight
+  const size = plan.protocol !== 'blocks' && box.pixelWidth
+    ? box.contentWidth + '×' + box.contentHeight : box.width + '×' + box.height + ' cells'
   return {box, plan, actual, reasons, size, caption:frame.width + '×' + frame.height + ' → ' + size + ' · ' + plan.video}
+}
+
+function graphicsReason(reason) {
+  if (reason === 'Sixel scales on host') return 'Fast scaling unavailable'
+  if (reason === 'Sixel size limit' || reason === 'size limit') return 'Image size limit'
+  return reason
+}
+
+let calibration
+export function calibrationFrame() {
+  if (calibration) return calibration
+  const width = 240, height = 160
+  const pixels = new Uint32Array(width * height)
+  const navy = 0xff111b31, grid = 0xff304561, white = 0xfffff5dc
+  const ramp = [0xffffdc82, 0xffff9b70, 0xffff708d, 0xffd78aec,
+    0xff918bff, 0xff69afff, 0xff50dcdf, 0xff95f2c3]
+  for (let y = 0; y < height; ++y) {
+    const dy = Math.abs(y + 0.5 - height / 2)
+    for (let x = 0; x < width; ++x) {
+      const dx = Math.abs(x + 0.5 - width / 2)
+      const radius = Math.hypot(dx, dy)
+      const stripe = dx - dy - 52
+      let ink = dx % 20 < 1 || dy % 20 < 1 ? grid : navy
+      if (dx >= 118 || dy >= 78) ink = dx >= 104 && dy >= 64 ? white : grid
+      else if (dx < 104 && dy >= 48 && dy < 64) {
+        const band = Math.floor((x - 16) / 26)
+        ink = y < 80 ? ramp[band] : 0xff000000 + 0x010101 * (16 + 32 * band)
+      } else if (dy < 24 && stripe >= 0 && stripe < 36 && stripe % 12 < 6) {
+        ink = ramp[2 + Math.floor(stripe / 12)]
+      } else if (radius < 38) {
+        ink = radius >= 35 ? ramp[6] : navy
+        if (Math.abs(dx + dy - 22) < 2) ink = ramp[0]
+        if (Math.min(dx, dy) < 1 && Math.max(dx, dy) < 12) ink = white
+      }
+      pixels[y * width + x] = ink
+    }
+  }
+  calibration = {id:'settings-calibration', width, height, aspect:width / height, pixels}
+  return calibration
 }

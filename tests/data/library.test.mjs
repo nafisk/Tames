@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import {libraryPages} from '../../src/app/library.mjs'
+import {inputFocus} from '../../src/ui/controls/focus.mjs'
 import fs from 'node:fs'
 import {join} from 'node:path'
 import {test} from 'node:test'
@@ -309,6 +310,29 @@ test('search and scroll handle 1000 entries plus starters and ignore late pictur
   assert.equal((await cancel(page)).kind,'console')
   assert.equal(fs.existsSync(join(dir,'games')),false)
   page.close()
+})
+
+test('an identical library preview keeps the displayed page ready for Escape',async t=>{
+  const {dir,put,add}=collection(t)
+  await (await add(put('Town.gba'))).confirm()
+  for (const result of [{action:'Play'}, {action:'Locate'}, {action:'Resume',frame:{id:'picture'}}]) {
+    const focus=inputFocus({owner:'menu',resolve:()=>undefined})
+    const read=Promise.withResolvers()
+    const page=await library({root:dir,available:true,read:()=>read.promise,changed:()=>focus.beginPaint()})
+    t.after(()=>page.close())
+    const original=page.model
+    focus.presented(focus.beginPaint())
+    read.resolve(result)
+    await page.ready
+    const key=focus.route({type:'key',key:{name:'escape'}},1)
+    if (result.action==='Play') {
+      assert.deepEqual(page.model,original)
+      assert.equal(key?.type,'cancel')
+    } else {
+      assert.notDeepEqual(page.model,original)
+      assert.equal(key,undefined)
+    }
+  }
 })
 
 test('selected preview checks the real bytes, shows all actions and preserves saves on removal',async t=>{

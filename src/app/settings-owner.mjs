@@ -9,7 +9,7 @@ export function menuSettings({root, system, flags}, changed = () => {}) {
   let latest = 0, closing = false, failed
   worker.on('message', ({id, revision, report, error}) => {
     if (!id) {
-      if (!closing && revision === latest) changed(report)
+      if (!closing && revision === latest) changed(report, {external:true})
       return
     }
     const receipt = pending.get(id)

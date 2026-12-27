@@ -225,7 +225,7 @@ test('only explicit values persist, and config inspection is passive', t => {
   assert.equal(f.session.describe().source.smooth, 'built-in')
 })
 
-import {settingsMenu,previewSettings} from '../../src/app/preferences.mjs'
+import {calibrationFrame,settingsMenu,previewSettings} from '../../src/app/preferences.mjs'
 import {padTest} from '../../src/ui/controls/controls.mjs'
 import {layout} from '../../src/ui/layouts/layout.mjs'
 import {inputFocus} from '../../src/ui/controls/focus.mjs'
@@ -524,4 +524,56 @@ test('v2 identifies the colliding console override in either host shortcut order
     assert.throws(() => editSettingsV2({user: {systems}}, {scope: 'shared', changes: {bindings}}),
       {field: 'systems.gb.bindings.' + local})
   }
+})
+
+test('Settings reuses the original chart and recovers Sharp after a new measurement', () => {
+  const frame = calibrationFrame()
+  assert.equal(calibrationFrame(), frame)
+  assert.ok(frame.id && frame.pixels instanceof Uint32Array)
+  assert.deepEqual([frame.width, frame.height, frame.aspect, frame.pixels.length], [240, 160, 1.5, 38400])
+  assert.ok(new Set(frame.pixels).size >= 16)
+  const user = {layout:'integer', smooth:true, statusRow:false}
+  const report = resolveSettingsV2({user}, {graphics:false, integer:false})
+  const state = {columns:120, rows:34, capacity:8323072, pixels:{width:1200, height:714}}
+  const preview = previewSettings(report, {protocol:'kitty', state}, frame)
+  assert.equal(preview.size, '960×640')
+  assert.equal(preview.box.pixelHeight, 651)
+  assert.deepEqual(preview.actual, report.requested)
+  assert.deepEqual(preview.reasons, {})
+  assert.equal(report.actual.video, 'blocks')
+})
+
+test('only a renderer fallback reserves a hidden status row, including in Blocks', () => {
+  const state = {columns:80, rows:24, capacity:400000, pixels:{width:640, height:384}}
+  const user = {layout:'integer', smooth:true, statusRow:false}
+  const report = resolveSettingsV2({user})
+  const fast = previewSettings(report, {protocol:'kitty', state})
+  assert.deepEqual([fast.actual.video, fast.actual.layout, fast.actual.smooth, fast.actual.statusRow],
+    ['fast', 'fit', false, true])
+  assert.equal(fast.size, '552×368')
+  assert.match(fast.reasons.smooth, /enlarged Sharp/)
+  assert.match(fast.reasons.layout, /exact pixel/)
+  assert.ok(fast.reasons.video && fast.reasons.statusRow)
+  const pane = {protocol:'blocks', state, reason:'Graphics unconfirmed · Blocks · G retry'}
+  const fallback = previewSettings(report, pane)
+  assert.equal(fallback.size, '69×23 cells')
+  assert.equal(fallback.reasons.video, 'Graphics unconfirmed')
+  assert.equal(report.requested.statusRow, false)
+  const chosen = previewSettings(resolveSettingsV2({user:{...user, video:'blocks'}}), pane)
+  assert.equal(chosen.size, '72×24 cells')
+  assert.equal(chosen.reasons.video, undefined)
+  assert.equal(chosen.actual.statusRow, true)
+  assert.equal(chosen.reasons.statusRow, chosen.reasons.layout)
+})
+
+test('smoothing needs enlargement on both axes and unmeasured output uses cells', () => {
+  const report = resolveSettingsV2({user:{layout:'fill', smooth:true, statusRow:false}})
+  const state = {columns:40, rows:12, capacity:8323072, pixels:{width:320, height:144}}
+  const frame = {width:160, height:144, aspect:10/9}
+  const native = previewSettings(report, {protocol:'kitty', state}, frame)
+  assert.equal(native.size, '320×144')
+  assert.equal(native.actual.smooth, false)
+  assert.equal(native.actual.statusRow, false)
+  const unknown = previewSettings(report, {protocol:'kitty', state:{...state, pixels:null}}, frame)
+  assert.equal(unknown.size, '40×11 cells')
 })

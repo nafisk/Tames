@@ -17,6 +17,16 @@ const options = {layout:['fit', 'fill', 'integer'], video:['sharp', 'fast', 'blo
 const capitalize = s => s[0].toUpperCase() + s.slice(1)
 const scopeLabel = scope => scope === 'user' ? 'All games' : 'This game'
 
+function outputNote(report, preview, id) {
+  const value = preview.actual[id]
+  const active = typeof value === 'boolean' ? (value ? 'On' : 'Off') : capitalize(String(value))
+  const source = {'built-in':'Default', user:'All games', game:'This game', temporary:'Temporary',
+    flags:'Command line'}[report.source[id]] ?? report.source[id]
+  const reason = preview.reasons[id]
+  const notice = reason ? 'Active: ' + active + ' · ' + reason.split(' · ')[0] : ''
+  return [notice, preview.size, source].filter(Boolean).join(' · ')
+}
+
 function volumeMeter(percent) {
   const filled = Math.round(percent / 10)
   return '█'.repeat(filled) + '░'.repeat(10 - filled)
@@ -86,33 +96,46 @@ export function settingsChoice(report, {apply, back = 'home'} = {}) {
   })
 }
 
-export async function settingsMenu({playing, frame, access, previewFor, legacy,
+export async function settingsMenu({playing, frame, access, previewFor, legacy, project, redraw, attach,
   scope = playing ? 'game' : 'user', selected, back = playing ? 'pause' : 'home', warning}) {
   let report = await access({op:'read'})
+  let stable, revision = 0, writing = false, pending = Promise.resolve()
   if (!report.choices[scope]) scope = 'user'
 
   function render(field, problem) {
+    const next = build(field, problem)
+    return attach ? attach(next) : next
+  }
+  function build(field, problem) {
     if (!report.choices[scope]) scope = 'user'
     if (report.needsChoice) return settingsChoice(report, {back, apply:choice =>
       change(typeof choice === 'string' ? {op:'choose', value:choice} : choice)})
     const preview = previewFor(report)
     const items = report.choices.game ? [{id:'scope', label:'Apply to', action:'< ' + scopeLabel(scope) + ' >'}] : []
     for (const [id, label] of Object.entries(fields)) {
-      items.push({id, label, groupBreak:groupStarts.has(id), ...formatField(id, preview.actual[id])})
+      const value = project ? report.requested[id] : preview.actual[id]
+      items.push({id, label, groupBreak:groupStarts.has(id), ...formatField(id, value)})
     }
     items.push({id:'controls', label:'Controls', groupBreak:true, action:'↵'})
     items.push({id:'setup', label:'Check setup', action:'↵'})
-    items.push({id:'reload', label:'Reload settings'})
+    if (!project) items.push({id:'reload', label:'Reload settings'})
     for (const name of new Set(report.errors.map(error => error.scope)))
       items.push({id:'reset-' + name, label:'Back up and reset ' + scopeLabel(name)})
     const error = report.errors[0]
     const message = problem || (error && scopeLabel(error.scope) + ' · ' + error.field + ' ' + error.code + '. Temporary changes only.')
 
-    const aside = frame
-      ? {art:'frame', frame, label:preview.caption}
-      : {pairs:keyReference(report), label:'Customize keys in Controls'}
+    const picture = typeof frame === 'function' ? frame() : frame
+    const aside = picture
+      ? {art:'frame', frame:picture, label:preview.caption}
+      : {pairs:keyReference(report), label:project ? preview.caption : 'Customize keys in Controls'}
 
-    const page = menu('settings', {
+    // Ordinary edits leave the menu, scroll position and row objects intact.
+    if (stable && stable.items.length === items.length && items.every((item,i) => item.id === stable.items[i].id)) {
+      for (const [i,item] of items.entries()) Object.assign(stable.items[i],item)
+      Object.assign(stable.model, {warning:message, aside, kickerRight:scopeLabel(scope)})
+      return Object.assign(stable.page, {scope, report, preview})
+    }
+    const model = {
       title: 'Settings',
       kickerRight: scopeLabel(scope),
       leftWidth: 46,
@@ -124,7 +147,8 @@ export async function settingsMenu({playing, frame, access, previewFor, legacy,
       aside,
       hint: '↑ ↓ Move    ← → Adjust    Backspace Reset    Esc Back',
       shortHint: '← → Adjust    Esc Back'
-    }, {
+    }
+    const page = menu('settings', model, {
       back,
       decorate: item => {
         const id = item?.id
@@ -136,6 +160,7 @@ export async function settingsMenu({playing, frame, access, previewFor, legacy,
           ? [{key:'Enter', label:'Open'}, {key:'Esc', label:'Back'}]
           : [{key:'← →', label:'Adjust'}, {key:'Esc', label:'Back'}]
         if (!Object.hasOwn(fields, id)) return {footer, shortFooter}
+        if (project) return {footer, shortFooter, description:outputNote(report,page.preview,id)}
         const notes = [preview.reasons[id],
           id === 'speedMode' && legacy && 'Legacy terminal repeat active · Toggle available.'
         ].filter(Boolean)
@@ -150,6 +175,10 @@ export async function settingsMenu({playing, frame, access, previewFor, legacy,
           return adjust(id, key.name === 'left' ? -1 : 1)
       }
     })
+    if (project) {
+      stable = {page, model, items}
+      Object.assign(page, {sync, drain:() => pending})
+    }
     return Object.assign(page, {scope, report, preview, controls:showControls})
   }
 
@@ -171,8 +200,35 @@ export async function settingsMenu({playing, frame, access, previewFor, legacy,
     if (before !== value) return change({op:'edit', scope:currentScope, field, value}, field)
   }
 
+  function sync(next, problem) {
+    if (writing || next.current === false) return
+    const previous = stable.page
+    const {items, selected} = previous.model
+    report = next
+    const page = render(items[selected]?.id, problem)
+    redraw?.(previous, page)
+  }
+
   async function change(command, field, remap = false) {
     if (typeof command === 'string') command = {op:'choose', value:command}
+    if (project && !remap && command.op === 'edit' && !report.temporaryOnly) {
+      const id = ++revision
+      const previous = report
+      report = project(report, command)
+      const page = render(field)
+      writing = true
+      pending = pending.then(() => access(command)).then(next => {
+        if (id !== revision) return
+        writing = false
+        sync(next)
+      }, () => {
+        if (id !== revision) return
+        writing = false
+        sync(previous, 'Could not save. Check the settings file.')
+      })
+      return page
+    }
+    if (project) await pending
     try {
       const next = await access(command)
       if (next.current === false) return
@@ -181,7 +237,8 @@ export async function settingsMenu({playing, frame, access, previewFor, legacy,
     catch {
       if (remap && report.system) return showControls(field, 'Cannot apply this binding. Check for a key conflict.')
       const message = 'Could not apply this change. Review the bindings and settings files.'
-      return report.needsChoice ? settingsChoice({...report, resetFailed:true}, {back, apply:change}) : render(field, message)
+      if (report.needsChoice) report = {...report, resetFailed:true}
+      return render(field, message)
     }
     if (!remap || report.needsChoice) return render(field)
     return showControls(field, report.conflict ? 'Controls changed. Review the new keys and try again.' : undefined)

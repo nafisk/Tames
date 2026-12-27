@@ -4,6 +4,7 @@ import {join} from 'node:path'
 import {test} from 'node:test'
 import {setTimeout as delay} from 'node:timers/promises'
 import {settingsMenu} from '../../src/app/preferences.mjs'
+import {candidateSettings} from '../../src/app/graphics-settings.mjs'
 import {layout} from '../../src/ui/layouts/layout.mjs'
 import {inputFocus} from '../../src/ui/controls/focus.mjs'
 import {bindings} from '../../src/ui/controls/bindings.mjs'
@@ -391,6 +392,94 @@ function select(page, id, name = 'return') {
   for (let i=0; i<index; ++i) key(page,'down')
   return key(page,name)
 }
+
+const measured = {protocol:'kitty', state:{columns:120, rows:36, capacity:8323072,
+  pixels:{width:960,height:576}}}
+const denied = {...measured, protocol:'blocks', reason:'Graphics unavailable'}
+
+test('Settings paints consecutive requests before disk and drains accepted changes on exit', async t => {
+  const {root, owner} = await prepared(t)
+  const gate = Promise.withResolvers(), received = [], paints = []
+  const page = await candidateSettings({root, pane:denied, redraw:(_,next) => paints.push(next),
+    create:() => ({close:owner.close, async command(request) {
+      if (request.op === 'edit') {
+        received.push(request.value)
+        await gate.promise
+      }
+      return owner.command(request)
+    }})})
+  const row = page.model.items.find(item => item.id === 'video')
+  assert.equal(await select(page,'video','right'),page)
+  assert.equal(row.action,'< Fast >')
+  assert.match(page.model.description,/^Active: Blocks · Graphics unavailable/)
+  assert.equal(await key(page,'right'),page)
+  assert.equal(row.action,'< Blocks >')
+  assert.equal(await key(page,'left'),page)
+  assert.equal(page.model.items[page.model.selected],row)
+  assert.equal(row.action,'< Fast >')
+  assert.deepEqual(received,['fast'])
+  assert.deepEqual(paints,[])
+  const done = page.close()
+  gate.resolve()
+  await done
+  assert.deepEqual(received,['fast','blocks','fast'])
+  assertPair(root,'config',{video:'fast'})
+  assert.deepEqual(paints,[])
+})
+
+test('Settings watches external edits, recovers after graphics denial and offers safe defaults on damage', async t => {
+  const {root} = await prepared(t)
+  const changed = Promise.withResolvers()
+  let latest
+  const page = await candidateSettings({root, pane:denied, redraw(previous,next) {
+    latest = next
+    if (next.report?.requested.volume === 42) changed.resolve()
+  }})
+  t.after(() => page.close())
+  external(root,{volume:42,smooth:true})
+  await Promise.race([changed.promise, delay(2500,null,{ref:false}).then(() => assert.fail('no external reload'))])
+  assert.equal(latest,page)
+  assert.equal(page.preview.actual.smooth,false)
+  assert.equal(page.report.requested.smooth,true)
+  await page.recheck(measured)
+  assert.equal(page.preview.actual.smooth,true)
+  assert.equal(page.model.aside.frame.id,'settings-calibration')
+  await select(page,'volume','right')
+  await page.drain()
+  assertPair(root,'config',{volume:52,smooth:true})
+  const file = join(root,'config.json')
+  fs.writeFileSync(file,'broken')
+  await page.recheck(denied)
+  assert.equal(latest.screen,'settings-choice')
+  const safe = await select(latest,'defaults')
+  assert.equal(safe.screen,'settings')
+  assert.equal(safe.report.temporaryOnly,true)
+  assert.ok(safe.close)
+  assert.equal(fs.readFileSync(file,'utf8'),'broken')
+})
+
+test('Pause Settings uses the frozen image and respects flags while saving a scoped preference', async t => {
+  const {root, owner} = await prepared(t)
+  const flags = {video:'sharp'}
+  const frame = {id:'paused', width:160,height:144, pixels:new Uint32Array(160*144)}
+  const session = openSettingsV2({root,prepare:openWriter,flags})
+  t.after(() => session.close())
+  const page = await candidateSettings({root, pane:measured, play:{preferences:session.command},
+    frame, flags, create:() => assert.fail('unexpected writer')})
+  await select(page,'video','right')
+  assert.equal(page.report.requested.video,'sharp')
+  assert.equal(page.report.choices.user.values.video,'fast')
+  assert.match(page.model.description,/Command line/)
+  assert.equal(page.model.aside.frame,frame)
+  await page.recheck(denied)
+  assert.equal(page.preview.plan.video,'Blocks')
+  assert.equal(page.model.aside.frame,undefined)
+  await page.recheck(measured)
+  assert.equal(page.model.aside.frame,frame)
+  await page.close()
+  assert.equal((await session.command({op:'read'})).actual.video,'sharp')
+  assert.equal((await owner.command({op:'read'})).actual.video,'fast')
+})
 
 function checkPad(list, first, second) {
   const pad = select(list,'pad')

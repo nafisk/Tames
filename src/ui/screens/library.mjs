@@ -69,6 +69,7 @@ export function library(options) {
   let list, index, top, count = 12, warning = options.warning, notice = options.notice
   let preview, token = 0, closed = false, loading
   const current = () => list.rows[index]
+  const initialAction = row => row?.activity ? 'Resume' : 'Play'
   const isAddRow = () => !field && index === list.rows.length
   const totalRows = () => list.rows.length + (field ? 0 : 1)
   const controller = new AbortController()
@@ -90,7 +91,9 @@ export function library(options) {
       if (closed || mine !== token) return
       if (tag !== tagFor(row)) return request()
       preview = result ?? {action:'Recover'}
-      changed()
+      // Repainting an identical row would block the next key until the
+      // view acknowledged a frame the player has already seen.
+      if (preview.frame || preview.action !== initialAction(row)) changed()
     })()
     return ready
   }
@@ -185,8 +188,7 @@ export function library(options) {
     const sliceEnd = Math.min(list.rows.length, index + radius + 1)
     const items = list.rows.slice(start, sliceEnd).map((entry, i) => {
       const idx = i + start
-      const badge = idx === index ? (preview?.action ?? (entry.activity ? 'Resume' : 'Play'))
-        : (entry.activity ? 'Resume' : 'Play')
+      const badge = idx === index && preview ? preview.action : initialAction(entry)
       return {label:entry.label, action:badge}
     })
     if (!field && sliceEnd === list.rows.length) {
@@ -209,7 +211,7 @@ export function library(options) {
     }
 
     const n = list.rows.length
-    const enterAction = addFocused ? 'Add' : (preview?.action ?? (row?.activity ? 'Resume' : 'Play'))
+    const enterAction = addFocused ? 'Add' : (preview?.action ?? initialAction(row))
     const footer = field
       ? (n > 0
           ? [{key:'↑ ↓', label:'Move'}, {key:'Enter', label:enterAction}, {key:'Esc', label:'Clear'}]

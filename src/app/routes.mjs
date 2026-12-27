@@ -95,6 +95,8 @@ export function navigation({root = home, flags, context, open, changed, refresh,
   const options = () => ({...context(), root, flags})
 
   async function dispose() {
+    await settings?.close?.()
+    settings = undefined
     await owner?.close()
     owner = undefined
   }
@@ -150,6 +152,8 @@ export function navigation({root = home, flags, context, open, changed, refresh,
   async function route(action, from) {
     const {play} = context()
     selection.leave(from)
+    if (settings?.close && !action.handle && !['controls','settings-choice'].includes(action.kind))
+      await settings.close()
     if (action.handle) {
       if (action.screen === 'settings') settings = action
       if (action.screen === 'settings-choice') choice = action
@@ -164,7 +168,9 @@ export function navigation({root = home, flags, context, open, changed, refresh,
       case 'slots': return slotsMenu(play)
       case 'settings': {
         const frame = play && (await play.pause()).model.aside?.frame
-        settings = await settingsMenu({...options(), frame, scope: play ? settings?.scope : 'user', back: parent()})
+        const openSettings = pages.settingsMenu ?? settingsMenu
+        settings = await openSettings({...options(), frame, scope: play ? settings?.scope : 'user',
+          system:play?.info?.system ?? selection.system, redraw:changed, back: parent()})
         if (settings.screen === 'settings-choice') choice = settings
         return settings
       }

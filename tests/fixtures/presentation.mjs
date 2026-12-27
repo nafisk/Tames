@@ -55,7 +55,9 @@ async function traceSettings(root) {
   const {settingsMenu} = await import('../../src/app/preferences.mjs')
   const {paintScreen} = await import('../../src/ui/screen.mjs')
   const {inputFocus} = await import('../../src/ui/controls/focus.mjs')
-  const {openMeasuredTerminal} = await import('../../src/terminal/session.mjs')
+  const candidate = process.argv[3] === 'candidate'
+  const {openMeasuredTerminal, openCandidateTerminal} = await import('../../src/terminal/session.mjs')
+  let delayed = false
   const focus = inputFocus({owner:'menu', source:'kitty', resolve:() => {}})
   let owner, pane, page, fatal, closing = false, queue = Promise.resolve()
 
@@ -64,17 +66,24 @@ async function traceSettings(root) {
     fatal = error
     closing = true
     owner?.force('controller')
+    page?.close?.().catch(() => {})
   }
 
   async function paint(key, keyMs, stallMs) {
     const model = page.model, item = model.items[model.selected]
+    const {preview, report} = page
     const result = await paintScreen(owner.view, focus, model)
     if (!result.visible || !result.accepts || page.report.temporaryOnly) throw Error('Settings unavailable.')
     page.painted(result)
     const {bytes, writes, viewPid} = await owner.view.request('metrics')
     if (viewPid !== owner.view.pid || !process.stdin.isRaw) throw Error('Missing writer or raw input.')
-    const {preview, report} = page
+    // The measured timestamps belong to the native writes above. Finish
+    // persistence before the PTY sends its next independent sample.
+    await page.drain?.()
+    if (page.report.temporaryOnly || report.requested[item.id] !== page.report.requested[item.id])
+      throw Error('Settings write did not match the displayed value.')
     process.stderr.write(JSON.stringify({key, keyMs, stallMs, viewPid, writes, totalBytes:bytes,
+      source:report.source[item.id], note:model.description,
       mode:pane.protocol, row:result.selectedRow + 1, field:item.id, label:item.label, meter:item.meter, value:item.action,
       requested:report.requested[item.id], effective:preview.actual[item.id],
       requestedRenderer:report.requested.video, renderer:preview.plan.video,
@@ -84,7 +93,8 @@ async function traceSettings(root) {
   const prior = process.env.NODE_OPTIONS
   process.env.NODE_OPTIONS = [prior, '--import=' + import.meta.url + '?writer'].filter(Boolean).join(' ')
   try {
-    owner = await openMeasuredTerminal({
+    const openTerminal = candidate ? openCandidateTerminal : openMeasuredTerminal
+    owner = await openTerminal({
       output:{measure:true},
       pane:{report(reading) { pane = reading }},
       onInput(event) {
@@ -96,13 +106,14 @@ async function traceSettings(root) {
           if (closing || !page) return
           if (key === 'q') {
             closing = true
+            await page.close?.()
             await owner.close()
             return
           }
           // Enter adjusts the same field. Hold this negative control after key
           // receipt, before the edit can reach the writer.
-          const stallMs = key === 'return' ? 100 : 0
-          if (stallMs) {
+          const stallMs = (candidate ? !delayed && key === 'right' : key === 'return') ? 100 : 0
+          if (stallMs && !candidate) {
             const until = keyMs + stallMs
             while (now() < until) await new Promise(resolve => setTimeout(resolve, Math.ceil(until - now())))
           }
@@ -124,7 +135,20 @@ async function traceSettings(root) {
     // Exercise a stable frozen preview without a player or a game save.
     const frame = pane.protocol !== 'blocks' ? {id:'probe', width:240, height:160,
       pixels:Uint32Array.from({length:240*160}, (_, i) => i % 240 < 120 ? 0xff22bb66 : 0xffcc0044)} : undefined
-    page = await settingsMenu({root, pane, frame})
+    if (candidate) {
+      const {candidateSettings} = await import('../../src/app/graphics-settings.mjs')
+      const {menuSettings} = await import('../../src/app/settings-owner.mjs')
+      page = await candidateSettings({root, pane, create(options, changed) {
+        const writer = menuSettings(options, changed)
+        return {...writer, async command(request) {
+          if (!delayed && request.op === 'edit') {
+            delayed = true
+            await new Promise(resolve => setTimeout(resolve, 100))
+          }
+          return writer.command(request)
+        }}
+      }})
+    } else page = await settingsMenu({root, pane, frame})
     await paint('open', null, 0)
     const closed = await owner.closed
     if (fatal) throw fatal

@@ -5,8 +5,8 @@ import {lstatSync} from 'node:fs'
 import {basename, join} from 'node:path'
 import {writerHistory} from './history.mjs'
 
-export const recordedStep = 61
-const steps = [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, 32, 37, 38, 39, 40, 41, 42, 43, 46, 47, 49, 50, 51, 55, 56, 57, 59, 61, 101]
+export const recordedStep = 63
+const steps = [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, 32, 37, 38, 39, 40, 41, 42, 43, 46, 47, 49, 50, 51, 55, 56, 57, 59, 61, 63, 101]
 
 // Step, destination directory, original paths. Zero keeps the entire path.
 const originals = [
@@ -159,7 +159,8 @@ const additions = [
   [0, '', 'tests/fixtures/settings-pty.py', 56],
   [0, '', 'tests/terminal/view.test.mjs', 57],
   [0, '', 'tests/fixtures/focus.mjs', 59],
-  [0, '', 'src/data/settings-writer.mjs src/data/settings-worker.mjs src/app/settings-owner.mjs tests/data/preferences.test.mjs', 61]
+  [0, '', 'src/data/settings-writer.mjs src/data/settings-worker.mjs src/app/settings-owner.mjs tests/data/preferences.test.mjs', 61],
+  [0, '', 'src/app/graphics-settings.mjs', 63]
 ]
 
 export function sourcePath(file) {
