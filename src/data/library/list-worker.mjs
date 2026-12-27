@@ -57,4 +57,12 @@ export async function browseDirectory({kind,input,directory,home,extensions}) {
   }
 }
 
-if (parentPort && import.meta.main) parentPort.postMessage(await browseDirectory(workerData))
+if (parentPort && import.meta.main) {
+  // Resolve HOME once off the input thread. A home link is a destination
+  // for bare cd, even when its target is a parent of the caller's folder.
+  if (workerData.kind === 'start') {
+    try { workerData.home = realpathSync.native(workerData.home) }
+    catch { /* An unavailable home must not prevent browsing from cwd. */ }
+  }
+  parentPort.postMessage({home:workerData.home,result:await browseDirectory(workerData)})
+}

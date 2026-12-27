@@ -2,8 +2,11 @@
 import hashlib
 import json
 from pathlib import Path
+from runpy import run_path
 import subprocess
+import sys
 import tempfile
+import time
 from candidate import command, environment, ROOT, Terminal
 
 SEED = """
@@ -116,6 +119,105 @@ def check(home,name):
     assert {'controller','probe','view'}.issubset(traces) and 'runner' not in traces, traces
     print(name,'· 1000 titles, one hidden, two added, zero game workers',flush=True)
 
-for name in ('tames','termgba'):
+def picker(home):
+    env=environment(home)
+    env['TERMGBA_HOME']=env['TAMES_HOME']
+    env['NODE_NO_WARNINGS']='1'
+    caller=home/'Caller'
+    (caller/'Incoming').mkdir(parents=True)
+    games=home/'Games'
+    (games/'sub').mkdir(parents=True)
+    (games/'Bundle.zip').touch()
+    (games/'Unsupported.gb').touch()
+    rom=games/'sub'/'plain.gba'
+    original=subprocess.check_output(['node','--input-type=module','-e',
+        "import {testRom} from './src/diagnostics/test-rom.mjs'; process.stdout.write(testRom())"],cwd=ROOT,env=env)
+    rom.write_bytes(original)
+    stamp=rom.stat().st_ctime_ns
+
+    def unchanged():
+        assert rom.read_bytes()==original and rom.stat().st_ctime_ns==stamp
+        assert not Path(env['TAMES_HOME']).exists(), 'Navigation created library data'
+
+    # Replay incremental cell updates so a stale row cannot satisfy a later check.
+    replay=run_path(str(ROOT/'tests/fixtures/settings-pty.py'))
+    args=['--experimental-ffi',ROOT/'tests/fixtures/menus.mjs','library']
+    with Terminal(env,args,checkout=caller,executable='node',graphics=False,size=(100,30)) as p:
+        screen=replay['Screen'](p.cols,p.rows)
+        screen.touched=set()
+        screen.clears=screen.switches=0
+        def expect(value,gone=None):
+            end=time.monotonic()+8
+            while time.monotonic()<end:
+                p.read()
+                pos=0
+                while token:=replay['TTY_PART'].match(p.output,pos):
+                    screen.apply(token[0])
+                    pos=token.end()
+                del p.output[:pos]
+                lines=[' '.join(line.split()) for line in screen.lines() if line.strip()]
+                visible='\n'.join(lines)
+                if not screen.synced and value in visible and (not gone or gone not in visible):
+                    p.settle(.08)
+                    return lines
+                if p.child.poll() is not None:
+                    raise AssertionError((value,lines,p.child.stderr.read()[-300:]))
+            raise AssertionError((value,gone,lines))
+
+        def press(key,value=None,gone=None):
+            p.key(key)
+            if value:
+                expect(value,gone)
+            else:
+                p.settle()
+
+        def listing(folder,entry):
+            lines=expect(entry)
+            header=next((i for i,line in enumerate(lines) if folder in line),None)
+            assert header is not None and '.gba' in lines[header] and '.zip' in lines[header], lines
+            assert '|' in lines[header+1] and any(entry in line for line in lines[header+2:]), lines
+            assert not any('Unsupported.gb' in line for line in lines), lines
+
+        expect('+ Add game')
+        press('end','▸ + Add game')
+        unchanged()
+        p.key('enter')
+        listing('/Caller','Incoming/')
+        p.send(b'I')
+        expect('I|')
+        press('esc','|',gone='I|')
+        p.send(b'\x1b[200~cd ~/Games\x1b[201~')
+        expect('cd ~/Games|')
+        p.key('enter')
+        listing('/Games','Bundle.zip')
+        press('down','▸ ..')
+        press('down','▸ sub/')
+        press('up','▸ ..')
+        press('up')
+        p.send(b'\x1b[200~sub/PL\x1b[201~')
+        expect('sub/PL|')
+        p.send(b'\t')
+        expect('sub/plain.gba|')
+        unchanged()
+        press('esc','|',gone='sub/plain.gba')
+        for back in ('/','esc'):
+            press('down','▸ ..')
+            press(back)
+            p.send(b'\x1b[200~ls\x1b[201~')
+            expect('ls|')
+            press('esc','|',gone='ls|')
+        press('esc','+ Add game')
+        press('esc','Select console')
+        press('esc','Settings')
+        p.key('q')
+        p.exit()
+    unchanged()
+    print('Candidate · Add game navigation and completion left the ROM and library untouched',flush=True)
+
+if sys.argv[1:]==['--picker']:
     with tempfile.TemporaryDirectory() as tmp:
-        check(Path(tmp),name)
+        picker(Path(tmp).resolve())
+else:
+    for name in ('tames','termgba'):
+        with tempfile.TemporaryDirectory() as tmp:
+            check(Path(tmp),name)

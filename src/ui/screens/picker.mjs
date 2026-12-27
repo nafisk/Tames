@@ -78,3 +78,147 @@ export function picker(mode,options={}) {
           selected:0,top:0})}
     }}
 }
+
+// The prompt keeps its edit buffer when the player moves into the listing.
+// Only the visible window crosses the controller/view boundary.
+export function directoryPicker({browser,extensions,resolve,display,review,changed,
+  value='',warning,back='library',system}) {
+  let field = textField(value), listing = false, selected = 0, top = 0, count = 24
+  let entries = [], directory, pending, started = false, closed = false
+  const paint = {kind:'paint'}
+  function cancel() {
+    if (pending && started) browser.cancel()
+    pending = undefined
+  }
+  function close() {
+    closed = true
+    cancel()
+    browser.close()
+  }
+  function show(result) {
+    if (result.kind === 'error') warning = result.message
+    if (result.kind === 'completion') field = textField(result.text)
+    if (result.kind === 'listing') {
+      directory = result.directory
+      entries = result.entries
+      if (resolve(directory,'..') !== directory) entries = [{name:'..',directory:true},...entries]
+      selected = top = 0
+      listing = false
+    }
+    return paint
+  }
+  async function run(job) {
+    try {
+      const result = await job
+      if (pending !== job || !result) return
+      if (result.kind === 'path') return await review({path:result.path,directory,
+        input:field.value,system,folder:!!result.folder,entries:browser.current?.entries})
+      if (result.kind === 'listing') field = textField()
+      return show(result)
+    } catch {
+      if (pending !== job) return
+      warning = 'Could not preview this selection. Check the path and try again.'
+      return paint
+    }
+  }
+  // In a live terminal the input queue remains free to cancel a slow volume.
+  function begin(job) {
+    warning = undefined
+    pending = job
+    const work = run(job).then(next => {
+      if (pending !== job || closed) return
+      pending = undefined
+      if (changed) changed(page,next === paint ? undefined : next)
+      return next
+    })
+    return changed ? paint : work
+  }
+  function prompt(method) {
+    const text = field.value
+    const job = page.ready.then(() => {
+      if (pending === job) return browser[method](text)
+    })
+    return begin(job)
+  }
+  function handle(command) {
+    if (!command || closed) return
+    if (command.type === 'cancel') {
+      cancel()
+      warning = undefined
+      if (listing) listing = false
+      else if (field.value) field = textField()
+      else { close(); return {kind:back,system} }
+      return paint
+    }
+    const key = command.type === 'ui' ? command.key : undefined
+    const name = key && !key.ctrl && !key.meta && !key.super && !key.hyper ? key.name : undefined
+    if (command.repeated && ['return','tab','i'].includes(name) && (listing || name !== 'i')) return
+    if (listing) {
+      if (name === 'tab' || name === '/' || (name === 'up' && selected === 0)) {
+        cancel()
+        listing = false
+      } else if (pending) return
+      else if (name === 'i') {
+        return begin(Promise.resolve({kind:'path',path:directory,folder:true}))
+      } else if (name === 'return' && entries[selected]) {
+        const item = entries[selected], path = resolve(directory,item.name)
+        return begin(item.directory ? browser.open(path) : Promise.resolve({kind:'path',path}))
+      } else {
+        const step = {up:-1,down:1,pageup:-count,pagedown:count,home:-entries.length,end:entries.length}[name]
+        if (!Number.isInteger(step)) return
+        selected = Math.max(0,Math.min(entries.length-1,selected+step))
+      }
+      warning = undefined
+      return paint
+    }
+    if (name === 'down' && directory) {
+      cancel()
+      listing = true
+      warning = undefined
+      return paint
+    }
+    if (name === 'tab') return prompt('complete')
+    if (name === 'return') {
+      if (!pending) return prompt('submit')
+      return
+    }
+    if (['up','down','pageup','pagedown'].includes(name)) return
+    const edited = field.handle(command)
+    if (edited === undefined) return
+    cancel()
+    warning = edited ? undefined : 'Enter one path without control characters.'
+    return paint
+  }
+  const page = {screen:'add',owner:'field',system,handle,close,
+    painted(view) {
+      if (!view?.count) return
+      count = view.count
+      top = view.top
+    },
+    get value() { return field.value },
+    get model() {
+      const span = Math.max(count,24)
+      const start = Math.max(0,selected-span)
+      const end = Math.min(entries.length,selected+span+1)
+      const items = entries.slice(start,end).map(item => ({
+        label:item.name+(item.directory ? '/' : ''), id:item.directory ? 'folder' : 'file'
+      }))
+      const exit = {key:'Esc',label:listing ? 'Prompt' : field.value ? 'Clear' : 'Back'}
+      const enter = {key:'Enter',label:listing && !entries[selected]?.directory ? 'Preview' : 'Open'}
+      const folder = {key:'I',label:'Preview folder'}
+      const tab = {key:'Tab',label:'Complete'}
+      const full = listing ? [enter,folder,exit] : [enter,tab,{key:'↓',label:'Browse'},exit]
+      return {mode:'picker',title:'Add game',directory:directory ? display(directory) : '',extensions,
+        field:listing ? field.value : field.cursor,listing,warning,busy:!started || !!pending,
+        items,total:entries.length,itemOffset:start,selected,top,
+        shortcuts:{full,short:[listing ? folder : tab,exit]}}
+    }}
+  page.ready = browser.start().then(result => {
+    started = true
+    if (!closed && result) {
+      show(result)
+      changed?.(page)
+    }
+  })
+  return page
+}

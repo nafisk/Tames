@@ -12,9 +12,9 @@ import {testRunner} from './runner.mjs'
 const {HOME, TAMES_HOME, TERMGBA_HOME} = process.env
 const mode = process.argv[2]
 if (!HOME || TAMES_HOME !== join(HOME, 'data') || TERMGBA_HOME !== TAMES_HOME ||
-    !['home','play','return-home','memory','missing'].includes(mode)) throw Error('Use the isolated menu fixture.')
+    !['home','library','play','return-home','memory','missing'].includes(mode)) throw Error('Use the isolated menu fixture.')
 
-const request = mode === 'home' ? {kind:'home'} : {kind:'open',path:join(HOME,'Marker.gba')}
+const request = mode === 'home' || mode === 'library' ? {kind:mode} : {kind:'open',path:join(HOME,'Marker.gba')}
 const inspect = async () => ({status:'missing'})
 function resolve(request, options) {
   if (mode === 'memory' && request.kind === 'open') return {screen:'ready', root:TAMES_HOME, system:simulated.id,
