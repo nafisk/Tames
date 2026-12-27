@@ -10,7 +10,7 @@ import {decodePreferences} from '../preferences.mjs'
 import {validateSettings} from '../settings.mjs'
 import {upgradeIndexCopies} from '../storage/index.mjs'
 import {checksum} from '../../contracts/records.mjs'
-import {readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
+import {finishStaged, readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
 import {claimInventory, inventoryHome, inventoryTree} from './inventory.mjs'
 import {gameKey, peekCatalog, upgradeCatalogCopies} from '../library/catalog.mjs'
 import {convertCatalogV1ToV2, emptyCatalogV1, validateCatalogV2} from '../library/catalog-records.mjs'
@@ -72,7 +72,8 @@ function conversion(context) {
   const rollback = join(lease.dir,'rollback/v1')
   const catalog = intent.revision ? peekCatalog(rollback) : emptyCatalogV1()
   if (catalog.revision !== intent.revision) changed()
-  const next = convertLibrary(catalog,context)
+  const starters = {}
+  const next = convertLibrary(catalog,{...context,starters})
   const indexes = []
   for (const {game,revision} of intent.stores) {
     if (revision === null) continue
@@ -99,12 +100,12 @@ function conversion(context) {
     const bytes = Buffer.from(JSON.stringify({kind:'storage-upgrade',operation:intent.operation,files}))
     pending.push({lock:group.lock,name,bytes})
   }
-  return {pending,groups:[...indexes,library],targets}
+  return {pending,groups:[...indexes,library],targets,starters}
 }
 
 // Only exact originals, recorded successors and this operation's own
 // intents are admissible. Rows without a store never gain a directory.
-export function checkConversionTree(context, plan, complete = false) {
+function checkConversionTree(context, plan, complete = false) {
   const {lease,intent} = context
   verifyGuards(context)
   const baseline = new Map(protectedEntries(intent).map(entry => [entry.name,entry]))
@@ -119,7 +120,9 @@ export function checkConversionTree(context, plan, complete = false) {
     const temp = staging(name,intent.operation)
     const staged = live.get(temp)
     if (staged) {
-      if (complete || staged.mode !== 0o600 || staged.hash !== hash || intent.phase === 'sealed') changed()
+      // stageCopy checks a short prefix against the verified successor
+      // only after the entire live tree and original destination match.
+      if (complete || staged.mode !== 0o600 || intent.phase !== 'converting' || item?.hash === hash) changed()
       live.delete(temp)
     }
     if (item?.hash === hash && item.mode === 0o600 && intent.phase !== 'sealed') {
@@ -152,7 +155,8 @@ function stageCopy(lease,lock,operation,name,bytes,original) {
   }
   const installed = check()
   if (!installed) {
-    if (!exists(temp)) writeNew(temp,bytes)
+    if (exists(temp)) finishStaged(temp,bytes)
+    else writeNew(temp,bytes)
     if (!same(temp)) changed()
   }
   return () => {
@@ -192,7 +196,7 @@ export function publishConversion(context) {
   checkConversionTree(context,plan,intent.phase === 'converted')
   preferences(context)
   if (intent.phase === 'converted') return
-  if (intent.phase === 'sealed') advanceIntent(context,{phase:'converting',targets})
+  if (intent.phase === 'sealed') advanceIntent(context,{phase:'converting',targets,starters:plan.starters})
   for (const {lock,name,bytes} of plan.pending)
     stageCopy(lease,lock,intent.operation,name,bytes,null)()
   const baseline = new Map(intent.entries.map(item => [item.name,item]))
@@ -208,5 +212,6 @@ export function publishConversion(context) {
   }
   preferences(context)
   checkConversionTree(context,plan,true)
-  advanceIntent(context,{phase:'converted'})
+  const pending = plan.pending.map(({name,bytes}) => ({name,hash:checksum(bytes)}))
+  advanceIntent(context,{phase:'converted',pending})
 }

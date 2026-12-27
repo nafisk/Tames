@@ -34,7 +34,11 @@ export function classifyStarter(entry, upgrade) {
   const {lease, intent} = upgrade
   const name = 'roms/gba/' + digest + '.gba'
   const path = entry.path ?? join(lease.dir, name)
-  const copy = inspectCopy(path, name, digest, upgrade)
+  // An external volume can disappear after the first mirror is published.
+  // Reuse the recorded decision for both mirrors throughout this operation.
+  const copy = intent.starters ? intent.starters[digest] : inspectCopy(path,name,digest,upgrade)
+  if (!['verified','changed','missing','unverified'].includes(copy)) throw Error('Invalid starter evidence.')
+  if (upgrade.starters) upgrade.starters[digest] = copy
   if (copy === 'missing' && !entry.activity && !entry.legacy && !entry.favorite) {
     const saved = intent.stores.some(store => store.game.system === system &&
       store.game.digest === digest && (store.revision > 0 || store.previous > 0))

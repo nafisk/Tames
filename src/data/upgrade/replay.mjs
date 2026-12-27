@@ -1,0 +1,233 @@
+import fs from 'node:fs'
+import {dirname, join} from 'node:path'
+import {isDeepStrictEqual} from 'node:util'
+import {checksum} from '../../contracts/records.mjs'
+import {finishStaged, readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
+import {O_NOFOLLOW_ANY} from '../lock.mjs'
+import {inspectIndexes} from '../storage/index.mjs'
+import {beginUpgrade, publishConversion} from './convert.mjs'
+import {guardWriters, protectedEntries} from './guards.mjs'
+import {assertPreparing, inventoryTree} from './inventory.mjs'
+import {advanceIntent, readIntent} from './journal.mjs'
+import {preparationLease, writerLease} from './lease.mjs'
+import {sealSnapshot, verifySnapshot} from './snapshot.mjs'
+
+const folders = ['games/gba','roms/gba']
+const guards = ['upgrade.lock','migration.lock','settings.lock','catalog.lock']
+const anchored = ['','games','roms',...folders,...guards]
+const exists = path => !!fs.lstatSync(path,{throwIfNoEntry:false})
+const encode = record => Buffer.from(JSON.stringify(record))
+const stop = () => { throw Object.assign(Error('Storage changed. Keep the upgrade and original data for inspection.'),
+  {code:'ERECOVERY'}) }
+
+function checkID(stat, entry) {
+  if (!entry || stat.uid !== BigInt(process.getuid()) || String(stat.dev) !== entry.dev ||
+      String(stat.ino) !== entry.ino || (entry.dir ? !stat.isDirectory() : !stat.isFile() || stat.nlink !== 1n))
+    stop()
+  return Number(stat.mode & 0o7777n)
+}
+
+function relock(lease, intent) {
+  const paths = new Map(intent.entries.map(item => [item.name,item]))
+  const check = name => checkID(fs.lstatSync(join(lease.dir,name),{bigint:true}),paths.get(name))
+  for (const name of anchored) if (paths.has(name) || guards.includes(name)) check(name)
+  const games = intent.stores.map(store => store.game)
+  for (const game of games) check('games/gba/'+game.digest+'/session.lock')
+  const held = lease.claim({games,existing:true})
+  for (const [key,lock] of held.sessions)
+    checkID(fs.fstatSync(lock.descriptor(),{bigint:true}),paths.get('games/'+key+'/session.lock'))
+  for (const [name,lock] of Object.entries(held.guards))
+    checkID(fs.fstatSync(lock.descriptor(),{bigint:true}),paths.get(name+'.lock'))
+  return {lease,intent,...held}
+}
+
+function marker(intent) {
+  const entries = new Map(protectedEntries(intent).map(item => [item.name,item]))
+  const records = anchored.map(name => {
+    const entry = entries.get(name)
+    return entry.dir ? {...entry,mode:0o700} : entry
+  })
+  const body = {version:2,operation:intent.operation,snapshot:intent.seal?.digest ?? null,records}
+  return encode({...body,checksum:checksum(encode(body))})
+}
+
+export function verifyFormat(dir) {
+  const bytes = readPrivate(join(dir,'format.json'),16384)
+  const record = JSON.parse(bytes)
+  const {checksum:hash,...body} = record
+  if (body.version !== 2 || !bytes.equals(encode(record)) || checksum(encode(body)) !== hash ||
+      body.records?.length !== anchored.length) stop()
+  for (const [i,name] of anchored.entries()) {
+    const item = body.records[i]
+    const path = join(dir,name)
+    const mode = !guards.includes(name) ? 0o700 : name === 'upgrade.lock' ? 0o600 : 0o400
+    if (item.name !== name || item.dir !== !guards.includes(name) || item.mode !== mode ||
+        checkID(fs.lstatSync(path,{bigint:true}),item) !== mode) stop()
+    if (!item.dir) {
+      const bytes = readPrivate(path,65536)
+      if (checksum(bytes) !== item.hash || name === 'catalog.lock' && bytes.toString() !== '1') stop()
+    }
+  }
+  return true
+}
+
+function restoreFolders({lease,intent}) {
+  for (const name of folders) {
+    const entry = intent.entries.find(item => item.name === name)
+    if (!entry) continue
+    const path = join(lease.dir,name)
+    const fd = fs.openSync(path,O_NOFOLLOW_ANY | fs.constants.O_RDONLY | fs.constants.O_DIRECTORY)
+    try {
+      const mode = checkID(fs.fstatSync(fd,{bigint:true}),entry)
+      if (mode === 0o500) fs.fchmodSync(fd,0o700)
+      else if (mode !== 0o700) stop()
+      fs.fsyncSync(fd)
+      if (checkID(fs.lstatSync(path,{bigint:true}),entry) !== 0o700) stop()
+    } finally { fs.closeSync(fd) }
+  }
+}
+
+function retire({lease,intent}) {
+  const path = join(lease.dir,'upgrade.json')
+  if (!isDeepStrictEqual(readIntent(lease),intent)) stop()
+  fs.unlinkSync(path)
+  syncDirectory(lease.dir)
+}
+
+// Permit only recorded successors, intact guards, and cleanup steps already
+// completed. Never recalculate the next save from a newer live generation.
+function verifyFinalTree({lease,intent}, marked) {
+  const base = new Map(protectedEntries(intent).map(item => [item.name,item]))
+  const omit = new Set(['upgrade.json','format.json','.format-next'])
+  if (intent.seal) omit.add(intent.seal.final)
+  const live = new Map(inventoryTree(lease.dir,omit).map(item => [item.name,item]))
+  if (intent.seal && !base.has('rollback')) live.delete('rollback')
+  for (const {name,to} of intent.targets) {
+    const item = live.get(name)
+    if (!item || item.hash !== to || item.mode !== 0o600) stop()
+    live.delete(name)
+    base.delete(name)
+  }
+  for (const {name,hash} of intent.pending) {
+    const item = live.get(name)
+    if (item ? item.hash !== hash || item.mode !== 0o600 : !marked) stop()
+    live.delete(name)
+  }
+  for (const name of folders) if (marked && live.get(name)?.mode === 0o700) base.get(name).mode = 0o700
+  if (!isDeepStrictEqual(live,base)) stop()
+}
+
+function finish(context) {
+  const {lease,intent} = context
+  verifySnapshot(lease.dir,intent)
+  const dest = join(lease.dir,'format.json')
+  const temp = join(lease.dir,'.format-next')
+  const bytes = marker(intent)
+  const marked = exists(dest)
+  verifyFinalTree(context,marked)
+  if (!marked) {
+    if (exists(temp)) finishStaged(temp,bytes)
+    else writeNew(temp,bytes)
+    if (!readPrivate(temp,bytes.length,{sync:true}).equals(bytes)) stop()
+    lease.assertHeld()
+    renameExclusive(temp,dest)
+  }
+  syncDirectory(lease.dir)
+  if (exists(temp) || !readPrivate(dest,bytes.length,{sync:true}).equals(bytes)) stop()
+  for (const {name,hash} of intent.pending) {
+    if (name !== 'catalog.pending.json' && !/^games\/gba\/[a-f0-9]{64}\/transition\.json$/.test(name)) stop()
+    const path = join(lease.dir,name)
+    if (exists(path)) {
+      if (checksum(readPrivate(path,16384)) !== hash) stop()
+      lease.assertHeld()
+      fs.unlinkSync(path)
+    }
+    syncDirectory(dirname(path))
+  }
+  restoreFolders(context)
+  verifyFormat(lease.dir)
+  verifyFinalTree(context,true)
+  retire(context)
+}
+
+// An explicit pre-seal abort may restore permissions and the original
+// empty catalog marker only. Never remove a stable lock or copy back saves.
+function abort(context) {
+  const {lease,intent,guards:held} = context
+  if (!['setup','guarding','guarded','aborting'].includes(intent.phase) || intent.seal) stop()
+  const observed = inventoryTree(lease.dir,new Set(['upgrade.json']))
+  const protectedSet = protectedEntries(intent)
+  if (observed.length !== intent.entries.length) stop()
+  for (const [i,item] of observed.entries()) {
+    const prior = intent.entries[i]
+    const restricted = protectedSet[i]
+    const writableMarker = item.name === 'catalog.lock' && item.mode === 0o600
+    if (!isDeepStrictEqual(item,prior) && !isDeepStrictEqual(item,restricted) &&
+        !(writableMarker && isDeepStrictEqual(item,{...restricted,mode:0o600}))) stop()
+  }
+  if (intent.phase !== 'aborting') advanceIntent(context,{phase:'aborting'})
+  for (const [name,lock] of Object.entries(held)) {
+    const entry = intent.entries.find(item => item.name === name+'.lock')
+    const fd = lock.descriptor()
+    checkID(fs.fstatSync(fd,{bigint:true}),entry)
+    fs.fchmodSync(fd,0o600)
+    fs.fsyncSync(fd)
+    if (name === 'catalog' && !entry.size && lock.initialized()) {
+      const path = join(lease.dir,entry.name)
+      if (readPrivate(path,1).toString() !== '1') stop()
+      const writable = fs.openSync(path,O_NOFOLLOW_ANY | fs.constants.O_WRONLY | fs.constants.O_NONBLOCK)
+      try {
+        lock.assertHeld()
+        checkID(fs.fstatSync(writable,{bigint:true}),entry)
+        fs.ftruncateSync(writable,0)
+        fs.fsyncSync(writable)
+      } finally { fs.closeSync(writable) }
+    }
+  }
+  restoreFolders(context)
+  if (!isDeepStrictEqual(inventoryTree(lease.dir,new Set(['upgrade.json'])),intent.entries)) stop()
+  retire(context)
+}
+
+export function abortUpgrade(root) {
+  const lease = preparationLease(root)
+  try {
+    const intent = readIntent(lease)
+    if (intent) abort(relock(lease,intent))
+  } finally { lease.close() }
+}
+
+export function prepareStorage(lease) {
+  assertPreparing(lease)
+  const intent = readIntent(lease)
+  if (!intent && exists(join(lease.dir,'format.json'))) {
+    verifyFormat(lease.dir)
+    syncDirectory(lease.dir)
+    return
+  }
+  const context = intent ? relock(lease,intent) : beginUpgrade(lease)
+  if (intent?.phase === 'aborting') return abort(context)
+  if (['setup','guarding'].includes(context.intent.phase)) guardWriters(context)
+  if (['guarded','copying','publishing'].includes(context.intent.phase)) sealSnapshot(context)
+  if (['sealed','converting','converted'].includes(context.intent.phase)) {
+    publishConversion(context)
+    advanceIntent(context,{phase:'finishing'})
+  }
+  if (context.intent.phase !== 'finishing') stop()
+  finish(context)
+}
+
+export async function openWriter(root) {
+  const lease = await writerLease(root,{verify:verifyFormat,prepare:prepareStorage})
+  return Object.freeze({...lease,claim(options) {
+    const held = lease.claim(options)
+    try {
+      for (const [key,lock] of held.sessions) {
+        const [system,digest] = key.split('/')
+        if (inspectIndexes(lock.dir,{system,digest}).usable)
+          throw Object.assign(Error('Older save found. Inspect or export this game separately.'),{code:'ELATEV1'})
+      }
+      return held
+    } catch (error) { lease.close(); throw error }
+  }})
+}

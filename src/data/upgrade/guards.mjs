@@ -54,7 +54,10 @@ function prepareParents(context) {
       if (!prior.dir || identity(fs.lstatSync(path,{bigint:true}),prior) !== 0o700)
         throw Error('Unexpected storage parent.')
     } else {
-      fs.mkdirSync(path,{mode:0o700})
+      const found = fs.lstatSync(path,{throwIfNoEntry:false})
+      if (!found) fs.mkdirSync(path,{mode:0o700})
+      else if (!found.isDirectory() || found.uid !== process.getuid() || (found.mode & 0o7777) !== 0o700)
+        throw Error('Unsafe partial storage parent.')
       syncDirectory(path)
       syncDirectory(dirname(path))
       added.add(name)

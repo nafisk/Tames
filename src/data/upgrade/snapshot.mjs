@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import {join} from 'node:path'
 import {isDeepStrictEqual} from 'node:util'
 import {checksum} from '../../contracts/records.mjs'
-import {archivePrivate, checkPrivateDirectory, readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
+import {archivePrivate, checkPrivateDirectory, finishStaged, readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
 import {emptyCatalogV1, encodeCatalogV1} from '../library/catalog-records.mjs'
 import {peekCatalog} from '../library/catalog.mjs'
 import {inspectIndexes} from '../storage/index.mjs'
@@ -70,7 +70,11 @@ function copy(root, target, entries) {
       directoryID(path)
       directories.push(path)
     } else if (exists(path)) {
-      // A killed writer can leave complete bytes before the file barrier.
+      if (fs.lstatSync(path).size < entry.size) {
+        const source = entry.synthetic ? empty : readPrivate(join(root,entry.name),entry.size)
+        if (checksum(source) !== entry.hash) conflict()
+        finishStaged(path,source)
+      }
       if (checksum(readPrivate(path,entry.size,{sync:true})) !== entry.hash) conflict()
     } else {
       if (entry.synthetic) writeNew(path,empty)
@@ -141,6 +145,7 @@ export function sealSnapshot(context) {
   if (seal.parent !== directoryID(parent) || seal.digest !== expected.digest ||
       seal.stage !== expected.stage || seal.final !== expected.final) conflict()
   if (context.intent.phase === 'copying') {
+    inspectSource(context,[expected.stage,expected.final])
     if (exists(final)) conflict()
     if (!exists(stage)) fs.mkdirSync(stage,{mode:0o700})
     const id = directoryID(stage)
@@ -151,6 +156,7 @@ export function sealSnapshot(context) {
     } else if (seal.id !== id) conflict()
     copy(root,stage,expected.entries)
     const identities = verifyCopy(stage,context.intent,expected)
+    inspectSource(context,[expected.stage,expected.final])
     syncDirectory(parent)
     advanceIntent(context,{phase:'publishing',seal:{...context.intent.seal,identities}})
   }

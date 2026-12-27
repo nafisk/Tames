@@ -158,18 +158,18 @@ export function lockSettings(root = home) {
 // admission through the last directory sync, independently in each process.
 export function lockUpgrade(root, exclusive, reopening = false) {
   const dir = privateDirectory(root)
-  const established = ['format.json','upgrade.json'].some(name =>
+  const established = ['format.json','upgrade.json','.upgrade-next'].some(name =>
     lstatSync(join(dir,name), {throwIfNoEntry:false}))
   return acquire(dir, 'upgrade.lock', established || reopening, {shared:!exclusive, silent:true, upgrade:true})
 }
 
-export function lockGuard(lease, name) {
+export function lockGuard(lease, name, existing = false) {
   lease.assertHeld()
   if (!['migration','settings','catalog'].includes(name)) throw Error('Unknown writer lock.')
   const file = name + '.lock'
   const stat = lstatSync(join(lease.dir,file), {throwIfNoEntry:false})
   const mode = stat && (stat.mode & 0o7777)
-  if ((!lease.exclusive || stat) && mode !== 0o400 && !(lease.exclusive && mode === 0o600))
+  if ((!lease.exclusive || stat || existing) && mode !== 0o400 && !(lease.exclusive && mode === 0o600))
     throw Error('Missing or unsafe writer guard.')
   const guard = acquire(lease.dir,file,!!stat,{readOnly:mode === 0o400, silent:true,
     check:lease.assertHeld, prepare:lease.exclusive})
@@ -216,7 +216,7 @@ export function ownedGame(lock) {
   return game
 }
 
-export function lockGame({system, digest}, root = home, lease) {
+export function lockGame({system, digest}, root = home, lease, existing = false) {
   const parts = sessionParts({system, digest})
   if (lease) {
     lease.assertHeld()
@@ -226,7 +226,7 @@ export function lockGame({system, digest}, root = home, lease) {
     }
   }
   const dir = lease?.exclusive ? join(root,...parts) : privateDirectory(root,...parts)
-  const owner = acquire(dir,'session.lock',false,lease ?
+  const owner = acquire(dir,'session.lock',existing,lease ?
     {check:lease.assertHeld,silent:true,prepare:lease.exclusive} : {})
   const lock = Object.freeze({...owner, close({abandon = false} = {}) {
     if (protectedGames.has(lock) && abandon !== true)
