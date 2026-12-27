@@ -21,7 +21,7 @@ function own(owner, exclusive, identity, verify) {
     while (releases.length) releases.pop().close({abandon})
     owner.close()
   }
-  function claim({games = [], locks = exclusive ? order : []} = {}) {
+  function claim({games = [], locks = exclusive ? order : [], existing = false} = {}) {
     if (claimed) throw Error('Writer locks already requested.')
     claimed = true
     try {
@@ -31,12 +31,12 @@ function own(owner, exclusive, identity, verify) {
       const sorted = new Map(games.map(game => [sessionParts(game).slice(1).join('/'), game]))
       if (sorted.size !== games.length) throw Error('Duplicate game lock.')
       for (const key of [...sorted.keys()].sort()) {
-        const session = lockGame(sorted.get(key),owner.dir,lease)
+        const session = lockGame(sorted.get(key),owner.dir,lease,existing)
         releases.push(session)
         sessions.set(key,session)
       }
       for (const name of order) if (locks.includes(name)) {
-        const lock = lockGuard(lease,name)
+        const lock = lockGuard(lease,name,existing)
         releases.push(lock)
         guards[name] = lock
       }

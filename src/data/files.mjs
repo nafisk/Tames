@@ -41,6 +41,29 @@ export function writeNew(path, bytes) {
   createPrivate(path, fd => fs.writeFileSync(fd, bytes))
 }
 
+// The caller proves this path belongs to the operation's private stage.
+// Continue a short write only on the same descriptor and an exact prefix.
+export function finishStaged(path, bytes) {
+  const fd = fs.openSync(path,safe | fs.constants.O_RDWR)
+  try {
+    const info = fs.fstatSync(fd,{bigint:true})
+    const size = Number(info.size)
+    if (!info.isFile() || info.uid !== BigInt(process.getuid()) || info.nlink !== 1n ||
+        (info.mode & 0o7777n) !== 0o600n || size > bytes.length ||
+        !readInto(fd,Buffer.alloc(size)).equals(bytes.subarray(0,size)))
+      throw Error('Unexpected staged data. Keep both copies.')
+    const link = fs.lstatSync(path,{bigint:true})
+    if (info.ino !== link.ino || info.dev !== link.dev || info.ctimeNs !== link.ctimeNs)
+      throw Error('Staging file changed.')
+    for (let at = size; at < bytes.length;) {
+      const count = fs.writeSync(fd,bytes,at,bytes.length-at,at)
+      if (!count) throw Error('Incomplete staged file.')
+      at += count
+    }
+    fs.fsyncSync(fd)
+  } finally { fs.closeSync(fd) }
+}
+
 function readInto(fd, bytes, at = 0) {
   for (let offset = 0; offset < bytes.length;) {
     const count = fs.readSync(fd, bytes, offset, bytes.length - offset, at + offset)
