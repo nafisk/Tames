@@ -6,7 +6,7 @@ import {ownedGame, protectPublication, publicationPending} from '../lock.mjs'
 import {checkPrivateDirectory, readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
 import {checkGame, checksum, expect, fingerprintId, gbaSave, limits, number, text} from '../../contracts/records.mjs'
 import {decodeRecord, emptyIndex, emptyIndexV2, indexV1Codec, indexV2Codec, requireHistoryRoom} from './schema.mjs'
-import {decodePart, readerIds, readGeneration, slotEvidence} from './read.mjs'
+import {decodePart, inspectSlotEvidence, readerIds, readGeneration, slotEvidence} from './read.mjs'
 
 const pending = new WeakMap()
 const primary = 'game.json'
@@ -313,20 +313,34 @@ export function checkSavePicture(frame) {
     if (frame[i] !== 255) throw Error('Invalid checkpoint picture.')
 }
 
-// Only the active cartridge may be missing its state. Never relax the
-// checks for another use of its bytes, even in the previous index.
-function verifyOrphan(lock, index, ref, fingerprint, current, {positions,orphan,mirrored}) {
-  if (!current || !isDeepStrictEqual(index.automatic.ref, orphan) ||
-      ref.hash !== orphan.hash || readerIds(lock).has(ref.id))
-    throw Error('The missing checkpoint is still protected.')
-  const files = slotEvidence(lock, ref, mirrored)
+function verifyOrphan(files, game, index, ref, fingerprint, positions) {
   if (files.has('state.bin') || files.has('clock.bin')) throw Error('Unexpected cartridge contents.')
-  const manifest = decodeRecord(files.get('manifest.json'), 'manifest', ownedGame(lock), ref.id)
+  const manifest = decodeRecord(files.get('manifest.json'), 'manifest', game, ref.id)
   positions.route(index, manifest, fingerprint)
   if (manifest.clock !== 'none' || !['sram','eeprom','flash'].includes(manifest.cartridge))
     throw Error('Unverified cartridge.')
   decodePart(files.get('battery.srm'), manifest, 'battery')
   if (files.has('frame.bin')) checkSavePicture(decodePart(files.get('frame.bin'), manifest, 'frame'))
+}
+
+// Check the displayed pair and only the surviving cartridge's payloads.
+// The owner still verifies every position and live lease before adoption.
+export function inspectOrphanV2({dir, row, index, previous, positions}) {
+  try { return verifySurvivor(dir, row.game, index, previous, positions) }
+  catch { return false }
+}
+
+function verifySurvivor(dir, game, index, previous, positions) {
+  const orphan = index.automatic.ref
+  if (!orphan || !fs.lstatSync(join(dir, 'session.lock')).isFile()) return false
+  const state = inspectCopies(dir, game, indexV2Codec)
+  if (!state.traceable || state.journal || !isDeepStrictEqual(state.current.index, index) ||
+      !isDeepStrictEqual(state.previous.index ?? null, previous) || !knownCopies(dir, state)) return false
+  positions.tag(index)
+  const files = inspectSlotEvidence(dir, orphan)
+  positionUses([previous, index], orphan, (copy, ref, fingerprint) =>
+    verifyOrphan(files, game, copy, ref, fingerprint, positions))
+  return true
 }
 
 export function verifyPortablePositionsV2(lock, state, positions, {romId, orphan},
@@ -360,15 +374,18 @@ export function verifyPositionsV2(lock, state, before = state.current.index, aft
   return verifyUses(lock, state, before, after, previous, expected, recovery)
 }
 
-function verifyUses(lock, state, before, after, previous, expected, recovery, portable) {
+function positionUses(indexes, orphan, checkOrphan) {
   const uses = new Map()
-  const leased = readerIds(lock)
-  for (const index of new Set([previous, before, after])) {
+  for (const index of new Set(indexes)) {
     if (!index) continue
     references(index, (ref, fingerprint, slot, current) => {
       if (!ref) return
-      if (ref.id === portable?.orphan?.id)
-        return verifyOrphan(lock, index, ref, fingerprint, current, portable)
+      // Only the active history may use the missing state, in either index.
+      if (ref.id === orphan?.id) {
+        if (!current || !isDeepStrictEqual(index.automatic.ref, orphan) || ref.hash !== orphan.hash)
+          throw Error('The missing checkpoint is still protected.')
+        return checkOrphan(index, ref, fingerprint)
+      }
       const use = uses.get(ref.id) ?? {ref, slot}
       if (use.ref.hash !== ref.hash || (fingerprint && use.fingerprint && fingerprint !== use.fingerprint))
         throw Error('Conflicting save references.')
@@ -377,6 +394,16 @@ function verifyUses(lock, state, before, after, previous, expected, recovery, po
       uses.set(ref.id, use)
     })
   }
+  return uses
+}
+
+function verifyUses(lock, state, before, after, previous, expected, recovery, portable) {
+  const leased = readerIds(lock)
+  const uses = positionUses([previous, before, after], portable?.orphan, (index, ref, fingerprint) => {
+    if (readerIds(lock).has(ref.id)) throw Error('The missing checkpoint is still protected.')
+    const files = slotEvidence(lock, ref, portable.mirrored)
+    verifyOrphan(files, ownedGame(lock), index, ref, fingerprint, portable.positions)
+  })
   const damaged = new Map()
   for (const {ref, fingerprint, slot} of uses.values()) {
     let data

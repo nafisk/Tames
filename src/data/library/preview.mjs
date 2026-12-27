@@ -1,12 +1,16 @@
 import fs from 'node:fs'
 import {join} from 'node:path'
+import {hasSystem, profileFor} from '../../systems/registry.mjs'
+import {verifyStateRom} from '../../systems/mgba/state.mjs'
 import {expectedBuild} from '../../systems/mgba/compat.mjs'
 import {checkPrivateDirectory} from '../files.mjs'
 import {sessionParts} from '../session.mjs'
-import {fingerprintId} from '../../contracts/records.mjs'
+import {checkGame, filenames, fingerprintId} from '../../contracts/records.mjs'
+import {gameKey} from './catalog-records.mjs'
 import {rowAction} from './query.mjs'
 
 const exists = path => fs.lstatSync(path,{throwIfNoEntry:false}) !== undefined
+const flatSave = (root, game) => ['.json', '.srm'].some(ext => exists(join(root, game.digest + ext)))
 
 // This reader never initializes storage or takes the player's lock.
 // A missing save for a known player is evidence of damage, not a new game.
@@ -16,8 +20,7 @@ function locate(root,row) {
   if (!exists(root)) return {fresh: () => ({reason:'new'})}
   root = fs.realpathSync(root)
   const unknown = {reason:'damaged-checkpoint'}
-  const fresh = () => row.activity || row.legacy ||
-    ['.json','.srm'].some(ext=>exists(join(root,game.digest+ext))) ? unknown : {reason:'new'}
+  const fresh = () => row.activity || row.legacy || flatSave(root, game) ? unknown : {reason:'new'}
   let dir = root
   for (const name of parts) {
     dir = join(dir,name)
@@ -57,32 +60,98 @@ function picture({manifest,payloads}, ref) {
 
 // Inject passive storage readers at composition. Never carry a decoded
 // index from the library into a new session or trust a cached picture.
-export function libraryPreviewV2(inspectIndexes, positions) {
+export function libraryPreviewV2(inspectIndexes, positions, options = {}) {
   function inspect(root, row) {
     const {dir, fresh} = locate(root, row)
-    const index = dir && inspectIndexes(dir, row.game)?.current
-    if (!index || !index.revision) {
+    const pair = dir && inspectIndexes(dir, row.game)
+    const index = pair?.current
+    if (!index?.revision) {
+      // The index reader checks for staged generations. Loose files can also be surviving progress.
+      if (index && fs.readdirSync(dir).some(name => !['session.lock', 'game.json', 'game.previous.json',
+          'generations', 'settings.json', 'settings.last-good.json'].includes(name)))
+        throw Error('Unrecognized files in an empty save.')
       const reason = row.activity || row.legacy ? 'damaged-checkpoint' : fresh().reason
       return {reason, tag: [row.key, reason, positions.destination].join(':')}
     }
-    return {dir, index, tag: positions.tag(index)}
+    return {dir, index, previous:pair.previous, tag:positions.tag(index)}
   }
   function tagFor(root, row) {
     try { return inspect(root, row).tag }
     catch { return row.key + ':unreadable' }
   }
-  function read({root, row, available, tag}) {
+
+  function saved({dir, index, previous}, row, rom, aspect) {
+    const {revision, automatic, undo, preReset} = index
+    const ref = automatic.ref
+    let frame
+    function readPosition(target) {
+      const data = positions.read(dir, index, target)
+      const {state, frame:bytes} = data.payloads
+      verifyStateRom(state, rom)
+      for (let i = 3; i < bytes.length; i += 4)
+        if (bytes[i] !== 255) throw Error('Invalid checkpoint picture.')
+      return data
+    }
+    if (automatic === 'empty') {
+      if (!index.slots.some(Boolean)) return {action:'Recover'}
+    } else {
+      try {
+        const data = readPosition('automatic')
+        frame = {...picture(data, ref), aspect}
+      } catch (error) {
+        if (error.code === 'ENOENT' && !exists(join(dir, 'generations', ref.id, filenames.state)) &&
+            options.inspectCartridge?.({dir, index, previous, row, positions}) === true)
+          return {action:'Adopt save', revision, ref}
+        throw error
+      }
+    }
+
+    // A manual-only game can show its first readable slot without selecting it for launch.
+    function describe(target, entry) {
+      if (!entry) return null
+      try {
+        const data = readPosition(target)
+        if (!frame && Number.isInteger(target)) frame = {...picture(data, entry.ref), aspect}
+        return {...entry, capturedAt:data.manifest.capturedAt}
+      } catch (error) {
+        if (error.code === 'EINCOMPATIBLE') return {...entry, incompatible:true}
+        if (Number.isInteger(target)) return {...entry, damaged:true}
+        throw error
+      }
+    }
+    const slots = index.slots.map((slot, i) => describe(i + 1, slot))
+    return {action:ref ? 'Resume' : 'Saves', revision, ref, frame, slots,
+      undo:describe('undo', undo && {ref:undo}), preReset:describe('preReset', preReset && {ref:preReset})}
+  }
+
+  function read({root, row, available = true, tag, busy}) {
+    if (!available || !hasSystem(row.game.system)) return {action:'Unavailable'}
+    if (busy) return {action:'Busy'}
+    const profile = profileFor(row.game.system)
+    let before, file
+    try {
+      if (!row.path || (row.key && row.key !== gameKey(row.game))) return {action:'Locate'}
+      before = fs.lstatSync(row.path, {bigint:true})
+      file = profile.probe(row.path, {noFollow:true})
+      checkGame(file.identity, row.game)
+    } catch { return {action:'Locate'} }
+
+    let result
     try {
       const current = inspect(root, row)
-      if (tag !== undefined && tag !== current.tag) throw Error('Preview changed.')
-      const data = current.index && positions.read(current.dir, current.index)
-      if (data && tagFor(root, row) !== current.tag) throw Error('Preview changed.')
-      const reason = data ? 'ready' : current.reason ?? 'damaged-checkpoint'
-      const action = rowAction(row, {available, recovery: {reason}})
-      return {action, frame: action === 'Resume' ? picture(data, data.ref) : undefined}
-    } catch {
-      return {action: rowAction(row, {available, recovery: {reason: 'damaged-checkpoint'}})}
-    }
+      if (tag !== undefined && tag !== current.tag) return {action:'Recover'}
+      if (current.index && !current.index.migration && (row.legacy || flatSave(root, row.game)))
+        return {action:'Recover'}
+      result = current.index ? saved(current, row, file.rom, profile.aspect) :
+        {action:current.reason === 'new' ? 'Play' : 'Recover'}
+      if (tagFor(root, row) !== current.tag) return {action:'Recover'}
+    } catch { return {action:'Recover'} }
+    try {
+      const after = fs.lstatSync(row.path, {bigint:true})
+      if (before.dev !== after.dev || before.ino !== after.ino || before.ctimeNs !== after.ctimeNs)
+        return {action:'Locate'}
+    } catch { return {action:'Locate'} }
+    return result
   }
   return Object.freeze({tagFor, read})
 }

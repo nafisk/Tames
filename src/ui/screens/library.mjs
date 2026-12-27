@@ -1,5 +1,6 @@
 import {textField} from '../field.mjs'
 import {menu} from '../menu.mjs'
+import {libraryDecision} from '../decision.mjs'
 
 const consoleTitles = {gba:'Game Boy Advance', gbc:'Game Boy Color', gb:'Game Boy'}
 const paint = {kind:'paint'}
@@ -281,13 +282,60 @@ const sorts = [
 ]
 
 // The candidate controller supplies a snapshot query and a lease-backed writer.
-export function libraryV2({system, query, rememberView, selected, search, back = 'console'}) {
+export function libraryV2({system, query, rememberView, selected, search, back = 'console',
+  read, tagFor = row => row.key, changed = () => {}, locate, flags = {},
+  unavailable = 'The emulator is unavailable. Run npm run core and try again.'}) {
   let {rows, sort, index, scroll} = query({selectedKey:selected})
   let field = search ? textField('', 256) : undefined
   let choices, warning, count = 12
   const key = () => rows[index]?.key ?? null
   let anchor = {selectedKey:key(), scroll, count}
   let saved = {sort, selectedKey:key(), scroll}
+
+  let preview, request, notice, closed = false
+  function inspect(force = false, retry = true) {
+    const row = rows[index]
+    if (closed || !read || (!force && request && request.key === key())) return
+    request?.controller.abort()
+    preview = notice = request = undefined
+    if (!row) return
+    const job = request = {key:row.key,controller:new AbortController()}
+    job.ready = (async () => {
+      let result
+      try {
+        job.tag = tagFor(row)
+        result = await read(row,job.tag,job.controller.signal)
+        if (closed || request !== job) return
+        if (job.tag !== tagFor(row)) {
+          if (retry) {
+            inspect(true,false)
+            return request.ready
+          }
+          result = {action:'Busy'}
+        }
+      } catch { result = null }
+      if (closed || request !== job) return
+      preview = result ?? {action:'Recover'}
+      if (preview.action === 'Busy') notice = 'The save is in use. Try again after detaching.'
+      changed()
+    })()
+  }
+  inspect()
+
+  async function select() {
+    const row = rows[index], job = request
+    const {kind} = libraryDecision(preview)
+    if (!kind || !row || !job) return
+    if (kind === 'retry') { inspect(true); return paint }
+    if (kind === 'details') { notice = unavailable; return paint }
+    await remember()
+    if (closed || request !== job || warning) return paint
+    if (job.tag !== tagFor(row)) { inspect(true); return paint }
+    if (kind === 'locate' && locate) return locate(row)
+    if (kind === 'play') return {kind, id:row.game.system + ':' + row.game.digest, flags,
+      revision:preview.revision, ref:preview.ref}
+    return {kind,entry:row}
+  }
 
   function unchanged(selectedKey, top) {
     return sort === saved.sort && selectedKey === saved.selectedKey && top === saved.scroll
@@ -303,6 +351,7 @@ export function libraryV2({system, query, rememberView, selected, search, back =
     const view = query({sort:next, selectedKey:anchor.selectedKey, previousIndex:index, pageSize:count,
       scroll:top, search:field?.value})
     ;({rows, sort, index, scroll} = view)
+    inspect()
     return paint
   }
 
@@ -326,7 +375,7 @@ export function libraryV2({system, query, rememberView, selected, search, back =
   }
 
   async function handle(command) {
-    if (!command) return
+    if (closed || !command) return
     if (choices) {
       if (command.type !== 'cancel') return choices.handle(command)
       choices = undefined
@@ -349,13 +398,16 @@ export function libraryV2({system, query, rememberView, selected, search, back =
       warning = undefined
       index = Math.max(0, Math.min(rows.length - 1, move[name]))
       scroll = Math.min(index, Math.max(scroll, index - count + 1))
+      inspect()
       return paint
     }
-    if (command.repeated || field) return
+    if (command.repeated) return
     if (warning && name === 'return') {
       await remember()
       return paint
     }
+    if (name === 'return' && rows.length) return select()
+    if (field) return
     if (name === '/') {
       warning = undefined
       anchor = {selectedKey:key(), scroll, count}
@@ -381,23 +433,36 @@ export function libraryV2({system, query, rememberView, selected, search, back =
     if (choices) return choices.model
     const radius = Math.max(64, count)
     const start = Math.max(0, index - radius)
-    const items = rows.slice(start, index + radius + 1).map(row => row.duplicate
-      ? {label:row.label + ' · ' + row.id, shortLabel:row.id} : {label:row.label})
-    if (!field && !rows.length) items.push({label:'+ Add game', accent:true})
+    const items = rows.slice(start, index + radius + 1).map(row => ({
+      label:row.duplicate ? row.label + ' · ' + row.id : row.label, libraryTitle:true
+    }))
+    const row = rows[index]
+    const action = row ? libraryDecision(preview) : !field ? {verb:'Add'} : {}
+    if (row) items[index-start].action = action.label
+    else if (!field) items.push({label:'+ Add game', accent:true})
+    const frame = (action.verb === 'Resume' || action.kind === 'saves') && preview.frame
+    const aside = frame ? {art:'frame',frame,
+      label:'Saved '+new Date(frame.capturedAt).toISOString().slice(0,16).replace('T',' ')+' UTC',
+      duration:'Played '+formatPlayTime(frame.activeMs)}
+      : action.verb === 'Play' ? {art:'cartGBA'} : undefined
+    const enter = action.verb && {key:'Enter',label:action.verb}
+    const exit = {key:'Esc',label:field ? 'Clear search' : 'Back'}
+    const footer = warning ? [{key:'Enter', label:'Retry'}, {key:'Esc', label:'Leave anyway'}] :
+      [enter, ...(!field && row ? [{key:'A',label:'Add'},{key:'S',label:'Sort'},{key:'/',label:'Search'}] : []),exit].filter(Boolean)
     return {
       title:consoleTitles[system] ?? system.toUpperCase(),
       kickerRight:sorts.find(item => item.id === sort).label, warning,
       items, itemOffset:start, total:rows.length || items.length, selected:Math.max(0, index), top:scroll,
-      subtitle:field && !rows.length ? 'No matching games' : undefined,
+      subtitle:!rows.length ? (field ? 'No matching games' : 'Choose a .'+system+' file.') : undefined,
       field:field?.cursor, placeholder:'Filter games…',
-      footer:field ? [{key:'Esc', label:'Clear search'}] :
-        warning ? [{key:'Enter', label:'Retry'}, {key:'Esc', label:'Leave anyway'}] :
-        [{key:'S', label:'Sort'}, {key:'/', label:'Search'}, {key:'Esc', label:'Back'}]
+      aside, notice, footer, shortcuts:{full:footer,short:warning ? footer : [enter,exit].filter(Boolean)}
     }
   }
 
   return {
     screen:'library', system, handle, remember,
+    get ready() { return request?.ready },
+    close() { closed = true; request?.controller.abort() },
     get owner() { return field ? 'field' : 'menu' },
     get selected() { return key() },
     get model() { return model() },

@@ -4,9 +4,9 @@ import {home} from '../data/root.mjs'
 import {gameKey, peekCatalog as peek} from '../data/library/catalog.mjs'
 import {removeGame} from '../data/library/activity.mjs'
 import {displayNameForPath} from '../data/library/managed.mjs'
-import {browse, locate as locateGame, rememberView} from '../data/library/query.mjs'
+import {browse, consoleQuery, locate as locateGame, rememberView, rememberConsoleView, saveConsoleView} from '../data/library/query.mjs'
 import {pastedPath} from '../data/library/import.mjs'
-import {loadPreview, previewSelection as preview, previewTag} from '../data/preview.mjs'
+import {loadPreview, previewSelection as preview, previewTag, previewServiceV2} from '../data/preview.mjs'
 import {repairLibrary as repair} from '../data/launch.mjs'
 import {resolveLaunch} from './launch.mjs'
 import {inspectBuild} from './probe.mjs'
@@ -18,7 +18,7 @@ import {menuShortcuts} from '../ui/menu.mjs'
 import {candidatePauseMenu} from '../ui/screens/pause.mjs'
 import {candidateSlotsMenu} from '../ui/screens/slots.mjs'
 import {consoleMenu as consoles} from '../ui/screens/console.mjs'
-import {library as showLibrary, differentGame} from '../ui/screens/library.mjs'
+import {library as showLibrary, libraryV2, differentGame} from '../ui/screens/library.mjs'
 import {addGameScreen as add} from '../ui/screens/add.mjs'
 import {reviewAdd} from '../ui/screens/import.mjs'
 import {picker as pick} from '../ui/screens/picker.mjs'
@@ -179,6 +179,12 @@ export function libraryActions({resolve = resolveLaunch, exists = existsSync, pe
 }
 
 export const libraryPages = libraryActions()
+
+export function candidateLibrary({catalog, system, root = home, lease, build, available, ...options}) {
+  return libraryV2({system, query:consoleQuery(catalog,system),
+    rememberView:view => lease ? saveConsoleView(lease,system,view) : rememberConsoleView(root,system,view),
+    ...previewServiceV2(root,{build,available}), ...options})
+}
 
 // Only the private composition supplies the candidate settings and save pages.
 export function candidatePages({settingsMenu:openSettings, ...services}) {
