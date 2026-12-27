@@ -33,7 +33,8 @@ function special(mode) {
   return type && type !== 0x8000 && type !== 0x4000
 }
 
-function checkExtra(fields) {
+function checkExtra(fields, offset) {
+  let unicode
   for (let i = 0; i < fields.length;) {
     if (i + 4 > fields.length) invalid()
     const id = fields.readUInt16LE(i)
@@ -43,8 +44,13 @@ function checkExtra(fields) {
     if (i + length > fields.length || id === 1 || id === 0x9901 || id === 0x0017 ||
         (id === 0x000d && length > 12) ||
         (id === 0x756e && (length !== 14 || special(fields.readUInt16LE(i + 4))))) invalid()
+    if (id === 0x7075) {
+      if (unicode || !length) invalid()
+      unicode = {offset: offset + i, length}
+    }
     i += length
   }
+  return unicode
 }
 
 function checkDescriptor(source, entry, limit) {
@@ -93,14 +99,15 @@ function member(source, header, nameOffset, limit) {
   if (end > limit) invalid()
   const name = source.read(nameOffset, nameLength)
   if (!name.equals(source.read(offset + 30, nameLength))) invalid()
-  checkExtra(source.read(nameOffset + nameLength, extraLength))
-  checkExtra(source.read(localExtraOffset, localExtraLength))
+  const extraOffset = nameOffset + nameLength
+  const unicode = checkExtra(source.read(extraOffset, extraLength), extraOffset)
+  const localUnicode = checkExtra(source.read(localExtraOffset, localExtraLength), localExtraOffset)
   const directory = name.at(-1) === 47 || name.at(-1) === 92
   if (directory ? (size || crc || (mode & 0xf000) === 0x8000)
     : ((attributes & 16) || (mode & 0xf000) === 0x4000 || /\.zip$/i.test(name.toString('latin1')))) invalid()
 
   return {offset, start, end, flags, method, crc, compressed, size, directory,
-    nameOffset, nameLength, extraLength, localExtraOffset, localExtraLength}
+    nameOffset, nameLength, unicode, localUnicode}
 }
 
 export function zipDirectory(source) {

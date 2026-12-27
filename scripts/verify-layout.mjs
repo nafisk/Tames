@@ -5,8 +5,8 @@ import {lstatSync} from 'node:fs'
 import {basename, join} from 'node:path'
 import {writerHistory} from './history.mjs'
 
-export const recordedStep = 90
-const steps = [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, 32, 37, 38, 39, 40, 41, 42, 43, 46, 47, 49, 50, 51, 55, 56, 57, 59, 61, 63, 65, 71, 75, 76, 80, 83, 86, 87, 89, 90, 101]
+export const recordedStep = 91
+const steps = [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, 32, 37, 38, 39, 40, 41, 42, 43, 46, 47, 49, 50, 51, 55, 56, 57, 59, 61, 63, 65, 71, 75, 76, 80, 83, 86, 87, 89, 90, 91, 101]
 
 // Step, destination directory, original paths. Zero keeps the entire path.
 const originals = [
@@ -170,7 +170,8 @@ const additions = [
   [0, '', 'src/data/library/paths.mjs tests/data/paths.test.mjs', 86],
   [0, '', 'src/data/library/directory.mjs src/data/library/list-worker.mjs tests/data/directory.test.mjs', 87],
   [0, '', 'src/data/library/source.mjs tests/data/source.test.mjs', 89],
-  [0, '', 'src/data/library/zip-directory.mjs tests/data/zip-directory.test.mjs tests/fixtures/archive.mjs', 90]
+  [0, '', 'src/data/library/zip-directory.mjs tests/data/zip-directory.test.mjs tests/fixtures/archive.mjs', 90],
+  [0, '', 'src/data/library/zip-names.mjs tests/data/zip-names.test.mjs', 91]
 ]
 
 export function sourcePath(file) {
