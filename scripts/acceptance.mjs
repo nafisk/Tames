@@ -20,7 +20,7 @@ export const installed = [
 ]
 export const hardware = [
   pty('matrix','--live'), measure('--stall','--device'),
-  ['.native/check-pcm','--device'], ['npm','run','test:audio'],
+  ['.native/check-pcm','--device'], ['.native/check-pcm-v2','--device'], ['npm','run','test:audio'],
   ['caffeinate','-i','npm','run','test:audio','--','--endurance']
 ]
 

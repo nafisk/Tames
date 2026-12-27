@@ -8,6 +8,8 @@
 #include <dlfcn.h>
 #include <math.h>
 #include <mach/mach_time.h>
+#include <pthread.h>
+#include <pthread/qos.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <sched.h>
@@ -18,6 +20,7 @@ _Static_assert((CAPACITY & MASK) == 0, "Ring capacity must be a power of two");
 _Static_assert(ATOMIC_INT_LOCK_FREE == 2, "The audio thread needs lock-free counters");
 
 static AudioUnit unit;
+static pthread_override_t producer_qos;
 static unsigned sink;
 static double rate;
 static int16_t queue[CAPACITY][2];
@@ -341,10 +344,7 @@ void sound_speed(unsigned speed) {
     unsigned next = speed == 4 ? 4 : 1;
     if (factor == next) return;
     bool restore_drift = adaptive;
-    unsigned previous = sink, gain = volume;
-    sound_close();
-    if (previous != SOUND_SILENT) sound_configure(previous, rate, gain);
-    factor = next;
+    sound_start(sink, rate, volume, next);
     sound_drift(restore_drift);
 }
 
@@ -395,6 +395,10 @@ int sound_submit(const int16_t *stereo, unsigned bytes) {
 }
 
 void sound_close(void) {
+    if (producer_qos) {
+        pthread_override_qos_class_end_np(producer_qos);
+        producer_qos = NULL;
+    }
     atomic_fetch_add(&stream, 1);
     unwatch_output();
     if (unit) {
@@ -423,6 +427,10 @@ int sound_start(unsigned kind, double sample_rate, unsigned percent, unsigned sp
     sound_close();
     int result = sound_configure(kind, sample_rate, percent);
     if (!result) factor = speed;
+    // The callback depends on the runner waking in time to supply its next burst.
+    // Keep the override on the producer only. If unavailable, playback still works.
+    if (!result && sink == SOUND_DEVICE)
+        producer_qos = pthread_override_qos_class_start_np(pthread_self(), QOS_CLASS_USER_INTERACTIVE, 0);
     return result;
 }
 

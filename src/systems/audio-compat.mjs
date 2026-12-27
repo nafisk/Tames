@@ -19,5 +19,5 @@ export const audioOptions = Object.freeze({
 // The digest itself is supplied to audio-build.c only after checking the staged bytes.
 export const expectedAudioBuild = Object.freeze({
   abi: audioOptions.abi,
-  inputs: 'ad60012070a6a4ebcff0146e920f1f056a6ac3e6460ba36324011102b23a2b09'
+  inputs: '30eebc1a2243b10f23e5f58e179f4ef26b327802718585b506145790b513bd4a'
 })
