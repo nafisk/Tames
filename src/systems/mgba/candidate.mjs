@@ -1,7 +1,7 @@
-import {cartridgeSeed, maxStateBytes, memoryKind} from './state.mjs'
+import {cartridgeSeed, maxStateBytes, memoryKind, verifyStateRom} from './state.mjs'
 import {readRam, readClock, restoreMemory, captureNative} from './mgba.mjs'
-import {verifyCandidateBuild} from './compat.mjs'
-import {checksum, fields, gbaSave} from '../../contracts/records.mjs'
+import {compatibleSources, verifyCandidateBuild} from './compat.mjs'
+import {checksum, fields, fingerprintId, gbaSave} from '../../contracts/records.mjs'
 import {sealSnapshot, verifySnapshot} from '../../contracts/snapshot.mjs'
 import {validateGba} from '../identity.mjs'
 import {gba} from '../profile.mjs'
@@ -120,8 +120,13 @@ export function openCandidateGba(bind, rom, {civilTime} = {}) {
         live()
         cold = false
         try {
-          verifySource(snapshot, this.describe())
+          const source = fingerprintId(snapshot.build)
+          const routes = compatibleSources(game.system, fingerprintId(build))
+          if (!routes.some(route => route.fingerprint === source && route.loader === 'gba-v11'))
+            throw Object.assign(Error('Unsupported save build.'), {code:'EINCOMPATIBLE'})
+          verifySource(snapshot, {...this.describe(), build:snapshot.build})
           const {state, frame, battery = Buffer.alloc(0), clock = null} = snapshot.payloads
+          verifyStateRom(state, cartridge)
           core.gba_close()
           acquired = false
           haveFrame = false

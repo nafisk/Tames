@@ -17,6 +17,10 @@ export function runTrial(request, signal) {
       '--allow-fs-read='+local('./trial.mjs'), '--allow-fs-read='+local('../contracts/'),
       '--allow-fs-read='+local('../systems/'), '--allow-fs-read='+local('../../.native/'+bridge)]
   })
+  return receiveTrial(child, request, signal)
+}
+
+export function receiveTrial(child, request, signal) {
   return new Promise((resolve,reject) => {
     const failure = () => Object.assign(Error('Could not verify this save.'),{code:'ETRIAL'})
     let answer, failed = false
@@ -103,7 +107,11 @@ async function check(request) {
   const open = () => adapter.open(rom,{boundary:identity})
   if (kind === 'adopt') return {ticket,result:inspectCartridge({profile,open},rom,input)}
   checkBoundary(boundaryIdentity(input.game,input.build),identity)
-  const player = open()
+  return restoreTrial(open(), ticket, input)
+}
+
+// Capture the destination's own serialization without running one frame.
+export function restoreTrial(player, ticket, input) {
   try {
     const frame = player.restore(input)
     const snapshot = player.capture()
@@ -113,13 +121,13 @@ async function check(request) {
   } finally { player.close() }
 }
 
-if (import.meta.main) {
+export function serveTrial(verify) {
   if (!process.send || process.argv.length !== 2 || !process.permission ||
       ['fs.read','fs.write','child','worker','net'].some(scope => process.permission.has(scope)))
     throw Error('Private read-only trial required.')
   process.once('message',async request => {
     try {
-      const reply = await check(request)
+      const reply = await verify(request)
       if (process.connected) process.send(reply,error => {
         if (error) process.exitCode = 1
         if (process.connected) process.disconnect()
@@ -130,3 +138,5 @@ if (import.meta.main) {
     }
   })
 }
+
+if (import.meta.main) serveTrial(check)
