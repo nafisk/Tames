@@ -1,6 +1,13 @@
 import test from 'node:test'
 import {candidatePages,libraryActions,libraryPages} from '../../src/app/library.mjs'
 import {candidateSettings} from '../../src/app/graphics-settings.mjs'
+import {candidateRecovery} from '../../src/app/recovery.mjs'
+import {candidateRecoveryMenu} from '../../src/ui/screens/recovery.mjs'
+import {openWriter} from '../../src/data/upgrade/replay.mjs'
+import {pastedPath} from '../../src/data/library/import.mjs'
+import {testRom} from '../../src/diagnostics/test-rom.mjs'
+import {identifyGba} from '../../src/systems/identity.mjs'
+import {registry} from '../../src/systems/registry.mjs'
 import {recoveryFailure} from '../../src/data/storage/recovery.mjs'
 import {navigation, playSession, recoveryMenu} from '../../src/app/routes.mjs'
 import {execFileSync} from 'node:child_process'
@@ -639,6 +646,109 @@ test('settings and setup use supplied reports and distinguish untested audio fro
   }})
   assert.equal(setup.report.audio.status,'available')
   assert.equal(press(setup,'return').kind,'retry-setup')
+})
+
+test('candidate recovery confirms the exact dated choice and retries only its publication', async () => {
+  const calls = []
+  const choices = ['a','b'].map((c,i) => ({ref:{id:c.repeat(32), hash:c.repeat(64)},
+    fingerprint:c.repeat(64), capturedAt:Date.UTC(2026,5,20-i), frameNumber:42-i,
+    activeMs:700-i, revision:3, tag:'private-' + i}))
+  let pending = false, retries = 0
+  const owner = {
+    inspect:() => ({report:recoveryFailure('conflict'), choices, pending}),
+    async restore(request) {
+      calls.push(request)
+      pending = true
+      return {outcome:'uncertain'}
+    },
+    async retry() {
+      calls.push('retry')
+      return ++retries === 1 ? {outcome:'uncertain'} :
+        {outcome:'completed', ref:choices[1].ref, backup:'/backup'}
+    }
+  }
+  let page = candidateRecoveryMenu({entry:{game:identity}, owner, close:() => calls.push('close'),
+    pathField:options => pathField({...options, parse:pastedPath})})
+  assert.equal(page.model.items[page.model.selected].id, 'cancel')
+  const text = menuText(page)
+  for (const choice of choices) {
+    assert.ok(text.includes(new Date(choice.capturedAt).toLocaleString().replace(/\s+/g,' ')))
+    assert.ok(text.includes('Frame ' + choice.frameNumber))
+    assert.ok(!JSON.stringify(page.model).includes(choice.tag))
+  }
+  async function chooseOlder() {
+    press(page,'down')
+    press(page,'down')
+    const field = press(page,'return')
+    assert.equal(field.owner,'field')
+    assert.equal((await press(field,'return')).kind,'paint')
+    await field.handle({type:'paste',text:'/backup'})
+    const prompt = await press(field,'return')
+    assert.match(menuText(prompt),/Frame 41.*\/backup.*automatic position/)
+    assert.equal(prompt.model.items[prompt.model.selected].id,'cancel')
+    return prompt
+  }
+  page = await press(await chooseOlder(),'return')
+  assert.deepEqual(calls,[])
+  const prompt = await chooseOlder()
+  assert.deepEqual(calls,[])
+  press(prompt,'down')
+  const first = press(prompt,'return')
+  assert.equal(press(prompt,'return'),first)
+  page = await first
+  assert.deepEqual(calls,[{choice:choices[1], destination:'/backup', confirmed:'restore-earlier'}])
+  for (let i = 0; i < 2; i++) {
+    assert.deepEqual(page.model.items.map(row => row.id),['cancel','retry'])
+    assert.equal(page.model.selected,0)
+    press(page,'down')
+    page = await press(page,'return')
+  }
+  assert.equal(page.recovered,true)
+  assert.deepEqual(page.ref,choices[1].ref)
+  assert.equal(page.backup,'/backup')
+  assert.deepEqual(calls.slice(1),['retry','retry','close'])
+})
+
+test('candidate recovery only inspects or copies untrusted saves and releases the existing lock', async t => {
+  const f = storageFixture(t)
+  const root = fs.realpathSync(f.dir)
+  fs.chmodSync(root,0o700)
+  const rom = testRom(), path = join(f.root,'fixture.gba')
+  fs.writeFileSync(path,rom)
+  const game = identifyGba(rom)
+  const options = {root, entry:{game,path}, systems:registry, run:assert.fail, present:assert.fail}
+  await assert.rejects(candidateRecovery(options),/Storage preparation required/)
+  assert.deepEqual(f.snapshot(),[])
+  const lease = await openWriter(root)
+  try {
+    const [lock] = lease.claim({games:[game]}).sessions.values()
+    fs.writeFileSync(join(lock.dir,'game.json'),'damaged',{mode:0o600})
+  } finally { lease.close() }
+  const before = f.snapshot()
+  const page = await candidateRecovery(options)
+  t.after(() => page.close())
+  await assert.rejects(candidateRecovery(options),{code:'EBUSY'})
+  assert.deepEqual(page.model.items.map(row => row.id),['cancel','inspect','copy'])
+  press(page,'down')
+  const info = press(page,'return')
+  assert.match(menuText(info),/Game gba/)
+  const copy = cancel(info)
+  press(copy,'end')
+  const field = press(copy,'return')
+  const destination = join(f.root,'copy')
+  await field.handle({type:'paste',text:destination})
+  const done = await press(field,'return')
+  assert.match(done.model.warning,/Playability is unverified/)
+  assert.equal(fs.readFileSync(join(destination,'game','game.json'),'utf8'),'damaged')
+  assert.equal((await cancel(done)).kind,'library')
+  await page.close()
+  rom[30000] ^= 1
+  fs.writeFileSync(path,rom)
+  const again = await candidateRecovery(options)
+  assert.match(again.model.description,/another game/)
+  assert.deepEqual(again.model.items.map(row => row.id),['cancel','inspect','copy'])
+  assert.equal((await press(again,'return')).kind,'library')
+  assert.deepEqual(f.snapshot(),before)
 })
 
 test('an offline recovery trial gets a separate confirmation and closes its owner once',async () => {

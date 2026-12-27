@@ -11,14 +11,18 @@ import {trialService} from '../../../src/data/storage/trial.mjs'
 import {mgba} from '../../fixtures/mgba.mjs'
 import {keypadRom} from '../../fixtures/keypad.mjs'
 import {storageFixture, snapshot} from '../../fixtures/storage.mjs'
-import {build, game, capture} from '../../fixtures/records.mjs'
+import {build, game, capture, savedMoment} from '../../fixtures/records.mjs'
+import {memoryPaint} from '../../fixtures/presentation.mjs'
+import {expectedBuild} from '../../../src/systems/mgba/compat.mjs'
 import {lockGame} from '../../../src/data/lock.mjs'
 import {archivePrivate} from '../../../src/data/files.mjs'
-import {checkpointIndex, initializeIndex, publishIndex} from '../../../src/data/storage/index.mjs'
+import {checkpointIndex, classifyIndexesV2, initializeIndex, publishIndex} from '../../../src/data/storage/index.mjs'
 import {stageGeneration} from '../../../src/data/storage/generation.mjs'
-import {checksum} from '../../../src/contracts/records.mjs'
-import {encodeRecord} from '../../../src/data/storage/schema.mjs'
-import {inspectRecovery, openFailure, readRecoveryChoice, recoveryFailure, restoreEarlier} from '../../../src/data/storage/recovery.mjs'
+import {checksum, fingerprintId} from '../../../src/contracts/records.mjs'
+import {emptyIndexV2, encodeRecord, indexV2Codec} from '../../../src/data/storage/schema.mjs'
+import {positionReader, readGeneration} from '../../../src/data/storage/read.mjs'
+import {historyRecoveryV2, inspectRecovery, inspectRecoveryV2, openFailure, readRecoveryChoice,
+  readResumeV2, recoveryFailure, restoreEarlier} from '../../../src/data/storage/recovery.mjs'
 
 function trialFixture(t) {
   const f = storageFixture(t)
@@ -451,4 +455,418 @@ for (const after of [false,true]) test('interrupted predecessor recovery resolve
       assert.deepEqual(fs.readFileSync(f.file(1)),capture(1).payloads.state)
     } finally { lock.close() }
   }
+})
+
+const v2OlderBuild = expectedBuild
+const v2NewerBuild = {...expectedBuild, options: checksum('p073-newer-build')}
+const v2Route = item => ({fingerprint: fingerprintId(item), loader: 'gba-v11'})
+const v2Compat = (system, destination) => system === 'gba' &&
+  [v2OlderBuild, v2NewerBuild].some(item => fingerprintId(item) === destination)
+  ? [v2Route(v2OlderBuild), v2Route(v2NewerBuild)] : []
+
+function v2Moment(targetBuild, seed, capturedAt) {
+  const moment = savedMoment(targetBuild, seed, {clock: true})
+  moment.capturedAt = capturedAt
+  moment.payloads.clock.writeBigInt64LE(BigInt(seed * 60), 4)
+  return moment
+}
+
+function paintV2(picture) {
+  const pending = {...picture, action: 'frame', kind: 'first', epoch: 2, paneRevision: 3,
+    geometry: 3, sequence: 4, ticket: 5}
+  return {pending, receipt: memoryPaint(pending)}
+}
+
+function verifyProof({payloads}, ref) {
+  return {
+    id: ref.hash,
+    hashes: {
+      frame: checksum(payloads.frame),
+      battery: payloads.battery && checksum(payloads.battery),
+      clock: payloads.clock && checksum(payloads.clock)
+    }
+  }
+}
+
+function unresolvedV2(t, {verify, present} = {}) {
+  const f = storageFixture(t)
+  const lock = lockGame(game, f.dir)
+  t.after(() => lock.close({abandon: true}))
+  const olderMoment = v2Moment(v2OlderBuild, 10, 1700000000000)
+  const newerMoment = v2Moment(v2NewerBuild, 20, 1700000060000)
+  const slotMoment = v2Moment(v2NewerBuild, 30, 1700000010000)
+  const undoMoment = v2Moment(v2OlderBuild, 40, 1700000020000)
+  const preResetMoment = v2Moment(v2NewerBuild, 50, 1700000030000)
+  const [olderRef, newerRef, slotRef, undoRef, preResetRef] =
+    [olderMoment, newerMoment, slotMoment, undoMoment, preResetMoment].map(m => stageGeneration(lock, m))
+  const olderFp = fingerprintId(v2OlderBuild), newerFp = fingerprintId(v2NewerBuild)
+  const olderRow = {fingerprint: olderFp, current: olderRef, previous: null}
+  const newerRow = {fingerprint: newerFp, current: newerRef, previous: null}
+  const pins = {slots: [null, null, null, {name: 'Harbor', locked: true, ref: slotRef}],
+    undo: undoRef, preReset: preResetRef}
+  const previous = {...emptyIndexV2(game), revision: 1, histories: [olderRow],
+    automatic: {fingerprint: olderFp, ref: olderRef}, ...pins}
+  const base = {...emptyIndexV2(game), revision: 2, histories: [newerRow, olderRow],
+    automatic: 'unresolved', ...pins}
+  fs.writeFileSync(join(lock.dir, 'game.previous.json'), indexV2Codec.encode(previous), {mode: 0o600})
+  fs.writeFileSync(join(lock.dir, 'game.json'), indexV2Codec.encode(base), {mode: 0o600})
+  const reader = positionReader(v2OlderBuild, v2Compat)
+  const calls = {verify: 0, present: 0}, presented = []
+  const recovery = historyRecoveryV2(lock, {
+    positions: reader,
+    aspect: 3 / 2,
+    async verify(data, ref) { calls.verify++; return verify ? verify(data, ref) : verifyProof(data, ref) },
+    async present(picture) { calls.present++; presented.push(picture); return present ? present(picture) : paintV2(picture) }
+  })
+  return {
+    ...f, lock, base, previous, positions: reader, recovery, calls, presented,
+    older: {ref: olderRef, moment: olderMoment, fingerprint: olderFp, row: olderRow},
+    newer: {ref: newerRef, moment: newerMoment, fingerprint: newerFp, row: newerRow},
+    slot: {ref: slotRef, moment: slotMoment},
+    undo: {ref: undoRef, moment: undoMoment},
+    preReset: {ref: preResetRef, moment: preResetMoment},
+    dest: name => join(f.root, name),
+    olderChoice: () => recovery.inspect().choices.find(item => item.ref.id === olderRef.id)
+  }
+}
+
+function failSyncAfterPrimaryRename(t, lock) {
+  const primary = join(lock.dir, 'game.json')
+  const {renameSync, fsyncSync} = fs
+  const state = {renamed: false, failed: false}
+  const renameStub = t.mock.method(fs, 'renameSync', (from, to) => {
+    const result = renameSync(from, to)
+    if (to === primary) state.renamed = true
+    return result
+  })
+  const syncStub = t.mock.method(fs, 'fsyncSync', fd => {
+    if (state.renamed && !state.failed) {
+      state.failed = true
+      throw Error('Interrupted sync after primary rename.')
+    }
+    return fsyncSync(fd)
+  })
+  return {state, restore() { renameStub.mock.restore(); syncStub.mock.restore() }}
+}
+
+function assertRestoredOlder(f) {
+  const state = classifyIndexesV2(f.lock)
+  assert.equal(state.paired, true)
+  assert.equal(state.writable, true)
+  assert.equal(state.journal, false)
+  assert.deepEqual(state.previous.index, f.base)
+  const next = state.current.index
+  assert.equal(next.revision, f.base.revision + 1)
+  assert.deepEqual(next.automatic, {fingerprint: f.older.fingerprint, ref: f.older.ref})
+  assert.equal(next.histories.length, 2)
+  assert.deepEqual(next.histories.find(row => row.fingerprint === f.older.fingerprint), f.older.row)
+  assert.deepEqual(next.histories.find(row => row.fingerprint === f.newer.fingerprint), f.newer.row)
+  assert.deepEqual(next.slots, f.base.slots)
+  assert.deepEqual(next.undo, f.base.undo)
+  assert.deepEqual(next.preReset, f.base.preReset)
+  const ready = inspectRecoveryV2(f.lock, f.positions)
+  assert.equal(ready.reason, 'ready')
+  assert.deepEqual(ready.checkpoint.ref, f.older.ref)
+  assert.deepEqual(readResumeV2(f.lock, f.positions, ready).payloads, f.older.moment.payloads)
+  for (const item of [f.newer, f.slot, f.undo, f.preReset])
+    assert.deepEqual(readGeneration(f.lock, item.ref).payloads, item.moment.payloads)
+}
+
+test('v2 history recovery selects an older dated current and preserves other history, slots, undo and preReset', async t => {
+  const f = unresolvedV2(t)
+  const before = f.snapshot()
+  const shown = f.recovery.inspect()
+  assert.equal(shown.report.reason, 'conflict')
+  assert.ok(!shown.report.actions.includes('resume'))
+  assert.equal(shown.pending, false)
+  assert.equal(shown.choices.length, 2)
+  const olderChoice = shown.choices.find(item => item.ref.id === f.older.ref.id)
+  const newerChoice = shown.choices.find(item => item.ref.id === f.newer.ref.id)
+  assert.ok(olderChoice && newerChoice)
+  for (const [choice, item] of [[olderChoice, f.older], [newerChoice, f.newer]]) {
+    assert.deepEqual(choice.ref, item.ref)
+    assert.equal(choice.fingerprint, item.fingerprint)
+    assert.equal(choice.capturedAt, item.moment.capturedAt)
+    assert.equal(choice.frameNumber, item.moment.frameNumber)
+    assert.equal(choice.activeMs, item.moment.activeMs)
+    assert.equal(choice.revision, f.base.revision)
+    assert.ok(typeof choice.tag === 'string' && choice.tag.length > 0)
+  }
+  assert.notEqual(olderChoice.tag, newerChoice.tag)
+  assert.ok(olderChoice.capturedAt < newerChoice.capturedAt)
+  assert.deepEqual(f.calls, {verify: 0, present: 0})
+  assert.deepEqual(f.snapshot(), before)
+
+  const result = await f.recovery.restore({
+    choice: olderChoice, destination: f.dest('restored-backup'), confirmed: 'restore-earlier'
+  })
+  assert.equal(result.outcome, 'completed')
+  assert.deepEqual(result.ref, f.older.ref)
+  assert.equal(JSON.parse(fs.readFileSync(join(result.backup, 'backup.json'))).kind, 'unverified')
+  assert.deepEqual(fs.readFileSync(join(result.backup, 'game', 'game.json')), indexV2Codec.encode(f.base))
+  assert.deepEqual(f.calls, {verify: 1, present: 1})
+  const picture = f.presented[0]
+  assert.equal(picture.frameNumber, f.older.moment.frameNumber)
+  assert.equal(picture.frame.width, 240)
+  assert.equal(picture.frame.height, 160)
+  assert.equal(picture.frame.aspect, 3 / 2)
+  const shownFrame = Buffer.from(picture.frame.pixels.buffer, picture.frame.pixels.byteOffset,
+    picture.frame.pixels.byteLength)
+  assert.equal(checksum(shownFrame), checksum(f.older.moment.payloads.frame))
+  assertRestoredOlder(f)
+  const after = f.recovery.inspect()
+  assert.equal(after.pending, false)
+  assert.equal(after.report.reason, 'ready')
+})
+
+test('v2 history recovery supports cancellation, backup and rejects verify or backup failures', async t => {
+  let verifyOverride = (data, ref) => verifyProof(data, ref)
+  const f = unresolvedV2(t, {verify: (data, ref) => verifyOverride(data, ref)})
+  const before = f.snapshot()
+  const choice = f.olderChoice()
+
+  for (const confirmed of ['cancel', undefined]) {
+    const dest = f.dest('cancelled-' + String(confirmed))
+    await assert.rejects(() => f.recovery.restore({choice, destination: dest, confirmed}))
+    assert.equal(fs.existsSync(dest), false)
+  }
+  assert.deepEqual(f.calls, {verify: 0, present: 0})
+  assert.deepEqual(f.snapshot(), before)
+
+  const copied = f.recovery.backup(f.dest('manual-backup'))
+  assert.equal(JSON.parse(fs.readFileSync(join(copied.destination, 'backup.json'))).kind, 'unverified')
+  assert.deepEqual(fs.readFileSync(join(copied.destination, 'game', 'game.json')), indexV2Codec.encode(f.base))
+  assert.deepEqual(fs.readFileSync(join(copied.destination, 'game', 'generations', f.older.ref.id, 'state.bin')),
+    f.older.moment.payloads.state)
+  assert.deepEqual(fs.readFileSync(join(copied.destination, 'game', 'generations', f.newer.ref.id, 'state.bin')),
+    f.newer.moment.payloads.state)
+  assert.deepEqual(f.snapshot(), before)
+
+  const existing = f.dest('existing-backup')
+  fs.mkdirSync(existing, {mode: 0o700})
+  fs.writeFileSync(join(existing, 'keep.txt'), 'original')
+  for (const badDest of [existing, join(f.dir, 'inside-save')]) {
+    assert.throws(() => f.recovery.backup(badDest))
+    await assert.rejects(() => f.recovery.restore({choice, destination: badDest, confirmed: 'restore-earlier'}))
+  }
+  assert.equal(fs.readFileSync(join(existing, 'keep.txt'), 'utf8'), 'original')
+  assert.equal(fs.existsSync(join(f.lock.dir, 'transition.json')), false)
+  assert.equal(f.recovery.inspect().pending, false)
+  assert.deepEqual(f.snapshot(), before)
+
+  const badVerifiers = [
+    ['undef', () => undefined],
+    ['id', (data, ref) => ({...verifyProof(data, ref), id: f.newer.ref.hash})],
+    ['frame', (data, ref) => ({id: ref.hash, hashes: {...verifyProof(data, ref).hashes, frame: checksum('bad-frame')}})],
+    ['battery', (data, ref) => ({id: ref.hash, hashes: {...verifyProof(data, ref).hashes, battery: checksum('bad-battery')}})],
+    ['clock', (data, ref) => ({id: ref.hash, hashes: {...verifyProof(data, ref).hashes, clock: checksum('bad-clock')}})],
+    ['throw', () => { throw Error('Trial verification failed.') }]
+  ]
+  const presentsBefore = f.calls.present
+  for (const [label, failVerify] of badVerifiers) {
+    verifyOverride = failVerify
+    await assert.rejects(() => f.recovery.restore({
+      choice, destination: f.dest('bad-verify-' + label), confirmed: 'restore-earlier'
+    }))
+    assert.equal(f.calls.present, presentsBefore)
+    assert.equal(f.recovery.inspect().pending, false)
+    assert.deepEqual(f.snapshot(), before)
+  }
+})
+
+test('v2 history recovery rejects stale choices and mutations between selection and confirmation', async t => {
+  const f = unresolvedV2(t)
+  const before = f.snapshot()
+  const choice = f.olderChoice()
+
+  const badTagDest = f.dest('stale-tag')
+  await assert.rejects(() => f.recovery.restore({
+    choice: {...choice, tag: 'stale-tag'}, destination: badTagDest, confirmed: 'restore-earlier'
+  }))
+  assert.equal(fs.existsSync(badTagDest), false)
+  assert.deepEqual(f.calls, {verify: 0, present: 0})
+  assert.deepEqual(f.snapshot(), before)
+
+  const edited = structuredClone(f.base)
+  edited.revision++
+  edited.slots[3].name = 'Changed'
+  fs.writeFileSync(join(f.lock.dir, 'game.previous.json'), indexV2Codec.encode(f.base), {mode: 0o600})
+  fs.writeFileSync(join(f.lock.dir, 'game.json'), indexV2Codec.encode(edited), {mode: 0o600})
+  const afterIndexEdit = f.snapshot()
+  const editedDest = f.dest('mutated-index')
+  await assert.rejects(() => f.recovery.restore({choice, destination: editedDest, confirmed: 'restore-earlier'}))
+  assert.equal(fs.existsSync(editedDest), false)
+  assert.deepEqual(f.calls, {verify: 0, present: 0})
+  assert.deepEqual(f.snapshot(), afterIndexEdit)
+
+  const damaged = unresolvedV2(t)
+  const choiceBeforeDamage = damaged.olderChoice()
+  fs.unlinkSync(join(damaged.lock.dir, 'generations', damaged.older.ref.id, 'state.bin'))
+  const afterDamage = damaged.snapshot()
+  const damagedDest = damaged.dest('mutated-generation')
+  await assert.rejects(() => damaged.recovery.restore({
+    choice: choiceBeforeDamage, destination: damagedDest, confirmed: 'restore-earlier'
+  }))
+  assert.equal(fs.existsSync(damagedDest), false)
+  assert.deepEqual(damaged.calls, {verify: 0, present: 0})
+  assert.deepEqual(damaged.snapshot(), afterDamage)
+
+  let racedSnapshot
+  const raced = unresolvedV2(t, {
+    async verify(data, ref) {
+      const changed = structuredClone(raced.base)
+      changed.revision++
+      changed.slots[3].name = 'Raced'
+      fs.writeFileSync(join(raced.lock.dir, 'game.previous.json'), indexV2Codec.encode(raced.base), {mode: 0o600})
+      fs.writeFileSync(join(raced.lock.dir, 'game.json'), indexV2Codec.encode(changed), {mode: 0o600})
+      racedSnapshot = raced.snapshot()
+      return verifyProof(data, ref)
+    }
+  })
+  await assert.rejects(() => raced.recovery.restore({
+    choice: raced.olderChoice(), destination: raced.dest('raced-verify'), confirmed: 'restore-earlier'
+  }))
+  assert.equal(fs.existsSync(join(raced.lock.dir, 'transition.json')), false)
+  assert.deepEqual(raced.snapshot(), racedSnapshot)
+})
+
+test('v2 history recovery rejects bad or unconfirmed presentation frames', async t => {
+  let alterPresent = () => {}
+  const f = unresolvedV2(t, {present(picture) { const proof = paintV2(picture); alterPresent(proof); return proof }})
+  const before = f.snapshot()
+  const choice = f.olderChoice()
+  const badFrames = [
+    ({pending}) => {
+      const pixels = pending.frame.pixels.slice()
+      pixels[0] ^= 1
+      pending.frame = {...pending.frame, pixels}
+    },
+    ({pending}) => { pending.frameNumber++ },
+    ({pending}) => { pending.frame = {...pending.frame, aspect: 1} },
+    ({receipt}) => { receipt.accepts = false },
+    ({receipt}) => { receipt.submitted = false },
+    ({receipt}) => { receipt.tiny = true },
+    ({receipt}) => { receipt.ticket++ },
+    () => { throw Error('Display disconnected.') }
+  ]
+  for (const [i, alter] of badFrames.entries()) {
+    alterPresent = alter
+    await assert.rejects(() => f.recovery.restore({
+      choice, destination: f.dest('bad-frame-' + i), confirmed: 'restore-earlier'
+    }))
+    assert.equal(fs.existsSync(join(f.lock.dir, 'transition.json')), false)
+    assert.equal(f.recovery.inspect().pending, false)
+    assert.equal(f.recovery.inspect().report.reason, 'conflict')
+    assert.deepEqual(f.snapshot(), before)
+  }
+})
+
+test('v2 history recovery retries twice after fsync failure post-rename and preserves conflicting evidence', async t => {
+  const f = unresolvedV2(t)
+  const choice = f.olderChoice()
+  const fault = failSyncAfterPrimaryRename(t, f.lock)
+  let first
+  try {
+    first = await f.recovery.restore({choice, destination: f.dest('retry-backup'), confirmed: 'restore-earlier'})
+  } finally { fault.restore() }
+  assert.equal(fault.state.renamed, true)
+  assert.equal(fault.state.failed, true)
+  assert.equal(first.outcome, 'uncertain')
+  assert.ok(first.backup && fs.existsSync(join(first.backup, 'backup.json')))
+  assert.equal(fs.existsSync(join(f.lock.dir, 'transition.json')), true)
+  const pendingView = f.recovery.inspect()
+  assert.equal(pendingView.pending, true)
+  assert.equal(pendingView.report.reason, 'uncertain')
+  assert.deepEqual(pendingView.choices, [])
+
+  const blockedDest = f.dest('while-pending')
+  await assert.rejects(() => f.recovery.restore({choice, destination: blockedDest, confirmed: 'restore-earlier'}))
+  assert.equal(fs.existsSync(blockedDest), false)
+  assert.deepEqual(f.calls, {verify: 1, present: 1})
+
+  const retried1 = await f.recovery.retry()
+  assert.equal(retried1.outcome, 'completed')
+  assert.deepEqual(retried1.ref, f.older.ref)
+  assert.equal(retried1.backup, first.backup)
+  assert.equal(fs.existsSync(join(f.lock.dir, 'transition.json')), false)
+  assert.equal(f.recovery.inspect().pending, false)
+  assertRestoredOlder(f)
+
+  const settled = snapshot(f.lock.dir)
+  const retried2 = await f.recovery.retry()
+  assert.deepEqual(retried2, retried1)
+  assert.deepEqual(snapshot(f.lock.dir), settled)
+  assert.deepEqual(f.calls, {verify: 1, present: 1})
+  f.lock.close()
+
+  for (const kind of ['journal', 'primary', 'previous', 'generation']) {
+    const c = unresolvedV2(t)
+    const cut = failSyncAfterPrimaryRename(t, c.lock)
+    let uncertain
+    try {
+      uncertain = await c.recovery.restore({
+        choice: c.olderChoice(), destination: c.dest('conflict-' + kind), confirmed: 'restore-earlier'
+      })
+    } finally { cut.restore() }
+    assert.equal(uncertain.outcome, 'uncertain')
+    const path = {
+      journal: join(c.lock.dir, 'transition.json'),
+      primary: join(c.lock.dir, 'game.json'),
+      previous: join(c.lock.dir, 'game.previous.json'),
+      generation: join(c.lock.dir, 'generations', c.older.ref.id, 'clock.bin')
+    }[kind]
+    const original = fs.readFileSync(path)
+    if (kind === 'journal') {
+      const {record} = JSON.parse(original)
+      record.operation = record.operation === 'load' ? 'undo' : 'load'
+      fs.writeFileSync(path, JSON.stringify({record, checksum: checksum(JSON.stringify(record))}))
+    } else if (kind === 'primary' || kind === 'previous') {
+      const decoded = indexV2Codec.decode(original, game)
+      fs.writeFileSync(path, indexV2Codec.encode({...decoded, undo: null}))
+    } else fs.writeFileSync(path, 'bad')
+
+    const evidence = snapshot(c.lock.dir)
+    for (let pass = 0; pass < 2; pass++)
+      assert.equal((await c.recovery.retry()).outcome, 'uncertain', kind + ' pass ' + pass)
+    assert.equal(c.recovery.inspect().pending, true)
+    assert.deepEqual(c.calls, {verify: 1, present: 1})
+    assert.deepEqual(snapshot(c.lock.dir), evidence)
+
+    fs.writeFileSync(path, original)
+    const done = await c.recovery.retry()
+    assert.equal(done.outcome, 'completed', kind)
+    assert.deepEqual(done.ref, c.older.ref)
+    assert.equal(done.backup, uncertain.backup)
+    assert.equal(c.recovery.inspect().pending, false)
+    assert.equal(fs.existsSync(join(c.lock.dir, 'transition.json')), false)
+    c.lock.close()
+  }
+})
+
+test('v2 history recovery with no authoritative index permits inspection and backup only', async t => {
+  const f = unresolvedV2(t)
+  const choice = f.olderChoice()
+  fs.unlinkSync(join(f.lock.dir, 'game.json'))
+  fs.truncateSync(join(f.lock.dir, 'game.previous.json'), 0)
+  const before = f.snapshot()
+
+  const shown = f.recovery.inspect()
+  assert.equal(shown.report.reason, 'lost-indexes')
+  assert.deepEqual(shown.report.actions, ['inspect', 'copy'])
+  assert.deepEqual(shown.choices, [])
+  assert.equal(shown.pending, false)
+
+  const blocked = f.dest('no-index-restore')
+  await assert.rejects(() => f.recovery.restore({choice, destination: blocked, confirmed: 'restore-earlier'}))
+  assert.equal(fs.existsSync(blocked), false)
+  assert.deepEqual(f.calls, {verify: 0, present: 0})
+  assert.deepEqual(f.snapshot(), before)
+
+  const salvaged = f.recovery.backup(f.dest('lost-index-backup'))
+  assert.equal(JSON.parse(fs.readFileSync(join(salvaged.destination, 'backup.json'))).kind, 'unverified')
+  assert.deepEqual(fs.readFileSync(join(salvaged.destination, 'game', 'generations', f.older.ref.id, 'state.bin')),
+    f.older.moment.payloads.state)
+  assert.deepEqual(fs.readFileSync(join(salvaged.destination, 'game', 'generations', f.newer.ref.id, 'state.bin')),
+    f.newer.moment.payloads.state)
+  assert.deepEqual(f.snapshot(), before)
 })

@@ -1,7 +1,10 @@
 import fs from 'node:fs'
+import {isDeepStrictEqual} from 'node:util'
 import {join} from 'node:path'
-import {classifyIndexes,ownedIndexesV2,verifyReferences} from './index.mjs'
-import {checkRestoreIndexes,commitTransition,restoredIndex} from './transition.mjs'
+import {checkpointIndex,classifyIndexes,classifyIndexesV2,ownedIndexesV2,verifyPositionsV2,verifyReferences} from './index.mjs'
+import {checkRestoreIndexes,commitTransition,recoverHistoryV2,restoredIndex,selectHistoryV2} from './transition.mjs'
+import {stageHistoryV2} from './generation.mjs'
+import {timedCapture} from '../../contracts/snapshot.mjs'
 import {backupGame,cartridgeEvidence} from './portable.mjs'
 import {checkPrivateDirectory} from '../files.mjs'
 import {ownedGame} from '../lock.mjs'
@@ -113,6 +116,90 @@ export function readResumeV2(lock, positions, shown) {
     throw Object.assign(Error('Review the changed save.'), {code: 'ESTALE'})
   lock.assertHeld()
   return data
+}
+
+// A dated option refers to both exact index copies and a checked build.
+// The UI never supplies a path to a generation or an index to install.
+export function historyRecoveryV2(lock, {positions, verify, present, aspect}) {
+  let busy = false, decision, pending = false
+  function source(state, ref) {
+    const selected = selectHistoryV2(state.current.index,ref)
+    const data = positions.read(lock.dir,selected)
+    const {frameNumber,activeMs,capturedAt} = data.manifest
+    const tag = [checksum(state.current.bytes),state.previous.bytes && checksum(state.previous.bytes),
+      data.destination,data.source,ref.id,ref.hash].join(':')
+    const choice = {ref:{...ref},fingerprint:data.source,capturedAt,frameNumber,activeMs,
+      revision:state.current.index.revision,tag}
+    return {data,selected,choice}
+  }
+  function checked(choice) {
+    const state = classifyIndexesV2(lock)
+    if (!state.writable) throw Error('Save history unavailable.')
+    const item = source(state,choice.ref)
+    if (!isDeepStrictEqual(item.choice,choice)) throw Error('Review the changed save.')
+    verifyPositionsV2(lock,state)
+    return {...item,state}
+  }
+  function inspect() {
+    const choices = []
+    if (pending || busy) return {report:recoveryFailure('uncertain'),choices,pending}
+    const state = classifyIndexesV2(lock)
+    if (state.journal || state.uncertain) return {report:recoveryFailure('uncertain'),choices,pending}
+    if (!state.writable) return {report:recoveryFailure(state.usable ? 'damaged-index' : 'lost-indexes'),
+      choices,pending}
+    const index = state.current.index
+    let report = inspectRecoveryV2(lock,positions)
+    try {
+      verifyPositionsV2(lock,state)
+      if (report.reason === 'incompatible' && index.automatic.ref) {
+        const {manifest} = readGeneration(lock,index.automatic.ref)
+        report = Object.freeze({...report,requiredBuild:Object.freeze(manifest.build)})
+      }
+    } catch {
+      lock.assertHeld()
+      if (!['missing-checkpoint','wrong-game'].includes(report.reason)) report = recoveryFailure('damaged-checkpoint')
+      return {report,choices,pending}
+    }
+    for (const row of index.histories) for (const ref of [row.current,row.previous]) {
+      if (!ref || ref.id === index.automatic.ref?.id) continue
+      try { choices.push(source(state,ref).choice) }
+      catch { lock.assertHeld() } // Incompatible histories stay available in the backup.
+    }
+    return {report,choices,pending}
+  }
+  function result(reply) {
+    pending = reply.outcome === 'uncertain'
+    return {...reply,backup:decision.backup}
+  }
+  async function restore({choice,destination,confirmed}) {
+    if (busy || pending || confirmed !== 'restore-earlier') throw Error('Confirm the exact earlier position.')
+    busy = true
+    decision = undefined
+    try {
+      const shown = structuredClone(choice)
+      const proof = await verify(checked(shown).data,{...shown.ref})
+      const {data,selected,state} = checked(shown)
+      if (proof?.id !== shown.ref.hash || ['frame','battery','clock'].some(key =>
+          proof.hashes?.[key] !== data.manifest.payloads[key]?.hash))
+        throw Error('Could not verify the earlier position.')
+      let candidate = selected
+      if (data.source !== data.destination) {
+        const capture = timedCapture(proof.snapshot,data.manifest)
+        const ref = stageHistoryV2(lock,capture,positions,data)
+        candidate = checkpointIndex({...selected,revision:shown.revision},capture.build,ref)
+      }
+      let beforePublish
+      const copy = backupGame(lock,destination,check => { beforePublish = check })
+      const outcome = await recoverHistoryV2(lock,positions,state,candidate,{aspect,present,beforePublish})
+      decision = {backup:copy.destination,retry:outcome.retry}
+      return result(outcome.result)
+    } finally { busy = false }
+  }
+  async function retry() {
+    if (busy || !decision) throw Error('No recovery operation to retry.')
+    return result(decision.retry())
+  }
+  return {inspect,restore,retry,backup:destination => backupGame(lock,destination)}
 }
 
 export function inspectRecovery(lock, build) {

@@ -141,9 +141,9 @@ function copyRaw(destination, excluded, collect, onVerified) {
     explanation: 'File bytes verified. Game identity and playability are unverified.'}
 }
 
-export function backupGame(lock, destination) {
+export function backupGame(lock, destination, onVerified) {
   ownedGame(lock)
-  return copyRaw(destination, rootOf(lock), visit => recoveryFiles(lock, visit))
+  return copyRaw(destination, rootOf(lock), visit => recoveryFiles(lock, visit), onVerified)
 }
 
 // Keep raw stored bytes, including corrupt and partial payloads. Re-read

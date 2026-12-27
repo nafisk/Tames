@@ -24,6 +24,7 @@ import {createV1Homes} from '../../fixtures/v1-homes.mjs'
 import {reconcileGame} from '../../../src/data/launch.mjs'
 import {openSettings} from '../../../src/data/settings.mjs'
 import {ownedIndexesV2} from '../../../src/data/storage/index.mjs'
+import {candidateRecovery} from '../../../src/app/recovery.mjs'
 import {trialService, upgradeAutomatic} from '../../../src/data/storage/trial.mjs'
 import {beginUpgrade} from '../../../src/data/upgrade/convert.mjs'
 import {guardWriters} from '../../../src/data/upgrade/guards.mjs'
@@ -203,7 +204,7 @@ test('upgrade the active position only after a matching first frame', async t =>
   const homes = await upgradeHomes(t)
   for (const home of homes) await t.test(home.name, async () => {
     const rom = readFileSync(home.path)
-    const writer = await openWriter(home.dir)
+    let writer = await openWriter(home.dir)
     try {
       const lock = writer.claim({games:[home.game]}).sessions.get(gameKey(home.game))
       const index = () => ownedIndexesV2(lock).current
@@ -272,6 +273,33 @@ test('upgrade the active position only after a matching first frame', async t =>
           assert.deepEqual(index()[key], before[key])
         if (pin) assert.deepEqual(readGeneration(lock, migration), pin)
         assert.deepEqual(openSettings({lock}).describe(), settings)
+      }
+      if (home.name === 'manual') {
+        writer.close()
+        const press = (page,name) => page.handle({type:'ui',key:{name}})
+        const destination = join(storageFixture(t).root,'earlier')
+        const page = await candidateRecovery({root:home.dir,entry:{game:home.game,path:home.path},systems,run,present})
+        try {
+          press(page,'down')
+          const field = press(page,'return')
+          await field.handle({type:'paste',text:destination})
+          const confirm = await press(field,'return')
+          press(confirm,'down')
+          const restored = await press(confirm,'return')
+          assert.equal(restored.recovered,true)
+          assert.equal(fs.realpathSync(restored.backup),fs.realpathSync(destination))
+        } finally { await page.close() }
+        writer = await openWriter(home.dir)
+        const next = writer.claim({games:[home.game]}).sessions.get(gameKey(home.game))
+        const current = ownedIndexesV2(next).current
+        const recovered = positions.read(next.dir,current)
+        assert.equal(recovered.source,fingerprintId(candidateBuild))
+        assert.equal(recovered.manifest.parent,source.ref.id)
+        assert.equal(recovered.manifest.frameNumber,source.manifest.frameNumber)
+        assert.deepEqual(current.fallback,before.automatic)
+        assert.deepEqual(current.slots,after.slots)
+        assert.deepEqual(current.undo,after.undo)
+        replay(recovered,home.automatic,rom,candidateBuild,openCandidateAdapter)
       }
     } finally { writer.close({abandon:true}) }
   })

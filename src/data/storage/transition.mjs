@@ -72,10 +72,50 @@ function evidence(prior, candidate, damage) {
 const damageStamp = damaged => checksum(JSON.stringify([...damaged].sort(([a], [b]) => a.localeCompare(b))))
 const previousHash = state => state.previous.bytes ? checksum(state.previous.bytes) : null
 
+// Select only a reference already named in an authoritative history. For a
+// previous generation, swap the two names so the newer save stays pinned.
+export function selectHistoryV2(prior, ref) {
+  checkRef(ref)
+  const next = structuredClone(prior)
+  const same = item => item?.id === ref.id && item.hash === ref.hash
+  const rows = next.histories.filter(row => same(row.current) || same(row.previous))
+  if (rows.length !== 1 || same(prior.automatic.ref)) throw Error('Review the available positions again.')
+  const [row] = rows
+  if (same(row.previous)) [row.current,row.previous] = [row.previous,row.current]
+  if (prior.automatic.ref) next.fallback = structuredClone(prior.automatic)
+  next.automatic = {fingerprint:row.fingerprint, ref:row.current}
+  next.revision++
+  return next
+}
+
+function verifyHistory(lock, positions, prior, candidate) {
+  const target = candidate.automatic.ref
+  const data = positions ? positions.read(lock.dir,candidate) : readGeneration(lock,target)
+  const existing = prior.histories.some(row => row.current.id === target.id || row.previous?.id === target.id)
+  const selected = selectHistoryV2(prior, existing ? target : candidate.fallback?.ref)
+  let expected = selected
+  if (!existing) {
+    // Cross-build trials retain the chosen source and identify the fresh
+    // generation by its parent. They may change only the serialized state.
+    const ref = selected.automatic.ref
+    const before = positions ? positions.read(lock.dir,selected) : readGeneration(lock,ref)
+    const {manifest} = data
+    if (manifest.parent !== ref.id || fingerprintId(manifest.build) === selected.automatic.fingerprint ||
+        ['frameNumber','activeMs','capturedAt','cartridge','clock','width','height'].some(key =>
+          manifest[key] !== before.manifest[key]) ||
+        ['frame','battery','clock'].some(key => manifest.payloads[key]?.hash !== before.manifest.payloads[key]?.hash))
+      throw Error('Recovery changed the selected position.')
+    expected = checkpointIndex({...selected,revision:prior.revision},manifest.build,target)
+  }
+  if (!isDeepStrictEqual(expected,candidate)) throw Error('Unexpected recovery successor.')
+  return data
+}
+
 // Only a new automatic checkpoint and the corresponding branch pin may
 // change. Action owners select and trial the target under the game lock.
 function verifyBranch(lock, positions, {prior, candidate, operation}) {
   const target = candidate.automatic.ref
+  if (operation === 'recover' && target) return verifyHistory(lock, positions, prior, candidate)
   if (!target || !prior.automatic.ref) throw Error('Missing branch position.')
   const same = ref => ref?.id === target.id && ref.hash === target.hash
   if ((operation === 'load' && !prior.slots.some(slot => same(slot?.ref))) ||
@@ -212,6 +252,75 @@ export function checkTransitionPicture({session, branch, frameNumber, width, hei
       !acceptsPresentation(pending, receipt)) throw Error('Unconfirmed transition picture.')
 }
 
+async function presentBranch(lock, positions, job, candidate, {aspect, present, beforePublish}) {
+  const {ticket, state, damaged} = job
+  const {session, id, operation} = ticket
+  const prior = state.current.index
+  const bytes = pack(id, operation, state.current.bytes, indexV2Codec.encode(candidate),
+    previousHash(state), undefined, 2, evidence(prior, candidate, damageStamp(damaged)))
+  const change = decodeTransitionV2(bytes, ownedGame(lock))
+  const data = verifyBranch(lock, positions, change)
+  const {width, height, frameNumber, payloads} = data.manifest
+  if (data.source !== positions.destination) throw Error('Expected a destination checkpoint.')
+  function recheck() {
+    const now = classifyIndexesV2(lock)
+    if (!now.writable || !now.current.bytes.equals(change.before) ||
+        !isDeepStrictEqual(now.previous.bytes, state.previous.bytes)) throw Error('Stale transition.')
+    verifyImages(lock, now, change, damaged)
+  }
+  recheck()
+  const pixels = new Uint32Array(width * height)
+  new Uint8Array(pixels.buffer).set(data.payloads.frame)
+  // A newly staged boot is still absent from both indexes during paint.
+  const release = protectPublication(lock)
+  let proof
+  try {
+    proof = await present({session, branch:id, frameNumber, frame:{width,height,aspect,pixels},
+      ref:data.ref, revision:change.candidate.revision})
+  } finally { release() }
+  checkTransitionPicture({session, branch:id, frameNumber, width, height, aspect, hash:payloads.frame.hash}, proof)
+  recheck()
+  beforePublish?.()
+  publishBranch(lock, job, bytes, change)
+}
+
+function decision(lock, positions, job) {
+  const {state, ticket, damaged, change} = job
+  // Retain the exact decision even if the writer's own directory sync
+  // fails after the journal was removed, or the final reply was lost.
+  if (!job.decision) {
+    job.decision = change ? resolveTransitionV2(lock, ticket, positions) :
+      {outcome:'rolled-back', index:state.current.index, previous:state.previous.bytes}
+  }
+  const {outcome, index} = job.decision
+  const now = classifyIndexesV2(lock)
+  if (!now.writable || !now.current.bytes.equals(indexV2Codec.encode(index)) ||
+      !isDeepStrictEqual(now.previous.bytes,job.decision.previous))
+    throw Error('Transition decision changed.')
+  verifyPositionsV2(lock, now, index, index, now.previous.index, damaged)
+  return {outcome,index,now}
+}
+
+// An offline owner can start with unresolved histories and no live writer.
+// Only the decision is repeatable. Never ask the core to run a second trial.
+export async function recoverHistoryV2(lock, positions, state, candidate, options) {
+  const ticket = {session:randomUUID(), id:randomBytes(16).toString('hex'),
+    operation:'recover', revision:state.current.index.revision}
+  const job = {ticket, state, damaged:verifyPositionsV2(lock,state)}
+  function finish() {
+    try {
+      const {outcome,index} = decision(lock,positions,job)
+      return {outcome, ref:index.automatic.ref && {...index.automatic.ref}}
+    } catch { return {outcome:'uncertain'} }
+  }
+  try { await presentBranch(lock, positions, job, candidate, options) }
+  catch (error) {
+    if (!job.change) throw error
+    return {result:{outcome:'uncertain'}, retry:finish}
+  }
+  return {result:finish(), retry:finish}
+}
+
 // Hold the drained writer through the trial, first paint, durable decision
 // and reopen. Only the host supplies prepare. IPC never supplies an index.
 export function transitionServiceV2(lock, writer, positions, {aspect, prepare, present}) {
@@ -242,51 +351,15 @@ export function transitionServiceV2(lock, writer, positions, {aspect, prepare, p
   }
 
   async function start(job, input) {
-    const {ticket, state, damaged} = job
-    const {session, id, operation} = ticket
+    const {ticket, state} = job
     const prior = state.current.index
     const candidate = await prepare({...ticket, base:structuredClone(prior), input})
-    const bytes = pack(id, operation, state.current.bytes, indexV2Codec.encode(candidate),
-      previousHash(state), undefined, 2, evidence(prior, candidate, damageStamp(damaged)))
-    const change = decodeTransitionV2(bytes, ownedGame(lock))
-    const data = verifyBranch(lock, positions, change)
-    const {width, height, frameNumber, payloads} = data.manifest
-    if (data.source !== positions.destination) throw Error('Expected a destination checkpoint.')
-    function recheck() {
-      const now = classifyIndexesV2(lock)
-      if (!now.writable || !now.current.bytes.equals(change.before) ||
-          !isDeepStrictEqual(now.previous.bytes, state.previous.bytes)) throw Error('Stale transition.')
-      verifyImages(lock, now, change, damaged)
-    }
-    recheck()
-    const pixels = new Uint32Array(width * height)
-    new Uint8Array(pixels.buffer).set(data.payloads.frame)
-    // A newly staged boot is still absent from both indexes during paint.
-    const release = protectPublication(lock)
-    let proof
-    try {
-      proof = await present({session, branch:id, frameNumber, frame:{width,height,aspect,pixels},
-        ref:data.ref, revision:change.candidate.revision})
-    } finally { release() }
-    checkTransitionPicture({session, branch:id, frameNumber, width, height, aspect, hash:payloads.frame.hash}, proof)
-    recheck()
-    publishBranch(lock, job, bytes, change)
+    return presentBranch(lock, positions, job, candidate, {aspect,present})
   }
 
   function finish(job) {
-    const {state, ticket, damaged, change} = job
-    // Retain the exact decision even if the writer's own directory sync
-    // fails after the journal was removed, or the final reply was lost.
-    if (!job.decision) {
-      job.decision = change ? resolveTransitionV2(lock, ticket, positions) :
-        {outcome:'rolled-back', index:state.current.index, previous:state.previous.bytes}
-    }
-    const {outcome, index} = job.decision
-    const now = classifyIndexesV2(lock)
-    if (!now.writable || !now.current.bytes.equals(indexV2Codec.encode(index)) ||
-        !isDeepStrictEqual(now.previous.bytes,job.decision.previous))
-      throw Error('Transition decision changed.')
-    verifyPositionsV2(lock, now, index, index, now.previous.index, damaged)
+    const {ticket} = job
+    const {outcome,index,now} = decision(lock,positions,job)
     if (writer.status().paused) writer.resumeBranch(ticket)
     const reopened = classifyIndexesV2(lock)
     if (!reopened.writable || !reopened.current.bytes.equals(now.current.bytes) ||
