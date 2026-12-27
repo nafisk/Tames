@@ -28,7 +28,7 @@ export function syncDirectory(dir) {
   finally { fs.closeSync(fd) }
 }
 
-function createPrivate(path, write) {
+export function createPrivate(path, write) {
   const fd = fs.openSync(path, safe | fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600)
   try {
     const result = write(fd)
@@ -80,7 +80,7 @@ function inspectPrivate(path, limit, read, sync = false) {
     const info = fs.fstatSync(fd, {bigint: true})
     if (!info.isFile() || info.size > limit || info.uid !== BigInt(process.getuid()) ||
         info.nlink !== 1n || (info.mode & 0o077n)) throw Error('Unsafe or oversized storage file')
-    const result = read(fd, Number(info.size))
+    const result = read(fd, Number(info.size), info)
     if (sync) fs.fsyncSync(fd)
     const after = fs.lstatSync(path, {bigint: true})
     if (after.dev !== info.dev || after.ino !== info.ino || after.ctimeNs !== info.ctimeNs ||
@@ -96,13 +96,18 @@ export function readPrivate(path, limit, {sync = false} = {}) {
 // Inventory can include many generations and managed ROMs. Hash each file
 // through the same bounded, non-following descriptor used by private reads.
 export function hashPrivate(path, limit) {
-  return inspectPrivate(path, limit, (fd, size) => {
+  return hashPrivateFile(path, limit).digest
+}
+
+// Keep the identity of the descriptor that actually supplied the digest.
+export function hashPrivateFile(path, limit, {sync = false} = {}) {
+  return inspectPrivate(path, limit, (fd, size, info) => {
     const hash = createHash('sha256')
     const block = Buffer.alloc(Math.min(size, 64 * 1024))
     for (let at = 0; at < size; at += block.length)
       hash.update(readInto(fd, block.subarray(0, size - at), at))
-    return hash.digest('hex')
-  })
+    return {path, owner:Number(info.uid), device:String(info.dev), inode:String(info.ino), digest:hash.digest('hex')}
+  }, sync)
 }
 
 // A raw backup may contain damaged files. Never decode them, use their

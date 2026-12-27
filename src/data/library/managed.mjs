@@ -1,10 +1,14 @@
 import fs from 'node:fs'
 import {randomUUID} from 'node:crypto'
 import {basename, dirname, extname, isAbsolute, join, resolve} from 'node:path'
-import {isManagedProofShape} from './catalog-records.mjs'
+import {isDeepStrictEqual} from 'node:util'
+import {gameKey, isManagedProofShape} from './catalog-records.mjs'
+import {peekCatalogV2, publishImportV2} from './catalog.mjs'
+import {beginImportIntent} from './import-intent.mjs'
 import {profileFor, registry as defaultRegistry} from '../../systems/registry.mjs'
-import {checkPrivateDirectory, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
-import {O_NOFOLLOW_ANY, privateDirectory} from '../lock.mjs'
+import {checkPrivateDirectory, createPrivate, hashPrivateFile, renameExclusive,
+  syncDirectory, writeNew} from '../files.mjs'
+import {lockGuard, ownedGame, O_NOFOLLOW_ANY, privateDirectory} from '../lock.mjs'
 import {checkGame} from '../../contracts/records.mjs'
 
 function resolvedRoot(root) {
@@ -194,4 +198,156 @@ export function captureManagedProof(root,game,path,{registry = defaultRegistry} 
 
 export function verifyManagedOwnership(root,entry,{registry = defaultRegistry} = {}) {
   return inspectManaged(root,entry.game,entry.path,registry,entry.managedCopy ?? null)
+}
+
+const changed = () => {
+  throw Object.assign(Error('Managed game or import changed. Check the library.'), {code:'ESTALE'})
+}
+const lookup = path => fs.lstatSync(path, {bigint:true, throwIfNoEntry:false})
+const sameFile = (stat, id) => stat?.isFile() && stat.uid === BigInt(process.getuid()) &&
+  stat.nlink === 1n && !(stat.mode & 0o077n) &&
+  String(stat.dev) === id.device && String(stat.ino) === id.inode
+
+// Keep the shared writer lease and game session through publish or cancel.
+// Only publish takes the catalog guard. The caller supplies the row policy.
+export function stageManagedImport(lease, lock, {game, rom}, {expectedRevision, signal} = {}) {
+  signal?.throwIfAborted()
+  const owner = ownedGame(lock)
+  checkGame(game, owner)
+  const profile = profileFor(owner.system)
+  checkGame(profile.identify(rom), owner)
+  const key = gameKey(owner)
+  const root = lease.dir
+  const path = managedRomPath(root, owner)
+  const dir = dirname(path)
+  const operation = randomUUID()
+  const stage = join(dir, '.import-' + operation + profile.extension)
+  lease.assertHeld()
+  const catalog = peekCatalogV2(root)
+  const {revision} = catalog
+  if (!revision || expectedRevision !== undefined && revision !== expectedRevision) changed()
+  const prior = catalog.entries.find(row => gameKey(row.game) === key) ?? null
+  const existing = lookup(path)
+  const reused = !!existing
+  const journal = beginImportIntent(lease, lock, {
+    version:1, operation, key, game:owner, revision, prior, path, stage, existed:reused
+  })
+  let created, identity, uncertain = false, consumed = false
+
+  function inspect(file, original) {
+    const proof = hashPrivateFile(file, profile.maxBytes)
+    if (!sameFile(original, proof) || proof.digest !== owner.digest ||
+        proof.device !== String(lookup(dir).dev)) changed()
+    return proof
+  }
+
+  function clean() {
+    journal.current()
+    if (created) {
+      if (identity && !isDeepStrictEqual(hashPrivateFile(stage, profile.maxBytes), identity)) changed()
+      journal.current()
+      if (!sameFile(lookup(stage), created)) changed()
+      fs.unlinkSync(stage)
+      syncDirectory(dir)
+    }
+    journal.retire()
+  }
+
+  try {
+    if (!reused) {
+      journal.current()
+      createPrivate(stage, fd => {
+        // Until the inode has been journaled, cleanup cannot prove ownership.
+        uncertain = true
+        const stat = fs.fstatSync(fd, {bigint:true})
+        created = {device:String(stat.dev), inode:String(stat.ino)}
+        if (!sameFile(stat, created) || created.device !== String(lookup(dir).dev)) changed()
+        journal.advance('writing', created)
+        if (!sameFile(lookup(stage), created)) changed()
+        uncertain = false
+        fs.writeFileSync(fd, rom)
+        uncertain = true
+      })
+      syncDirectory(dir)
+      uncertain = false
+    }
+    identity = inspect(reused ? path : stage, existing ?? lookup(stage))
+    if (created && (identity.device !== created.device || identity.inode !== created.inode)) changed()
+    if (reused && prior?.managedCopy && !isDeepStrictEqual(prior.managedCopy, identity)) changed()
+    signal?.throwIfAborted()
+  } catch (error) {
+    if (!uncertain) clean()
+    throw error
+  }
+  journal.advance('ready', identity)
+
+  // A verified preexisting file can supply bytes, never fresh ownership.
+  const managedCopy = reused ? prior?.managedCopy ?? null : {...identity, path}
+  const fields = Object.freeze({game:owner, path, importId:operation,
+    managedCopy:managedCopy && Object.freeze(managedCopy)})
+
+  function consume() {
+    if (consumed) changed()
+    consumed = true
+    journal.current()
+  }
+
+  function publish(edit) {
+    consume()
+    let guard
+    function held() {
+      guard.assertHeld()
+      journal.current()
+    }
+    function verify() {
+      held()
+      if (!isDeepStrictEqual(hashPrivateFile(path, profile.maxBytes), {...identity, path})) changed()
+      held()
+    }
+    function install() {
+      held()
+      // A reused file has not gone through this writer's synced stage.
+      if (reused && !sameFile(lookup(path), identity)) changed()
+      uncertain = reused
+      const proof = hashPrivateFile(identity.path, profile.maxBytes, {sync:reused})
+      uncertain = false
+      if (!isDeepStrictEqual(proof, identity)) changed()
+      signal?.throwIfAborted()
+      held()
+      if (!reused) {
+        if (lookup(path) || !sameFile(lookup(stage), identity)) changed()
+        renameExclusive(stage, path)
+      }
+      uncertain = true
+      syncDirectory(dir)
+      held()
+      if (!sameFile(lookup(path), identity)) changed()
+    }
+    function release() {
+      guard?.close()
+      guard = undefined
+    }
+    try {
+      signal?.throwIfAborted()
+      guard = lockGuard(lease, 'catalog', true)
+      const result = publishImportV2({...guard, assertHeld:held}, next => {
+        if (!isDeepStrictEqual(next.entries.find(row => gameKey(row.game) === key) ?? null, prior)) changed()
+        const value = edit(next, fields)
+        const row = next.entries.find(entry => gameKey(entry.game) === key)
+        if (!row || !isDeepStrictEqual(row.managedCopy, managedCopy)) changed()
+        return value
+      }, {revision, key, operation, path, publish:install, verify})
+      release()
+      journal.current()
+      if (!isDeepStrictEqual(hashPrivateFile(path, profile.maxBytes), {...identity, path})) changed()
+      journal.retire()
+      return result
+    } catch (error) {
+      release()
+      if (!uncertain) clean()
+      throw error
+    }
+  }
+
+  return Object.freeze({operation, key, path, reused, publish, cancel() { consume(); clean() }})
 }

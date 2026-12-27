@@ -5,8 +5,8 @@ import {lstatSync} from 'node:fs'
 import {basename, join} from 'node:path'
 import {writerHistory} from './history.mjs'
 
-export const recordedStep = 93
-const steps = [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, 32, 37, 38, 39, 40, 41, 42, 43, 46, 47, 49, 50, 51, 55, 56, 57, 59, 61, 63, 65, 71, 75, 76, 80, 83, 86, 87, 89, 90, 91, 92, 93, 101]
+export const recordedStep = 94
+const steps = [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, 32, 37, 38, 39, 40, 41, 42, 43, 46, 47, 49, 50, 51, 55, 56, 57, 59, 61, 63, 65, 71, 75, 76, 80, 83, 86, 87, 89, 90, 91, 92, 93, 94, 101]
 
 // Step, destination directory, original paths. Zero keeps the entire path.
 const originals = [
@@ -173,7 +173,8 @@ const additions = [
   [0, '', 'src/data/library/zip-directory.mjs tests/data/zip-directory.test.mjs tests/fixtures/archive.mjs', 90],
   [0, '', 'src/data/library/zip-names.mjs tests/data/zip-names.test.mjs', 91],
   [0, '', 'src/data/library/zip-stream.mjs tests/data/zip-stream.test.mjs tests/data/zip-memory.test.mjs', 92],
-  [0, '', 'src/app/selection.mjs src/data/library/selection.mjs tests/data/import.test.mjs', 93]
+  [0, '', 'src/app/selection.mjs src/data/library/selection.mjs tests/data/import.test.mjs', 93],
+  [0, '', 'src/data/library/import-intent.mjs tests/data/managed.test.mjs', 94]
 ]
 
 export function sourcePath(file) {
