@@ -1,13 +1,14 @@
 import fs from 'node:fs'
+import {isDeepStrictEqual} from 'node:util'
 import {dirname, isAbsolute, join} from 'node:path'
 import {openSettingsV2} from './settings-writer.mjs'
 import {openSettings} from './settings.mjs'
 import {gameKey, peekCatalog, peekCatalogV2, readCatalog} from './library/catalog.mjs'
 import {verifyUnmigratedFence, verifyBarrier, checkLegacyInputs, legacyInputs} from './upgrade/legacy.mjs'
 import {reserveOrder, recordActivity, reserveOrderV2, recordActivityV2, finishTargetV1, finishTargetV2} from './library/activity.mjs'
-import {repairLibrary as repair, rebuildRecents as rebuild} from './library/repair.mjs'
+import {repairLibrary as repair, rebuildRecents as rebuild, repairPlayedGame} from './library/repair.mjs'
 import {readActivity, recordOpen, recordOpenV2} from './storage/activity.mjs'
-import {classifyIndexes, retryPublication} from './storage/index.mjs'
+import {activityForVisibility, classifyIndexes, ownedIndexesV2, retryPublication} from './storage/index.mjs'
 import {resolveTransition} from './storage/transition.mjs'
 import {inspectRecovery, recoveryFailure} from './storage/recovery.mjs'
 import {profileFor} from '../systems/registry.mjs'
@@ -16,6 +17,21 @@ import {checkGame, checksum} from '../contracts/records.mjs'
 
 export const rebuildRecents = root => rebuild(readActivity, root)
 export const repairLibrary = root => repair(readActivity, root)
+
+export async function repairActivityV2(lease, lock, positions) {
+  const game = ownedGame(lock)
+  if (dirname(dirname(dirname(lock.dir))) !== lease.dir) throw Error('Wrong library owner.')
+  // Verify the complete checkpoint outside the shared catalog lock. The
+  // game lock stays held while we wait and recheck the committed index.
+  const index = ownedIndexesV2(lock)?.current
+  if (!index?.activity || !index.activity.visibility) return {status:'stale'}
+  if (!positions.read(lock.dir, index)) throw Error('Missing saved position.')
+  return repairPlayedGame(lease, game, visibility => {
+    const current = ownedIndexesV2(lock)?.current
+    if (!isDeepStrictEqual(current, index)) throw Error('Saved game changed during repair.')
+    return activityForVisibility(current, visibility)
+  })
+}
 
 // Candidate launch and offline restore use the same identity and lock order.
 // The caller retains the writer lease until the game has been closed.
@@ -264,5 +280,6 @@ export async function prepareLaunchV2(lease, lock, positions, route, report) {
         explanation:'Game saved. Recent games need repair. Reopen by file path.'}
     }
   }
-  return {details, preferences, publish, finish:destination => finishTargetV2(lease, lock, ticket, destination)}
+  return {details, preferences, publish, canReturn:() => playedAt !== undefined && !pending && !consumed,
+    finish:destination => finishTargetV2(lease, lock, ticket, destination)}
 }

@@ -1044,10 +1044,12 @@ import {MessageChannel} from 'node:worker_threads'
 import {boundaryIdentity} from '../../src/contracts/records.mjs'
 import {frameDelivery} from '../../src/runtime/frames.mjs'
 import {presentFirst} from '../../src/app/startup.mjs'
-import {prepareLaunchV2} from '../../src/data/launch.mjs'
+import {prepareLaunchV2, repairActivityV2} from '../../src/data/launch.mjs'
 import {openWriter} from '../../src/data/upgrade/replay.mjs'
 import {runStorageWorkerV2} from '../../src/data/storage/worker.mjs'
 import {inspectIndexesV2} from '../../src/data/storage/index.mjs'
+import {positionReader} from '../../src/data/storage/read.mjs'
+import {libraryEntryV2} from '../../src/data/library/catalog-records.mjs'
 import {editCatalogV2, peekCatalogV2} from '../../src/data/library/catalog.mjs'
 import {expectedBuild} from '../../src/systems/mgba/compat.mjs'
 import {savedMoment} from '../fixtures/records.mjs'
@@ -1148,6 +1150,7 @@ test('v2 launch records the exact first position only after a complete matching 
   assert.equal(f.catalog().target,null)
   assert.equal(pending.index().revision,0)
   const guard = {...pending.info.status,kind:'barrier',sequence:1}
+  assert.equal((await pending.send('return')).error,'ESAVE')
   assert.equal((await pending.send('submit',guard)).error,'ESAVE')
   await assert.rejects(pending.show(frame => ({...memoryPaint(frame),ticket:12})),{code:'EPICTURE'})
   assert.equal(pending.index().activity,null)
@@ -1240,6 +1243,153 @@ test('v2 catalog failure after first checkpoint preserves the previous target an
   const reopened = await f.start(f.other,{resume:true})
   assert.equal(reopened.info.resume.frameNumber,2)
   await reopened.close()
+})
+
+test('v2 return to play abandons only a failed, unpublished first checkpoint', async t => {
+  const f = launchHome(t)
+  const active = await f.start()
+  const full = t.mock.method(fs,'writeFileSync',() => { throw Object.assign(Error('Disk full.'),{code:'ENOSPC'}) })
+  try { await assert.rejects(active.show(),{code:'ENOSPC'}) }
+  finally { full.mock.restore() }
+  const recovery = await active.send('return')
+  assert.equal(recovery.result?.outcome,'unsaved')
+  assert.equal(f.catalog().target,null)
+  const snapshot = {...savedMoment(expectedBuild,37),game:active.game}
+  const {result} = await active.send('submit',{...recovery.status,kind:'detach',sequence:1,snapshot})
+  assert.equal(result.outcome,'committed')
+  assert.equal(result.shortcut.status,'library-failed')
+  assert.equal(f.catalog().target,null)
+  await active.close()
+  const reopened = await f.start()
+  assert.equal(reopened.info.resume.frameNumber,37)
+})
+
+test('v2 failed checkpoint preserves the frozen copy, ownership and Home intent through retry', async t => {
+  const f = launchHome(t)
+  const active = await f.start()
+  const {status} = await active.show()
+  const before = f.catalog()
+  const snapshot = {...savedMoment(expectedBuild,55,{clock:true}), game:active.game}
+  const request = {...status,kind:'detach',destination:'home',sequence:1,snapshot}
+  const full = t.mock.method(fs,'writeFileSync',() => { throw Object.assign(Error('Disk full.'),{code:'ENOSPC'}) })
+  try {
+    const failed = await active.send('submit',request)
+    assert.equal(failed.error,'ENOSPC')
+    assert.equal(failed.status.failed,true)
+    assert.equal(failed.status.closed,false)
+  } finally { full.mock.restore() }
+  await assert.rejects(f.start(),{code:'EBUSY'})
+  assert.equal((await active.send('copy',{snapshot,destination:join(f.root,'inside')})).error,'ESAVE')
+  const destination = join(f.root,'..','emergency-copy')
+  assert.equal((await active.send('copy',{snapshot,destination})).result.status,'copied')
+  assert.deepEqual(readBackup(destination).payloads,snapshot.payloads)
+  assert.deepEqual(f.catalog(),before)
+  assert.equal((await active.send('submit',{...request,destination:'detach'})).error,'ESAVE')
+  const retry = await active.send('retry')
+  assert.equal(retry.status.closed,true)
+  assert.equal(retry.result.shortcut.status,'cleared')
+  assert.equal(f.catalog().target,null)
+  await active.close()
+  const reopened = await f.start(f.path,{direct:false,resume:true})
+  assert.equal(reopened.info.resume.frameNumber,55)
+})
+
+async function pendingActivity(t, {played = false} = {}) {
+  const f = launchHome(t)
+  if (played) {
+    const first = await f.start()
+    assert.equal((await first.show()).activity.status,'target')
+    await first.close()
+  } else {
+    await f.edit(catalog => {
+      catalog.entries.push(libraryEntryV2(f.game,f.path,catalog.revision + 1,{ordinal:1}))
+    })
+  }
+  const launch = await f.start(f.path,{direct:false})
+  const path = join(f.root,'library.json')
+  const reserved = fs.readFileSync(path)
+  fs.writeFileSync(path,'damaged')
+  const {activity} = await launch.show()
+  assert.equal(activity.status,'library-failed')
+  assert.equal(activity.durable,true)
+  await launch.close()
+  fs.writeFileSync(path,reserved)
+
+  async function repair() {
+    const lease = await openWriter(f.root)
+    try {
+      const lock = lease.claim({games:[launch.game]}).sessions.get(launch.key)
+      return await repairActivityV2(lease,lock,positionReader(expectedBuild))
+    } finally { lease.close() }
+  }
+  return {...f,launch,repair}
+}
+
+test('v2 repair publishes a visible first checkpoint once without another launch', async t => {
+  const f = await pendingActivity(t)
+  const before = f.catalog()
+  const [row] = before.entries
+  assert.equal(row.hidden,false)
+  assert.equal(row.activity,null)
+  assert.equal(before.target,null)
+  const saved = f.launch.index()
+  const {order,playedAt,visibility} = saved.activity
+  assert.equal(visibility,row.visibility)
+  assert.equal((await f.repair()).status,'target')
+  const after = f.catalog()
+  assert.deepEqual(after.entries,[{...row,activity:{order,playedAt}}])
+  assert.deepEqual(after.target,{key:f.launch.key,order})
+  assert.equal(after.nextOrder,before.nextOrder)
+  await f.repair()
+  assert.deepEqual(f.catalog(),after)
+  assert.deepEqual(f.launch.index(),saved)
+})
+
+test('v2 repair rejects a damaged first frame before publishing activity', async t => {
+  const f = await pendingActivity(t)
+  const before = f.catalog()
+  const {ref} = f.launch.index().automatic
+  const frame = join(f.root,'games',f.launch.key,'generations',ref.id,'frame.bin')
+  const bytes = fs.readFileSync(frame)
+  bytes[0] ^= 1
+  fs.writeFileSync(frame,bytes)
+  await assert.rejects(f.repair())
+  assert.deepEqual(f.catalog(),before)
+})
+
+test('v2 repair suppresses the old launch while hidden and after re-adding the same game', async t => {
+  const f = await pendingActivity(t)
+  for (const hidden of [true,false]) {
+    const before = await f.edit(catalog => {
+      catalog.entries[0].hidden = hidden
+      catalog.entries[0].visibility = catalog.revision + 1
+    })
+    assert.equal((await f.repair()).status,'stale')
+    assert.deepEqual(f.catalog(),before)
+  }
+})
+
+for (const guard of ['cleared order','newer target']) test('v2 repair records play behind a ' + guard, async t => {
+  const f = await pendingActivity(t,{played:true})
+  const {order,playedAt} = f.launch.index().activity
+  if (guard === 'cleared order') {
+    await f.edit(catalog => {
+      catalog.target = null
+      catalog.cleared = order
+    })
+  } else {
+    const other = await f.start(f.other)
+    assert.equal((await other.show()).activity.status,'target')
+    await other.close()
+  }
+  const before = f.catalog()
+  assert.ok(before.entries[0].activity.order < order)
+  assert.equal((await f.repair()).status,'recorded')
+  const after = f.catalog()
+  assert.deepEqual(after.entries[0].activity,{order,playedAt})
+  assert.equal(after.cleared,before.cleared)
+  assert.deepEqual(after.target,before.target)
+  assert.equal(after.nextOrder,before.nextOrder)
 })
 
 test('v2 selection refuses stale paths and missing checkpoints without consuming another order', async t => {

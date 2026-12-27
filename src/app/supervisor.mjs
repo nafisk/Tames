@@ -3,6 +3,10 @@ import {isatty} from 'node:tty'
 import {claimKeyboard} from './controller.mjs'
 
 const signals = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT']
+export function shortcutWarning(receipt) {
+  if (receipt?.outcome === 'committed' && receipt.shortcut?.status === 'library-failed')
+    return 'Game saved. Shortcut update failed. Open by path or ID, or repair the library.'
+}
 // Used only after a failed view has exited. A stopped foreground TTY may
 // never accept a write, so the fallback must not delay releasing raw mode.
 function rescue(bytes) {
@@ -92,6 +96,8 @@ export function supervise({view, runner, probes, input = process.stdin, events =
     unlisten()
     released = true
     const result = {closed: true, saved, clean: clean && screen, reason: forced ?? 'detach'}
+    const warning = saved && !hungUp && shortcutWarning(runner.receipt)
+    if (warning) result.warning = warning
     completion.resolve(result)
     return result
   }
