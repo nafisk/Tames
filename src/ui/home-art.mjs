@@ -132,7 +132,7 @@ function handheld(){
   return canvas
 }
 
-function riverbend(){
+function village(){
   const {canvas,rect:box,dot,rnd,oval,line,sprite,bevel,gleam}=drawing(240,160,33712)
   const ink='#1c3349',dirt='#f6c479',sand='#ffe1a2',light='#fff2bf',grass='#95dc69',lime='#c6ee70',leaf='#54bd64',shadow='#379d67',deep='#19535b',wood='#8a4440',cream='#fff5cb',rock='#486587',teal='#3dd6c4',sea='#2199ba',foam='#deffea'
   box(0,0,240,160,grass)
@@ -299,7 +299,7 @@ function riverbend(){
 
 function traveler(x=116,y=97,alone=false){
   const {canvas,blit,oval,sprite}=drawing(240,160)
-  if(!alone)blit(riverbend(),0,0)
+  if(!alone)blit(village(),0,0)
   if(!alone)oval(x,y+1,10,2,'#c58e61')
   sprite(x-11,y-22,{
     k:'#242638',h:'#703b3b',r:'#e34636',o:'#ff7b32',a:'#ffb947',s:'#ffe47a',w:'#fff8da',n:'#fe995a',
@@ -335,7 +335,7 @@ function traveler(x=116,y=97,alone=false){
 function gba(){
   const unit=drawing(230,164)
   unit.blit(handheld(),0,0)
-  unit.blit(homeArt.river,67,43,96,64)
+  unit.blit(traveler(),67,43,96,64)
   return unit.canvas
 }
 
@@ -420,50 +420,6 @@ function upright(c,screen){
     bevel(x,120,10,5,2,dark);bevel(x,119,10,4,1,'#3d4253');rect(x+1,119,8,1,'#797c8d')
   }
   for(let j=0;j<5;j++){let x=131+j*3;line(x,123-j,x+2,129-j,dark);line(x+1,123-j,x+3,129-j,edge)}
-  return canvas
-}
-
-function night(){
-  const {canvas,rect,dot,oval,line,bevel,gleam,rnd}=drawing(240,160,9003)
-  const sky=['#171639','#242057','#302b69','#553790','#9148a1','#d05d95','#f9878e','#ffb375']
-  for(let j=0;j<88;j++)rect(0,j,240,1,sky[j/11|0])
-  for(let j=0;j<110;j++)dot(rnd(240),rnd(65),'#e3baf5')
-  oval(148,55,32,32,'#ffb671');oval(148,55,29,29,'#ffde84')
-  for(let j=0;j<8;j++)rect(115,46+j*5,67,1+Math.floor(j/3),sky[4+Math.floor(j/3)])
-  for(let t of [0,1]){
-    for(let x=0;x<240;){
-      let w=6+rnd(15),h=85-(rnd(21)+Math.pow(Math.abs(x-120)/120,2)*48)*(1+t*.3)|0
-      rect(x,h,w,90-h,t?'#18183a':'#4b306f')
-      if(rnd(2))rect(x+w*.5,h-7,1,7,'#393153')
-      for(let y=h+4;y<87;y+=4)for(let a=x+2;a<x+w-1;a+=4)if(rnd(3))rect(a,y,2,1,['#e88694','#3ce1ed','#a277cd'][rnd(3)])
-      if(t)rect(x,h,w,1,'#d464ad')
-      x+=w+1
-    }
-  }
-  rect(0,87,240,73,'#16162f')
-  for(let y=0;y<73;y++){
-    let r=11+1.97*y,c=109+Math.sin(y/20)*19,d=Math.floor(174/(y+5))%2
-    rect(c-r,87+y,Math.floor(r*2),1,'#38325a')
-    for(let n of [-1,1]){
-      rect(c+(r-1)*n,87+y,Math.ceil(1+y/6),1,d?'#ffd5c4':'#ed487f')
-      if(d)rect(c+.35*r*n,87+y,1+y/18,1,'#ffdaa4')
-      if(y%8===3)rect(c+(r+23)*n-11,87+y,22,1,'#7069c7')
-    }
-  }
-  for(let k of [0,1]){
-    let x=k?181:39
-    rect(x,42,3,67,'#151634');rect(x,46,3,38,'#565287')
-    line(x+1,42,x+(k?-22:22),37,'#41457e');gleam(x+(k?-22:22),37,3,'#fcfaf4')
-  }
-  for(let [x,y,col] of [[149,99,'#5fc5dd'],[64,115,'#da306b'],[95,120,'#f99c49']]){
-    oval(x+25,y+21,31,4,'#1c1735')
-    for(let off of [0,39])bevel(x+off,y+12,11,11,2,'#100f27')
-    bevel(x+3,y,44,19,7,'#1a1931');bevel(x+5,y+1,40,15,6,col);bevel(x+9,y+3,32,11,4,'#2b3363')
-    bevel(x-2,y+9,54,12,3,'#0b1224');bevel(x,y+8,50,10,2,col);rect(x+2,y+8,46,1,'#fff3bb')
-    rect(x+3,y+11,44,5,'#3c2541')
-    for(let u of [5,35]){rect(x+u,y+12,10,3,'#ff415e');rect(x+u,y+12,10,1,'#ffc8bd')}
-    rect(x+20,y+15,10,4,'#fff2c3')
-  }
   return canvas
 }
 
@@ -553,7 +509,7 @@ function brandLockup(wordmark, tag) {
 const painters = {
   logo, tagline:subtitleArt, banner:() => brandLockup(homeArt.logo, homeArt.tagline),
   gba, gbc:() => upright(true,highPass()), gb:() => upright(false,beacon()),
-  river:traveler, night, cartGBA:() => cart('GBA'),
+  cartGBA:() => cart('GBA'),
   traveler() {
     const hero = drawing(23,24)
     hero.blit(traveler(11,22,true),0,0)

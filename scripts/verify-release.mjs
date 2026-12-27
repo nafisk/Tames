@@ -91,6 +91,8 @@ try {
   }
   const node=['node','--experimental-ffi','--test','--test-reporter=tap']
   const built=count('candidate build tests',...node,build)
+  // Scan both built ABIs before the upgrade suites stage historical players.
+  check('source and native content','node','scripts/inspect-content.mjs')
   const first=count('legacy and launch tests',...node,'--test-concurrency=1',...serial)
   const rest=count('remaining tests',...node,...parallel)
   console.log((built+first+rest)+' tests passed across '+(1+serial.length+parallel.length)+' files')

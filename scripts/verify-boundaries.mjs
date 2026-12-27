@@ -4,15 +4,12 @@ import ts from 'typescript'
 import {readFileSync, readdirSync} from 'node:fs'
 import {dirname, join, resolve} from 'node:path'
 import {isBuiltin} from 'node:module'
-import {recordedStep} from './verify-layout.mjs'
 
 const root = resolve(import.meta.dirname,'..')
 const audioLoader = 'src/systems/audio.mjs'
 const loader = 'src/systems/mgba/load.mjs'
 const callers = new Set(['src/runtime/runner-entry.mjs','src/runtime/trial.mjs','src/app/probe.mjs'])
 const runnerCallers = new Set(['src/app/v1-entry.mjs','tools/checks/audio-check.mjs','tools/checks/measure.mjs'])
-const starters = new Set(['src/app/launch.mjs','src/data/library/activity.mjs',
-  'src/data/library/import.mjs','src/data/library/query.mjs'])
 const forbidden = {
   ui:['app','terminal','runtime','data','systems'],
   runtime:['app','ui','terminal'],
@@ -30,7 +27,7 @@ function member(node) {
   return node.text
 }
 
-function dependencies(file, code, step) {
+function dependencies(file, code) {
   const tree = ts.createSourceFile(file,code,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS)
   const edges = []
   const fail = error => { throw Error(file + ' · ' + error) }
@@ -68,11 +65,8 @@ function dependencies(file, code, step) {
     if (to === loader && (!callers.has(file) || kind !== 'dynamic')) fail('Unauthorized loader caller')
     if (to === 'src/runtime/runner-entry.mjs' && !runnerCallers.has(file))
       fail('Unauthorized runner entry caller')
-    if (to.startsWith('starters/')) {
-      const existing = (starters.has(file) && to === 'starters/registry.mjs') ||
-        (file === 'starters/registry.mjs' && to === 'starters/bundle.mjs')
-      if (!existing || step >= 101) fail('Unexpected starter dependency')
-    } else if ((owner(file) || file === 'terminal.mjs' || file.startsWith('starters/')) && !owner(to)) {
+    if (to.startsWith('starters/')) fail('Unexpected starter dependency')
+    if ((owner(file) || file === 'terminal.mjs') && !owner(to)) {
       fail('Product dependency outside src')
     }
     if (owner(file) === 'contracts' && owner(to) !== 'contracts') fail('Impure contract')
@@ -128,9 +122,9 @@ function reentry(from,{to,kind}) {
     ['src/app/controller.mjs','src/app/recovery.mjs','src/app/reconcile.mjs'].includes(from)
 }
 
-export function verifyBoundaries(files,step = recordedStep) {
+export function verifyBoundaries(files) {
   const graph = new Map()
-  for (const [file, code] of files) graph.set(file,dependencies(file,code,step))
+  for (const [file, code] of files) graph.set(file,dependencies(file,code))
   const done = new Set(), stack = new Set()
   function visit(file) {
     if (stack.has(file)) throw Error('Dependency cycle through ' + file)
@@ -161,7 +155,6 @@ export function checkProject() {
     for (const file of readdirSync(join(root,dir),{recursive:true}))
       if (/\.m?js$/.test(file) && join(dir,file) !== 'scripts/verify-boundaries.mjs') paths.push(join(dir,file))
   }
-  if (recordedStep < 101) paths.push('starters/registry.mjs','starters/bundle.mjs')
   const graph = verifyBoundaries(new Map(paths.map(file => [file,readFileSync(join(root,file),'utf8')])))
   const shell = readFileSync(join(root,'build-core.sh'),'utf8')
   if (!shell.includes('import {inspectStage} from "./src/app/probe.mjs"') ||

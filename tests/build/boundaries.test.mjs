@@ -4,7 +4,6 @@ import fs from 'node:fs'
 import {join,resolve} from 'node:path'
 import {test} from 'node:test'
 import {checkProject,verifyBoundaries} from '../../scripts/verify-boundaries.mjs'
-import {recordedStep} from '../../scripts/verify-layout.mjs'
 import {inspectStage} from '../../src/app/probe.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
 
@@ -32,10 +31,10 @@ test('the product has exactly three core entry points and an independent sound l
     ['src/runtime/runner-entry.mjs',"await import('../systems/audio.mjs')"]
   ]) assert.throws(() => check({[file]:source,[sound]:''}),/sound loader/)
   const starterImports = [...graph].filter(([,edges]) => edges.some(e => e.to === 'starters/registry.mjs'))
-  assert.equal(starterImports.length,recordedStep < 101 ? 4 : 0)
+  assert.equal(starterImports.length,0)
 })
 
-const check = (files,step) => verifyBoundaries(new Map(Object.entries(files)),step)
+const check = files => verifyBoundaries(new Map(Object.entries(files)))
 
 test('parse imports, re-exports, indirect imports and worker targets without executing modules', () => {
   const helper = 'src/diagnostics/helper.mjs'
@@ -97,9 +96,8 @@ test('a fourth loader, a raw binding and new starter callers fail closed', () =>
     ]) assert.throws(() => check({[file]:line,[loader]:''}),/loader|native/i)
   }
   const starters = {'src/app/launch.mjs':"import '../../starters/registry.mjs'",'starters/registry.mjs':''}
-  assert.doesNotThrow(() => check(starters,26))
-  assert.throws(() => check(starters,101),/starter/)
-  assert.throws(() => check({...starters,'src/app/new.mjs':starters['src/app/launch.mjs']},26),/starter/)
+  assert.throws(() => check(starters),/starter/)
+  assert.throws(() => check({...starters,'src/app/new.mjs':starters['src/app/launch.mjs']}),/starter/)
 })
 
 test('the build probe only accepts a local private staging directory', async t => {

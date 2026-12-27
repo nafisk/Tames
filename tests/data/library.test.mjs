@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import {libraryPages} from '../../src/app/library.mjs'
+import {resolveLaunch} from '../../src/app/launch.mjs'
+import {inspectCommand} from '../../src/app/inspection.mjs'
 import {inputFocus} from '../../src/ui/controls/focus.mjs'
 import fs from 'node:fs'
 import {join} from 'node:path'
@@ -13,7 +15,7 @@ import {capture} from '../fixtures/records.mjs'
 import {stageGeneration} from '../../src/data/storage/generation.mjs'
 import {initializeIndex, publishIndex, checkpointIndex} from '../../src/data/storage/index.mjs'
 import {checksum} from '../../src/contracts/records.mjs'
-import {hideGame, recordActivityV2, removeGameV2, reserveOrderV2} from '../../src/data/library/activity.mjs'
+import {hideGame, recordActivityV2, removeGame, removeGameV2, reserveOrderV2} from '../../src/data/library/activity.mjs'
 import {previewImports, withCatalogWriter} from '../../src/app/reconcile.mjs'
 import {inspectSelection} from '../../src/data/library/selection.mjs'
 import {pastedPath} from '../../src/data/library/import.mjs'
@@ -268,7 +270,57 @@ import {build} from '../fixtures/records.mjs'
 const press=(page,name)=>page.handle({type:'ui',key:{name}})
 const cancel=page=>page.handle({type:'cancel'})
 
-test('search and scroll handle 1000 entries plus starters and ignore late pictures',async t=>{
+test('an unused former sample stays absent without hiding a personal game with the same title', async t => {
+  const {dir:root,put} = collection(t)
+  const digest = 'cdcfdfdc9ebfa9df9e9a532741d0e5c2dce6c4b39e379cd25002d0fc8980f53c'
+  const path = put('Riverbend.gba')
+  const personal = readGba(path).identity
+  await updateCatalog(root,data => {
+    data.entries.push(libraryEntry({system:'gba',digest},join(root,'missing.gba'),1),
+      libraryEntry(personal,path,1))
+  })
+  const before = snapshot(root)
+  const visible = () => browse(peekCatalog(root),{root}).rows
+  assert.deepEqual(visible().map(row => row.game),[personal])
+  const request = {kind:'play',id:'gba:'+digest.slice(0,8)}
+  const options = {root,inspect:() => ({status:'ready'})}
+  assert.equal((await resolveLaunch(request,options)).screen,'library')
+  assert.deepEqual(snapshot(root),before)
+  fs.writeFileSync(join(root,digest+'.srm'),'keep')
+  const saved = snapshot(root)
+  const row = visible().find(row => row.game.digest === digest)
+  assert.equal(row.label,'Riverbend')
+  assert.equal(rowAction(row),'Locate')
+  assert.equal((await resolveLaunch(request,options)).screen,'locate')
+  assert.equal((await locate(root,row.game,path,row)).status,'mismatch')
+  assert.deepEqual(snapshot(root),saved)
+})
+
+test('v1 can hide unlisted progress without creating a cartridge or accepting an old selection', async t => {
+  const {dir:root} = collection(t)
+  const digest = '02f94fb82f0e8c8dcbefe3e1189272619a52a32b98dc86d25ce424aa28a1331a'
+  const session = lockGame({system:'gba',digest},root)
+  try { initializeIndex(session) } finally { session.close() }
+  assert.deepEqual(browse(peekCatalog(root),{root}).rows,[])
+  const source = join(root,'games','gba',digest,'generations','old')
+  fs.mkdirSync(source,{recursive:true,mode:0o700})
+  fs.writeFileSync(join(source,'manifest.json'),'preserve me')
+  const before = snapshot(root)
+  const [row] = browse(peekCatalog(root),{root}).rows
+  const list = async () => JSON.parse((await inspectCommand({kind:'list',json:true},{root})).out).games
+  assert.deepEqual((await list()).map(game => game.title),['Night Circuit'])
+  assert.equal(row.visibility,0)
+  assert.equal(rowAction(row),'Locate')
+  assert.deepEqual(snapshot(root),before)
+  assert.deepEqual(await removeGame(root,row.game,row),{removed:true,deletedCopy:false})
+  assert.deepEqual(await list(),[])
+  await assert.rejects(removeGame(root,row.game,row),{code:'ESTALE'})
+  assert.equal(peekCatalog(root).entries[0].hidden,true)
+  assert.equal(fs.existsSync(join(root,'roms')),false)
+  assert.equal(fs.readFileSync(join(source,'manifest.json'),'utf8'),'preserve me')
+})
+
+test('search and scroll handle 1000 entries and ignore late pictures',async t=>{
   const {dir}=collection(t)
   await updateCatalog(dir,catalog=>{
     catalog.entries=Array.from({length:1000},(_,i)=>{
@@ -286,8 +338,7 @@ test('search and scroll handle 1000 entries plus starters and ignore late pictur
     return {action:'Play'}
   }}
   const page=await library(options)
-  // 1000 user entries + 2 built-in starters + "+ Add game" row.
-  assert.equal(page.model.total,1003)
+  assert.equal(page.model.total,1001)
   assert.ok(page.model.items.length<150)
   const initial=page.selected
   for(let i=0;i<50;++i) await press(page,'down')
@@ -307,7 +358,7 @@ test('search and scroll handle 1000 entries plus starters and ignore late pictur
   await page.handle({type:'paste',text:'no-such-title-99999'})
   assert.equal(page.model.total,0)
   await cancel(page)
-  assert.equal(page.model.total,1003)
+  assert.equal(page.model.total,1001)
   assert.equal(page.owner,'menu')
   assert.equal((await cancel(page)).kind,'console')
   assert.equal(fs.existsSync(join(dir,'games')),false)

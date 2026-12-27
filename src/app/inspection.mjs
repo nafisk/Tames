@@ -104,7 +104,7 @@ export async function inspectCommand(request, {env = process.env, root = storage
   const {kind, json} = request
   try {
     if (kind === 'list') {
-      const games = browse(peekCatalog(root)).rows.map(gameSummary)
+      const games = browse(peekCatalog(root),{root}).rows.map(gameSummary)
       const text = games.map(row => row.id + '  ' + row.title).join('\n') || 'No visible games. Run tames library.'
       return {out: json ? JSON.stringify({version: 1, games}) : text}
     }

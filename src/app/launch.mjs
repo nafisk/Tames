@@ -9,9 +9,8 @@ import {home} from '../data/root.mjs'
 import {descriptorForExtension, registry, resolveSystem} from '../systems/registry.mjs'
 import {testRom} from '../diagnostics/test-rom.mjs'
 import {gameKey, peekCatalog, peekCatalogV2, readCatalog} from '../data/library/catalog.mjs'
-import {ensureStarterRom} from '../data/library/managed.mjs'
 import {resolveId, resolveLastPlayableSystem} from '../data/library/query.mjs'
-import {starterForGame} from '../../starters/registry.mjs'
+import {priorEntry} from '../data/upgrade/starters.mjs'
 import {privateDirectory} from '../data/lock.mjs'
 import {boundaryIdentity, checkGame, checksum} from '../contracts/records.mjs'
 import {openFailure, recoveryFailure} from '../data/storage/recovery.mjs'
@@ -72,7 +71,7 @@ export async function resolveLaunch(request, {root = home, inspect = inspectBuil
         }
       }
       if (request.id) {
-        try { entry = resolveId(catalog, request.id, {includeStarters: kind === 'play'}) }
+        try { entry = resolveId(catalog, request.id, {root}) }
         catch { return {screen:'library', error:true, message:'Use one visible ID from tames list.'} }
       } else {
         entry = catalog.entries.find(row => !row.hidden && gameKey(row.game) === catalog.target?.key)
@@ -84,17 +83,13 @@ export async function resolveLaunch(request, {root = home, inspect = inspectBuil
           entry = played[0]
         }
       }
+      if (entry && !request.id) entry = priorEntry(root,entry.game,entry)
       if (!entry || kind !== 'play' && !entry.activity) {
         if (kind === 'auto') return {screen:'home'}
         const report = recoveryFailure('no-history', {operation:'resume', durability:'none'})
         return {screen:'home', error:true, report, message:report.explanation}
       }
       descriptor = resolveSystem(entry.game.system)
-      const starter = starterForGame(entry.game)
-      if (starter && (!entry.path || !existsSync(entry.path))) {
-        const managedPath = ensureStarterRom(root, starter)
-        entry = {...entry, path: managedPath, title: entry.title ?? starter.title}
-      }
       if (!entry.path) return recovery({code:'ENOENT'}, entry)
     }
     if (!demo) {
@@ -110,12 +105,11 @@ export async function resolveLaunch(request, {root = home, inspect = inspectBuil
     } else descriptor = resolveSystem('gba')
     build ??= await inspect({system:descriptor.system})
     if (build.status !== 'ready') return unavailable(request, build)
-    const starterLaunch = !!entry && !!starterForGame(entry.game) && !entry.activity && !entry.visibility
     const rom = demo ? testRom() : file.rom
     const identity = boundaryIdentity(demo ? descriptor.profile.identify(rom) : file.identity, descriptor.defaultBuildId)
     return {screen:'ready', entry, system:descriptor.system, identity, root:demo ? privateDirectory(root, 'demos', 'stripe-v1') : root,
       rom, resumePaused: !!request.paused,
-      route: {direct: direct || starterLaunch, demo, resume:!!entry?.activity, path:file?.location, choice, flags}}
+      route: {direct: direct || entry?.visibility === 0, demo, resume:!!entry?.activity, path:file?.location, choice, flags}}
   } catch (error) { return recovery(error, entry, request) }
 }
 
