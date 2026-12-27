@@ -24,12 +24,37 @@ export const expectedBuild = Object.freeze({
   options: checksum(JSON.stringify(coreSettings))
 })
 
-// A route is directional and bound to both complete build identities.
-// Add a destination only after testing its loader against the source.
-const installed = fingerprintId(expectedBuild)
-const gbaSources = Object.freeze([Object.freeze({fingerprint: installed, loader: 'gba-v11'})])
+// Pin each destination independently of the current build constants.
+// Updating a linker flag cannot silently approve a new upgrade route.
+const installed = '8d97d2147564111db91b53c859ad4af3b2a6c47150274da094ee7737f6a52a8d'
+const phaseZero = '208a0c17c5d339ba4063fbeea73c999f0eb4eac5a3c6289628c0ab299d538341'
+const original = Object.freeze({fingerprint: installed, loader: 'gba-v11'})
+const current = Object.freeze({fingerprint: phaseZero, loader: 'gba-v11'})
+const generationRoutes = new Map([
+  [installed, Object.freeze([original])],
+  [phaseZero, Object.freeze([original, current])]
+])
+
 export function compatibleSources(system, destinationFingerprint) {
-  return system === 'gba' && destinationFingerprint === installed ? gbaSources : []
+  return system === 'gba' ? generationRoutes.get(destinationFingerprint) ?? [] : []
+}
+
+// The first flat writer had no fingerprint or RTC extension. Historical
+// intermediate builds verified only on ABI 3 gain no transitive route.
+const flat = '12bbcd2dfb2880f4c3c2a15668448636048c6186d7c9af482dab324971e07f58'
+const typed = 'd4b716c01abbd033bb0a80f20f7237b203d8c5fda923c2c082634bafadda0d2d'
+const clock = 'c6cebfec53a4fceaa19ee7d03f3770e6f6f8834d18dd40cb99030d2be50f2f34'
+const firstAudio = '9f51a210513b703dac299ea033120e6cc2b1a48e7946c20a823c2b0b02674fc3'
+
+export function acceptsFlatSource(saved, build) {
+  const destination = fingerprintId(build)
+  const routes = compatibleSources('gba', destination)
+  if (!routes.length || saved.build !== build.revision) return false
+  const id = Object.hasOwn(saved, 'fingerprint') ? fingerprintId(saved.fingerprint) : flat
+  if (id === flat) return saved.clock == null
+  if (destination === installed && (id === clock || id === firstAudio ||
+      (id === typed && saved.clock == null))) return true
+  return id === destination
 }
 
 // Only in the private adapter build. Native file trailers would write

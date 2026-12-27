@@ -1,10 +1,13 @@
 import {randomUUID} from 'node:crypto'
-import {checkBoundary, checkGame, checksum, fields, limits} from '../../contracts/records.mjs'
-import {verifySnapshot} from '../../contracts/snapshot.mjs'
-import {prepareBoundary} from '../../systems/registry.mjs'
+import {checkBoundary, checkGame, checksum, fields, fingerprintId, limits} from '../../contracts/records.mjs'
+import {generationSnapshot, timedCapture, verifySnapshot} from '../../contracts/snapshot.mjs'
+import {acceptsPresentation, isPackedPicture} from '../../contracts/receipt.mjs'
+import {registry} from '../../systems/registry.mjs'
 import {adoptionPrompt} from '../../systems/cartridge.mjs'
 import {ownedGame} from '../lock.mjs'
-import {classifyIndexes, classifyIndexesV2} from './index.mjs'
+import {classifyIndexes, classifyIndexesV2, ownedIndexesV2} from './index.mjs'
+import {positionReader} from './read.mjs'
+import {saveWriterV2} from './writer.mjs'
 
 function version(lock) {
   const state = classifyIndexes(lock)
@@ -20,10 +23,10 @@ function stale() {
 
 // Only the owner can turn a completed trial into a change. Retain the
 // expected inputs locally across both IPC boundaries and recheck the lock.
-export function trialService(run, session = randomUUID(), branch = () => 0) {
+export function trialService(run, session = randomUUID(), branch = () => 0, systems = registry) {
   return async (lock, rom, kind, input) => {
     const game = ownedGame(lock)
-    const {profile, descriptor, identity} = prepareBoundary({system:game.system,digest:game.digest,rom})
+    const {profile, descriptor, identity} = systems.prepareBoundary({system:game.system,digest:game.digest,rom})
     const before = version(lock)
     const ticket = {session, branch:branch(), revision:before.revision, operation:randomUUID(), kind, identity}
     const reply = await run({ticket:{...ticket}, rom, input})
@@ -66,6 +69,37 @@ export function trialService(run, session = randomUUID(), branch = () => 0) {
       const a = input.payloads[key], b = snapshot.payloads[key]
       if (a ? !b || !Buffer.from(a).equals(b) : b) throw Error('Trial memory differs.')
     }
+    if (kind === 'upgrade') return {snapshot, operation:ticket.operation, stamp:before.stamp}
     return {verified:true,hashes:snapshot.hashes}
   }
+}
+
+// The owner holds the game lock through the child exit and first picture.
+// No save is staged until the terminal acknowledges this exact operation.
+export async function upgradeAutomatic(lock, {systems, rom, run, present, session = randomUUID()}) {
+  const game = ownedGame(lock)
+  const {descriptor, profile} = systems.prepareBoundary({...game, rom})
+  const positions = positionReader(descriptor.defaultBuild)
+  const {current} = ownedIndexesV2(lock)
+  const source = positions.read(lock.dir, current)
+  if (!source || source.source === source.destination) return {outcome:'unchanged'}
+  const input = generationSnapshot(source, source.ref)
+  const verify = trialService(run, session, () => 0, systems)
+  const {snapshot, operation, stamp} = await verify(lock, rom, 'upgrade', input)
+  if (fingerprintId(snapshot.build) !== source.destination) stale()
+  const {frameNumber} = source.manifest
+  const pixels = new Uint32Array(snapshot.width * snapshot.height)
+  new Uint8Array(pixels.buffer).set(snapshot.payloads.frame)
+  const frame = {width:snapshot.width, height:snapshot.height, aspect:profile.aspect, pixels}
+  const {pending, receipt} = await present({session, branch:operation, frameNumber, frame})
+  if (pending?.session !== session || pending.branch !== operation ||
+      pending.kind !== 'first' || pending.frameNumber !== frameNumber ||
+      !isPackedPicture(pending.frame) || pending.frame.width !== snapshot.width ||
+      pending.frame.height !== snapshot.height || pending.frame.aspect !== profile.aspect ||
+      checksum(pending.frame.pixels) !== input.hashes.frame || !acceptsPresentation(pending, receipt)) stale()
+  lock.assertHeld()
+  if (version(lock).stamp !== stamp) stale()
+  const writer = saveWriterV2(lock, {positions, session, compress:true})
+  return writer.submit({...writer.status(), sequence:1, kind:'manual',
+    snapshot:timedCapture(snapshot, source.manifest)})
 }

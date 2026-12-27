@@ -1,19 +1,9 @@
 import {crc32, inflateRawSync} from 'node:zlib'
-import {expectedBuild} from './compat.mjs'
-import {fingerprintId, gbaSave, limits} from '../../contracts/records.mjs'
+import {acceptsFlatSource} from './compat.mjs'
+import {gbaSave, limits} from '../../contracts/records.mjs'
 
 const {maxima, memorySizes} = gbaSave
 export const maxStateBytes = maxima.state
-// Both pre-clock builds share this serializer. Their RTC games lack the
-// adapter extension, so compatibility is limited to games without an RTC.
-const legacyBuild = '12bbcd2dfb2880f4c3c2a15668448636048c6186d7c9af482dab324971e07f58'
-const typedBuild = 'd4b716c01abbd033bb0a80f20f7237b203d8c5fda923c2c082634bafadda0d2d'
-
-// Deliberately pin the tested destination. Bumping the native ABI alone
-// must never authorize converting an old save to an untested destination.
-const clockBuild = 'c6cebfec53a4fceaa19ee7d03f3770e6f6f8834d18dd40cb99030d2be50f2f34'
-const audioBuild = '9f51a210513b703dac299ea033120e6cc2b1a48e7946c20a823c2b0b02674fc3'
-const legacyDestination = '8d97d2147564111db91b53c859ad4af3b2a6c47150274da094ee7737f6a52a8d'
 
 function unpack(encoded, part, limit = maxima[part]) {
   // The flat writer always used DEFLATE, including for incompressible RAM
@@ -83,6 +73,13 @@ export function validateState(state, ram, clock, expectedKind) {
   return type
 }
 
+export function verifyStateRom(state, rom) {
+  // Cross-check v11's embedded ROM identifier independently of the envelope.
+  const bytes = Buffer.from(state.buffer, state.byteOffset, state.length)
+  if (bytes.readUInt32LE(8) !== crc32(rom))
+    throw Object.assign(Error('Cartridge state belongs to another game.'), {code: 'EIDENTITY'})
+}
+
 // Only after verifySnapshot has checked owner, build, limits and hashes.
 // An undetected 128 KiB backing is not evidence of a flash controller.
 export function cartridgeSeed({cartridge, payloads}, memory, rom) {
@@ -91,10 +88,7 @@ export function cartridgeSeed({cartridge, payloads}, memory, rom) {
   const rtc = clock ? Buffer.from(clock) : null
   const bytes = Buffer.from(state.buffer, state.byteOffset, state.length)
   const type = validateState(bytes, ram, rtc, cartridge)
-  // A cold boot skips native deserialization. Cross-check v11's own ROM
-  // identifier as well as the full identity in the checkpoint envelope.
-  if (bytes.readUInt32LE(8) !== crc32(rom))
-    throw Object.assign(Error('Cartridge state belongs to another game.'), {code: 'EIDENTITY'})
+  verifyStateRom(bytes, rom)
   const canDetect = memory === 'undetected' && type > 0
   if ((!canDetect && memory !== cartridge) || (type <= 0 && rtc))
     throw Object.assign(Error('Unverified cartridge memory.'), {code: 'EMEMORY'})
@@ -102,12 +96,7 @@ export function cartridgeSeed({cartridge, payloads}, memory, rom) {
 }
 
 export function decodeCheckpoint(saved, build) {
-  const actual = fingerprintId(build)
-  const required = Object.hasOwn(saved, 'fingerprint') ? fingerprintId(saved.fingerprint) : legacyBuild
-  const testedSource = required === clockBuild || required === audioBuild ||
-    ([legacyBuild, typedBuild].includes(required) && saved.clock == null)
-  if (actual !== fingerprintId(expectedBuild) || saved.build !== build.revision ||
-      (required !== actual && (actual !== legacyDestination || !testedSource)))
+  if (!acceptsFlatSource(saved, build))
     throw Error('The checkpoint requires a different mGBA build.')
   const ram = unpack(saved.ram, 'battery')
   if (!sizes.includes(ram.length)) throw Error('Unexpected cartridge memory size.')
