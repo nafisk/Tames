@@ -19,7 +19,7 @@ export function consoleMenu({selectedSystem = 'gba', back = 'home', pane, gbaCou
   let index = Math.max(0, items.findIndex(item => item.id === selectedSystem))
   const initial = items[index].disabled ? 'gba' : items[index].id
   if (profiles && items[index].disabled) index = 0
-  let notice = ''
+  let notice = '', top = 0
   // Let layout() decide graphical deck vs stacked fallback from live dimensions.
   const hasGraphics = ['kitty', 'sixel'].includes(pane?.protocol)
 
@@ -29,18 +29,15 @@ export function consoleMenu({selectedSystem = 'gba', back = 'home', pane, gbaCou
     if (command.type !== 'ui') return
     const {name, ctrl, meta} = command.key
     if (ctrl || meta) return
-    if (['left', 'up'].includes(name)) {
-      index = (index - 1 + items.length) % items.length
+    const last = items.length - 1
+    const move = {left:index-1,up:index-1,right:index+1,down:index+1,home:0,end:last}
+    if (Object.hasOwn(move,name)) {
+      const next = profiles ? Math.max(0,Math.min(last,move[name])) : (move[name]+items.length) % items.length
+      if (profiles && index === next && !notice) return
+      index = next
       notice = ''
       return {kind:'paint'}
     }
-    if (['right', 'down'].includes(name)) {
-      index = (index + 1) % items.length
-      notice = ''
-      return {kind:'paint'}
-    }
-    if (name === 'home') { index = 0; notice = ''; return {kind:'paint'} }
-    if (name === 'end') { index = items.length - 1; notice = ''; return {kind:'paint'} }
     if (command.repeated) return
     if (name === 'return') {
       const current = items[index]
@@ -59,15 +56,19 @@ export function consoleMenu({selectedSystem = 'gba', back = 'home', pane, gbaCou
     // Only expose playable console IDs so navigation never remembers an unplayable console.
     get selectedSystem() { return items[index].disabled ? initial : items[index].id },
     handle,
+    painted(result) {
+      if (profiles && result.visible && result.accepts && !result.wide) top = result.top
+    },
     get model() {
       return {
         mode: 'deck',
         catalog: !!profiles,
+        ...(profiles && {top, kickerRight:(index+1)+' / '+items.length}),
         title: 'Select console',
         items,
         selected: index,
         notice: notice || undefined,
-        aside: hasGraphics ? {art:'deck'} : undefined,
+        aside: profiles ? {art:'deck', protocol:pane?.protocol ?? 'blocks'} : hasGraphics ? {art:'deck'} : undefined,
         footer: [
           {key:'↑ ↓', label:'Move'},
           {key:'Enter', label:'Choose'},

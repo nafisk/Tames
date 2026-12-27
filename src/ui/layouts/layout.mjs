@@ -32,7 +32,7 @@ const palette = {
   inputMuted:  '#7c8d9c'
 }
 
-export function layout(model, {columns, rows, widthMethod}) {
+export function layout(model, {columns, rows, widthMethod, protocol}) {
   if (![columns, rows].every(n => Number.isSafeInteger(n) && n >= 0 && n <= 16384) ||
       !Array.isArray(model.items)) throw Error('Invalid screen size or choices.')
   const {width, clip, wrap, fieldText} = cellTools(widthMethod)
@@ -109,7 +109,7 @@ export function layout(model, {columns, rows, widthMethod}) {
   const items = model.items
   const total = model.total ?? items.length
   const selected = Math.min(Math.max(0, total - 1), Math.max(0, model.selected ?? 0))
-  const surface = {columns, rows, width, wrap, put, putPill, putInput, finish, selected, total}
+  const surface = {columns, rows, width, wrap, put, putPill, putInput, finish, selected, total, protocol}
   if (model.mode === 'home') return model.shortcuts ? compactHome(model, surface) : homeLayout(model, surface)
   if (model.mode === 'deck') return consoleLayout(model, surface)
   return menuLayout(model, surface)

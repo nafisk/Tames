@@ -12,7 +12,7 @@ export function menuLayout(model, surface, footer) {
   const stageW = wide
     ? Math.min(columns - 4, 100)
     : isForm ? Math.min(columns - 2, 56)
-    : shortMenu ? Math.min(columns - 2, columns >= 74 ? 50 : 46)
+    : shortMenu || model.catalog ? Math.min(columns - 2, columns >= 74 ? 50 : 46)
     : Math.min(columns - 2, 72)
 
   const left = Math.floor((columns - stageW) / 2)
@@ -60,7 +60,8 @@ export function menuLayout(model, surface, footer) {
   const fixedNoteRows = model.fixedNote ? 2 : 0
   const headerGap = rows >= 16 ? 1 : 0
   const fieldRows = hasField ? 2 : 0
-  const noticeRows = model.notice && !fixedNoteRows ? 2 : 0
+  const notice = model.notice && !fixedNoteRows ? wrap(clean(model.notice),size) : null
+  const noticeRows = notice ? (model.catalog ? notice.length : 2) : 0
   const footerGap = rows >= 18 ? 3 : 2
   const maxContentRows = rows - 2 - footerGap - 1 - 1 - headerGap - details.length - fieldRows - fixedNoteRows - noticeRows
   if (maxContentRows < 1 || (model.consequence && maxContentRows < items.length)) return enlarge()
@@ -129,10 +130,10 @@ export function menuLayout(model, surface, footer) {
 
   for (const {label, action, meter, disabled, accent, room, current, y} of visible) {
     if (current) {
-      if (model.catalog && disabled) {
+      if (model.catalog) {
         put(left + 1, y, '▸', 'selected')
         put(left + 3, y, label, 'selected', room)
-        put(left + size - 1 - width(action), y, action, 'muted')
+        put(left + size - 1 - width(action), y, action, disabled ? 'muted' : 'detail')
       } else if (model.compactAction) {
         put(left, y, '▸', 'selected', 2)
         put(left + 2, y, label, 'selected', size - 2)
@@ -169,12 +170,11 @@ export function menuLayout(model, surface, footer) {
         put(left, afterItemsY + 1 + i, wrapped[i], model.notice ? 'detail' : 'quiet', size)
       }
     }
-  } else if (model.notice) {
-    const wrapped = wrap(clean(model.notice), size) ?? []
-    for (let i = 0; i < Math.min(2, wrapped.length); i++) {
-      if (afterItemsY + 1 + i < bottom) put(left, afterItemsY + 1 + i, wrapped[i], 'detail', size)
+  } else if (notice) {
+    for (let i = 0; i < Math.min(noticeRows, notice.length); i++) {
+      if (afterItemsY + 1 + i < bottom) put(left, afterItemsY + 1 + i, notice[i], 'detail', size)
     }
-  } else if (count < total && rows >= 14) {
+  } else if (count < total && rows >= 14 && !(model.catalog && kickerFits)) {
     put(left, bottom - 1, (selected + 1) + ' / ' + total, 'quiet', size)
   }
 

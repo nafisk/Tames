@@ -238,6 +238,18 @@ def menus(tmp):
         screen(p,'Select console')
         p.press('enter')
         screen(p,'Game Boy Advance')
+        p.output.clear()
+        p.resize(40,18)  # Force the disabled notice onto two lines.
+        p.wait('1 / 17')
+        p.press('end')
+        p.wait('Wii')
+        p.press('enter')
+        p.wait('Wii is coming soon. Choose another console.')
+        p.resize(64,20)
+        screen(p,'17 / 17')
+        p.output.clear()
+        p.send(b'\x1b[57356;1:1u\x1b[57356;1:3u')  # Kitty Home press and release.
+        screen(p,'Game Boy Advance')
         p.press('enter')
         screen(p,'Add game')
         p.press('esc')
