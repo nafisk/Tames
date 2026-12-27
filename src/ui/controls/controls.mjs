@@ -64,16 +64,29 @@ function capture(report,scope,action,change) {
   }}
 }
 
-export function controls(report,{scope,change,legacy,selected}) {
-  const keys=bindings(report)
-  const items=[{id:'pad',label:'Test controls'},...Object.keys(report.actual.bindings).map(id=>
+export function controls(report,{scope,change,legacy,selected,warning}) {
+  const choice=report.choices[scope]
+  // Display and test the map we will edit. A game's own bindings can
+  // override either side of the console swap shown from Pause.
+  const map=choice.bindingSource ? {actual:choice.values} : report
+  const keys=bindings(map)
+  const origin=choice.bindingSource ?? report.source.bindings
+  const subtitle=scope==='game'?'This game':report.system?'All games on '+report.system.toUpperCase():'All games'
+  function description({id}) {
+    if (id==='pad') return 'Test buttons without sending them to the game.'
+    if (!report.system) return 'Menu '+keys.name('menu')+' · '+origin[id]+' · '+choice.values.bindings[id]
+    const system=report.system.toUpperCase()
+    const source={game:'This game',user:'All games',console:system+' default','built-in':'Default',
+      ['user.systems.'+report.system]:system+' override'}
+    return labels[id]+' · '+(source[origin[id]] ?? origin[id])+' · '+keys.name(id)
+  }
+  const items=[{id:'pad',label:'Test controls'},...Object.keys(map.actual.bindings).map(id=>
     ({id,label:labels[id],action:keys.name(id)}))]
   const page=menu('controls',{title:'Controls',items,selected:items.findIndex(item=>item.id===selected),
-    warning:report.temporaryOnly?'Temporary controls only':undefined,
-    subtitle:scope==='game'?'This game':'All games',hint:'Enter Change    Backspace Reset    Esc Back'},
-    {back:'settings',decorate:item=>({description:item.id==='pad'?'Test buttons without sending them to the game.':
-      'Menu '+keys.name('menu')+' · '+report.source.bindings[item.id]+' · '+report.choices[scope].values.bindings[item.id]}),
-    select:item=>item.id==='pad'?padTest(report,{legacy}):capture(report,scope,item.id,change),
+    warning:warning ?? (report.temporaryOnly?'Temporary controls only':undefined),
+    subtitle,kickerRight:report.system && subtitle,hint:'Enter Change    Backspace Reset    Esc Back'},
+    {back:'settings',decorate:item=>({description:description(item)}),
+    select:item=>item.id==='pad'?padTest(map,{legacy}):capture(report,scope,item.id,change),
     shortcut(key){
       if (key.name!=='backspace') return
       const id=page.model.items[page.model.selected].id

@@ -33,7 +33,7 @@ function keyReference(report) {
   const first = action => keys.name(action).split(' / ')[0]
   return [
     ['A / B', first('a') + ' / ' + first('b')],
-    ['L / R', first('l') + ' / ' + first('r')],
+    ...(report.actual.bindings.l ? [['L / R', first('l') + ' / ' + first('r')]] : []),
     ['Start / Select', first('start') + ' / ' + first('select')],
     ['Fast-forward', first('fastForward')],
     ['Pause', 'Esc'],
@@ -153,8 +153,8 @@ export async function settingsMenu({playing, frame, access, previewFor, legacy,
     return Object.assign(page, {scope, report, preview, controls:showControls})
   }
 
-  function showControls(selected) {
-    return controls(report, {scope, legacy, selected, change:(command, id) => change(command, id, true)})
+  function showControls(selected, warning) {
+    return controls(report, {scope, legacy, selected, warning, change:(command, id) => change(command, id, true)})
   }
 
   function adjust(field, direction) {
@@ -173,12 +173,18 @@ export async function settingsMenu({playing, frame, access, previewFor, legacy,
 
   async function change(command, field, remap = false) {
     if (typeof command === 'string') command = {op:'choose', value:command}
-    try { report = await access(command) }
+    try {
+      const next = await access(command)
+      if (next.current === false) return
+      report = next
+    }
     catch {
+      if (remap && report.system) return showControls(field, 'Cannot apply this binding. Check for a key conflict.')
       const message = 'Could not apply this change. Review the bindings and settings files.'
       return report.needsChoice ? settingsChoice({...report, resetFailed:true}, {back, apply:change}) : render(field, message)
     }
-    return remap ? showControls(field) : render(field)
+    if (!remap || report.needsChoice) return render(field)
+    return showControls(field, report.conflict ? 'Controls changed. Review the new keys and try again.' : undefined)
   }
   return render(selected, warning)
 }

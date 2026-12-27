@@ -3,11 +3,16 @@ import fs from 'node:fs'
 import {join} from 'node:path'
 import {test} from 'node:test'
 import {setTimeout as delay} from 'node:timers/promises'
+import {settingsMenu} from '../../src/app/preferences.mjs'
+import {layout} from '../../src/ui/layouts/layout.mjs'
+import {inputFocus} from '../../src/ui/controls/focus.mjs'
+import {bindings} from '../../src/ui/controls/bindings.mjs'
 import {menuSettings} from '../../src/app/settings-owner.mjs'
+import {inspectCandidateConfig} from '../../src/app/inspection.mjs'
 import {gameKey} from '../../src/data/library/catalog.mjs'
 import {checkExclusion, lockGuard, lockSettings} from '../../src/data/lock.mjs'
 import {decodePreferenceRecord} from '../../src/data/preferences.mjs'
-import {openSettings} from '../../src/data/settings.mjs'
+import {openSettings, resolveSettings} from '../../src/data/settings.mjs'
 import {openSettingsV2} from '../../src/data/settings-writer.mjs'
 import {openWriter, verifyFormat} from '../../src/data/upgrade/replay.mjs'
 import {game} from '../fixtures/records.mjs'
@@ -373,4 +378,130 @@ test('a different file installed during the directory sync triggers a fresh merg
   finally { mock.mock.restore() }
   assert.equal(count,2)
   assertPair(root,'config',{volume:41,layout:'integer'})
+})
+
+function key(page, name) {
+  return page.handle({type:'ui',key:{name}})
+}
+
+function select(page, id, name = 'return') {
+  const index = page.model.items.findIndex(item => item.id === id)
+  assert.notEqual(index,-1,id)
+  key(page,'home')
+  for (let i=0; i<index; ++i) key(page,'down')
+  return key(page,name)
+}
+
+function checkPad(list, first, second) {
+  const pad = select(list,'pad')
+  const focus = inputFocus({owner:'pad', source:'kitty', resolve:bindings(resolveSettings()).resolve})
+  focus.presented(focus.status().epoch)
+  const send = (name, eventType) => pad.handle(focus.route({type:'key',key:{name,eventType}}, 0))
+  for (const name of [first,second]) send(name,'press')
+  assert.deepEqual(pad.model.items.map(item => item.label), ['A ('+first+')','Mute ('+second+')'])
+  for (const name of [first,second]) send(name,'release')
+  assert.equal(pad.model.items[0].label, 'Press a button')
+  assert.equal(send('escape','press').kind,'controls')
+}
+
+for (const system of ['gba','gb','gbc']) test(system+' Home and Pause edit, reset and test the selected map', async t => {
+  const {root} = settingsHome(t)
+  const home = menuSettings({root,system})
+  try {
+    const page = await settingsMenu({root,preferences:home})
+    const shoulders = system === 'gba'
+    assert.equal(page.model.aside.pairs.some(([name]) => name === 'L / R'), shoulders)
+    let list = select(page,'controls')
+    assert.equal(list.model.subtitle, 'All games on '+system.toUpperCase())
+    for (const id of ['l','r']) assert.equal(list.model.items.some(item => item.id === id), shoulders)
+    const prompt = () => key(select(list,'a'),'m')
+    assert.equal(select(prompt(),'cancel').kind,'controls')
+    assert.equal(fs.existsSync(join(root,'config.json')), false)
+    list = await select(prompt(),'swap')
+    assert.equal(list.model.description, 'A · '+system.toUpperCase()+' override · M')
+    for (const [columns,rows] of [[64,20],[80,24],[209,56]]) {
+      const screen = layout(list.model, {columns,rows,widthMethod:'wcwidth'}).plain.join('\n')
+      assert.ok(screen.includes('All games on '+system.toUpperCase()))
+      assert.ok(screen.includes(list.model.description))
+    }
+    checkPad(list,'m','z')
+    list = await select(list,'a','backspace')
+    assert.match(list.model.warning, /conflict/)
+    checkPad(list,'m','z')
+    list = await key(select(list,'b'),'w')
+    list = await select(list,'b','backspace')
+    assert.equal(list.model.items.find(item => item.id === 'b').action,'X')
+  } finally { await home.close() }
+  const user = {systems:{[system]:{bindings:{a:'m',mute:'z'}}}}
+  assertPair(root,'config',user)
+
+  const lease = await openWriter(root)
+  try {
+    const identity = {...game,system}
+    const lock = lease.claim({games:[identity]}).sessions.get(system+'/'+game.digest)
+    const owner = openSettingsV2({root,lease,lock})
+    try {
+      const page = await settingsMenu({play:{preferences:owner.command}})
+      let list = select(page,'controls')
+      assert.equal(list.model.subtitle,'This game')
+      checkPad(list,'m','z')
+      const prompt = () => key(select(list,'a'),'z')
+      assert.equal(select(prompt(),'cancel').kind,'controls')
+      assert.equal(fs.existsSync(join(lock.dir,'settings.json')),false)
+      list = await select(prompt(),'swap')
+      checkPad(list,'z','m')
+      const request = {kind:'config',operation:'show'}
+      const options = {root,systems:[system]}
+      const homeMap = inspectCandidateConfig(request, options)
+      const gameMap = inspectCandidateConfig(request, {...options,game:identity})
+      assert.match(homeMap.out, new RegExp('bindings[.]a\\s+m \\(user[.]systems[.]'+system+'\\)'))
+      assert.match(gameMap.out, /bindings\.a\s+z \(game\)/)
+      assert.match(gameMap.out, /bindings\.mute\s+m \(game\)/)
+      list = await key(select(list,'b'),'j')
+      list = await select(list,'b','backspace')
+      assert.equal(list.model.items.find(item => item.id === 'b').action,'X')
+      assertPair(lock.dir,'settings',{bindings:{a:'z',mute:'m'}})
+      const shared = select(page,'scope')
+      assert.equal(shared.model.kickerRight,'All games')
+      list = select(shared,'controls')
+      assert.equal(list.model.subtitle, 'All games on '+system.toUpperCase())
+      checkPad(list,'m','z')
+      assertPair(root,'config',user)
+    } finally { await owner.close() }
+  } finally { lease.close() }
+})
+
+test('a stale Controls prompt shows the changed assignment instead of confirming an obsolete swap', async t => {
+  const {root, owner} = await prepared(t)
+  const page = await settingsMenu({root,preferences:owner})
+  const prompt = key(select(page.controls(),'a'),'m')
+  external(root, {bindings:{mute:'j'}})
+  const list = await select(prompt,'swap')
+  assert.match(list.model.warning, /Controls changed/)
+  checkPad(list,'z','j')
+})
+
+test('GBA shoulder swap survives a GB shortcut on the same key in either reopen order', async t => {
+  const {root, owner} = await prepared(t)
+  const controls = async manager => (await settingsMenu({root,preferences:manager})).controls()
+  const list = await controls(owner)
+  const offer = key(select(list,'l'),'m')
+  external(root, {volume:43, systems:{gba:{bindings:{l:'j'}}}})
+  const changed = await select(offer,'swap')
+  assert.match(changed.model.warning, /Controls changed/)
+  const swapped = await select(key(select(changed,'l'),'m'),'swap')
+  assert.equal(swapped.model.items.find(row => row.id === 'l').action,'M')
+  await owner.close()
+  const gb = openSettingsV2({root,prepare:openWriter,system:'gb'})
+  try { await key(select(await controls(gb),'mute'),'a') }
+  finally { await gb.close() }
+  for (const system of ['gba','gbc','gb','gba','gb','gbc','gba']) {
+    const current = openSettingsV2({root,system,prepare:openWriter})
+    try {
+      const {volume,bindings} = current.review().actual
+      assert.equal(volume,43)
+      assert.equal(bindings.l,system === 'gba' ? 'm' : undefined)
+      assert.equal(bindings.mute,{gb:'a',gbc:'m',gba:'j'}[system])
+    } finally { await current.close() }
+  }
 })
