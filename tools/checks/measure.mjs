@@ -6,11 +6,15 @@ import {field} from '../../src/diagnostics/field.mjs'
 import {openDiagnosticGame} from '../../src/runtime/runner-entry.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
 
-if (process.argv.includes('--stall')) {
+const settings = process.argv.includes('--settings')
+if (settings || process.argv.includes('--stall')) {
   const {execFileSync}=await import('node:child_process')
   const {fileURLToPath}=await import('node:url')
-  const args=[fileURLToPath(new URL('../../tests/fixtures/stall-pty.py',import.meta.url))]
-  if (process.argv.includes('--device')) args.push('--device')
+  const script = settings ? 'settings-pty.py' : 'stall-pty.py'
+  const args = [fileURLToPath(new URL('../../tests/fixtures/' + script, import.meta.url))]
+  if (settings) {
+    for (const flag of ['--raw', '--self-test']) if (process.argv.includes(flag)) args.push(flag)
+  } else if (process.argv.includes('--device')) args.push('--device')
   execFileSync('python3',args,{stdio:'inherit'})
 } else if (process.argv.includes('--play')) {
   const {measurePlay}=await import('./timing.mjs')
