@@ -1,3 +1,5 @@
+import {lstatSync} from 'node:fs'
+import {join} from 'node:path'
 import {lockGame, lockGuard, lockUpgrade, publicationPending} from '../lock.mjs'
 import {preparedRoot} from '../root.mjs'
 import {sessionParts} from '../session.mjs'
@@ -68,6 +70,10 @@ export function preparationLease(root) {
 // finish between acquisitions, so check again under the exclusive lease.
 export async function writerLease(root, {verify,prepare}) {
   if (typeof verify !== 'function') throw Error('Missing root verifier.')
+  // A transitional importer can already have passed its catalog check.
+  // Refuse it before even creating the first upgrade lock. The check
+  // under the exclusive lease remains mandatory after this early scan.
+  if (!lstatSync(join(root,'upgrade.lock'),{throwIfNoEntry:false})) requireOlderPlayersStopped()
   const shared = lockUpgrade(root,false)
   const dir = shared.dir
   let identity
