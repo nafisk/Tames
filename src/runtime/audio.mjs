@@ -1,4 +1,20 @@
 import {resolveSettings} from '../data/settings.mjs'
+import {audioOptions} from '../systems/audio-compat.mjs'
+
+// The installed ABI 3 library predates the capacity query.
+const legacyCapacity = 8192
+
+export function stereoBudget(sampleRate, fps, capacity = audioOptions.capacity) {
+  const fill = Math.floor(sampleRate * .05)
+  const target = fill + Math.floor(fill / 2)
+  const burst = Math.ceil(sampleRate / fps) + 32
+  // Same worst-case expansion as sound_room at +250 ppm and 1x.
+  const room = Math.floor((capacity - target) * 1000000 / 1000250)
+  if (!Number.isInteger(sampleRate) || sampleRate < 8000 || sampleRate > 192000 ||
+      !Number.isFinite(fps) || fps <= 0 || !Number.isSafeInteger(capacity) || room < 2 * burst)
+    throw RangeError('Stereo output needs room for two bursts above target.')
+  return {fill, target, burst, room, stallMs: Math.max(150, capacity * 1000 / sampleRate)}
+}
 
 // Only the runner loads this module. The simulated console and the GBA
 // share the same stereo output, independent of their native sample rates.
@@ -7,20 +23,23 @@ export function stereoOutput(kind = 'device', bindSound) {
   if (!['device', 'offline'].includes(kind)) throw RangeError('Unknown sound output.')
   const sink = kind === 'device' ? 2 : 1
   const {lib, functions: f} = bindSound()
+  const capacity = f.sound_capacity?.() ?? legacyCapacity
   return {
+    capacity,
     start: (hz, volume, speed) => f.sound_start(sink, hz, volume, speed) === 0,
     gain: (hz, volume) => f.sound_configure(sink, hz, volume) === 0,
     room: f.sound_room,
     changed: f.sound_device_changed,
     write(samples) {
-      if (!(samples instanceof Int16Array) || samples.length % 2 || samples.length > 16384)
+      if (!(samples instanceof Int16Array) || samples.buffer instanceof SharedArrayBuffer ||
+          samples.byteLength % 4 || samples.byteLength > capacity * 4)
         throw TypeError('Expected interleaved signed stereo.')
       if (!samples.length) return true
       const bytes = Buffer.from(samples.buffer, samples.byteOffset, samples.byteLength)
       return f.sound_submit(bytes, bytes.length) === 0
     },
     read(count) {
-      if (kind !== 'offline' || !Number.isSafeInteger(count) || count < 1 || count > 8192)
+      if (kind !== 'offline' || !Number.isSafeInteger(count) || count < 1 || count > capacity)
         throw RangeError('Only the offline recorder can read stereo.')
       const pcm = new Int16Array(2 * count)
       const frames = f.sound_read(Buffer.from(pcm.buffer), count)
@@ -39,7 +58,7 @@ export function stereoOutput(kind = 'device', bindSound) {
 export function gameAudio(player, {output, settings, scope = 'game', preferences = {},
   now = () => performance.now()} = {}) {
   const {sampleRate, fps} = player.describe()
-  const burst = Math.ceil(sampleRate / fps) + 32
+  const {burst, stallMs} = stereoBudget(sampleRate, fps, output?.capacity)
   const initial = settings?.describe()
   if (initial?.needsChoice) throw Error('Choose fallback settings before opening audio.')
   const values = initial?.requested ?? resolveSettings({temporary: preferences}).requested
@@ -87,7 +106,7 @@ export function gameAudio(player, {output, settings, scope = 'game', preferences
     // device must never stall gameplay indefinitely.
     const time = now()
     stalled ??= time
-    if (time - stalled < Math.max(150, 8192000 / sampleRate)) return false
+    if (time - stalled < stallMs) return false
     lost()
     return true
   }
@@ -95,7 +114,7 @@ export function gameAudio(player, {output, settings, scope = 'game', preferences
     // A change during emulation invalidates this entire burst.
     if (refreshDevice()) return
     start()
-    if (running && !output.write(samples)) lost()
+    if (running && (samples.byteLength > burst * 4 || !output.write(samples))) lost()
   }
   function change(field, value) {
     if (settings) {

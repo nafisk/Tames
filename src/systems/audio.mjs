@@ -2,13 +2,14 @@ import {dlopen} from 'node:ffi'
 import {lstatSync, realpathSync} from 'node:fs'
 import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
-import {expectedAudioBuild} from './audio-compat.mjs'
+import {audioOptions, expectedAudioBuild} from './audio-compat.mjs'
 
 const native = fileURLToPath(new URL('../../.native', import.meta.url))
 const candidate = join(native, 'candidate')
 const size = {arguments: [], return: 'uint32'}
 const symbols = {
   sound_build: {arguments: ['buffer', 'uint32'], return: 'int32'},
+  sound_capacity: size, sound_capacity_bytes: size,
   sound_start: {arguments: ['uint32', 'double', 'uint32', 'uint32'], return: 'int32'},
   sound_configure: {arguments: ['uint32', 'double', 'uint32'], return: 'int32'},
   sound_close: {arguments: [], return: 'void'},
@@ -42,7 +43,9 @@ function bindAudio(dir) {
     const expected = Buffer.from(expectedAudioBuild.inputs + '\0')
     const actual = Buffer.alloc(expected.length, 0xff)
     const abi = handle.functions.sound_build(actual, actual.length)
-    if (abi !== expectedAudioBuild.abi || !actual.equals(expected))
+    if (abi !== expectedAudioBuild.abi || !actual.equals(expected) ||
+        handle.functions.sound_capacity() !== audioOptions.capacity ||
+        handle.functions.sound_capacity_bytes() !== audioOptions.capacity * 4)
       throw Error('Incompatible audio library.')
     return handle
   } catch (error) {

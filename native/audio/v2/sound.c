@@ -6,18 +6,22 @@
 #include <Block.h>
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
+#include <math.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <sched.h>
 #include <string.h>
 
-enum { CAPACITY = 8192, MASK = CAPACITY - 1 };
+enum { CAPACITY = 16384, MASK = CAPACITY - 1 };
+_Static_assert((CAPACITY & MASK) == 0, "Ring capacity must be a power of two");
 _Static_assert(ATOMIC_INT_LOCK_FREE == 2, "The audio thread needs lock-free counters");
 
 static AudioUnit unit;
 static unsigned sink;
 static double rate;
 static int16_t queue[CAPACITY][2];
+unsigned sound_capacity(void) { return CAPACITY; }
+unsigned sound_capacity_bytes(void) { return sizeof queue; }
 static _Atomic unsigned head, tail, volume, played;
 static _Atomic unsigned underruns, first;
 // Single callback writer per stream. Diagnostics never allocate or wait.
@@ -195,7 +199,6 @@ unsigned sound_played(void) {
 void sound_drift(int enabled) {
     adaptive = enabled != 0;
     // Keep 50 ms startup, then allow another 25 ms for scheduler jitter.
-    // Even at the highest rate the target leaves a quarter of the ring free.
     target = prefill + prefill / 2;
     phase = saturation = 0;
     correction = 0;
@@ -219,7 +222,9 @@ unsigned sound_room(void) {
 static void track_depth(unsigned depth, size_t frames) {
     if (!adaptive || sound_played() == initial_played) return;
     double midpoint = depth + (double)frames / (2 * factor);
-    filtered += .02 * (midpoint - filtered);
+    // Four submissions at 4x must have the same combined weight as one at 1x.
+    const double weight = factor == 4 ? 1.0 - pow(.98, .25) : .02;
+    filtered += weight * (midpoint - filtered);
     double adjust = (target - filtered) * 50000.0 / rate;
     if (adjust < -LIMIT || adjust > LIMIT) ++saturation;
     correction = adjust < -LIMIT ? -LIMIT : adjust > LIMIT ? LIMIT : (int)adjust;
@@ -276,7 +281,7 @@ void sound_write(const int16_t *stereo, size_t frames) {
 }
 
 int sound_submit(const int16_t *stereo, unsigned bytes) {
-    if (!stereo || bytes % 4 || bytes > CAPACITY * 4) return kAudio_ParamError;
+    if (!stereo || bytes % 4 || bytes > sizeof queue) return kAudio_ParamError;
     sound_write(stereo, bytes / 4);
     return 0;
 }
@@ -325,7 +330,6 @@ int sound_configure(unsigned kind, double sample_rate, unsigned percent) {
     sound_close();
     rate = sample_rate;
     prefill = (unsigned)(sample_rate * .05);
-    if (prefill > CAPACITY / 2) prefill = CAPACITY / 2;
     sound_drift(kind == SOUND_DEVICE);
     drops = rendered = first = underruns = 0;
     largest_pull = shortage_request = shortage_available = 0;
