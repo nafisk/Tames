@@ -81,6 +81,14 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner, 
     if (v2 && route) {
       if (!launchOwner) throw Error('Unsupported launch route.')
       lease = await launchOwner.openWriter(root)
+      if (!route.demo) {
+        try { lease.recoverPendingImport(game) }
+        catch (error) {
+          // Only raw direct play can continue without library publication.
+          // The destination's own journal must still pass claim below.
+          if (!route.direct || route.archive || !['EBUSY','ECATALOG'].includes(error.code)) throw error
+        }
+      }
       const existing = !!(route.launchSlot || expected)
       lock = lease.claim({games:[game],existing}).sessions.get(game.system + '/' + game.digest)
     } else lock = lockGame(game, root)
