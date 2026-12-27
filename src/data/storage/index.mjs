@@ -308,7 +308,7 @@ export function verifyReferences(lock, index) {
 // A slot can survive its own bad payload, never a conflicting identity,
 // shared use, unverified new reference or a change to its saved metadata.
 export function verifyPositionsV2(lock, state, before = state.current.index, after = before,
-    previous = state.previous.index, expected) {
+    previous = state.previous.index, expected, recovery) {
   const uses = new Map()
   const leased = readerIds(lock)
   for (const index of new Set([previous, before, after])) {
@@ -332,13 +332,18 @@ export function verifyPositionsV2(lock, state, before = state.current.index, aft
     } catch (error) {
       if (slot === undefined || leased.has(ref.id) || before.version !== 2 || !before.revision ||
           !state.traceable || state.journal || !knownCopies(lock.dir, state) ||
-          before.slots[slot]?.ref.id !== ref.id || !isDeepStrictEqual(before.slots[slot], after.slots[slot]) ||
+          before.slots[slot]?.ref.id !== ref.id ||
+          (slot !== recovery?.slot && !isDeepStrictEqual(before.slots[slot], after.slots[slot])) ||
           (error.code && error.code !== 'ENOENT' && !error.code.startsWith('Z_'))) throw error
       const files = slotEvidence(lock, ref)
       damaged.set(ref.id, Array.from(files, ([name,bytes]) => [name,checksum(bytes)]))
     }
   }
   if (expected && !isDeepStrictEqual(expected, damaged)) throw Error('Damaged slot changed during publication.')
+  if (recovery) {
+    if (!damaged.has(before.slots[recovery.slot].ref.id)) throw Error('Slot no longer needs recovery.')
+    recovery.recheck?.()
+  }
   lock.assertHeld()
   return damaged
 }
@@ -393,19 +398,34 @@ export function publishIndexV2(lock, base, candidate) {
   return publish(lock, base, candidate, indexV2Codec)
 }
 
-function publish(lock, base, candidate, codec) {
+// The recovery path can change only the lock or the one archived slot.
+// Ordinary publication cannot request either exception.
+export function publishSlotRecovery(lock, base, number, archive) {
+  const slot = number - 1
+  const next = structuredClone(base)
+  const target = next.slots[slot]
+  if (base.automatic === 'unresolved' || !target || (archive ? target.locked : !target.locked))
+    throw Error('Review the slot and unlock separately before clearing.')
+  if (archive) next.slots[slot] = null
+  else target.locked = false
+  next.revision++
+  return publish(lock,base,next,indexV2Codec,{slot,recheck:archive})
+}
+
+function publish(lock, base, candidate, codec, recovery) {
   const state = classify(lock, codec)
   if (!state.writable || !state.current.bytes.equals(codec.encode(base)) ||
       candidate.revision !== base.revision + 1) throw Error('Pending or stale save revision')
   const next = codec.encode(candidate)
   const decoded = codec.decode(next, ownedGame(lock))
   let damaged
-  if (codec === indexV2Codec) damaged = verifyPositionsV2(lock, state, state.current.index, decoded)
+  if (codec === indexV2Codec)
+    damaged = verifyPositionsV2(lock, state, state.current.index, decoded, state.previous.index, undefined, recovery)
   else {
     verifyReferences(lock, state.current.index)
     verifyReferences(lock, decoded)
   }
-  pending.set(lock, {base: state.current.bytes, prior: state.previous.bytes, damaged,
+  pending.set(lock, {base: state.current.bytes, prior: state.previous.bytes, damaged, recovery,
     next, codec, release: protectPublication(lock)})
   return retryPublication(lock)
 }
@@ -426,7 +446,8 @@ export function retryPublication(lock, expected) {
     throw Error('Save index changed. Inspect both copies before continuing.')
   const verify = copies => {
     if (codec === indexV2Codec)
-      verifyPositionsV2(lock, copies, before, after, prior ? codec.decode(prior, game) : null, change.damaged)
+      verifyPositionsV2(lock, copies, before, after, prior ? codec.decode(prior, game) : null,
+        change.damaged, change.recovery)
     else {
       verifyReferences(lock, before)
       verifyReferences(lock, after)
@@ -435,7 +456,9 @@ export function retryPublication(lock, expected) {
   verify(state)
   // A rolled-back first import can leave two identical revision-zero indexes.
   const expectedFallback = before.revision > 0 || prior ? base : undefined
-  if (!matches(state.previous, expectedFallback)) {
+  const clearing = !!change.recovery?.recheck
+  const mirrored = clearing && visible && matches(state.previous,next)
+  if (!mirrored && !matches(state.previous, expectedFallback)) {
     if (visible || !expectedFallback || !matches(state.previous, prior))
       throw Error('Previous save changed. Preserve both copies.')
     replace(lock, fallback, prior, base, codec)
@@ -444,8 +467,17 @@ export function retryPublication(lock, expected) {
   if (!visible) replace(lock, primary, base, next, codec)
   // Even if the rename is already visible on retry, this flush is mandatory.
   syncDirectory(lock.dir)
-  const confirmed = classify(lock, codec)
-  if (confirmed.journal || !matches(confirmed.current, next) || !matches(confirmed.previous, expectedFallback))
+  let confirmed = classify(lock, codec)
+  // After explicit archival, both copies must release the damaged slot
+  // before the owner can retire its remaining bytes.
+  if (clearing && !mirrored && matches(confirmed.current,next) && matches(confirmed.previous,base)) {
+    verify(confirmed)
+    replace(lock, fallback, base, next, codec)
+    syncDirectory(lock.dir)
+    confirmed = classify(lock, codec)
+  }
+  if (confirmed.journal || !matches(confirmed.current, next) ||
+      !matches(confirmed.previous, clearing ? next : expectedFallback))
     throw Error('Could not confirm the published indexes')
   verify(confirmed)
   lock.assertHeld()

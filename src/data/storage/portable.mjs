@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import {timedCapture} from '../../contracts/snapshot.mjs'
-import {decodePart} from './read.mjs'
+import {decodePart, slotEvidence, verifyGeneration} from './read.mjs'
 import {randomBytes} from 'node:crypto'
 import {basename, dirname, join, resolve} from 'node:path'
 import {ownedGame} from '../lock.mjs'
@@ -146,6 +146,66 @@ export function backupGame(lock, destination) {
   return copyRaw(destination, rootOf(lock), visit => recoveryFiles(lock, visit))
 }
 
+// Keep raw stored bytes, including corrupt and partial payloads. Re-read
+// both source and destination before a separate clear can be confirmed.
+export function archiveSlot(lock, index, number, destination) {
+  const game = ownedGame(lock)
+  const slot = index.slots[number - 1]
+  let recheck
+  const report = copyRaw(destination, rootOf(lock), visit => {
+    const files = slotEvidence(lock, slot.ref)
+    const bytes = files.get('manifest.json')
+    const expected = bytes && Object.keys(decodeRecord(bytes, 'manifest', game, slot.ref.id).payloads)
+    const required = expected ? expected.map(part => filenames[part]) :
+      ['manifest.json', filenames.state, filenames.frame]
+    const missing = required.filter(name => !files.has(name))
+    const unknown = expected ? [] : [filenames.battery, filenames.clock].filter(name => !files.has(name))
+    visit('slot.json', Buffer.from(JSON.stringify({version:1, kind:'damaged-slot', playable:false,
+      game, revision:index.revision, number, slot, missing, unknown})))
+    for (const [name, data] of files) visit(name, data)
+  }, verify => { recheck = verify })
+  return {report:structuredClone(report), recheck}
+}
+
+// A complete checkpoint must match the pinned manifest, including its
+// original stored encodings. Stage and verify before touching the slot.
+export function restoreSlotFiles(lock, positions, index, number, source, recheck) {
+  const game = ownedGame(lock)
+  const {ref} = index.slots[number - 1]
+  const folder = backupPath(source)
+  const copy = readBackup(folder)
+  if (copy.header.kind !== 'checkpoint' || copy.ref.id !== ref.id || copy.ref.hash !== ref.hash)
+    throw Error('Choose a matching full checkpoint.')
+  positions.check(index, copy)
+  const root = join(lock.dir, 'generations')
+  const target = join(root, ref.id)
+  const stage = fs.mkdtempSync(join(root, '.stage-'))
+  try {
+    const names = Object.keys(copy.manifest.payloads).map(part => filenames[part])
+    for (const [part,meta] of Object.entries(copy.manifest.payloads))
+      writeNew(join(stage,filenames[part]), readPrivate(join(folder,filenames[part]),meta.stored))
+    writeNew(join(stage,'manifest.json'), encodeRecord(copy.manifest))
+    names.push('manifest.json')
+    verifyGeneration(stage,game,ref)
+    syncDirectory(stage)
+    recheck()
+    if (!exists(target)) renameExclusive(stage,target)
+    else {
+      const current = slotEvidence(lock,ref)
+      if ([...current.keys()].some(name => !names.includes(name))) throw Error('Unexpected slot contents.')
+      for (const name of names) {
+        const next = join(stage,name)
+        if (!current.get(name)?.equals(readPrivate(next,limits.state))) fs.renameSync(next,join(target,name))
+      }
+    }
+    syncDirectory(target)
+    syncDirectory(root)
+    const restored = positions.read(lock.dir,index,number)
+    lock.assertHeld()
+    return restored.ref
+  } finally { fs.rmSync(stage,{recursive:true,force:true}) }
+}
+
 export function backupRaw(source, destination) {
   const path = join(fs.realpathSync(dirname(resolve(source))), basename(source))
   return copyRaw(destination, null, visit => visit('unverified.srm', readPrivate(path, limits.battery)))
@@ -194,8 +254,12 @@ export function adoptionSourceV2(lock, positions, shown) {
   }
 }
 
+function backupPath(folder) {
+  return join(fs.realpathSync(dirname(resolve(folder))), basename(folder))
+}
+
 export function readBackup(folder) {
-  const dir = join(fs.realpathSync(dirname(resolve(folder))), basename(folder))
+  const dir = backupPath(folder)
   checkPrivateDirectory(dir)
   const headerBytes = readPrivate(join(dir, 'backup.json'), limits.manifest)
   const {kind, ref, game} = JSON.parse(headerBytes)

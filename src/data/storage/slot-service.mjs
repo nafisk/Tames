@@ -1,11 +1,64 @@
 import {readSlots,editSlot,loadSlot,undoLoad,dismissUndo} from './slots.mjs'
-import {backupGame,exportFrozen,readBackup,prepareAdoption} from './portable.mjs'
-import {initializeIndex,ownedIndexesV2,retryPublication} from './index.mjs'
+import {archiveSlot,backupGame,exportFrozen,readBackup,prepareAdoption,restoreSlotFiles} from './portable.mjs'
+import {initializeIndex,ownedIndexesV2,retryPublication,classifyIndexesV2,
+  verifyPositionsV2,publishSlotRecovery} from './index.mjs'
+import fs from 'node:fs'
+import {join} from 'node:path'
+import {isDeepStrictEqual} from 'node:util'
+import {syncDirectory} from '../files.mjs'
 import {resolveTransition} from './transition.mjs'
 import {ownedGame,publicationPending} from '../lock.mjs'
 import {ownCapture,readGeneration} from './generation.mjs'
 import {generationSnapshot} from '../../contracts/snapshot.mjs'
 import {checkGame, fingerprintId} from '../../contracts/records.mjs'
+
+export function recoverSlotV2(lock, positions, {number, revision, ref}) {
+  const base = ownedIndexesV2(lock)?.current
+  const slot = base?.slots[number - 1]
+  if (!Number.isInteger(number) || !slot || base.revision !== revision || !isDeepStrictEqual(slot.ref,ref))
+    throw Error('Review this slot again.')
+  const damaged = verifyPositionsV2(lock,classifyIndexesV2(lock))
+  const pieces = damaged.get(slot.ref.id)
+  if (!pieces) throw Error('Slot does not need repair.')
+  function recheck() {
+    const state = classifyIndexesV2(lock)
+    if (!state.writable || !isDeepStrictEqual(state.current.index,base) ||
+        !isDeepStrictEqual(verifyPositionsV2(lock,state),damaged)) throw Error('Slot changed. Inspect again.')
+  }
+  return {
+    unlock() {
+      recheck()
+      return publishSlotRecovery(lock,base,number).revision
+    },
+    repair(source) {
+      recheck()
+      return restoreSlotFiles(lock,positions,base,number,source,recheck)
+    },
+    archive(destination) {
+      recheck()
+      if (slot.locked) throw Error('Unlock this slot first.')
+      const copy = archiveSlot(lock,base,number,destination)
+      let pending = true
+      return {report:copy.report, cancel() { pending = false }, clear() {
+        if (!pending) throw Error('Review this slot again.')
+        pending = false
+        recheck()
+        const result = publishSlotRecovery(lock,base,number,copy.recheck)
+        // The archive has been compared with the source after both index
+        // syncs. Remove only those exact files, never a recursive tree.
+        copy.recheck()
+        const root = join(lock.dir,'generations')
+        const folder = join(root,slot.ref.id)
+        if (fs.lstatSync(folder,{throwIfNoEntry:false})) {
+          for (const [name] of pieces) fs.unlinkSync(join(folder,name))
+          fs.rmdirSync(folder)
+          syncDirectory(root)
+        }
+        return result.revision
+      }}
+    }
+  }
+}
 
 export function slotPositionV2(lock, positions, target, revision, shown) {
   const index = ownedIndexesV2(lock)?.current
