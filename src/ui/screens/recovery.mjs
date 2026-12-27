@@ -53,13 +53,14 @@ function details(report,info) {
 }
 
 export function recoveryMenu({entry, report, info, back, inspectOnly, close, live,
-  actions:offline, pathField}) {
+  actions:offline, advice, pathField}) {
   let message
   const leave=async(kind,extra)=>{ await close(); return {kind,entry,...extra} }
   const canRestore=entry?.path && !inspectOnly && info?.earlier && report===info.report
   const canTry=entry?.path && !inspectOnly && info?.cartridge?.eligible && report===info.report
   function page() {
     let actions=report.actions.map(action=>action==='check-setup'?'setup':action)
+    if (advice) actions=actions.filter(id=>id!=='setup')
     if (!live) {
       actions=actions.filter(id=>!['start','resume-1x','confirm-exit','restore-earlier'].includes(id) &&
         (id!=='copy'||offline))
@@ -70,7 +71,8 @@ export function recoveryMenu({entry, report, info, back, inspectOnly, close, liv
       actions.push('cancel')
     }
     const items=[...new Set(actions)].map(id=>({id,label:labels[id]}))
-    const view=menu('recovery',{title:'Recovery',warning:message,description:details(report,info),requireDescription:true,
+    const description=[details(report,info),advice?.(report.reason,!!live)].filter(Boolean).join(' ')
+    const view=menu('recovery',{title:'Recovery',warning:message,description,requireDescription:true,
       items,failed:!!live,playing:!!live,hint:live?'Enter Choose    Game paused':'Enter Choose    Esc Cancel'},
       {select:item=>act(item.id)})
     const handle=view.handle

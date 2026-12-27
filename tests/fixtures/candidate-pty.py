@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import shutil
+import sys
 import subprocess
 import tempfile
 
@@ -207,7 +208,65 @@ def check(tmp):
     for name in ("termgba","tames"):
         check_upgrade(tmp,name)
 
-if __name__=="__main__":
+def menus(tmp):
+    home = Path(tmp)
+    env = environment(tmp)
+    env['TERMGBA_HOME'] = env['TAMES_HOME']
+    env['NODE_NO_WARNINGS'] = '1'
+    root = Path(env['TAMES_HOME'])
+    path = home / 'Marker.gba'
+    node("""import {testRom} from './src/diagnostics/test-rom.mjs'
+         import {writeFileSync} from 'node:fs'
+         writeFileSync(process.argv[1],testRom())""",env,path)
+    def launch(mode):
+        args = ['--experimental-ffi','tests/fixtures/menus.mjs',mode]
+        return Terminal(env,args,executable='node',size=(120,36))
+    def screen(p, title):
+        captured = p.wait(title)
+        p.settle(.12)
+        visible = text(captured + p.output)
+        for label in ('Checksetup','Reloadsettings','Devicepicker','MacAudio','Focus tracking','Kitty','Sixel'):
+            assert label.lower().replace(' ','') not in visible.lower(), (title,label)
+        return visible
+    with launch('home') as p:
+        screen(p,'Select console')
+        p.press('down')
+        p.press('enter')
+        settings = screen(p,'Menu audio')
+        assert 'Controls' in settings
+        p.press('esc')
+        screen(p,'Select console')
+        p.press('enter')
+        screen(p,'Game Boy Advance')
+        p.press('enter')
+        screen(p,'Add game')
+        p.press('esc')
+        screen(p,'Select console')
+        p.press('esc')
+        screen(p,'Settings')
+        p.press('q')
+        p.exit()
+    assert not (root/'games').exists()
+    with launch('play') as p:
+        p.wait('Detach')
+        p.press('esc')
+        screen(p,'Save slots')
+        p.press('esc')
+        p.wait('Resumed')
+        p.press('ctrl+d')
+        p.exit()
+    before = files(root)
+    with launch('missing') as p:
+        p.exit(1)
+        assert b'Emulator unavailable' in p.child.stderr.read()
+        assert b'\x1b[?1049h' not in p.output
+    assert files(root) == before
+    print('Candidate menus, Pause, missing emulator and explicit exit verified')
+
+if __name__=="__main__" and sys.argv[1:]==["--menus"]:
+    with tempfile.TemporaryDirectory(prefix="tames-menus-") as tmp:
+        menus(tmp)
+elif __name__=="__main__":
     with tempfile.TemporaryDirectory(prefix="tames-switch-") as tmp:
         failed_switch(tmp)
     with tempfile.TemporaryDirectory(prefix="tames-candidate-") as tmp:

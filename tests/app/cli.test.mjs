@@ -1,4 +1,7 @@
 import {test} from 'node:test'
+import {pathToFileURL} from 'node:url'
+import {runApplication} from '../../src/app/application.mjs'
+import {resolveLaunch} from '../../src/app/launch.mjs'
 import assert from 'node:assert/strict'
 import {spawnSync} from 'node:child_process'
 import {join} from 'node:path'
@@ -323,4 +326,53 @@ test('candidate config needs no bridge, subprocess, file creation or prepared ho
   assert.ifError(result.error)
   assert.equal(result.status, 0, result.stderr)
   assert.deepEqual(f.snapshot(), [])
+})
+
+test('piped commands never load the menu, sound stream, view or player', t => {
+  const f = storageFixture(t)
+  const guard = join(f.root,'observe.mjs')
+  const trace = join(f.root,'unexpected')
+  writeFileSync(guard, `
+    import {appendFileSync} from 'node:fs'
+    import {registerHooks} from 'node:module'
+    const blocked = ['/app/application.mjs','/app/menu-audio.mjs','/systems/audio.mjs',
+      '/runtime/audio.mjs','/runtime/child.mjs','/terminal/session.mjs','/terminal/view/view.mjs']
+    registerHooks({resolve(specifier,context,next) {
+      const result = next(specifier,context)
+      for (const name of blocked)
+        if (result.url.endsWith(name)) appendFileSync(new URL('unexpected',import.meta.url),name)
+      return result
+    }})
+  `)
+  const env = {...f.env,NODE_OPTIONS:'--import=' + pathToFileURL(guard).href}
+  const before = f.snapshot()
+  for (const kind of ['list','doctor']) {
+    assert.equal(JSON.parse(shell(f,[kind,'--json'],{env}).stdout).version,1)
+    assert.ok(shell(f,[kind],{env}).stdout.trim())
+  }
+  assert.match(shell(f,['--resume'],{env,status:1}).stderr,/interactive terminal/)
+  assert.equal(existsSync(trace),false)
+  assert.deepEqual(f.snapshot(),before)
+})
+
+test('explicit launch failures exit before terminal, audio or player startup', async t => {
+  const f = storageFixture(t)
+  const path = join(f.root,'SECRET.gba')
+  writeFileSync(path,keypadRom())
+  const before = f.snapshot()
+  const unexpected = () => assert.fail('unexpected startup')
+  for (const status of ['missing','incompatible']) {
+    const inspect = async () => ({status})
+    const resolve = (request,options) => resolveLaunch(request,{...options,inspect})
+    for (const args of [['--resume'],[path],['--test-rom']]) {
+      await assert.rejects(runApplication(parseCommand(args), {
+        root:f.dir, resolve, openSession:unexpected, openFeedback:unexpected, openRunner:unexpected
+      }), error => {
+        assert.match(error.publicMessage,/npm run core/)
+        assert.doesNotMatch(error.publicMessage,/SECRET|tames-io-/)
+        return true
+      })
+    }
+  }
+  assert.deepEqual(f.snapshot(),before)
 })

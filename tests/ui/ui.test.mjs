@@ -1,5 +1,7 @@
 import test from 'node:test'
-import {libraryActions,libraryPages} from '../../src/app/library.mjs'
+import {candidatePages,libraryActions,libraryPages} from '../../src/app/library.mjs'
+import {candidateSettings} from '../../src/app/graphics-settings.mjs'
+import {recoveryFailure} from '../../src/data/storage/recovery.mjs'
 import {navigation, playSession, recoveryMenu} from '../../src/app/routes.mjs'
 import {execFileSync} from 'node:child_process'
 import {createHash} from 'node:crypto'
@@ -241,6 +243,166 @@ import {game as identity} from '../fixtures/records.mjs'
 const press = (page,name) => page.handle({type:'ui',key:{name}})
 const cancel = page => page.handle({type:'cancel'})
 
+function menuFixture(services = {}, context = {}, open = () => assert.fail('unexpected launch')) {
+  const rows = ['First','Second'].map((label,i) => ({
+    label, key:label, game:{system:'gba', digest:(i ? 'b' : 'a').repeat(64)}
+  }))
+  const catalog = {entries:rows, views:{}}, remembered = []
+  const settings = resolveSettingsV2()
+  const report = {...settings, errors:[], choices:{user:{values:settings.requested, overrides:{}}}}
+  const pane = {source:'kitty', protocol:'blocks', reason:'Graphics unavailable'}
+  const pages = candidatePages({
+    settingsMenu:options => candidateSettings({...options,
+      create:() => ({command:() => report, close(){}})}),
+    exists:() => false, peekCatalog:() => catalog, inspectCore:() => ({status:'ready'}),
+    rows:() => ({rows, index:0, scroll:0}), tagFor:(_,row) => row.key,
+    readPreview:({available}) => ({action:available ? 'Play' : 'Check setup'}),
+    remember:(_,view,key) => { remembered.push(key); return catalog }, ...services
+  })
+  const nav = navigation({root:'/test', pages, context:() => ({pane,...context}), changed(){}, open})
+  return {nav, pages, rows, pane, report, remembered}
+}
+
+function menuText(page) {
+  const rendered = layout(page.model,{columns:64, rows:20})
+  assert.ok(rendered.accepts)
+  const text = rendered.plain.join(' ').replace(/\s+/g,' ')
+  const forbidden = /check setup|reload settings|device|hardware|pane pixels|key releases|focus tracking|kitty|sixel|\bABI\b|\/private\//i
+  assert.doesNotMatch(text, forbidden)
+  assert.doesNotMatch(JSON.stringify(page.model), forbidden)
+  assert.ok(page.model.items.every(item => !['setup','reload','device'].includes(item.id)))
+  return text
+}
+
+test('candidate menus keep diagnostics out of all five surfaces and leave installed Settings intact', async () => {
+  const {nav, pane, report} = menuFixture()
+  const home = await nav.route({kind:'home'})
+  const consoles = await nav.route(press(home,'return'),home)
+  const games = await nav.route(press(consoles,'return'),consoles)
+  await games.ready
+  assert.match(menuText(home),/Select console/)
+  assert.match(menuText(consoles),/Game Boy Advance/)
+  assert.match(menuText(games),/First.*Play/)
+  games.close()
+  const settings = await nav.route({kind:'settings'},home)
+  assert.match(menuText(settings),/Screen size/)
+  press(settings,'end')
+  assert.equal((await press(settings,'return')).screen,'controls')
+  await nav.dispose()
+
+  const play = {pause:() => pauseMenu({title:'Game'}), preferences:() => report}
+  const paused = menuFixture({}, {play}).nav
+  const pause = await paused.route({kind:'pause'})
+  assert.match(menuText(pause),/Resume/)
+  press(pause,'end')
+  const pausedSettings = await paused.route(press(pause,'return'),pause)
+  menuText(pausedSettings)
+  assert.equal(cancel(pausedSettings).kind,'pause')
+  await paused.dispose()
+
+  const installed = await settingsMenu({pane, preferences:{command:() => report}})
+  assert.deepEqual(installed.model.items.slice(-2).map(item => item.id), ['setup','reload'])
+})
+
+test('an unavailable emulator explains the fix without a diagnostic page, launch or selection write', async () => {
+  for (const status of ['missing','incompatible']) {
+    const report = {status, revision:'/private/build', abi:99}
+    const {pages, nav, remembered} = menuFixture({
+      inspectCore:() => report,
+      resolve:request => ['auto','resume'].includes(request.kind)
+        ? {screen:'setup', report, error:request.kind === 'resume'} : {screen:request.kind}
+    })
+    const automatic = await pages.openMenu({kind:'auto'})
+    assert.match(menuText(automatic),new RegExp(status + '.*npm run core'))
+    assert.equal(cancel(automatic).kind,'home')
+    assert.equal((await pages.openMenu({kind:'resume'})).error,true)
+    const games = await nav.route({kind:'search'})
+    await games.ready
+    assert.match(menuText(games),/Unavailable.*Enter Details/)
+    assert.equal((await press(games,'return')).kind,'paint')
+    assert.match(menuText(games),new RegExp(status + '.*npm run core'))
+    assert.deepEqual(remembered,[])
+    assert.equal(games.owner,'field')
+    await press(games,'down')
+    await games.ready
+    assert.equal(games.model.warning,undefined)
+    await cancel(games)
+    assert.equal((await press(games,'a')).kind,'add')
+    games.close()
+    const stale = await nav.route({kind:'setup'},games)
+    assert.equal(cancel(stale).kind,'library')
+    assert.match(menuText(stale),/npm run core/)
+    assert.match(menuText(await nav.route({kind:'retry-setup'})),/npm run core/)
+  }
+})
+
+test('catalog damage offers repair while a failed older save check still allows healthy games', async () => {
+  const fail = () => { throw Error('/private/catalog') }
+  const broken = menuFixture({peekCatalog:fail, repairLibrary:fail}).nav
+  const home = await broken.route({kind:'home'})
+  assert.match(menuText(home),/Cannot read the library.*Repair library/)
+  const repair = await broken.route({kind:'library'})
+  assert.equal(press(repair,'return').kind,'home')
+  press(repair,'down')
+  const failed = await broken.route(press(repair,'return'),repair)
+  assert.match(menuText(failed),/Keep the originals.*permissions/)
+  const {pages} = menuFixture({resolve:() => ({screen:'repair', error:true}),
+    repairLibrary:() => { throw Object.assign(Error(),{code:'EBUSY'}) }})
+  assert.match(menuText(await pages.repairFromMenu()),/library is busy.*retry/)
+  assert.equal((await pages.openMenu({kind:'resume'})).error,true)
+
+  const launches = []
+  const {nav, rows} = menuFixture({exists:() => true, reconcileHome:fail}, {}, request => {
+    launches.push(request.id)
+    return launches.length === 1 ? {screen:'recovery', entry:rows[0], report:recoveryFailure('busy')}
+      : {runner:true}
+  })
+  const games = await nav.route({kind:'library'})
+  await games.ready
+  assert.match(menuText(games),/older saves.*reopen the library/)
+  const busy = await nav.route(await press(games,'return'),games)
+  games.close()
+  assert.match(menuText(busy),/Another session.*Detach it first.*Retry/)
+  const again = await nav.route(await cancel(busy),busy)
+  await press(again,'down')
+  await again.ready
+  assert.ok((await nav.route(await press(again,'return'),again)).runner)
+  assert.deepEqual(launches,rows.map(row => 'gba:' + row.game.digest))
+  again.close()
+  await nav.dispose()
+})
+
+test('candidate launch problems preserve settings choices, recovery safeguards and return routes', async () => {
+  const {nav,report} = menuFixture({settingsMenu:() => { throw Error('/private/preferences') }})
+  const problem = await nav.route({kind:'settings'})
+  assert.match(menuText(problem),/Cannot open settings.*permissions/)
+  assert.equal(cancel(problem).kind,'home')
+  const choice = await nav.initial({kind:'resume'}, {screen:'settings-choice', settings:{...report,
+    errors:[{scope:'user',field:'volume',code:'invalid'}], lastGood:['user'], defaults:report.actual.bindings}})
+  assert.match(menuText(choice),/volume invalid.*temporary.*Use last good settings.*Use safe defaults/)
+  assert.equal(press(choice,'return').kind,'home')
+  const launch = await nav.initial({kind:'play'}, {screen:'setup',error:true,report:{status:'incompatible'}})
+  assert.match(menuText(launch),/incompatible.*npm run core/)
+  assert.equal(cancel(launch).kind,'library')
+  const picture = await nav.initial({kind:'play'}, {screen:'setup',error:true,message:'/private/display'})
+  assert.match(menuText(picture),/first picture.*terminal size/)
+  const missing = await nav.recovery(undefined,recoveryFailure('setup'))
+  assert.match(menuText(missing),/unavailable.*npm run core/)
+  const incompatible = await nav.recovery(undefined,recoveryFailure('incompatible'))
+  assert.match(menuText(incompatible),/version of Tames that created it/)
+  assert.equal((await cancel(incompatible)).kind,'home')
+
+  const live = menuFixture({}, {runner:{request:() => assert.fail('unexpected recovery command')}}).nav
+  for (const reason of ['save-failed','uncertain']) {
+    const recovery = await live.recovery(undefined,recoveryFailure(reason,{operation:'save',durability:'none'}),true)
+    assert.match(menuText(recovery),/No verified save exists.*free space.*retry/)
+    assert.equal(recovery.handle({type:'cancel'}),undefined)
+    assert.deepEqual(recovery.model.items.map(item => item.id), reason === 'save-failed'
+      ? ['retry','copy','resume-1x','confirm-exit'] : ['retry','copy','confirm-exit'])
+  }
+  await live.dispose()
+})
+
 test('Home and Console leave repair and launch to the selected route',async () => {
   const calls = []
   let damaged = true
@@ -411,7 +573,7 @@ test('the wide menu uses local banner, handheld and traveler artwork without a d
 
 import {pauseMenu} from '../../src/ui/screens/pause.mjs'
 import {overlay} from '../../src/ui/feedback.mjs'
-import {resolveSettings} from '../../src/data/settings.mjs'
+import {resolveSettings,resolveSettingsV2} from '../../src/data/settings.mjs'
 
 test('all UI modules reach only UI, pure contracts and OpenTUI', () => {
   // Parse the imports without executing services. Traverse re-exports and
