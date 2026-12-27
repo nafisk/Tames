@@ -218,10 +218,15 @@ export const peekCatalog = (root = home) => v1Store.peek(root)
 export const updateCatalog = (root, edit, options) => v1Store.update(root, edit, options)
 export const repairCatalog = root => v1Store.repair(root)
 
+// Replacing a visible link or importing a duplicate keeps even an unknown date.
+export function additionTime(entry, now) {
+  return !entry || entry.hidden ? now : entry.addedAt
+}
+
 // A prepared home supplies its already-held, read-only catalog guard.
-export const guardedCatalogV2 = (lock, edit) => v2Store.updateHeld(lock,edit)
-export const editCatalogV2 = (lease, edit) =>
-  locked(lease, guard => guardedCatalogV2(guard, edit), owner => lockGuard(owner, 'catalog'))
+export const guardedCatalogV2 = (lock, edit, options) => v2Store.updateHeld(lock, edit, options)
+export const editCatalogV2 = (lease, edit, options) =>
+  locked(lease, guard => guardedCatalogV2(guard, edit, options), owner => lockGuard(owner, 'catalog'))
 export const readCatalogV2 = (root, options) => v2Store.read(root, options)
 export const peekCatalogV2 = (root = home, options) => v2Store.peek(root, options)
 export const updateCatalogV2 = (root, edit, options) => v2Store.update(root, edit, options)

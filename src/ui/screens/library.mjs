@@ -273,3 +273,142 @@ export function library(options) {
     close() { closed = true; controller.abort() }
   }
 }
+
+const sorts = [
+  {id:'last-played', label:'Last played'},
+  {id:'recently-added', label:'Recently added'},
+  {id:'alphabetical', label:'A to Z'}
+]
+
+// The candidate controller supplies a snapshot query and a lease-backed writer.
+export function libraryV2({system, query, rememberView, selected, search, back = 'console'}) {
+  let {rows, sort, index, scroll} = query({selectedKey:selected})
+  let field = search ? textField('', 256) : undefined
+  let choices, warning, count = 12
+  const key = () => rows[index]?.key ?? null
+  let anchor = {selectedKey:key(), scroll, count}
+  let saved = {sort, selectedKey:key(), scroll}
+
+  function unchanged(selectedKey, top) {
+    return sort === saved.sort && selectedKey === saved.selectedKey && top === saved.scroll
+  }
+
+  function refresh(next = sort, top = scroll) {
+    // Keep the last match through an empty result, independent of the original viewport.
+    anchor.selectedKey = key() ?? anchor.selectedKey
+    if (field && !field.value) {
+      top = anchor.scroll
+      count = anchor.count
+    }
+    const view = query({sort:next, selectedKey:anchor.selectedKey, previousIndex:index, pageSize:count,
+      scroll:top, search:field?.value})
+    ;({rows, sort, index, scroll} = view)
+    return paint
+  }
+
+  async function remember() {
+    const selectedKey = key() ?? anchor.selectedKey
+    const view = field ? query({sort, selectedKey, scroll:anchor.scroll, pageSize:anchor.count})
+      : {selectedKey, scroll}
+    warning = undefined
+    if (unchanged(view.selectedKey, view.scroll)) return
+    const next = {sort, selectedKey:view.selectedKey, scroll:view.scroll}
+    try {
+      await rememberView(next)
+      saved = next
+    } catch { warning = 'Library view could not be saved.' }
+  }
+
+  async function leave(action) {
+    if (warning) return action
+    await remember()
+    return warning ? paint : action
+  }
+
+  async function handle(command) {
+    if (!command) return
+    if (choices) {
+      if (command.type !== 'cancel') return choices.handle(command)
+      choices = undefined
+      return paint
+    }
+    if (command.type === 'cancel') {
+      if (field) {
+        field = undefined
+        count = anchor.count
+        return refresh(sort, anchor.scroll)
+      }
+      return leave({kind:back})
+    }
+    const {name, ctrl, meta} = command.key ?? {}
+    if (field && !['up','down','pageup','pagedown','return'].includes(name) &&
+        field.handle(command) !== undefined) return refresh()
+    if (command.type !== 'ui' || ctrl || meta) return
+    const move = {up:index-1, down:index+1, pageup:index-count, pagedown:index+count, home:0, end:rows.length-1}
+    if (rows.length && Object.hasOwn(move, name)) {
+      warning = undefined
+      index = Math.max(0, Math.min(rows.length - 1, move[name]))
+      scroll = Math.min(index, Math.max(scroll, index - count + 1))
+      return paint
+    }
+    if (command.repeated || field) return
+    if (warning && name === 'return') {
+      await remember()
+      return paint
+    }
+    if (name === '/') {
+      warning = undefined
+      anchor = {selectedKey:key(), scroll, count}
+      field = textField('', 256)
+      return paint
+    }
+    if (name === 's') {
+      choices = menu('sort', {
+        title:'Sort games', items:sorts, selected:sorts.findIndex(item => item.id === sort),
+        footer:[{key:'Enter', label:'Choose'}, {key:'Esc', label:'Cancel'}]
+      }, {async select(item) {
+        choices = undefined
+        refresh(item.id)
+        await remember()
+        return paint
+      }})
+      return paint
+    }
+    if (name === 'a' || (!rows.length && name === 'return')) return leave({kind:'add', system})
+  }
+
+  function model() {
+    if (choices) return choices.model
+    const radius = Math.max(64, count)
+    const start = Math.max(0, index - radius)
+    const items = rows.slice(start, index + radius + 1).map(row => row.duplicate
+      ? {label:row.label + ' · ' + row.id, shortLabel:row.id} : {label:row.label})
+    if (!field && !rows.length) items.push({label:'+ Add game', accent:true})
+    return {
+      title:consoleTitles[system] ?? system.toUpperCase(),
+      kickerRight:sorts.find(item => item.id === sort).label, warning,
+      items, itemOffset:start, total:rows.length || items.length, selected:Math.max(0, index), top:scroll,
+      subtitle:field && !rows.length ? 'No matching games' : undefined,
+      field:field?.cursor, placeholder:'Filter games…',
+      footer:field ? [{key:'Esc', label:'Clear search'}] :
+        warning ? [{key:'Enter', label:'Retry'}, {key:'Esc', label:'Leave anyway'}] :
+        [{key:'S', label:'Sort'}, {key:'/', label:'Search'}, {key:'Esc', label:'Back'}]
+    }
+  }
+
+  return {
+    screen:'library', system, handle, remember,
+    get owner() { return field ? 'field' : 'menu' },
+    get selected() { return key() },
+    get model() { return model() },
+    painted(result) {
+      if (choices) return choices.painted(result)
+      if (result.visible && result.accepts) {
+        // A layout clamp alone must not overwrite another terminal's view.
+        if (!field && unchanged(key(), scroll)) saved = {...saved, scroll:result.top}
+        scroll = result.top
+        count = Math.max(1, result.count)
+      }
+    }
+  }
+}
