@@ -10,7 +10,9 @@ import {game, build, capture, manifest, populatedIndex} from '../../fixtures/rec
 import {storageFixture} from '../../fixtures/storage.mjs'
 import {deflateRawSync} from 'node:zlib'
 import {describeGeneration, ownCapture, stageGeneration} from '../../../src/data/storage/generation.mjs'
-import {initializeIndex} from '../../../src/data/storage/index.mjs'
+import {activityForVisibility, convertIndexesV1, decodeIndexesV2, initializeIndex,
+  launchActivityV2, verifyReferences} from '../../../src/data/storage/index.mjs'
+import {decodeTransitionV2} from '../../../src/data/storage/transition.mjs'
 import {decodePart, readGeneration, verifyGeneration} from '../../../src/data/storage/read.mjs'
 import {saveWriter} from '../../../src/data/storage/writer.mjs'
 import {expectedBuild} from '../../../src/systems/mgba/compat.mjs'
@@ -18,7 +20,8 @@ import {decodeCheckpoint, maxStateBytes} from '../../../src/systems/mgba/state.m
 import {gbaDescriptor, prepareBoundary} from '../../../src/systems/registry.mjs'
 import {lockGame, privateDirectory} from '../../../src/data/lock.mjs'
 import {checkPayloadSize, checksum, filenames, fingerprintId, gbaSave, limits} from '../../../src/contracts/records.mjs'
-import {decodeRecord, emptyIndex, encodeRecord, readGenerationPart} from '../../../src/data/storage/schema.mjs'
+import {decodeRecord, emptyIndex, emptyIndexV2, encodeRecord, indexV1Codec, indexV2Codec,
+  readGenerationPart} from '../../../src/data/storage/schema.mjs'
 
 // Give malformed records a correct checksum so validation has to reject
 // their structure independently of accidental corruption.
@@ -85,6 +88,173 @@ test('index rejects conflicting references, unsafe names, unknown migration and 
     change(value)
     assert.throws(() => decodeRecord(envelope(value), 'index', game), /Invalid save/)
   }
+})
+
+function convertedIndex(source = {...populatedIndex(), revision: 1}) {
+  const copies = convertIndexesV1(game, {current: encodeRecord(source)})
+  return decodeIndexesV2(game, copies).current
+}
+
+function damagedChecksum(bytes) {
+  const bad = JSON.parse(bytes)
+  bad.checksum = '0'.repeat(64)
+  return Buffer.from(JSON.stringify(bad))
+}
+
+test('v1 conversion preserves each checked copy independently and leaves the installed codec on v1', () => {
+  const current = populatedIndex()
+  current.slots[1] = {name: 'Bay', locked: true, ref: current.undo}
+  const previous = structuredClone(current)
+  previous.revision--
+  previous.slots[0].name = 'Earlier'
+  previous.slots[1] = null
+  previous.histories[0].current = previous.undo
+  previous.histories[0].previous = null
+  const originals = {current: encodeRecord(current), previous: encodeRecord(previous)}
+  const copies = convertIndexesV1(game, originals)
+  const decoded = decodeIndexesV2(game, copies)
+  for (const [key, old] of Object.entries({current, previous})) {
+    const [{fingerprint, current: ref}] = old.histories
+    assert.deepEqual(decoded[key], {...old, version: 2, slots: [...old.slots, null],
+      preReset: null, automatic: {fingerprint, ref}, activity: {...old.activity, visibility: null}})
+    assert.deepEqual(indexV1Codec.decode(originals[key], game), old)
+    assert.deepEqual(indexV2Codec.encode(decoded[key]), copies[key])
+    assert.throws(() => decodeRecord(copies[key], 'index', game), /version/)
+    assert.throws(() => encodeRecord(decoded[key]), /version/)
+    assert.throws(() => indexV2Codec.decode(originals[key], game), /version/)
+    assert.throws(() => convertIndexesV1(game, {...originals, [key]: damagedChecksum(originals[key])}), /checksum/)
+    assert.throws(() => decodeIndexesV2(game, {...copies, [key]: damagedChecksum(copies[key])}), /checksum/)
+    assert.throws(() => decodeIndexesV2(game, {...copies, [key]: originals[key]}), /version/)
+  }
+  const same = convertIndexesV1(game, {current: originals.current, previous: originals.current})
+  assert.deepEqual(same.current, same.previous)
+  assert.throws(() => convertIndexesV1(game, {current: originals.current}), /pair/)
+  assert.throws(() => convertIndexesV1(game, {...originals, previous: encodeRecord({...previous, revision: 3})}), /pair/)
+  assert.throws(() => decodeIndexesV2(game, {current: copies.previous, previous: copies.current}), /pair/)
+  assert.throws(() => decodeIndexesV2({...game, digest: checksum('other')}, copies), {code: 'EIDENTITY'})
+})
+
+test('only absent history is empty and conflicting v1 histories remain unresolved in either order', () => {
+  const initial = convertedIndex(emptyIndex(game))
+  assert.deepEqual(initial, emptyIndexV2(game))
+  assert.equal(initial.automatic, 'empty')
+  assert.deepEqual(initial.slots, [null, null, null, null])
+  const manual = {...emptyIndex(game), revision: 1, slots: populatedIndex().slots, undo: populatedIndex().undo}
+  assert.equal(convertedIndex(manual).automatic, 'empty')
+  assert.throws(() => convertedIndex({...manual, activity: populatedIndex().activity}), /empty automatic/)
+  const legacy = {...populatedIndex(), revision: 1}
+  const other = {fingerprint: checksum('another build'), previous: null,
+    current: {id: 'd'.repeat(32), hash: checksum('another generation')}}
+  legacy.histories.push(other)
+  for (let n = 0; n < 2; n++) {
+    const index = convertedIndex(legacy)
+    assert.equal(index.automatic, 'unresolved')
+    assert.deepEqual(index.histories, legacy.histories)
+    const automatic = {fingerprint: other.fingerprint, ref: other.current}
+    assert.deepEqual(indexV2Codec.decode(envelope({...index, automatic}), game).automatic, automatic)
+    legacy.histories.reverse()
+  }
+  const previous = encodeRecord(legacy)
+  assert.throws(() => convertIndexesV1(game, {previous, current: encodeRecord({...manual, revision: 2})}),
+    /missing automatic history/)
+  // One immutable generation cannot belong to two different builds.
+  // Reject that claim even before the user chooses a recovery source.
+  legacy.histories[1].current = legacy.histories[0].current
+  assert.throws(() => convertedIndex(legacy), /duplicate current/)
+})
+
+test('v2 binds one current reference and validates the fourth slot and reset pin independently of undo', () => {
+  const value = convertedIndex()
+  value.slots[3] = {name: 'Fourth', locked: true, ref: value.undo}
+  value.preReset = {id: 'e'.repeat(32), hash: checksum('frozen')}
+  assert.deepEqual(indexV2Codec.decode(indexV2Codec.encode(value), game), value)
+  for (const change of [
+    i => delete i.automatic, i => i.automatic = 'empty', i => i.automatic = 'unresolved',
+    i => i.automatic.fingerprint = checksum('wrong build'), i => i.automatic.ref = i.histories[0].previous,
+    i => i.automatic.ref.hash = checksum('wrong manifest'), i => i.automatic.ref.id = 'f'.repeat(32),
+    i => i.histories.push(i.histories[0]),
+    i => i.histories.push({...i.histories[0], fingerprint: checksum('duplicate current')}),
+    i => i.slots.pop(), i => i.slots.push(null), i => i.slots[3].locked = 1,
+    i => i.slots[3].name = 'x'.repeat(129), i => i.preReset.id = '../other',
+    i => i.preReset = {...i.undo, hash: checksum('changed')}, i => delete i.preReset,
+    i => delete i.activity.visibility, i => i.activity.visibility = -1, i => i.version = 3
+  ]) {
+    const bad = structuredClone(value)
+    change(bad)
+    assert.throws(() => indexV2Codec.encode(bad), /Invalid save/)
+    assert.throws(() => indexV2Codec.decode(envelope(bad), game), /Invalid save/)
+  }
+  assert.throws(() => indexV2Codec.decode(Buffer.alloc(limits.index + 1), game), /size/)
+  const duplicate = envelope(value).toString().replace('"version":2', '"version":1,"version":2')
+  assert.throws(() => indexV2Codec.decode(Buffer.from(duplicate), game), /encoding/)
+})
+
+test('v2 verifies the reset generation separately and installed saves cannot publish over v2', t => {
+  const io = storageFixture(t)
+  const lock = lockGame(game, io.dir)
+  t.after(() => lock.close({abandon: true}))
+  const current = stageGeneration(lock, capture(1))
+  const preReset = stageGeneration(lock, capture(2))
+  const fingerprint = fingerprintId(build)
+  const index = {...emptyIndexV2(game), revision: 1, preReset, automatic: {fingerprint, ref: current},
+    histories: [{fingerprint, current, previous: null}]}
+  const bytes = indexV2Codec.encode(index)
+  fs.writeFileSync(join(lock.dir, 'game.json'), bytes)
+  const before = io.snapshot()
+  assert.throws(() => initializeIndex(lock), /inspect the indexes/)
+  assert.deepEqual(io.snapshot(), before)
+  const decoded = indexV2Codec.decode(bytes, game)
+  assert.equal(verifyReferences(lock, decoded).get(preReset.id), fingerprint)
+  fs.unlinkSync(join(lock.dir, 'generations', preReset.id, 'frame.bin'))
+  assert.throws(() => verifyReferences(lock, decoded), {code: 'ENOENT'})
+})
+
+test('committed activity carries the original visibility and older activity supplies no target evidence', t => {
+  const io = storageFixture(t)
+  const index = convertedIndex()
+  const ticket = {key: game.system + '/' + game.digest, order: 43, visibility: 7}
+  const launch = {path: '/fixtures/New.gba', playedAt: 1700000000001}
+  for (const old of [populatedIndex(), index]) {
+    for (const revision of [null, undefined, 0, ticket.visibility])
+      assert.equal(activityForVisibility(old, revision), null)
+  }
+  for (const visibility of [null, undefined, -1, 1.5, Number.MAX_SAFE_INTEGER + 1])
+    assert.throws(() => launchActivityV2(game, {...ticket, visibility}, launch))
+  assert.throws(() => launchActivityV2(game, {...ticket, key: 'another game'}, launch))
+  assert.throws(() => launchActivityV2(game, {...ticket, unlisted: true}, launch))
+  for (const visibility of [0, ticket.visibility]) {
+    index.activity = launchActivityV2(game, {...ticket, visibility}, launch)
+    const file = join(io.dir, 'index-' + visibility)
+    fs.writeFileSync(file, indexV2Codec.encode(index), {flag: 'wx', mode: 0o600, flush: true})
+    const committed = indexV2Codec.decode(fs.readFileSync(file), game)
+    assert.deepEqual(committed.activity, {...launch, order: ticket.order, visibility})
+    assert.deepEqual(activityForVisibility(committed, visibility), visibility ? committed.activity : null)
+    assert.equal(activityForVisibility(committed, visibility + 1), null)
+    const other = {fingerprint: checksum('second build'), previous: null,
+      current: {id: 'f'.repeat(32), hash: checksum('second generation')}}
+    committed.histories.push(other)
+    committed.automatic = 'unresolved'
+    assert.equal(activityForVisibility(indexV2Codec.decode(indexV2Codec.encode(committed), game), visibility), null)
+  }
+})
+
+test('v2 transition decoding checks both embedded indexes and the complete journal without replay', () => {
+  const prior = convertedIndex()
+  const candidate = {...prior, revision: prior.revision + 1, undo: prior.automatic.ref}
+  const before = indexV2Codec.encode(prior)
+  const after = indexV2Codec.encode(candidate)
+  const journal = (a, b, version = 2) => envelope({version, id: 'd'.repeat(32), operation: 'load',
+    previous: null, before: a.toString('base64'), after: b.toString('base64')})
+  const bytes = journal(before, after)
+  const decoded = decodeTransitionV2(bytes, game)
+  assert.deepEqual(decoded.prior, prior)
+  assert.deepEqual(decoded.candidate, candidate)
+  const old = encodeRecord({...populatedIndex(), revision: 1})
+  const lost = indexV2Codec.encode({...emptyIndexV2(game), revision: candidate.revision})
+  for (const bad of [damagedChecksum(bytes), journal(damagedChecksum(before), after),
+    journal(before, damagedChecksum(after)), journal(before, after, 1), journal(old, after),
+    journal(before, old), journal(after, before), journal(before, lost)])
+    assert.throws(() => decodeTransitionV2(bad, game))
 })
 
 test('generation reads reject redirected roots, directories, payloads and shared inodes', t => {

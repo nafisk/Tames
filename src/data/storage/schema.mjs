@@ -9,13 +9,45 @@ export function emptyIndex(game) {
     histories: [], slots: [null, null, null], undo: null, pins: [], migration: null}
 }
 
+export function emptyIndexV2(game) {
+  return {...emptyIndex(game), version: 2, slots: [null, null, null, null], preReset: null, automatic: 'empty'}
+}
+
+const indexFields = ['kind', 'version', 'game', 'revision', 'activity', 'histories', 'slots',
+  'undo', 'pins', 'migration']
+const activityFields = ['order', 'path', 'playedAt']
+
+function validateAutomatic(index) {
+  const {automatic, histories} = index
+  if (automatic === 'empty') {
+    // A manual-only index may still protect Undo Load. Evidence of a lost
+    // checkpoint must never be converted to permission to start a new game.
+    expect(!histories.length && !index.activity && !index.migration && !index.preReset &&
+      !index.pins.length && (!index.undo || index.slots.some(Boolean)), 'empty automatic position')
+    return
+  }
+  const currents = new Map(histories.map(row => [row.current.id, row]))
+  expect(currents.size === histories.length, 'duplicate current generation')
+  if (automatic === 'unresolved') {
+    expect(histories.length > 1, 'unresolved automatic position')
+    return
+  }
+  fields(automatic, ['fingerprint', 'ref'])
+  hash(automatic.fingerprint)
+  checkRef(automatic.ref)
+  const match = currents.get(automatic.ref.id)
+  expect(match?.fingerprint === automatic.fingerprint && match.current.hash === automatic.ref.hash,
+    'automatic position')
+}
+
 function validateIndex(index) {
-  fields(index, ['kind', 'version', 'game', 'revision', 'activity', 'histories', 'slots',
-    'undo', 'pins', 'migration'])
+  const v2 = index.version === 2
+  fields(index, v2 ? [...indexFields, 'automatic', 'preReset'] : indexFields)
   number(index.revision)
   const {activity, migration} = index
   if (activity !== null) {
-    fields(activity, ['order', 'path', 'playedAt'])
+    fields(activity, v2 ? [...activityFields, 'visibility'] : activityFields)
+    if (v2 && activity.visibility !== null) number(activity.visibility)
     number(activity.order, 1)
     number(activity.playedAt, 0, 8640000000000000)
     // External ROM location only. Never use this as a storage reference.
@@ -41,7 +73,7 @@ function validateIndex(index) {
       expect(entry.previous.id !== entry.current.id, 'previous checkpoint')
     }
   }
-  expect(Array.isArray(index.slots) && index.slots.length === 3, 'slots')
+  expect(Array.isArray(index.slots) && index.slots.length === (v2 ? 4 : 3), 'slots')
   for (const slot of index.slots) {
     if (slot === null) continue
     fields(slot, ['name', 'locked', 'ref'])
@@ -62,20 +94,27 @@ function validateIndex(index) {
     number(migration.revision, 1, index.revision)
     visit(migration.ref)
   }
+  if (v2) {
+    if (index.preReset !== null) visit(index.preReset)
+    validateAutomatic(index)
+  }
   if (!index.revision) expect(!seen.size && activity === null, 'initial index')
 }
 
-const indexCodec = recordCodec('index', validateIndex)
+// The installed record codec and all generation manifests stay on v1.
+// A caller must choose the v2 decoder explicitly, even for a previous copy.
+export const indexV1Codec = recordCodec('index', validateIndex)
+export const indexV2Codec = recordCodec('index', validateIndex, 2)
 
 export function encodeRecord(value) {
-  if (value.kind === 'index') return indexCodec.encode(value)
+  if (value.kind === 'index') return indexV1Codec.encode(value)
   if (value.kind === 'manifest') return manifestCodec.encode(value)
   throw Error('Unknown save kind')
 }
 
 export function decodeRecord(bytes, kind, game, id) {
   expect(kind === 'index' || kind === 'manifest', 'record size')
-  return (kind === 'index' ? indexCodec : manifestCodec).decode(bytes, game, id)
+  return (kind === 'index' ? indexV1Codec : manifestCodec).decode(bytes, game, id)
 }
 
 export function readGenerationPart(dir, id, part, manifest) {

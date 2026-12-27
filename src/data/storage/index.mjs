@@ -3,13 +3,65 @@ import {randomUUID} from 'node:crypto'
 import {dirname, join} from 'node:path'
 import {ownedGame, protectPublication, publicationPending} from '../lock.mjs'
 import {readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
-import {fingerprintId, limits} from '../../contracts/records.mjs'
-import {decodeRecord, emptyIndex, encodeRecord} from './schema.mjs'
+import {checkGame, expect, fingerprintId, limits, number} from '../../contracts/records.mjs'
+import {decodeRecord, emptyIndex, encodeRecord, indexV1Codec, indexV2Codec} from './schema.mjs'
 import {readGeneration} from './read.mjs'
 
 const pending = new WeakMap()
 const primary = 'game.json'
 const fallback = 'game.previous.json'
+
+// A kill between replacing the two indexes can leave two identical copies.
+function pairedRevisions(current, previous, bytes, priorBytes) {
+  if (!previous) return current.revision <= 1
+  return previous.revision + 1 === current.revision || bytes.equals(priorBytes)
+}
+
+function decodePair(codec, game, {current, previous = null}) {
+  const head = codec.decode(current, game)
+  const prior = previous === null ? null : codec.decode(previous, game)
+  expect(pairedRevisions(head, prior, current, previous), 'index pair')
+  expect(head.histories.length || !prior?.histories.length, 'missing automatic history')
+  return {current: head, previous: prior}
+}
+
+export function decodeIndexesV2(game, copies) {
+  return decodePair(indexV2Codec, game, copies)
+}
+
+// Convert verified v1 copies independently. Never infer the active build
+// from the previous copy or use the current copy in place of a missing one.
+export function convertIndexesV1(game, copies) {
+  const {current, previous} = decodePair(indexV1Codec, game, copies)
+  function convert(index) {
+    const {histories, slots, activity} = index
+    let automatic = 'empty'
+    if (histories.length === 1) {
+      const [{fingerprint, current: ref}] = histories
+      automatic = {fingerprint, ref}
+    } else if (histories.length > 1) automatic = 'unresolved'
+    return indexV2Codec.encode({...index, version: 2, slots: [...slots, null], preReset: null,
+      automatic, activity: activity && {...activity, visibility: null}})
+  }
+  return {current: convert(current), previous: previous && convert(previous)}
+}
+
+// Only a reserved ticket carries visibility evidence. Preserve zero for a
+// first direct launch, distinct from null on activity copied from v1.
+export function launchActivityV2(game, ticket, {path, playedAt}) {
+  checkGame(game)
+  expect(!ticket.unlisted && ticket.key === game.system + '/' + game.digest, 'launch ticket')
+  number(ticket.order, 1)
+  number(ticket.visibility)
+  return {order: ticket.order, path, playedAt, visibility: ticket.visibility}
+}
+
+// The catalog owner still checks hidden status, order and the cleared watermark.
+export function activityForVisibility(index, visibility) {
+  if (index.version !== 2 || !Number.isSafeInteger(visibility) || visibility < 1 ||
+      index.activity?.visibility !== visibility || !index.automatic?.ref) return null
+  return {...index.activity}
+}
 
 function inspect(dir, game, name) {
   const path = join(dir, name)
@@ -40,12 +92,8 @@ export function inspectIndexes(dir,game) {
   const empty = names.every(name => name === 'session.lock')
   const journal = names.includes('transition.json')
   const usable = current.status === 'valid' || previous.status === 'valid'
-  const revision = current.index?.revision
-  // A kill between replacing the two indexes can leave two identical copies.
-  const paired = current.status === 'valid' && (
-    (previous.status === 'missing' && revision <= 1) ||
-    (previous.status === 'valid' && (previous.index.revision + 1 === revision ||
-      current.bytes.equals(previous.bytes))))
+  const paired = current.status === 'valid' && (previous.status === 'valid' || previous.status === 'missing') &&
+    pairedRevisions(current.index, previous.index, current.bytes, previous.bytes)
   return {current,previous,empty,journal,usable,paired,readOnly:!empty && !usable}
 }
 
@@ -127,6 +175,7 @@ export function verifyReferences(lock, index) {
   }
   for (const slot of index.slots) if (slot) verify(slot.ref)
   verify(index.undo)
+  if (index.version === 2) verify(index.preReset)
   for (const pin of index.pins) verify(pin)
   if (index.migration) verify(index.migration.ref)
   return verified

@@ -6,7 +6,7 @@ import {ownedGame, protectPublication} from '../lock.mjs'
 import {readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
 import {checkId, checkRef, checksum, fingerprintId, limits} from '../../contracts/records.mjs'
 import {decodeRecord, encodeRecord, readGenerationPart} from './schema.mjs'
-import {classifyIndexes, replaceIndex, verifyReferences} from './index.mjs'
+import {classifyIndexes, decodeIndexesV2, replaceIndex, verifyReferences} from './index.mjs'
 
 const journal = 'transition.json'
 const limit = 3 * limits.index
@@ -14,30 +14,39 @@ const active = new WeakMap()
 
 // Both complete indexes remain pinned while the journal exists. The game
 // index itself is the commit point, not the presence of the candidate here.
-function pack(id, operation, before, after, previous, orphan) {
+function pack(id, operation, before, after, previous, orphan, version = 1) {
   checkId(id)
   if (operation === 'adopt' || operation === 'restore') checkRef(orphan)
   else if (orphan !== undefined) throw Error('Unexpected orphan reference')
   if (!['load', 'undo', 'import', 'adopt', 'restore'].includes(operation) ||
       (previous !== null && (typeof previous !== 'string' || !/^[0-9a-f]{64}$/.test(previous))))
     throw Error('Invalid transition metadata')
-  const record = {version: 1, id, operation, previous, orphan,
+  const record = {version, id, operation, previous, orphan,
     before: before.toString('base64'), after: after.toString('base64')}
   return Buffer.from(JSON.stringify({record, checksum: checksum(JSON.stringify(record))}))
 }
 
-function unpack(bytes, game) {
+function unpack(bytes, game, version = 1) {
+  if (!Buffer.isBuffer(bytes) || bytes.length > limit) throw Error('Invalid transition record')
   const {record} = JSON.parse(bytes.toString())
   if (typeof record?.before !== 'string' || typeof record.after !== 'string')
     throw Error('Invalid transition index encoding')
   const {id, operation, previous, orphan} = record
   const before = Buffer.from(record.before, 'base64')
   const after = Buffer.from(record.after, 'base64')
-  const prior = decodeRecord(before, 'index', game)
-  const candidate = decodeRecord(after, 'index', game)
+  const {previous: prior, current: candidate} = version === 2
+    ? decodeIndexesV2(game, {previous: before, current: after})
+    : {previous: decodeRecord(before, 'index', game), current: decodeRecord(after, 'index', game)}
   if ((!prior.revision && operation !== 'import') || candidate.revision !== prior.revision + 1 ||
-      !pack(id, operation, before, after, previous, orphan).equals(bytes)) throw Error('Invalid transition record')
+      !pack(id, operation, before, after, previous, orphan, version).equals(bytes))
+    throw Error('Invalid transition record')
   return {id, operation, previous, before, after, prior, candidate, orphan}
+}
+
+// Read-only. Installed publication and replay always use v1, regardless
+// of the version claimed by a journal or its embedded indexes.
+export function decodeTransitionV2(bytes, game) {
+  return unpack(bytes, game, 2)
 }
 
 // Restore may select only an existing reference in the authoritative

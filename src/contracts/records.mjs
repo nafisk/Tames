@@ -249,9 +249,10 @@ function validateManifest(m, id) {
 
 // A manifest crosses the process boundary. Index structure stays with storage.
 // Both use the same length, identity and canonical-byte checks.
-export function recordCodec(kind, validate) {
+export function recordCodec(kind, validate, version = 1) {
+  expect(version === 1 || (kind === 'index' && version === 2), 'record version')
   function check(value, game, id) {
-    expect(value?.version === 1 && value.kind === kind, 'version or kind')
+    expect(value?.version === version && value.kind === kind, 'version or kind')
     checkGame(value.game, game)
     validate(value, id)
   }
