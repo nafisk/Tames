@@ -3,6 +3,7 @@
 #include "sound.h"
 #include <AudioToolbox/AudioToolbox.h>
 #include <CoreAudio/CoreAudio.h>
+#import <Foundation/NSProcessInfo.h>
 #include <Block.h>
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
@@ -21,6 +22,7 @@ _Static_assert(ATOMIC_INT_LOCK_FREE == 2, "The audio thread needs lock-free coun
 
 static AudioUnit unit;
 static pthread_override_t producer_qos;
+static id playback_activity;
 static unsigned sink;
 static double rate;
 static int16_t queue[CAPACITY][2];
@@ -395,6 +397,13 @@ int sound_submit(const int16_t *stereo, unsigned bytes) {
 }
 
 void sound_close(void) {
+    if (playback_activity) {
+        @autoreleasepool {
+            [[NSProcessInfo processInfo] endActivity:playback_activity];
+            [playback_activity release];
+            playback_activity = nil;
+        }
+    }
     if (producer_qos) {
         pthread_override_qos_class_end_np(producer_qos);
         producer_qos = NULL;
@@ -429,8 +438,16 @@ int sound_start(unsigned kind, double sample_rate, unsigned percent, unsigned sp
     if (!result) factor = speed;
     // The callback depends on the runner waking in time to supply its next burst.
     // Keep the override on the producer only. If unavailable, playback still works.
-    if (!result && sink == SOUND_DEVICE)
+    if (!result && sink == SOUND_DEVICE) {
         producer_qos = pthread_override_qos_class_start_np(pthread_self(), QOS_CLASS_USER_INTERACTIVE, 0);
+        // The runner uses timers even during silent scenes. Ask for precise
+        // wakeups while playing, without keeping an idle Mac awake.
+        @autoreleasepool {
+            NSActivityOptions options = NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityLatencyCritical;
+            playback_activity = [[[NSProcessInfo processInfo] beginActivityWithOptions:options
+                                      reason:@"Supplying live game audio"] retain];
+        }
+    }
     return result;
 }
 

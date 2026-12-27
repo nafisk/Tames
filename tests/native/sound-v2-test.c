@@ -9,7 +9,7 @@ static int16_t input[2 * (CAPACITY + 1)], output[2 * (CAPACITY + 1)];
 
 static void bounds_and_reset(unsigned hz, unsigned burst) {
     assert(!sound_start(SOUND_OFFLINE, hz, 100, 1));
-    assert(!producer_qos);
+    assert(!producer_qos && !playback_activity);
     sound_drift(1);
     assert(prefill == (hz == 65536 ? 3276 : 6553));
     assert(target == (hz == 65536 ? 4914 : 9829));
@@ -247,19 +247,23 @@ static void route_test(void) {
 
 // Explicit live check. No samples are submitted to the output.
 static void device_qos_test(void) {
-    assert(!sound_start(SOUND_DEVICE, 65536, 0, 1) && !producer_qos);
-    assert(!sound_start(SOUND_DEVICE, 65536, 1, 1) && producer_qos);
+    assert(!sound_start(SOUND_DEVICE, 65536, 0, 1) && !producer_qos && !playback_activity);
+    assert(!sound_start(SOUND_DEVICE, 65536, 1, 1) && producer_qos && playback_activity);
     pthread_override_t owner = producer_qos;
+    id activity = playback_activity;
     assert(!sound_configure(SOUND_DEVICE, 65536, 2) && producer_qos == owner);
+    assert(playback_activity == activity);
     sound_speed(4);
-    assert(factor == 4 && producer_qos);
-    assert(!sound_menu_start(SOUND_DEVICE) && !producer_qos);
-    assert(!sound_start(SOUND_DEVICE, 65536, 1, 1) && producer_qos);
+    assert(factor == 4 && producer_qos && playback_activity);
+    assert(!sound_configure(SOUND_DEVICE, 65536, 0) && !producer_qos && !playback_activity);
+    assert(!sound_start(SOUND_DEVICE, 65536, 1, 1) && producer_qos && playback_activity);
+    assert(!sound_menu_start(SOUND_DEVICE) && !producer_qos && !playback_activity);
+    assert(!sound_start(SOUND_DEVICE, 65536, 1, 1) && producer_qos && playback_activity);
     sound_close();
-    assert(!producer_qos);
+    assert(!producer_qos && !playback_activity);
     sound_close();
-    assert(!producer_qos);
-    puts("Game producer priority acquired, renewed and released. Menu and mute unaffected.");
+    assert(!producer_qos && !playback_activity);
+    puts("Live producer priority and timer activity acquired, renewed and released. Menu and mute unaffected.");
 }
 
 int main(int argc, char **argv) {

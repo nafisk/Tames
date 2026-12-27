@@ -15,7 +15,7 @@
     "test:audio": "node --experimental-ffi tools/checks/audio-check.mjs",
     "test:pcm": "npm run test:pcm:v1 && npm run test:pcm:v2",
     "test:pcm:v1": "cc -std=c11 -O2 -Wall -Wextra -Werror -framework AudioToolbox -framework AudioUnit -framework CoreAudio -Inative/audio tests/native/sound-test.c -o .native/check-pcm && .native/check-pcm",
-    "test:pcm:v2": "cc -std=c11 -O2 -Wall -Wextra -Werror -framework AudioToolbox -framework AudioUnit -framework CoreAudio -Inative/audio/v2 tests/native/sound-v2-test.c -o .native/check-pcm-v2 && .native/check-pcm-v2"
+    "test:pcm:v2": "cc -x objective-c -std=c11 -framework Foundation -O2 -Wall -Wextra -Werror -framework AudioToolbox -framework AudioUnit -framework CoreAudio -Inative/audio/v2 tests/native/sound-v2-test.c -o .native/check-pcm-v2 && .native/check-pcm-v2"
   },
   "dependencies": {
     "@opentui/core": "0.9.19"
