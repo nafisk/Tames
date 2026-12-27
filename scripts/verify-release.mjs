@@ -4,8 +4,9 @@ import fs from 'node:fs'
 import {homedir, tmpdir} from 'node:os'
 import {join, resolve} from 'node:path'
 import {expectedBuild} from '../src/systems/mgba/compat.mjs'
-import {verifyNativeInputs} from './inputs.mjs'
-import {suiteInventory} from './suites.mjs'
+import {verifyCandidateInputs, verifyNativeInputs} from './inputs.mjs'
+import {countResults} from './suites.mjs'
+import {inventory, playWindows} from './acceptance.mjs'
 import {sourcePath} from './verify-layout.mjs'
 
 const root=resolve(import.meta.dirname,'..')
@@ -23,9 +24,12 @@ function run(cwd, command, ...args) {
   const result=spawnSync('/usr/bin/sandbox-exec',['-p','(version 1)(allow default)(deny network*)',
     command,...args],{cwd,env,encoding:'utf8',timeout:1200000,maxBuffer:32<<20})
   // Tool output can contain absolute paths, local settings or fixture payloads.
-  // Report only stage names, numeric results and the source revision.
-  if (result.error || result.status!==0)
-    throw new Failure(result.error?.code ?? result.signal ?? 'exit '+result.status)
+  // Only name failed suites if the reporter matches a reviewed path.
+  if (result.error || result.status!==0) {
+    const failure = new Failure(result.error?.code ?? result.signal ?? 'exit '+result.status)
+    failure.output = result.stdout
+    throw failure
+  }
   return result.stdout.trim()
 }
 function check(label, command, ...args) {
@@ -49,12 +53,37 @@ function inspectFiles() {
   console.log(files.length+' tracked text files')
 }
 
-function count(label,command,...args) {
-  const tests=check(label,command,...args)
-  const passed=Number(tests.match(/(?:ℹ|#) pass (\d+)/)?.[1])
-  if (!passed || /(?:ℹ|#) (?:skipped|todo|fail) [1-9]/.test(tests))
-    throw new Failure('incomplete test run')
-  return passed
+function count(label,paths,...command) {
+  let output
+  try {
+    output=check(label,...command)
+    return countResults(paths,output)
+  } catch (error) {
+    for (const line of (output ?? error.output ?? '').split('\n')) {
+      let row
+      try { row=JSON.parse(line) } catch { continue }
+      if (paths.includes(row?.file) && (!row.success || row.tests !== row.passed || !row.tests))
+        console.error('Check '+row.file)
+    }
+    throw error instanceof Failure ? error : new Failure('incomplete test run')
+  }
+}
+
+function exercise(name, commands) {
+  let completed = 0
+  const start = performance.now()
+  for (const args of commands) {
+    const begin = performance.now()
+    const result = check(name+' '+args.join(' '),...args)
+    if (args.includes('--play')) {
+      const abi = args.includes('--candidate') ? 4 : 3
+      for (const {speed,frames,elapsed} of playWindows(result, performance.now()-begin, abi)) {
+        console.log(speed+'× '+frames+' frames in '+Math.round(elapsed)+' ms')
+      }
+    }
+    ++completed
+  }
+  console.log(name+' · '+completed+' checks in '+Math.round(performance.now()-start)+' ms')
 }
 
 try {
@@ -76,8 +105,12 @@ try {
   inspectFiles()
   stage='native inputs'
   verifyNativeInputs(source)
-  stage='suite inventory'
-  const {smoke,build,serial,parallel}=suiteInventory(source)
+  verifyCandidateInputs(source)
+  stage='release inventory'
+  const plan=inventory(source)
+  if (plan.sha256!==inventory(root).sha256) throw new Failure('release inputs differ')
+  console.log(plan.inputs.length+' inputs · '+plan.sha256)
+  const {smoke,install,build,serial,parallel}=plan.suites
   check('source layout','node','scripts/verify-layout.mjs')
   check('npm ci offline','npm','ci','--offline','--ignore-scripts','--no-audit','--no-fund')
   check('module and native boundaries','node','scripts/verify-boundaries.mjs')
@@ -89,21 +122,20 @@ try {
     if (report.version!==1 || report.build.status!=='ready' || report.build.abi!==expectedBuild.abi ||
         report.build.revision!==expectedBuild.revision.slice(0,12)) throw new Failure('wrong candidate')
   }
-  const node=['node','--experimental-ffi','--test','--test-reporter=tap']
-  const built=count('candidate build tests',...node,build)
+  const node=['node','--experimental-ffi','--test','--test-reporter=./scripts/suites.mjs']
+  const built=count('candidate build tests',[build],...node,build)
   // Scan both built ABIs before the upgrade suites stage historical players.
   check('source and native content','node','scripts/inspect-content.mjs')
-  const first=count('legacy and launch tests',...node,'--test-concurrency=1',...serial)
-  const rest=count('remaining tests',...node,...parallel)
-  console.log((built+first+rest)+' tests passed across '+(1+serial.length+parallel.length)+' files')
-  count('npm run test:install','npm','run','test:install')
+  const first=count('legacy and launch tests',serial,...node,'--test-concurrency=1',...serial)
+  const rest=count('remaining tests',parallel,...node,...parallel)
+  const installation=count('npm run test:install',[install],'npm','run','--silent','test:install','--','--report')
+  console.log((built+first+rest+installation)+' tests passed across '+(2+serial.length+parallel.length)+' files')
   check('npm run test:pcm','npm','run','test:pcm')
-  check('kitty-pty.py','python3',join(source,'tools/checks/kitty-pty.py'))
-  for (const [script,...args] of [['host-pty.py'], ['pane-pty.py'],
-    ['pane-pty.py','--home'], ['pane-pty.py','--library'], ['matrix-pty.py'],
-    ['library-pty.py'], ['candidate-pty.py'], ['upgrade-pty.py']])
-    check([script,...args].join(' '),'python3',join(source,'tests/fixtures',script),...args)
-  check('blocked terminal','node','--experimental-ffi','tools/checks/measure.mjs','--stall')
+  exercise('Installed',plan.installed)
+  exercise('Staged',plan.staged)
+  stage='release input drift'
+  if (inventory(source).sha256!==plan.sha256) throw new Failure('release inputs changed')
+  console.log(plan.hardware.length+' hardware commands excluded from automation')
   console.log('Automated checks passed. Verify live hardware and upgrades separately.')
 } catch (error) {
   const detail=error instanceof Failure ? error.message :

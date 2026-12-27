@@ -5,8 +5,8 @@ import {lstatSync} from 'node:fs'
 import {basename, join} from 'node:path'
 import {writerHistory} from './history.mjs'
 
-export const recordedStep = 104
-const steps = [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, 32, 37, 38, 39, 40, 41, 42, 43, 46, 47, 49, 50, 51, 55, 56, 57, 59, 61, 63, 65, 71, 75, 76, 80, 83, 86, 87, 89, 90, 91, 92, 93, 94, 97, 100, 101, 102, 103, 104]
+export const recordedStep = 105
+const steps = [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, 32, 37, 38, 39, 40, 41, 42, 43, 46, 47, 49, 50, 51, 55, 56, 57, 59, 61, 63, 65, 71, 75, 76, 80, 83, 86, 87, 89, 90, 91, 92, 93, 94, 97, 100, 101, 102, 103, 104, 105]
 
 // Step, destination directory, original paths. Zero keeps the entire path.
 const originals = [
@@ -179,7 +179,8 @@ const additions = [
   [0, '', 'scripts/inspect-content.mjs tests/build/content.test.mjs', 100],
   [0, '', 'tests/data/upgrade/first-write.test.mjs tests/fixtures/candidate-launch.mjs', 102],
   [0, '', 'tests/fixtures/candidate-runner.mjs', 103],
-  [0, '', 'tests/fixtures/import-pty.py', 104]
+  [0, '', 'tests/fixtures/import-pty.py', 104],
+  [0, '', 'scripts/acceptance.mjs tests/fixtures/phase-0.mjs', 105]
 ]
 
 export function sourcePath(file) {

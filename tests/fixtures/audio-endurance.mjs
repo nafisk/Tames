@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
-import {openRunner, systems} from './candidate-runner.mjs'
+import {openRunner} from './candidate-runner.mjs'
 import {presentToMemory} from './presentation.mjs'
 import {audioRom} from '../../tools/checks/audio-fixture.mjs'
 
@@ -19,7 +19,8 @@ export async function endurance() {
   let runner
   try {
     runner=await openRunner({root,rom:onsetRom(),measure:true,audioSink:'device',preferences:{volume:1}})
-    const {sampleRate:hz, fps}=systems.profile('gba')
+    // The configured profile and core could agree on the same wrong rate.
+    const hz=65536, fps=16777216/280896
     assert.equal(runner.ready.info.sampleRate,hz)
     assert.ok(Math.abs(runner.ready.info.fps/fps-1)<0.0001)
     const sample=async()=>{

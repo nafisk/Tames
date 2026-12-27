@@ -118,6 +118,8 @@ Run `npm run verify:release` from a clean checkout to check the committed revisi
 
 The command creates a temporary local clone and home. It uses macOS `sandbox-exec` to deny network access for each command. It installs from the cache, rebuilds the core and runs the test files, installation checks, [upgrade and rollback](docs/verification/upgrade.md) and scripted terminal walkthroughs. It prints the tested commit and stops at the first failed stage. To investigate a failure, run the reported step in a disposable checkout. No release is published. The [live terminal matrix](docs/verification/terminals.md), [hardware audio](docs/verification/audio.md) and [extended storage tests](docs/verification/storage.md) need separate evidence.
 
+Run `node scripts/acceptance.mjs` to see the test files, terminal commands, input digests and separate hardware checks. Compare its final SHA-256 value with the one printed by `verify:release`. The automated run checks every test file for skipped or cancelled tests and measures normal and fast-forward play for at least a minute each on both the installed and staged players.
+
 For upgrade tests, use the [v1 baseline and reproduction steps](docs/verification/baseline.md) to generate historical saves without touching personal progress.
 
 Tames uses Node’s experimental FFI. After the quick start, run these checks from the repository root. The pseudo-terminal test needs Python 3.
