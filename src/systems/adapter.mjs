@@ -139,6 +139,19 @@ export function adapterFor(profile, driver) {
           return frame
         },
         readMemory() { return perform('read-memory', () => core.readMemory()) },
+        // A snapshot-free driver confirms only after durable write and readback.
+        // It can recheck ownership but cannot release the host's lock.
+        async flushMemory({dir, assertHeld}) {
+          live()
+          try {
+            assertHeld()
+            if (info.snapshots || info.memory === 'none' || await core.flushMemory?.({dir, assertHeld}) !== true)
+              throw Error('Unconfirmed cartridge memory flush.')
+            assertHeld()
+          } catch (cause) {
+            throw Object.assign(Error('Could not flush cartridge memory.', {cause}), {code:'EMEMORY'})
+          }
+        },
         ...(typeof core.seedCartridge === 'function' && {
           seedCartridge(snapshot) {
             live()

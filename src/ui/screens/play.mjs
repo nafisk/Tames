@@ -3,13 +3,13 @@ import {inputFocus} from '../controls/focus.mjs'
 import {pauseMenu,leaveDecision} from './pause.mjs'
 
 export function playScreen({title, info, snapshots, resumed, first, warning:gameWarning,
-  settings:initial, pane, now, videoFor, changed, controls, frames}) {
+  settings:initial, pane, now, videoFor, changed, controls, frames, pauseMenu:openPause = pauseMenu}) {
   let settings=initial
   let keys=bindings(settings),status=first.status,audio=first.audio,output=first.picture
   let note,until=0,latest=0,force=true
   const exit=snapshots?'Detach':'Leave'
   const focus=inputFocus({source:pane.source,wake:status.reasons.includes('wake'),
-    profile:info,resolve:key=>keys.resolve(key)})
+    profile:info,resolve:key=>keys.resolve(key),emergencyDetach:snapshots})
   if (first.presented && output.geometry===pane.epoch && frames.isCurrentPicture(output))
     focus.presented(output.epoch)
   function flash(text,duration=1400) { note=text; until=now()+duration }
@@ -72,11 +72,11 @@ export function playScreen({title, info, snapshots, resumed, first, warning:game
     }
     return reply.result
   }
-  async function pause() {
+  async function pause(notice) {
     const shot=await controls.picture(pane.epoch)
     const frame={...shot.result,id:frames.id(shot.sequence)}
-    return pauseMenu({title,focus,frame,activeMs:status.activeMs,legacy:pane.source!=='kitty',
-      warning:warning(),snapshots})
+    return openPause({title,focus,frame,activeMs:status.activeMs,legacy:pane.source!=='kitty',
+      warning:notice ?? warning(),snapshots})
   }
   function resize(next) {
     pane=next
@@ -88,6 +88,11 @@ export function playScreen({title, info, snapshots, resumed, first, warning:game
     if (!command) return
     if (!['key','event'].includes(command.type)) return command
     const {data}=command
+    const leaving=command.type==='key' && data.action==='detach'
+    if (leaving && status.reasons.some(reason=>['present','storage','switch','shutdown','restore','blur'].includes(reason))) {
+      focus.cancelExit()
+      return
+    }
     if (!snapshots && command.type==='key' && data.action==='detach') {
       update(await controls.input('event',{type:'menu'},at))
       frames.invalidate()
@@ -98,6 +103,7 @@ export function playScreen({title, info, snapshots, resumed, first, warning:game
     const retry=command.type==='key' && data.action==='video' &&
       output.protocol==='blocks' && !!output.reason
     const reply=await controls.input(command.type,retry?{...data,retry}:data,at)
+    if (leaving && reply.result !== 'detach') focus.cancelExit()
     update(reply)
     if (reply.saves?.failed) return {kind:'recovery',report:reply.saves.recovery}
     if (reply.result==='menu') {

@@ -175,7 +175,7 @@ test('only the newest acknowledged screen accepts input after a resize',async ()
   calls[0].finish()
   assert.equal((await old).visible,false)
   assert.equal(tap('return'),undefined)
-  assert.equal(tap('d').data.action,'detach')
+  assert.equal(tap('d'),undefined) // An unseen confirmation cannot detach.
   focus.failure(true)
   assert.equal(tap('d'),undefined)
   const tiny = layout({...library,failed:true},{columns:11,rows:5})
@@ -670,6 +670,75 @@ test('an offline recovery trial gets a separate confirmation and closes its owne
   assert.equal(result.ref,'verified')
   await page.close()
   assert.deepEqual(calls.slice(1),[['adopt',{confirmed:'adopt'}],['close']])
+})
+
+test('only a fresh fixed shortcut can detach a saveable game during a stalled redraw or at 11 × 4', async () => {
+  for (const tiny of [false,true]) for (const modifier of ['ctrl','super']) {
+    const status = {reasons:tiny ? ['tiny','wake'] : [],paused:tiny,speed:1}
+    const pending = Promise.withResolvers()
+    const requests = []
+    const game = {first:{status,audio:{},picture:{}},settings:resolveSettings({game:{bindings:{detach:'q'}}}),
+      delivery:{pull:() => pending.promise},
+      runner:{ready:{info:{snapshots:true}},now:()=>0,async request(type,data) {
+        requests.push(data.action)
+        return {status,audio:{},sequence:1,result:'detach'}
+      }}}
+    const session = playSession(game,{pane:{source:'kitty'}})
+    session.focus.presented(session.focus.status().epoch)
+    const send = (name,eventType='press') => session.input({type:'key', key:{name,eventType,[modifier]:name==='d'}})
+    if (tiny) session.focus.route({type:'resize',columns:11,rows:4},0)
+    else session.focus.beginPaint()
+    const stalled = session.draw()
+    await send('q')
+    await send('z')
+    await send('d','repeat')
+    assert.deepEqual(requests,[])
+    assert.equal((await send('d')).kind,'detach')
+    await send('d','release')
+    await send('d')
+    pending.resolve({submitted:false})
+    await stalled
+    assert.deepEqual(requests,['detach'])
+  }
+})
+
+test('hidden search, failure, confirmation, blur and snapshot-free play block emergency exit', () => {
+  for (const blocked of ['field','capture','confirm','menu','failure','blur','snapshot-free']) {
+    const focus = inputFocus({resolve:()=>'detach',emergencyDetach:blocked!=='snapshot-free'})
+    if (blocked==='failure') focus.failure(true)
+    else if (blocked==='blur') focus.route({type:'focus',focused:false},0)
+    else if (blocked!=='snapshot-free') focus.show(blocked)
+    focus.route({type:'resize',columns:11,rows:4},0)
+    assert.equal(focus.route({type:'key',key:{name:'d',ctrl:true}},1),undefined,blocked)
+  }
+})
+
+test('a game without checkpoints must show the loss prompt before Ctrl+D can leave', async () => {
+  const requests=[]
+  const game={first:{status:{reasons:[],speed:1},audio:{},picture:{}},settings:resolveSettings({}),
+    delivery:{invalidate() {}},
+    runner:{ready:{info:{snapshots:false}},now:()=>0,async request(type,data) {
+      requests.push([type,data])
+      return {status:{reasons:['menu'],paused:true,speed:1},audio:{},sequence:1}
+    }}}
+  const session=playSession(game,{pane:{source:'kitty'}})
+  const {focus}=session
+  const key=(name,ctrl=false,eventType='press')=>({type:'key',key:{name,ctrl,eventType}})
+  assert.equal(await session.input(key('d',true)),undefined)
+  await session.input(key('d',true,'release'))
+  assert.deepEqual(requests,[])
+  focus.presented(focus.status().epoch)
+  const prompt=await session.input(key('d',true))
+  assert.equal(prompt.owner,'confirm')
+  assert.equal(prompt.model.items[prompt.model.selected].id,'cancel')
+  assert.deepEqual(requests,[['event',{type:'menu'}]])
+  focus.show('confirm')
+  assert.equal(focus.route(key('return'),1),undefined)
+  focus.presented(focus.status().epoch)
+  assert.equal(focus.route(key('return',false,'repeat'),2),undefined)
+  focus.route(key('return',false,'release'),3)
+  prompt.handle(focus.route(key('down'),4))
+  assert.deepEqual(await prompt.handle(focus.route(key('return'),5)),{kind:'leave'})
 })
 
 test('a remapped detach chord changes help and wake input, with Ctrl+D and Cmd+D still available',async()=>{

@@ -1,4 +1,5 @@
-import {gbaBindings} from '../../contracts/bindings.mjs'
+import {fixedExitKeys, gbaBindings} from '../../contracts/bindings.mjs'
+import {chord} from './bindings.mjs'
 
 const defaultButtons = Object.freeze(Object.keys(gbaBindings))
 
@@ -8,12 +9,15 @@ const scroll = new Set(['up', 'down', 'pageup', 'pagedown'])
 // Kitty also reports the modifier itself before a chord, such as leftctrl before Ctrl+D.
 const modifier = /^(?:(?:left|right)?(?:shift|ctrl|control|alt|meta|super|hyper)|iso_level[35]_shift)$/
 
-export function inputFocus({owner = 'play', wake = false, source = 'legacy', resolve, profile} = {}) {
+export function inputFocus({owner = 'play', wake = false, source = 'legacy', resolve, profile,
+  emergencyDetach = true} = {}) {
   const stack = [owner], held = new Map()
   let epoch = 1, painted = 0, focused = true, tiny = false, failed = false, accepts = true
-  let interruptedDepth, acknowledged
+  let interruptedDepth, acknowledged, exiting = false
   const current = () => failed && stack.length===interruptedDepth ? 'recovery' : stack.at(-1)
   const playing = () => stack[0] === 'play'
+  const canDetach = () => emergencyDetach && focused && playing() && !failed && !exiting &&
+    (current() === 'play' || (tiny && current() === 'pause'))
   const visible = () => focused && !tiny && painted === epoch
   const status = () => ({epoch, owner: current(), visible: visible(), wake, focused, tiny, failed})
   function interrupt() {
@@ -57,6 +61,7 @@ export function inputFocus({owner = 'play', wake = false, source = 'legacy', res
   function failure(value) {
     if (failed !== value) {
       if (value) {
+        exiting = false
         interruptedDepth=stack.length
         // The runner adds wake on saveFailed, including a failed switch
         // with no blur. Consume even an unbound key after closing Pause.
@@ -113,15 +118,17 @@ export function inputFocus({owner = 'play', wake = false, source = 'legacy', res
       entry.until = entry.source === 'legacy' ? at + 150 : Infinity
       held.set(id, entry)
     } else held.delete(id)
-    if (entry.blocked) return
+    if (entry.blocked || exiting) return
     const {action} = entry
     const send = action => ({type: 'key', data: {action, down, repeated, source: entry.source}})
     if (!visible()) {
       entry.blocked = true
       // A redraw can still be awaiting its receipt when the new picture
       // is already visible. Detach remains safe even on a stalled view.
-      if (focused && (tiny || owner==='play') && playing() && !failed && down && !repeated && action === 'detach')
+      if (canDetach() && down && !repeated && action === 'detach' && fixedExitKeys.includes(chord(key))) {
+        exiting = true
         return send(action)
+      }
       return
     }
     if (!accepts && (id !== 'escape' || owner === 'play')) return
@@ -148,7 +155,10 @@ export function inputFocus({owner = 'play', wake = false, source = 'legacy', res
     if (action === 'menu' || action === 'detach') {
       if (!down || repeated) return
       if (action === 'menu') push('pause')
-      else interrupt()
+      else {
+        if (emergencyDetach) exiting = true
+        interrupt()
+      }
       return send(action)
     }
     if (wake) {
@@ -172,5 +182,6 @@ export function inputFocus({owner = 'play', wake = false, source = 'legacy', res
     back()
     return {type: 'event', data: {type: 'resume'}}
   }
-  return Object.freeze({status, presented, beginPaint, interrupt, push, show, back, failure, keyboard, route, resume})
+  return Object.freeze({status, presented, beginPaint, interrupt, push, show, back, failure, keyboard, route, resume, canDetach,
+    cancelExit() { exiting = false }})
 }

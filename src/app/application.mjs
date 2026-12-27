@@ -55,7 +55,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     if (closing || checking || !pane || !focus.status().focused || waitingForPane && !focus.status().tiny) return
     if (!page && !focus.status().tiny) return
     const current=page
-    const model={...current?.model,playing:!!play}
+    const model={...current?.model,playing:!!play,canDetach:focus.canDetach() && !returningHome}
     if (!model.items) model.items=[]
     if ((pane.protocol==='blocks' || request.flags?.video==='blocks') && model.aside?.art) model.aside=undefined
     return paintScreen(owner.view,focus,model).then(result=>{
@@ -156,7 +156,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     if (result.first!==game.first) {
       const {tiny}=focus.status()
       game=result
-      play=playSession(game,{pane})
+      play=playSession(game,{pane,pauseMenu:pages.pauseMenu})
       focus=play.focus
       if (!focused) terminal({type:'focus',focused})
       if (tiny) terminal({type:'resize',columns:0,rows:0})
@@ -171,7 +171,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     await nav.dispose()
     failed=false
     game=next
-    play=playSession(next,{pane})
+    play=playSession(next,{pane,pauseMenu:pages.pauseMenu})
     focus=play.focus
     if (next.first.picture.geometry!==pane.epoch) play.resize(pane)
     const {columns,rows}=pane.state
@@ -196,6 +196,10 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     }
     show(homePage)
   }
+  async function memoryFailure() {
+    returningHome = false
+    show(await play.pause('Cartridge save failed. Still paused. Try leaving again.'))
+  }
   async function returnHome({leaveWithoutSaving = false} = {}) {
     if (!game) return show(await openMenu({kind:'home'}, {root, pane}))
     const current = game
@@ -210,6 +214,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     } catch (error) {
       if (!closing && error.type === 'failure' && error.action === 'close') {
         owner.setRunner(current.runner)
+        if (leaveWithoutSaving) return memoryFailure()
         await recover(await current.runner.request('status'))
         return
       }
@@ -226,6 +231,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     const result=await owner.close({leaveWithoutSaving})
     if (!result.closed) {
       closing=false
+      if (leaveWithoutSaving) return memoryFailure()
       if (result.reason==='storage') await recover(await game.runner.request('status'))
     }
   }
@@ -288,6 +294,10 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     const at=game?.runner.now() ?? accepted
     const command=focus.route(event,at)
     if (!command) return
+    if (command.type==='key' && command.data.action==='detach' && (question || returningHome)) {
+      focus.cancelExit()
+      return
+    }
     if (question && source===question.page && ['ui','cancel'].includes(command.type)) {
       const {answer}=question
       const cue=feedback?.begin(source,command,accepted)
