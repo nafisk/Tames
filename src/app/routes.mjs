@@ -231,7 +231,7 @@ export function navigation({root = home, flags, context, open, changed, refresh,
         if (play || !pages.positions) return browse({}, {notice:'Return home before changing positions.'})
         await dispose()
         try {
-          const result = await candidatePosition(action,{root,flags,...pages.positions})
+          const result = await candidatePosition(action,{root,flags,present:context().presentPosition,...pages.positions})
           if (result.handle) return owner = result
           return route(result)
         } catch {

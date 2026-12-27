@@ -136,7 +136,11 @@ async function open(data) {
       const at={frameNumber:timing.frameNumber,activeMs:timing.activeMs,capturedAt:Date.now()}
       const capture=transfer || ['read','save','replace','export'].includes(action)?
         captureMoment(player,at):undefined
-      request={...request,timing:at,rom:transfer?data.rom:undefined,snapshot:capture && sealSnapshot(capture)}
+      // A v2 slot edit stages a timed capture. The worker computes and
+      // checks the stored hashes itself. Restore operations need a seal.
+      const edit=saves.transition && (action==='save' || action==='replace')
+      request={...request,timing:at,rom:transfer?data.rom:undefined,
+        snapshot:edit ? capture : capture && sealSnapshot(capture)}
       if (action==='read') request.snapshot=undefined
       if (transfer) {
         // The worker keeps the lock during a read-only trial. Keep the
