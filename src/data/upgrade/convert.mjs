@@ -6,6 +6,8 @@ import {checksum} from '../../contracts/records.mjs'
 import {readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
 import {assertPreparing, claimInventory, inventoryHome, inventoryTree} from './inventory.mjs'
 import {peekCatalog} from '../library/catalog.mjs'
+import {convertCatalogV1ToV2, validateCatalogV2} from '../library/catalog-records.mjs'
+import {retireStarters} from './starters.mjs'
 import {stageOffline as stage} from '../storage/offline.mjs'
 
 // A retried offline copy may already be registered. Admit only this game's
@@ -26,6 +28,12 @@ function catalogFiles(dir, digest, inputs) {
 
 export function stageOffline(game, root, destination) {
   return stage(game, root, destination, catalogFiles)
+}
+
+export function convertLibrary(record, context) {
+  const catalog = convertCatalogV1ToV2(record)
+  if (!catalog.revision) catalog.revision = 1
+  return validateCatalogV2(retireStarters(catalog,context))
 }
 
 const journalLimit = 128 << 20
