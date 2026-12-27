@@ -322,7 +322,7 @@ const tested = (system, destination) => {
   return []
 }
 
-function savedMoment(build, seed, {clock = false, badMemory = false, badClock = false} = {}) {
+function savedMoment(build, seed, {clock = false, badMemory = false, badClock = false, noBattery = false} = {}) {
   const moment = capture(seed)
   moment.build = build
   const {state, battery} = moment.payloads
@@ -336,6 +336,16 @@ function savedMoment(build, seed, {clock = false, badMemory = false, badClock = 
   state.writeUInt32LE(16, 0x61014)
   state.writeBigUInt64LE(BigInt(state.length - 16), 0x61018)
   if (!badMemory) battery.copy(state, 0x61030)
+  if (noBattery) {
+    moment.cartridge = 'none'
+    delete moment.payloads.battery
+    const raw = Buffer.alloc(0x61000 + 48)
+    moment.payloads.state = raw
+    raw.writeUInt32LE(0x0100000b)
+    raw.writeUInt32LE(4, 0x61000)
+    raw.writeUInt32LE(16, 0x61004)
+    raw.writeBigUInt64LE(0x61020n, 0x61008)
+  }
   if (clock) {
     state[0x2b7] = 1
     moment.payloads.clock.fill(0).write(badClock ? 'RTC2' : 'RTC1')
@@ -348,7 +358,7 @@ function savedMoment(build, seed, {clock = false, badMemory = false, badClock = 
 
 function buildHistory(t, build = laterSource, options) {
   const io = storageFixture(t)
-  const rom = cartridgeRom('flash64')
+  const rom = cartridgeRom(options?.noBattery ? 'none' : 'flash64')
   const game = {system:'gba', digest:checksum(rom)}
   const path = join(io.dir, 'Test.gba')
   writeFileSync(path, rom)
@@ -531,5 +541,48 @@ test('slot choices still open a verified manual-only game without creating histo
   const list = readSlotsV2(lock, reader)
   assert.equal(list.automatic, null)
   assert.deepEqual(slotPositionV2(lock, reader, 1, list.revision, list.slots[0]).snapshot.payloads, moment.payloads)
+  assert.deepEqual(io.snapshot(), before)
+})
+
+test('adoption offers copy or cancel on absent or damaged evidence, retaining build failures', t => {
+  const positions = positionReader(original, tested)
+  const expected = {verified:false, reason:'unverified-cartridge', actions:['copy','cancel']}
+  const none = buildHistory(t, laterSource, {noBattery:true})
+  assert.equal(inspectRecoveryV2(none.lock, positions).reason, 'ready')
+  assert.deepEqual(adoptionSourceV2(none.lock, positions, none.active), expected)
+  assert.throws(() => adoptionSourceV2(none.lock, positionReader(original), none.active), {code:'EINCOMPATIBLE'})
+  const {lock, active, file, io} = buildHistory(t)
+  rmSync(file('state.bin'))
+  for (const name of ['battery.srm','manifest.json']) {
+    const path = file(name)
+    const bytes = readFileSync(path)
+    for (const replacement of [Buffer.alloc(bytes.length + 1), bytes.subarray(1), null]) {
+      if (replacement) writeFileSync(path, replacement)
+      else rmSync(path)
+      const before = io.snapshot()
+      assert.deepEqual(adoptionSourceV2(lock, positions, active), expected)
+      assert.deepEqual(io.snapshot(), before)
+    }
+    writeFileSync(path, bytes, {mode:0o600})
+  }
+  assert.equal(adoptionSourceV2(lock, positions, active).verified, true)
+})
+
+test('intact incompatible positions do not hide compatible slots or qualify for damage repair', t => {
+  const {lock, index, write, old, active, io} = buildHistory(t)
+  index.slots[0] = {ref:old, name:'Another build', locked:true}
+  index.preReset = old
+  write()
+  const before = io.snapshot()
+  const positions = positionReader(thirdBuild, () => [route(laterSource)])
+  const list = readSlotsV2(lock, positions)
+  assert.deepEqual(list.automatic.ref, active)
+  assert.deepEqual(list.slots[3].ref, active)
+  assert.equal(list.slots[0].locked, true)
+  for (const entry of [list.slots[0],list.undo,list.preReset]) {
+    assert.deepEqual(entry.ref, old)
+    assert.equal(entry.incompatible, true)
+    assert.ok(!entry.damaged && !entry.frame)
+  }
   assert.deepEqual(io.snapshot(), before)
 })

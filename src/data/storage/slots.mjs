@@ -31,14 +31,24 @@ export function readSlotsV2(lock, positions) {
     const data = positions.read(lock.dir, index, target)
     return data && {...thumbnail(data, data.ref), tag, target}
   }
+  // An unsupported route says nothing about damage. Preserve its pin
+  // without offering either a playable picture or destructive repair.
+  function optional(target, ref) {
+    if (!ref) return null
+    try { return view(target) }
+    catch (error) {
+      if (error.code === 'EINCOMPATIBLE') return {ref: {...ref}, incompatible: true}
+      if (Number.isInteger(target)) return {ref: {...ref}, damaged: true}
+      throw error
+    }
+  }
   const slots = index.slots.map((slot, i) => {
     const info = {number: i + 1, name: slot?.name ?? '', locked: slot?.locked ?? false}
     if (!slot) return {...info, ref: null}
-    try { return {...info, ...view(i + 1)} }
-    catch { return {...info, ref: {...slot.ref}, damaged: true} }
+    return {...info, ...optional(i + 1, slot.ref)}
   })
   const list = {revision: index.revision, automatic: view('automatic'), slots,
-    undo: view('undo'), preReset: view('preReset')}
+    undo: optional('undo', index.undo), preReset: optional('preReset', index.preReset)}
   lock.assertHeld()
   return list
 }

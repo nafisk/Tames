@@ -19,12 +19,16 @@ const unavailable = (reason, details = {}) => ({
 
 // Salvage just these two parts. A missing emulator state or frame must
 // neither erase the surviving file nor make the whole generation playable.
-export function cartridgeEvidence(lock, ref) {
+function cartridgeManifest(lock, ref) {
   const game = ownedGame(lock)
   checkRef(ref)
   const record = readGenerationPart(lock.dir, ref.id, 'manifest')
   if (checksum(record) !== ref.hash) throw Error('Changed cartridge manifest.')
-  const manifest = decodeRecord(record, 'manifest', game, ref.id)
+  return decodeRecord(record, 'manifest', game, ref.id)
+}
+
+export function cartridgeEvidence(lock, ref) {
+  const manifest = cartridgeManifest(lock, ref)
   const battery = readGenerationPart(lock.dir, ref.id, 'battery', manifest)
   lock.assertHeld()
   return {ref, manifest, battery}
@@ -169,14 +173,25 @@ export function adoptionSourceV2(lock, positions, shown) {
   const active = index?.automatic
   if (!active?.ref || active.ref.id !== shown?.id || active.ref.hash !== shown.hash)
     return unavailable('unverified-cartridge')
-  const evidence = cartridgeEvidence(lock, active.ref)
-  const route = positions.route(index, evidence.manifest, active.fingerprint)
-  if (!canTravel(evidence.manifest) || exists(join(lock.dir, 'generations', active.ref.id, filenames.state)))
+  let manifest
+  try { manifest = cartridgeManifest(lock, active.ref) }
+  catch {
+    lock.assertHeld()
     return unavailable('unverified-cartridge')
-  try { decodePart(evidence.battery, evidence.manifest, 'battery') }
-  catch { return unavailable('unverified-cartridge') }
-  lock.assertHeld()
-  return {verified: true, revision: index.revision, ...route, ...evidence}
+  }
+  const route = positions.route(index, manifest, active.fingerprint)
+  const {ref} = active
+  try {
+    if (!canTravel(manifest) || exists(join(lock.dir, 'generations', ref.id, filenames.state)))
+      return unavailable('unverified-cartridge')
+    const raw = readGenerationPart(lock.dir, ref.id, 'battery', manifest)
+    const battery = decodePart(raw, manifest, 'battery')
+    return {verified: true, revision: index.revision, ...route, ref, manifest, battery}
+  } catch {
+    return unavailable('unverified-cartridge')
+  } finally {
+    lock.assertHeld()
+  }
 }
 
 export function readBackup(folder) {
