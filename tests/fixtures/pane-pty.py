@@ -157,15 +157,20 @@ if "--home" in sys.argv or "--library" in sys.argv:
               "Home, handheld, logo, moving traveler and terminal cleanup OK")
     sys.exit(0)
 
-for mode in ("foreground", "claimed", "pipe", "json", "background", "deny", "silent"):
-    doctor(mode)
+candidate = sys.argv[1:] == ["--candidate-focus"]
+if not candidate:
+    for mode in ("foreground", "claimed", "pipe", "json", "background", "deny", "silent"):
+        doctor(mode)
 if "--doctor" in sys.argv:
     sys.exit(0)
 captured.clear()
 pending.clear()
 with tempfile.TemporaryDirectory() as root:
     env = dict(os.environ, TAMES_HOME=root, NODE_NO_WARNINGS="1")
-    with subprocess.Popen(["node", "--experimental-ffi", FIXTURES / "pane.mjs", root],
+    args = ["node", "--experimental-ffi", FIXTURES / "pane.mjs", root]
+    if candidate:
+        args.append("--candidate-focus")
+    with subprocess.Popen(args,
                           env=env, stdin=slave, stdout=slave, stderr=subprocess.PIPE) as child:
         try:
             first = report(child, 1)
@@ -181,13 +186,19 @@ with tempfile.TemporaryDirectory() as root:
             os.kill(child.pid, signal.SIGCONT)
             continued = report(child, 1)
             assert continued["source"] == "kitty"
+            mark = len(captured)
             os.write(master, b"\x1b[O\x1b[O\x1b[I\x1b[I")
             returned = report(child, 1)
-            assert returned["epoch"] == continued["epoch"] + 1
+            assert returned["epoch"] == continued["epoch"] + (0 if candidate else 1)
             assert returned["audio"]["status"] in ("available", "no-output")
-            # A new client may report focus without the old client
-            # reporting blur. A late echo of that probe must stop here.
             os.write(master, b"\x1b[I")
+            if candidate:
+                assert not select.select([child.stderr], [], [], .45)[0]
+                while select.select([master], [], [], 0)[0]:
+                    read_terminal(1)
+                for seq in (b"\x1b[14t", b"\x1b[2J", b"\x1b[?1049", b"\x1b[<u"):
+                    assert seq not in captured[mark:], seq
+                os.write(master, b"r")  # Only a confirmed reconnect may rebuild.
             attached = report(child, 2)
             assert attached["epoch"] == returned["epoch"] + 1
             assert attached["state"]["pixels"]["width"] == 1280

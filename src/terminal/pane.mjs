@@ -7,12 +7,17 @@ const terminalSize = output => () => ({width: output.columns, height: output.row
 // The controller owns deadlines and reads replies even when play is paused.
 // Only the view writes. A new signal invalidates the report immediately and
 // schedules at most one follow-up check against the newest geometry.
-export function measurePane({view, probes = terminalProbes(), events = process,
+export const measurePane = options => measurement(options, false)
+export const measureCandidatePane = options => measurement(options, true)
+
+function measurement({view, probes = terminalProbes(), events = process,
   size = terminalSize(process.stdout),
   audio = () => ({status:'untested'}), invalidate = () => {}, report = () => {}, failure = () => {},
-  startup, waitMs = 310}) {
+  startup, waitMs = 310}, retain) {
   let epoch = 0, checking, pending, stopped = false, recreate = false, latest
-  let starting
+  let starting, last
+  const sameGrid = (state, size) => state?.columns === size.width && state.rows === size.height
+  const samePixels = (a, b) => a?.width === b?.width && a?.height === b?.height
   function observe(raw) {
     if (starting && !stopped && starting.length < 20 && Buffer.byteLength(raw) <= 8192) {
       const reply = view.request('reply', Buffer.from(raw))
@@ -21,16 +26,17 @@ export function measurePane({view, probes = terminalProbes(), events = process,
       return
     }
     if (stopped || !pending || pending.replies.length >= 20 || Buffer.byteLength(raw) > 8192) return
+    if (retain && pending.epoch !== epoch) return
     probes.observe(raw, performance.now())
     pending.graphics.observe(raw)
     const reply = view.request('reply', Buffer.from(raw))
     reply.catch(() => {}) // Awaited together after the bounded reply window.
     pending.replies.push(reply)
   }
-  async function sample() {
+  async function sample(token) {
     const graphics = graphicsProbe(), replies = []
     const bytes = Buffer.concat([probes.begin(performance.now()), graphics.query])
-    pending = {graphics, replies}
+    pending = {graphics, replies, epoch}
     try {
       await view.request('control', bytes)
       await new Promise(resolve => setTimeout(resolve, waitMs))
@@ -38,6 +44,7 @@ export function measurePane({view, probes = terminalProbes(), events = process,
     await Promise.all(replies)
     if (stopped) return
     const result = probes.result(Infinity)
+    if (retain && token !== epoch) return
     const state = await view.request('info')
     return {...result, state, graphics: graphics.result()}
   }
@@ -61,21 +68,24 @@ export function measurePane({view, probes = terminalProbes(), events = process,
   async function check(token) {
     const dimensions = size()
     const sound = Promise.resolve().then(() => audio()).catch(() => ({status: 'failed'}))
-    if (startup || recreate) {
+    const fresh = !!startup || recreate
+    if (fresh) {
       recreate = false
       await reset(dimensions)
-    } else {
-      await view.request('clear')
+    } else if (!retain || last?.epoch !== token - 1 || !sameGrid(last.state, dimensions)) {
+      // A superseded resize may have changed the grid before it could report.
+      if (!retain) await view.request('clear')
       if (stopped || epoch !== token) return
       await view.request('resize', dimensions)
     }
     if (stopped || epoch !== token) return
-    let reading = await sample()
+    let reading = await sample(token)
     if (stopped || epoch !== token) return
-    if (reading.pixels !== 'untested' && !matches(reading, dimensions)) {
+    const changed = !fresh && last?.state.pixels && !samePixels(last.state.pixels, reading.pixels)
+    if (reading.pixels !== 'untested' && (retain ? changed : !matches(reading, dimensions))) {
       await reset(dimensions)
       if (stopped || epoch !== token) return
-      reading = await sample()
+      reading = await sample(token)
       if (stopped || epoch !== token) return
     }
     const valid = matches(reading, dimensions)
@@ -84,7 +94,7 @@ export function measurePane({view, probes = terminalProbes(), events = process,
     const result = {...reading, epoch: token, protocol, audio: await sound,
       reason: reason && reason + ' · Blocks · G retry'}
     if (stopped || epoch !== token) return
-    latest = result
+    last = latest = result
     await report(result)
   }
   async function drain() {
@@ -110,8 +120,21 @@ export function measurePane({view, probes = terminalProbes(), events = process,
       }
     } finally { checking = undefined }
   }
+  async function focusReturn(current) {
+    const state = await view.request('info')
+    if (stopped || current !== latest) return
+    if (!sameGrid(state, size()) || !samePixels(current.state.pixels, state.pixels))
+      return refresh('resize')
+    // Reacknowledge input after blur without replacing the geometry owner.
+    await report(current)
+    return current
+  }
   function refresh(reason = 'attach') {
     if (stopped) return Promise.resolve()
+    if (retain && reason === 'focus') {
+      if (latest) return focusReturn(latest)
+      if (checking) return checking
+    }
     latest = undefined
     recreate ||= ['reconnect', 'continue', 'retry'].includes(reason)
     invalidate(++epoch, reason, size())

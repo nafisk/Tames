@@ -1,7 +1,7 @@
 import {inspectAudio} from '../../src/app/probe.mjs'
 import {presentFirst} from '../../src/app/startup.mjs'
 import {frameDelivery} from '../../src/runtime/frames.mjs'
-import {openMeasuredTerminal} from '../../src/terminal/session.mjs'
+import {openMeasuredTerminal, openCandidateTerminal} from '../../src/terminal/session.mjs'
 import {openRunner} from '../../src/app/controller.mjs'
 import {keypadRom} from './keypad.mjs'
 
@@ -11,7 +11,8 @@ const runner = await openRunner({root: process.argv[2], rom: keypadRom(), resume
 let at = 0
 const pixels = Uint32Array.from({length: 240*160}, (_, i) => (i*7919) | 0xff000000)
 const frame = {width: 240, height: 160, pixels, aspect: 1.5}
-const owner = await openMeasuredTerminal({
+const open = process.argv[3] === '--candidate-focus' ? openCandidateTerminal : openMeasuredTerminal
+const owner = await open({
   runner,
   onInput(event) {
     if (event.type !== 'key') return

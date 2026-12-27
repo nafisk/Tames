@@ -17,7 +17,7 @@ function usage(publicMessage) {
 
 // Only the controller reads the terminal. Game edges go straight to the
 // runner, independent of the view. Menus serialize their own decisions.
-export async function runApplication(request,{root=home,measure=false,audioSink,observe,
+export async function runApplication(request,{root=home,measure=false,audioSink,observe,openSession=openMeasuredTerminal,
   scripted=false,resolve=resolveLaunch,pages=libraryPages,openRunner=productionRunner}={}) {
   const {openMenu} = pages
   const explicit=['resume','open','demo'].includes(request.kind)
@@ -316,15 +316,16 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     terminal({type:'resize',columns:width,rows:height})
   }
   function report(reading) {
+    const retained = pane === reading
     pane=reading
     checking=false
     focus.keyboard(pane.source,game?.runner.now() ?? performance.now())
-    play?.resize(pane)
+    if (!retained) play?.resize(pane)
     if (waitingForPane && usablePane()) return finishWait(pane)
     redraw()
   }
 
-  owner=await openMeasuredTerminal({onInput:input,output:{measure},pane:{audio:inspectAudio,invalidate,report}})
+  owner=await openSession({onInput:input,output:{measure},pane:{audio:inspectAudio,invalidate,report}})
   owner.closed.then(()=>{closing=true;finishWait();question?.answer.resolve(false)})
   try {
     await owner.measured
