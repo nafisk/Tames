@@ -8,9 +8,12 @@ export async function startRunner(systems = registry, select, stats) {
   runChild(systems, system => select?.(system) ?? loadAdapter(system), loadSound, stats)
 }
 
-// Developer measurements use the legacy frame and PCM counters. Merely
-// importing the tools or measuring terminal output requires no native core.
+// The preparation benchmark only needs the emulator. Audio checks use
+// the full runner and its independent output stream.
 export async function openDiagnosticGame(rom) {
-  const {openGame} = await import('../systems/mgba/load.mjs')
-  return openGame(rom)
+  const {loadCandidateAdapter} = await import('../systems/mgba/load.mjs')
+  const {boundaryIdentity} = await import('../contracts/records.mjs')
+  const adapter = loadCandidateAdapter()
+  const boundary = boundaryIdentity(adapter.profile.identify(rom), adapter.probeBuild().build)
+  return adapter.open(rom, {boundary})
 }

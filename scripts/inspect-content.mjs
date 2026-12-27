@@ -18,7 +18,7 @@ const generators = new Map([
   ['tests/fixtures/arm.mjs', '21280f0da4ecb7b6809e0dd78db7044db2f33543df364f3a46ee5d43940d0ac2'],
   ['tests/fixtures/cartridges.mjs', '54575f9a0f463834b576ddb24a2060316d158acd6ff481782812b221cdf0b07c'],
   ['tests/fixtures/keypad.mjs', '9daaa1e4b64b8754907c2cfccb0fc29a5182556541680073ecb0142d9b60084e'],
-  ['tests/runtime/sound.test.mjs', '7ce1f97d67c54ed1fac9110721844edfa96afb03e67d75976cde061518fd692f'],
+  ['tests/runtime/sound.test.mjs', 'f699558c26cd8d7c36d74e7a695caed939ce37dae834780a93b22724dda49d20'],
   ['tests/systems/clock.test.mjs', '5cdf47602f986cc3cb6957098ecac33dd1b6f046361a92acbbcfc35592e54518'],
   ['tests/ui/controls.test.mjs', 'aa1b1834822b14fe01bf483eb3dc2525f0a3e18d5efe99e99588856a6cb21fe6']
 ])

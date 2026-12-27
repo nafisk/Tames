@@ -102,7 +102,7 @@ async function open(data) {
     if (ended) return release(true)
     player = openPlayer()
     if (saves) saves.attach(player)
-    else saves = await checkpointService(player, storage)
+    else saves = await checkpointService(player, {...storage, launch:launchWorker})
     if (ended) return release(true)
     if (!saves && !lock) lock = lockGame(game,data.root)
     return start(data, adapter, game, saves?.takeResume())

@@ -367,7 +367,7 @@ test('failed candidate staging preserves both bridges and live ABI 3 sound', asy
   const cache = '.native/candidate/core-' + fingerprintId(candidateBuild)
   fs.mkdirSync(candidate, {recursive: true, mode: 0o700})
   for (const name of ['src', 'scripts', 'native', 'build-core.sh', '.node-version', 'package.json',
-    'package-lock.json', '.native/bridge.dylib'])
+    'package-lock.json', '.native/bridge.dylib', '.native/audio-probe'])
     fs.cpSync(join(source, name), join(cwd, name), {recursive: true})
   if (fs.existsSync(join(source, cache))) fs.cpSync(join(source, cache), join(cwd, cache), {recursive: true})
   fs.symlinkSync(join(source, 'node_modules'), join(cwd, 'node_modules'))
@@ -381,14 +381,41 @@ test('failed candidate staging preserves both bridges and live ABI 3 sound', asy
     return result
   }
   build(0)
-  const bridges = () => [live, core].map(file => [fs.lstatSync(file).ino, checksum(fs.readFileSync(file))])
-  const before = bridges()
+  const identify = file => [fs.lstatSync(file).ino, checksum(fs.readFileSync(file))]
+  const installed = () => [live, join(cwd,'.native/audio-probe')].map(identify)
+  const before = installed()
   function rejected() {
+    const previous = identify(core)
     const result = build(1)
-    assert.deepEqual(bridges(), before)
+    assert.deepEqual(installed(), before)
+    assert.deepEqual(identify(core), previous)
     assert.ok(!fs.readdirSync(candidate).some(name => name.startsWith('build.')))
     return result
   }
+
+  // A cache hit must still validate the complete sound API before promotion.
+  const audio = join(candidate,'audio.dylib')
+  const soundPair = () => [audio, join(candidate,'audio-probe')].map(identify)
+  const original = soundPair()
+  const checkAudio = () => spawnSync(process.execPath,
+    ['--experimental-ffi','src/systems/audio.mjs'], {cwd,env,encoding:'utf8'})
+  fs.writeFileSync(join(cwd,'cc'), `#!/bin/sh
+set -e
+case "$*" in
+  *audio-build.c*) /usr/bin/cc -Dsound_menu_command=sound_missing_menu "$@"
+    cp audio.dylib "$HOME/incomplete-audio.dylib" ;;
+  *) exec /usr/bin/cc "$@" ;;
+esac
+`, {mode:0o700})
+  rejected()
+  assert.deepEqual(soundPair(),original)
+  assert.deepEqual(JSON.parse(checkAudio().stdout),expectedAudioBuild)
+  fs.renameSync(join(cwd,'incomplete-audio.dylib'),audio)
+  assert.equal(checkAudio().status,1)
+  fs.unlinkSync(join(cwd,'cc'))
+  assert.match(build(0).stdout,/Verified cached mGBA archive/)
+  assert.deepEqual(JSON.parse(checkAudio().stdout),expectedAudioBuild)
+  assert.deepEqual(installed(),before)
 
   // Keep the genuine build report but omit one runtime entry point.
   fs.writeFileSync(join(cwd, 'cc'), `#!/bin/sh

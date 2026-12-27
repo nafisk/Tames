@@ -62,6 +62,16 @@ export function loadCandidateAudio() {
   return bindAudio(candidate)
 }
 
+// The preflight child checks the promoted library without opening a stream.
+if (import.meta.main) {
+  try {
+    loadCandidateAudio().lib.close()
+    process.stdout.write(JSON.stringify(expectedAudioBuild))
+  } catch (error) {
+    process.exitCode = error.code === 'ENOENT' ? 2 : 1
+  }
+}
+
 // A build can inspect an unpublished stage, but cannot choose a library path.
 export function probeStagedAudio(name) {
   if (typeof name !== 'string' || !/^build\.[A-Za-z0-9]{8}$/.test(name))
