@@ -152,3 +152,118 @@ test('source and installed OpenTUI inputs agree, including the native platform p
   fs.writeFileSync(join(root,'.node-version'),'0.0.0')
   assert.throws(()=>verifyInputs(root),/pinned Node/)
 })
+import {spawnSync} from 'node:child_process'
+import {fileURLToPath} from 'node:url'
+import {abi4Inputs, candidateBuild, verifyCandidateBuild} from '../../src/systems/mgba/compat.mjs'
+import {abi4Files, stageCandidateInputs, verifyCandidateInputs,
+  verifyStagedCandidateInputs} from '../../scripts/inputs.mjs'
+import {verifyCandidateCache} from '../../scripts/build.mjs'
+import {candidateBridgePath, probeCandidateBuild} from '../../src/systems/mgba/load.mjs'
+import {inspectCandidateBuild, inspectCandidateStage} from '../../src/app/probe.mjs'
+import {gbaDescriptor} from '../../src/systems/registry.mjs'
+
+test('the ABI 4 candidate pin is independent of source paths and rejects tampering before compile', t => {
+  const {dir, root} = storageFixture(t)
+  assert.equal(candidateBuild.abi, 4)
+  assert.equal(candidateBuild.serialization, expectedBuild.serialization)
+  assert.equal(candidateBuild.revision, expectedBuild.revision)
+  assert.equal(candidateBuild.patch, expectedBuild.patch)
+  assert.notEqual(fingerprintId(candidateBuild), fingerprintId(expectedBuild))
+  assert.match(abi4Inputs, /^[a-f0-9]{64}$/)
+  assert.deepEqual(verifyCandidateBuild(candidateBuild), candidateBuild)
+  assert.throws(() => verifyCandidateBuild(expectedBuild), /incompatible/)
+  assert.throws(() => verifyBuild(candidateBuild), /incompatible/)
+
+  const relocated = {}
+  for (const [id, file] of Object.entries(abi4Files).reverse()) {
+    const name = 'candidate ' + Object.keys(relocated).length
+    fs.copyFileSync(file, join(root, name))
+    relocated[id] = name
+  }
+  const original = verifyCandidateInputs()
+  assert.deepEqual(verifyCandidateInputs(root, relocated), original)
+  stageCandidateInputs(dir)
+  verifyStagedCandidateInputs(dir)
+  for (const [id, bytes] of Object.entries(original)) {
+    const staged = join(dir, id)
+    assert.deepEqual(fs.readFileSync(staged), Buffer.from(bytes))
+    const altered = Buffer.from(bytes)
+    altered[0] ^= 1
+    fs.writeFileSync(staged, altered)
+    assert.throws(() => verifyStagedCandidateInputs(dir), /fingerprint/)
+    fs.writeFileSync(staged, bytes)
+    if (!relocated[id]) continue
+    const file = join(root, relocated[id])
+    fs.writeFileSync(file, altered)
+    assert.throws(() => verifyCandidateInputs(root, relocated), /fingerprint/)
+    fs.writeFileSync(file, bytes)
+  }
+  verifyStagedCandidateInputs(dir)
+
+  const cacheDir = join(root, 'candidate-cache')
+  fs.mkdirSync(cacheDir)
+  const candidateKey = fingerprintId(candidateBuild)
+  const archive = join(cacheDir, 'mgba_libretro.a')
+  const receipt = join(cacheDir, 'receipt.json')
+  assert.equal(verifyCandidateCache(cacheDir, candidateKey), false)
+  fs.writeFileSync(archive, 'candidate-core')
+  fs.writeFileSync(receipt, JSON.stringify({key: candidateKey, hash: checksum('candidate-core')}))
+  assert.equal(verifyCandidateCache(cacheDir, candidateKey), true)
+  assert.equal(verifyCandidateCache(cacheDir, fingerprintId(expectedBuild)), false)
+  fs.writeFileSync(archive, 'tampered')
+  assert.equal(verifyCandidateCache(cacheDir, candidateKey), false)
+})
+
+test('build-core.sh --candidate stages ABI 4 in .native/candidate while preserving ABI 3', async t => {
+  const repoRoot = fileURLToPath(new URL('../..', import.meta.url))
+  const abi3Path = join(repoRoot, '.native', 'bridge.dylib')
+  const abi3Before = checksum(fs.readFileSync(abi3Path))
+  assert.deepEqual(nativeBuild(), expectedBuild)
+  assert.equal(gbaDescriptor.acceptsBuild(candidateBuild), false)
+
+  const runCandidate = () => {
+    const result = spawnSync('sh', ['build-core.sh', '--candidate'], {
+      cwd: repoRoot, encoding: 'utf8', maxBuffer: 8 << 20
+    })
+    assert.ifError(result.error)
+    assert.equal(result.status, 0, result.stderr.slice(-1600))
+    return result.stdout
+  }
+  const firstOut = runCandidate()
+  const lines = firstOut.trim().split('\n')
+  assert.deepEqual(JSON.parse(lines.at(-1)), candidateBuild)
+
+  const secondOut = runCandidate()
+  assert.match(secondOut, new RegExp('Verified cached mGBA archive ' + fingerprintId(candidateBuild)))
+
+  assert.equal(candidateBridgePath('gba'), join(repoRoot, '.native', 'candidate', 'bridge.dylib'))
+  assert.deepEqual(probeCandidateBuild('gba'), {
+    system: 'gba', build: candidateBuild, buildId: fingerprintId(candidateBuild)
+  })
+  assert.deepEqual(await inspectCandidateBuild(), {
+    status: 'ready', adapter: candidateBuild.adapter,
+    revision: candidateBuild.revision.slice(0, 12),
+    abi: candidateBuild.abi, serialization: candidateBuild.serialization
+  })
+
+  // Installed ABI 3 binary and identity must remain untouched.
+  assert.equal(checksum(fs.readFileSync(abi3Path)), abi3Before)
+  assert.deepEqual(nativeBuild(), expectedBuild)
+
+  // Candidate stage probe rejects traversal, symlinks, non-private dirs and swapped ABI 3 libraries.
+  for (const bad of ['..', 'bridge.dylib', 'build.12345678/../', '/tmp/build.12345678', {}, null])
+    await assert.rejects(inspectCandidateStage(bad), /Invalid build stage/)
+  const stage = fs.mkdtempSync(join(repoRoot, '.native', 'candidate', 'build.ab'))
+  t.after(() => {
+    try { fs.chmodSync(stage, 0o700) } catch {}
+    fs.rmSync(stage, {recursive: true, force: true})
+  })
+  fs.symlinkSync(abi3Path, join(stage, 'bridge.dylib'))
+  await assert.rejects(inspectCandidateStage(stage.split('/').at(-1)), /Invalid staged bridge/)
+  fs.unlinkSync(join(stage, 'bridge.dylib'))
+  fs.copyFileSync(abi3Path, join(stage, 'bridge.dylib'))
+  fs.chmodSync(stage, 0o755)
+  await assert.rejects(inspectCandidateStage(stage.split('/').at(-1)), /Invalid staged bridge/)
+  fs.chmodSync(stage, 0o700)
+  await assert.rejects(inspectCandidateStage(stage.split('/').at(-1)), /incompatible/)
+})

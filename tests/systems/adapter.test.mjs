@@ -31,7 +31,8 @@ function example(t, details = {}, methods = {}) {
   const close = t.mock.fn()
   const core = {close, describe: () => ({...profile, build, memory: 'none', clock: false,
     maxStateBytes: 0, ...details}),
-    step: buttons => [...buttons], reset() {}, resetAudio() {}, ...methods}
+    step: buttons => ({buttons:[...buttons], width:profile.width, height:profile.height, aspect:profile.aspect,
+      pixels:null, duplicate:false, samples:new Int16Array()}), reset() {}, resetAudio() {}, ...methods}
   return {close, core, adapter: adapterFor(profile, {open: () => core})}
 }
 
@@ -58,7 +59,7 @@ test('a different console accepts only its own logical buttons and reports actua
   const instance = adapter.open()
   const {width, height, fps, sampleRate} = instance.describe()
   assert.deepEqual([width, height, fps, sampleRate], [320, 240, 60, 30000])
-  assert.deepEqual(instance.step(['jump', 'duck', 'jump']), ['jump', 'duck'])
+  assert.deepEqual(instance.step(['jump', 'duck', 'jump']).buttons, ['jump', 'duck'])
   assert.throws(() => instance.step(['a']), /logical button/)
   instance.close()
   instance.close()
@@ -606,4 +607,303 @@ test('native loader resolves bridges locally, verifies build and ROM identity an
     assert.throws(() => openAdapter({...received, bridge: '/tmp/evil.dylib'}, rom))
     assert.throws(() => openAdapter({...received, system: 'gb'}, rom), {code: 'EUNSUPPORTED'})
   `], {cwd: import.meta.dirname, input: JSON.stringify(identity)})
+})
+import {homedir} from 'node:os'
+import {avTolerance, verifyAv} from '../../src/systems/adapter.mjs'
+import {candidateBuild} from '../../src/systems/mgba/compat.mjs'
+import {loadedCandidateBuild, openCandidateGba} from '../../src/systems/mgba/candidate.mjs'
+import {candidateBridgePath, loadCandidateAdapter, openCandidateAdapter,
+  probeCandidateBuild} from '../../src/systems/mgba/load.mjs'
+import {inspectCandidateBuild} from '../../src/app/probe.mjs'
+import {coldPicture} from '../../src/runtime/frame.mjs'
+import {gbaSave} from '../../src/contracts/records.mjs'
+
+function ensureCandidateStaged() {
+  const repoRoot = fileURLToPath(new URL('../..', import.meta.url))
+  const path = candidateBridgePath('gba')
+  let ready = false
+  if (fs.existsSync(path)) {
+    try { probeCandidateBuild('gba'); ready = true }
+    catch { ready = false }
+  }
+  if (!ready) execFileSync('sh', ['build-core.sh', '--candidate'], {cwd: repoRoot, stdio: 'pipe'})
+  return repoRoot
+}
+
+function minimalV11NoneState() {
+  const size = gbaSave.stateBytes(0)
+  const buf = Buffer.alloc(size)
+  buf.writeUInt32LE(0x0100000b, 0)
+  buf.writeInt8(0, 0x2e0)
+  const end = size - 16
+  buf.writeUInt32LE(4, end - 32)
+  buf.writeUInt32LE(16, end - 28)
+  buf.writeBigUInt64LE(BigInt(end), end - 24)
+  return buf
+}
+
+function mockCandidateBind(overrides = {}) {
+  const stats = {
+    openCalls: 0, closeCalls: 0, stepCalls: 0, libCloseCalls: 0,
+    saveCalls: 0, restoreCalls: 0, ramWriteCalls: 0, clockSetCalls: 0
+  }
+  const stateBytes = minimalV11NoneState()
+  const buildJson = Buffer.from(JSON.stringify(overrides.build ?? candidateBuild) + '\0')
+  let frameStatus = 0
+  let lastError = 0
+  const functions = {
+    gba_build(dst, cap) {
+      if (cap < buildJson.length) return 0
+      buildJson.copy(dst)
+      return buildJson.length - 1
+    },
+    gba_open() { stats.openCalls++; return 1 },
+    gba_close() { stats.closeCalls++ },
+    gba_width: () => gba.width,
+    gba_height: () => gba.height,
+    gba_aspect: () => gba.aspect,
+    gba_fps: () => gba.fps,
+    gba_sample_rate: () => gba.sampleRate,
+    gba_last_error: () => lastError,
+    gba_frame_status: () => frameStatus,
+    gba_seed_frame(src, len) {
+      if (len !== gbaSave.maxima.frame) return 0
+      frameStatus = 2
+      return 1
+    },
+    gba_step(_buttons, out, outBytes, samples, sampleBytes) {
+      stats.stepCalls++
+      if (outBytes !== gbaSave.maxima.frame) { lastError = 8; return -8 }
+      if (!sampleBytes || sampleBytes % 4) { lastError = 10; return -10 }
+      for (let i = 0; i < outBytes; i += 4) {
+        out[i] = 0x11; out[i + 1] = 0x22; out[i + 2] = 0x33; out[i + 3] = 0xff
+      }
+      samples.fill(0, 0, 1024 * 4)
+      frameStatus = 1
+      return 1024
+    },
+    gba_reset() { frameStatus = 0 },
+    gba_reset_audio() {},
+    gba_state_size: () => stateBytes.length,
+    gba_save(dst, len) { stats.saveCalls++; stateBytes.copy(dst, 0, 0, len); return 1 },
+    gba_restore() { stats.restoreCalls++; return 1 },
+    gba_ram_type: () => 0,
+    gba_ram_size: () => 0,
+    gba_read_ram: () => 1,
+    gba_write_ram() { stats.ramWriteCalls++; return 1 },
+    gba_get_clock: () => 0,
+    gba_set_clock() { stats.clockSetCalls++; return 1 },
+    gba_civil_time() {},
+    ...overrides.functions
+  }
+  const setLastError = value => { lastError = value }
+  const setFrameStatus = value => { frameStatus = value }
+  const bind = () => ({functions, lib: {close() { stats.libCloseCalls++ }}})
+  return {bind, functions, stats, setLastError, setFrameStatus}
+}
+
+test('C injection harness verifies exact AV, 0.01% tolerance, stride, first repeat, overflow and callbacks', t => {
+  const {root, env, snapshot} = storageFixture(t)
+  const repoRoot = fileURLToPath(new URL('../..', import.meta.url))
+  const mgbaSrc = join(homedir(), 'Developer', 'termgba-mgba')
+  const inc = join(root, 'inc')
+  fs.mkdirSync(inc)
+  const libretroHeader = execFileSync('git', ['-C', mgbaSrc, 'show',
+    candidateBuild.revision + ':src/platform/libretro/libretro.h'], {
+    encoding: 'utf8',
+    env: {...process.env, GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1'}
+  })
+  fs.writeFileSync(join(inc, 'libretro.h'), libretroHeader)
+  fs.writeFileSync(join(inc, 'build-info.h'),
+    '#define TAMES_BUILD_JSON ' + JSON.stringify(JSON.stringify(candidateBuild)) + '\n' +
+    '#define TAMES_STATE_VERSION ' + candidateBuild.serialization + 'u\n')
+  const binary = join(root, 'check-bridge-v4')
+  execFileSync('cc', ['-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
+    '-I' + inc, '-I' + join(repoRoot, 'native', 'mgba'),
+    join(repoRoot, 'native', 'mgba', 'bridge-v4.c'),
+    join(repoRoot, 'tests', 'native', 'bridge-v4-test.c'),
+    '-o', binary])
+  execFileSync(binary, [], {cwd: root, env})
+  assert.deepEqual(snapshot(), [])
+})
+
+test('verifyAv and adapterFor enforce exact geometry/rate and 0.01% aspect/fps before first use', t => {
+  assert.equal(avTolerance, 0.0001)
+  assert.doesNotThrow(() => verifyAv(gba, {
+    width: 240, height: 160, sampleRate: 65536, channels: 2,
+    fps: gba.fps * (1 + 0.00009), aspect: gba.aspect * (1 - 0.00009)
+  }))
+  assert.doesNotThrow(() => verifyAv(gba, {
+    width: 240, height: 160, sampleRate: 65536, channels: 2,
+    fps: gba.fps * (1 - 0.00009), aspect: gba.aspect * (1 + 0.00009)
+  }))
+
+  const failures = [
+    {fps: 50},
+    {fps: gba.fps},
+    {fps: profile.fps * 1.00011},
+    {fps: profile.fps * 0.99989},
+    {fps: NaN},
+    {fps: Infinity},
+    {fps: -Infinity},
+    {width: 240},
+    {height: 160},
+    {aspect: 16 / 9},
+    {aspect: profile.aspect * 1.00011},
+    {aspect: profile.aspect * 0.99989},
+    {aspect: NaN},
+    {aspect: Infinity},
+    {aspect: -Infinity},
+    {sampleRate: 48000},
+    {sampleRate: profile.sampleRate - 1},
+    {sampleRate: profile.sampleRate + 1},
+    {sampleRate: NaN},
+    {sampleRate: Infinity}
+  ]
+  for (const change of failures) {
+    const step = t.mock.fn()
+    const {adapter, close} = example(t, change, {step})
+    assert.throws(() => adapter.open())
+    assert.equal(close.mock.callCount(), 1)
+    assert.equal(step.mock.callCount(), 0)
+  }
+
+  for (const badFrame of [null, [], false,
+    {width:320,height:240,aspect:4/3,duplicate:true,pixels:new Uint32Array(320*240),samples:new Int16Array()},
+    {width: 319, height: 240, aspect: 4 / 3, duplicate: false, pixels: new Uint32Array(320 * 240), samples: new Int16Array(4)},
+    {width: 320, height: 240, aspect: NaN, duplicate: false, pixels: new Uint32Array(320 * 240), samples: new Int16Array(4)},
+    {width: 320, height: 240, aspect: 4 / 3, duplicate: true, pixels: null, samples: new Int16Array(4)},
+    {width: 320, height: 240, aspect: 4 / 3, duplicate: false, pixels: new Uint32Array(10), samples: new Int16Array(4)},
+    {width: 320, height: 240, aspect: 4 / 3, duplicate: false, pixels: new Uint32Array(320 * 240), samples: new Int16Array(3)}
+  ]) {
+    const {adapter} = example(t, {}, {step: () => badFrame})
+    const session = adapter.open()
+    try { assert.throws(() => session.step([])) }
+    finally { session.close() }
+  }
+})
+
+test('candidate failure injections fail independently before presentation with zero writes', async t => {
+  const rom = testRom()
+  const {dir, snapshot} = storageFixture(t)
+  const sentinelPath = join(dir, 'existing.bin')
+  fs.writeFileSync(sentinelPath, Buffer.from('unchanged-save-bytes'))
+  const beforeDisk = snapshot()
+
+  async function launchAndPersist(mock) {
+    let writes = 0
+    const adapter = adapterFor(gba, {open: (bytes, options) => openCandidateGba(mock.bind, bytes, options)})
+    const player = adapter.open(rom)
+    try {
+      const booted = await coldPicture(player)
+      const cap = player.capture()
+      fs.writeFileSync(join(dir, 'committed.bin'), cap.payloads.frame)
+      writes++
+      return {booted, cap, writes}
+    } finally { player.close() }
+  }
+
+  const cases = [
+    ['50 Hz fps', () => mockCandidateBind({functions: {gba_fps: () => 50}}), {code: 'EAV'}],
+    ['50 Hz bridge reject', () => mockCandidateBind({functions: {gba_open: () => -5}}), {code: 'EAV'}],
+    ['wrong geometry width', () => mockCandidateBind({functions: {gba_width: () => 160, gba_height: () => 144}}), {code: 'EAV'}],
+    ['wrong geometry bridge reject', () => mockCandidateBind({functions: {gba_open: () => -3}}), {code: 'EAV'}],
+    ['wrong aspect', () => mockCandidateBind({functions: {gba_aspect: () => 4 / 3}}), {code: 'EAV'}],
+    ['aspect out of 0.01% tolerance', () => mockCandidateBind({functions: {gba_aspect: () => gba.aspect * 1.0002}}), {code: 'EAV'}],
+    ['wrong sample rate', () => mockCandidateBind({functions: {gba_sample_rate: () => 48000}}), {code: 'EAV'}],
+    ['off-by-one sample rate', () => mockCandidateBind({functions: {gba_sample_rate: () => 65537}}), {code: 'EAV'}],
+    ['nonfinite fps', () => mockCandidateBind({functions: {gba_fps: () => NaN}}), TypeError],
+    ['nonfinite aspect', () => mockCandidateBind({functions: {gba_aspect: () => Infinity}}), TypeError],
+    ['nonfinite sample rate', () => mockCandidateBind({functions: {gba_sample_rate: () => Infinity}}), TypeError],
+    ['bad stride / frame format', () => mockCandidateBind({functions: {gba_step: () => -8}}), {code: 'EFRAME'}],
+    ['first repeat from bridge', () => mockCandidateBind({functions: {gba_step: () => -9}}), {code: 'EFIRSTREPEAT'}],
+    ['first repeat status check', () => {
+      const m = mockCandidateBind({functions: {gba_step: () => { m.setFrameStatus(2); return 64 }}})
+      return m
+    }, {code: 'EFIRSTREPEAT'}],
+    ['audio overflow from bridge', () => mockCandidateBind({functions: {gba_step: () => -10}}), {code: 'EAUDIO'}],
+    ['audio overflow sample count', () => mockCandidateBind({functions: {gba_step: () => 4097}}), {code: 'EAUDIO'}],
+    ['invalid open callback', () => mockCandidateBind({functions: {gba_open: () => -7}}), {code: 'ECALLBACK'}],
+    ['invalid step callback', () => mockCandidateBind({functions: {gba_step: () => -7}}), {code: 'ECALLBACK'}],
+    ['missing first picture', () => mockCandidateBind({functions: {gba_step: () => -11}}), {code: 'ENOFRAME'}],
+    ['swapped ABI 3 build', () => mockCandidateBind({build: expectedBuild}), /incompatible/]
+  ]
+
+  for (const [label, makeMock, expected] of cases) {
+    const mock = makeMock()
+    await assert.rejects(() => launchAndPersist(mock), expected, label)
+    assert.equal(mock.stats.libCloseCalls, 1, label + ' must close native library')
+    assert.equal(mock.stats.closeCalls, mock.stats.openCalls, label + ' must match close to open')
+    assert.equal(mock.stats.saveCalls, 0, label + ' must not serialize state')
+    assert.equal(mock.stats.ramWriteCalls, 0, label + ' must not write RAM')
+    assert.equal(mock.stats.clockSetCalls, 0, label + ' must not write clock')
+    assert.deepEqual(snapshot(), beforeDisk, label + ' must leave disk untouched')
+  }
+
+  // Positive control: a healthy candidate boots, captures and writes only after verified first picture.
+  const healthy = mockCandidateBind()
+  const ok = await launchAndPersist(healthy)
+  assert.equal(ok.writes, 1)
+  assert.equal(ok.booted.frame.width, 240)
+  assert.equal(ok.booted.frame.height, 160)
+  assert.equal(healthy.stats.libCloseCalls, 1)
+  assert.equal(healthy.stats.closeCalls, 1)
+  assert.equal(loadedCandidateBuild(healthy.functions).abi, 4)
+})
+
+test('staged ABI 4 candidate opens, boots and stays isolated from ABI 3 activation', async () => {
+  ensureCandidateStaged()
+  const rom = testRom()
+  const probed = probeCandidateBuild('gba')
+  assert.deepEqual(probed.build, candidateBuild)
+  assert.equal(probed.buildId, fingerprintId(candidateBuild))
+  assert.notEqual(probed.buildId, fingerprintId(expectedBuild))
+  assert.equal((await inspectCandidateBuild()).abi, 4)
+
+  const candidateIdentity = boundaryIdentity(gba.identify(rom), candidateBuild)
+  const abi3Identity = boundaryIdentity(gba.identify(rom), expectedBuild)
+
+  // Installed ABI 3 boundary rejects ABI 4; candidate boundary rejects ABI 3.
+  assert.throws(() => openAdapter(candidateIdentity, rom), {code: 'EINCOMPATIBLE'})
+  assert.throws(() => openCandidateAdapter(abi3Identity, rom), {code: 'EINCOMPATIBLE'})
+  assert.throws(() => probeCandidateBuild('gb'), {code: 'EUNSUPPORTED'})
+  assert.throws(() => probeCandidateBuild({system: 'gba', bridge: '/tmp/evil.dylib'}))
+
+  const bound = loadCandidateAdapter('gba')
+  assert.equal(bound.system, 'gba')
+  assert.deepEqual(bound.probeBuild(), probed)
+  const session = bound.open(rom, {boundary: candidateIdentity})
+  try {
+    const info = session.describe()
+    assert.equal(info.system, 'gba')
+    assert.deepEqual(info.build, candidateBuild)
+    assert.equal(info.width, 240)
+    assert.equal(info.height, 160)
+    assert.equal(info.sampleRate, 65536)
+    assert.ok(Math.abs(info.aspect - gba.aspect) <= gba.aspect * avTolerance)
+    assert.ok(Math.abs(info.fps - gba.fps) <= gba.fps * avTolerance)
+
+    const booted = await coldPicture(session)
+    assert.equal(booted.frame.width, 240)
+    assert.equal(booted.frame.height, 160)
+    assert.equal(booted.frame.pixels.length, 240 * 160)
+
+    for (let i = 0; i < 6; ++i) session.step()
+    const snap = session.capture()
+    assert.deepEqual(snap.build, candidateBuild)
+    const beforeRam = session.readMemory()
+    assert.equal(beforeRam[1], 1)
+
+    // Restore on the same ABI 4 candidate succeeds and preserves the picture.
+    const restored = session.restore(snap)
+    assert.deepEqual(Buffer.from(restored.pixels.buffer, restored.pixels.byteOffset, restored.pixels.byteLength),
+      snap.payloads.frame)
+    session.resetAudio()
+    session.reset()
+  } finally {
+    session.close()
+  }
+
+  // Installed ABI 3 probe and adapter remain live and unchanged.
+  assert.deepEqual(probeBuild('gba').build, expectedBuild)
 })

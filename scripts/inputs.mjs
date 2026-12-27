@@ -2,8 +2,8 @@ import {createHash} from 'node:crypto'
 import {lstatSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
-import {abi3Inputs, bridgeFlags, bridgeFrameworks, coreSettings, expectedBuild,
-  patchBattery, patchRestore} from '../src/systems/mgba/compat.mjs'
+import {abi3Inputs, abi4Inputs, bridgeFlags, bridgeFrameworks, candidateBuild, candidateFrameworks,
+  coreSettings, expectedBuild, patchBattery, patchRestore} from '../src/systems/mgba/compat.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 
@@ -11,6 +11,11 @@ const root = fileURLToPath(new URL('../', import.meta.url))
 export const abi3Files = Object.freeze({
   'bridge.c': 'native/mgba/bridge.c', 'native/frame.h': 'native/mgba/frame.h',
   'sound.c': 'native/audio/sound.c', 'sound.h': 'native/audio/sound.h'
+})
+
+export const abi4Files = Object.freeze({
+  'bridge-v4.c': 'native/mgba/bridge-v4.c',
+  'frame.h': 'native/mgba/frame.h'
 })
 
 export function inputDigest(inputs) {
@@ -25,13 +30,18 @@ export function inputDigest(inputs) {
   return hash.digest('hex')
 }
 
-function checked(files) {
+function buildInfoHeader(build) {
+  return '#define TAMES_BUILD_JSON ' + JSON.stringify(JSON.stringify(build)) + '\n' +
+    '#define TAMES_STATE_VERSION ' + build.serialization + 'u\n'
+}
+
+function checked(files, expectedPin = abi3Inputs, frameworks = bridgeFrameworks, label = 'ABI 3') {
   const actual = inputDigest({...files,
     'core.options': JSON.stringify(coreSettings),
-    'bridge.options': JSON.stringify({bridgeFlags, bridgeFrameworks}),
+    'bridge.options': JSON.stringify({bridgeFlags, bridgeFrameworks: frameworks}),
     'battery.patch': patchBattery.toString(), 'restore.patch': patchRestore.toString()
   })
-  if (actual !== abi3Inputs) throw Error('Unexpected ABI 3 source or patch fingerprint')
+  if (actual !== expectedPin) throw Error('Unexpected ' + label + ' source or patch fingerprint')
   return files
 }
 
@@ -43,8 +53,7 @@ function readSource(path) {
 export function verifyNativeInputs(source = root, paths = abi3Files) {
   const inputs = {}
   for (const id of Object.keys(abi3Files)) inputs[id] = readSource(join(source, paths[id]))
-  inputs['build-info.h'] = '#define TAMES_BUILD_JSON ' + JSON.stringify(JSON.stringify(expectedBuild)) + '\n' +
-    '#define TAMES_STATE_VERSION ' + expectedBuild.serialization + 'u\n'
+  inputs['build-info.h'] = buildInfoHeader(expectedBuild)
   return checked(inputs)
 }
 
@@ -60,6 +69,24 @@ export function verifyStagedInputs(stage) {
   const files = {}
   for (const id of [...Object.keys(abi3Files), 'build-info.h']) files[id] = readSource(join(stage, id))
   checked(files)
+}
+
+export function verifyCandidateInputs(source = root, paths = abi4Files) {
+  const inputs = {}
+  for (const id of Object.keys(abi4Files)) inputs[id] = readSource(join(source, paths[id]))
+  inputs['build-info.h'] = buildInfoHeader(candidateBuild)
+  return checked(inputs, abi4Inputs, candidateFrameworks, 'ABI 4 candidate')
+}
+
+export function stageCandidateInputs(stage) {
+  const files = verifyCandidateInputs()
+  for (const [id, bytes] of Object.entries(files)) writeFileSync(join(stage, id), bytes, {flag:'wx'})
+}
+
+export function verifyStagedCandidateInputs(stage) {
+  const files = {}
+  for (const id of [...Object.keys(abi4Files), 'build-info.h']) files[id] = readSource(join(stage, id))
+  checked(files, abi4Inputs, candidateFrameworks, 'ABI 4 candidate')
 }
 
 export function verifyInputs(root) {
@@ -82,7 +109,11 @@ export function verifyInputs(root) {
 }
 
 if (import.meta.main) {
-  verifyNativeInputs()
+  if (process.argv[2] === '--candidate' && process.argv.length === 3) verifyCandidateInputs()
+  else if (process.argv.length === 2) {
+    verifyNativeInputs()
+    verifyCandidateInputs()
+  } else throw Error('Unexpected inputs check argument.')
   verifyInputs(root)
   // Exercise the actual platform library before replacing a working bridge.
   const {measureEditText}=await import('@opentui/core')
