@@ -1,6 +1,10 @@
 import {memoryPaint} from '../fixtures/presentation.mjs'
 import {test} from 'node:test'
-import {libraryPages} from '../../src/app/library.mjs'
+import {candidatePages, libraryPages} from '../../src/app/library.mjs'
+import {systems, hasSystem, descriptorForExtension} from '../../src/systems/registry.mjs'
+import {createTestRenderer} from '@opentui/core/testing'
+import {illustrations, imageBox} from '../../src/terminal/view/illustrations.mjs'
+import {rendererLimit} from '../../src/terminal/video.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import {join} from 'node:path'
@@ -215,6 +219,133 @@ test('Console selector uses live pane.state geometry and blocks Coming soon sear
   assert.equal(searched.system, 'gba')
   searched.close()
 })
+
+const catalogLabels = [
+  'Game Boy Advance','Game Boy Color','Game Boy','SNES','NES','Genesis/Mega Drive',
+  'Master System','Game Gear','Nintendo DS','PlayStation 1','PSP','Nintendo 64',
+  'Dreamcast','GameCube','PlayStation 2','Nintendo 3DS','Wii'
+]
+
+function candidatePicker(inspectCore = () => ({status:'ready'}), options = {}) {
+  const pages = candidatePages({settingsMenu:() => assert.fail('unexpected settings'), inspectCore,
+    peekCatalog:() => ({entries:[
+      {game:{system:'gba'}}, {game:{system:'gba'},hidden:true}, {game:{system:'gbc'}}
+    ]})})
+  return pages.consoleMenu({pane:{protocol:'kitty'}, ...options})
+}
+
+test('candidate console drawings cannot enable a profile or change the search target', async () => {
+  const probes = []
+  const page = await candidatePicker(({system}) => { probes.push(system); return {status:'ready'} })
+  const {items} = page.model
+  assert.deepEqual(items.map(item => item.label),catalogLabels)
+  assert.deepEqual(probes,['gba'])
+  assert.deepEqual(systems.map(system => system.id),['gba'])
+  assert.equal(items[0].action,'1 game')
+  assert.deepEqual(hit(page,'return'),{kind:'library',system:'gba'})
+  for (const item of items.slice(1)) {
+    hit(page,'right')
+    assert.equal(page.model.items[page.model.selected].id,item.id)
+    assert.equal(item.action,'Coming soon')
+    assert.ok(item.disabled)
+    assert.equal(hasSystem(item.id),false)
+    assert.equal(descriptorForExtension('.'+item.id),null)
+    assert.equal(hit(page,'/'),undefined)
+    assert.equal(hit(page,'a'),undefined)
+    assert.equal(hit(page,'return').kind,'paint')
+    assert.ok(page.model.notice.startsWith(item.label+' is coming soon.'))
+    assert.equal(page.selectedSystem,'gba')
+  }
+  assert.deepEqual(cancel(page),{kind:'home'})
+  assert.deepEqual(probes,['gba'])
+})
+
+test('missing and broken enabled cores give contextual repair without exposing diagnostics', async () => {
+  for (const status of ['missing','incompatible','failed']) {
+    const page = await candidatePicker(() => {
+      if (status === 'failed') throw Error('/private/build')
+      return {status}
+    })
+    assert.equal(page.model.items[0].action,'Unavailable')
+    assert.equal(hit(page,'return').kind,'paint')
+    assert.match(page.model.notice,/GBA emulator.*npm run core/)
+    assert.doesNotMatch(page.model.notice,/coming soon|private/i)
+    for (const [columns,rows] of [[94,22],[80,24],[64,20]]) {
+      const output = layout(page.model,{columns,rows}).plain.join(' ').replace(/\s+/g,' ')
+      assert.ok(output.includes(page.model.notice),output)
+    }
+    hit(page,'right')
+    assert.equal(page.model.notice,undefined)
+    assert.equal(hit(page,'return').kind,'paint')
+    assert.doesNotMatch(page.model.notice,/core/)
+  }
+})
+
+test('only three console images are placed, proportional and centered over their labels', async () => {
+  const {homeArt} = await import('../../src/ui/home-art.mjs')
+  const page = await candidatePicker()
+  const pane = {columns:94,rows:22,pixels:{width:846,height:396}}
+  const images = new Set()
+  for (let i=0; i<catalogLabels.length; i++) {
+    const screen = layout(page.model,pane)
+    const cards = Object.values(screen.art)
+    assert.equal(cards.length,3)
+    assert.ok(cards.some(card => card.image === page.model.items[i].art))
+    for (const card of cards) {
+      const image = homeArt[card.image]
+      assert.equal(image.id, card.image)
+      assert.equal(image.pixels.length,image.width*image.height)
+      assert.ok(new Set(image.pixels).size >= 6,card.image)
+      const box = imageBox(image,card,pane)
+      assert.ok(Math.abs(box.width*9 - box.height*18*image.width/image.height) <=
+        Math.max(9,18*image.width/image.height),card.image)
+      const item = page.model.items.find(item => item.art === card.image)
+      const start = card.x + Math.floor((card.width-item.label.length)/2)
+      assert.equal(screen.plain[screen.selectedRow].slice(start,start+item.label.length),item.label)
+      if (item.disabled) {
+        const sub = screen.lines[screen.selectedRow+1]
+        assert.ok(sub.some(run => run.text.trim() === 'Coming soon' && run.tone === 'muted'))
+      }
+      images.add(checksum(image.pixels))
+    }
+    hit(page,'right')
+  }
+  assert.equal(images.size,17)
+  assert.equal(layout(page.model,{columns:80,rows:24}).art,undefined)
+})
+
+for (const protocol of ['kitty','sixel']) {
+  test('the candidate picker keeps three visible OpenTUI surfaces on '+protocol, async () => {
+    const pane = {columns:94,rows:22,pixels:{width:846,height:396},protocol,capacity:rendererLimit}
+    const page = await candidatePicker(undefined,{pane})
+    const view = await createTestRenderer({width:pane.columns,height:pane.rows})
+    const {renderer} = view
+    const caps = {kitty_graphics:protocol === 'kitty',sixel:protocol === 'sixel',
+      multiplexer:'none',terminal:{name:'rex'}}
+    Object.defineProperty(renderer,'resolution',{get:() => pane.pixels})
+    Object.defineProperty(renderer,'capabilities',{get:() => caps})
+    const art = illustrations(renderer)
+    try {
+      assert.equal(await art.place(layout(page.model,pane),{...pane,capacity:200_000}),false)
+      assert.equal(renderer.root.getChildren().length,0)
+      for (const label of catalogLabels) {
+        const model = page.model
+        assert.equal(model.items[model.selected].label,label)
+        assert.ok(await art.place(layout(model,pane),pane))
+        await view.renderOnce()
+        art.finish(true)
+        const surfaces = renderer.root.getChildren()
+        assert.equal(surfaces.length,3)
+        assert.ok(surfaces.every(s => s.visible && s.image && s.effectiveProtocol === protocol))
+        assert.equal(art.failed,false)
+        hit(page,'right')
+      }
+    } finally {
+      art.clear()
+      await view.dispose()
+    }
+  })
+}
 
 test('Add game handles errors inline, copies & verifies ROMs, survives moving original and safely removes', async t => {
   const f = storageFixture(t)
