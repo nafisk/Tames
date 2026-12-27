@@ -311,6 +311,131 @@ test('candidate menus keep diagnostics out of all five surfaces and leave instal
   assert.deepEqual(installed.model.items.slice(-2).map(item => item.id), ['setup','reload'])
 })
 
+function chooseItem(page, label) {
+  const index = page.model.items.findIndex(item => item.label === label)
+  assert.ok(index >= 0, label)
+  press(page,'home')
+  for (let i = 0; i < index; i++) press(page,'down')
+  return press(page,'return')
+}
+
+function cancelSelected(page) {
+  const screen = layout(page.model,{columns:64, rows:20})
+  assert.ok(screen.accepts)
+  assert.match(screen.plain[screen.selectedRow], /Cancel/)
+  return menuText(page)
+}
+
+function restartFixture({backup = true, full = false, fail = false} = {}) {
+  const calls = []
+  const prior = {ref:{id:'prior'}, capturedAt:Date.UTC(2026,6,9,15,20)}
+  const state = {status:'ready', stamp:'shown', revision:7, preReset:backup ? prior : null,
+    automatic:{ref:{id:'current'}, capturedAt:prior.capturedAt + 2000},
+    undo:{ref:{id:'undo'}, capturedAt:prior.capturedAt + 1000},
+    slots:[1,2,3,4].map(number => full || number % 2
+      ? {number,locked:true,ref:{id:String(number)},capturedAt:prior.capturedAt}
+      : {number,locked:false,ref:null})}
+  const play = {info:{snapshots:true}, slots(request) {
+    if (request.action === 'read') return state
+    calls.push(request)
+    if (fail) return {status:'unavailable'}
+    if (request.action === 'dismiss-reset') {
+      state.preReset = null
+      return {status:'committed'}
+    }
+    return {status:'completed'}
+  }}
+  const {nav,pages} = menuFixture({}, {play})
+  const open = label => nav.route(chooseItem(pages.pauseMenu({}),label))
+  return {calls, state, time:new Date(prior.capturedAt).toLocaleString().replace(/\s+/g,' '),
+    restart:() => open('Restart / Start fresh'), slots:() => open('Save slots')}
+}
+
+test('installed Pause still opens three slots and Portable saves without a candidate receipt', async () => {
+  const play = {info:{snapshots:true}, slots(request) {
+    assert.deepEqual(request,{action:'read'})
+    return {status:'ready',slots:[1,2,3].map(number => ({number,ref:null}))}
+  }}
+  const nav = navigation({context:() => ({play})})
+  const page = await nav.route(chooseItem(pauseMenu({}),'Save slots'))
+  assert.deepEqual(page.model.items.map(item => item.id),[1,2,3,'auto','portable'])
+})
+
+test('Pause confirms Start fresh with Cancel selected and keeps in-game saves', async () => {
+  const {restart,calls,state} = restartFixture({backup:false})
+  const prompt = await restart()
+  assert.match(cancelSelected(prompt), /keeps your in-game saves.*Before Start fresh/)
+  assert.equal((await press(prompt,'return')).kind,'pause')
+  assert.deepEqual(calls,[])
+  assert.equal((await chooseItem(await restart(),'Start fresh')).kind,'pause')
+  assert.deepEqual(calls,[{action:'reset',confirmed:'reset',stamp:'shown',revision:7}])
+  state.stamp = undefined
+  assert.match(menuText(await restart()), /Could not verify/)
+})
+
+test('Start fresh dates the previous backup and copies it only after a second choice', async () => {
+  const {restart,calls,time} = restartFixture()
+  const options = await restart()
+  assert.ok(cancelSelected(options).includes('replaces the backup from ' + time))
+  assert.deepEqual(options.model.items.map(item => item.label),
+    ['Cancel','Copy to Slot 2','Copy to Slot 4','Replace backup only'])
+  const replace = chooseItem(await restart(),'Replace backup only')
+  assert.match(cancelSelected(replace),/No copy will be kept/)
+  await cancel(replace)
+  assert.equal(press(options,'return').kind,'pause')
+  const copy = chooseItem(await restart(),'Copy to Slot 2')
+  assert.match(cancelSelected(copy), /Copy that backup to Slot 2/)
+  const again = await press(copy,'return')
+  assert.equal(cancel(again).kind,'pause')
+  assert.deepEqual(calls,[])
+  const confirm = chooseItem(await restart(),'Copy to Slot 4')
+  assert.ok(cancelSelected(confirm).includes(time))
+  assert.equal((await chooseItem(confirm,'Copy and start fresh')).kind,'pause')
+  assert.deepEqual(calls,[{action:'reset',confirmed:'reset',copyTo:4,stamp:'shown',revision:7}])
+})
+
+test('four locked slots allow only cancellation or explicit backup replacement', async () => {
+  const {restart,calls,time} = restartFixture({full:true})
+  const prompt = await restart()
+  const text = cancelSelected(prompt)
+  assert.ok(text.includes(time))
+  assert.match(text,/All four slots are locked.*Save slots.*unlock/)
+  assert.deepEqual(prompt.model.items.map(item => item.label),['Cancel','Replace backup only'])
+  assert.equal((await cancel(prompt)).kind,'pause')
+  assert.deepEqual(calls,[])
+  await chooseItem(await restart(),'Replace backup only')
+  assert.deepEqual(calls,[{action:'reset',confirmed:'reset',replaceBackup:true,stamp:'shown',revision:7}])
+})
+
+test('Before Start fresh dates and confirms Restore and Dismiss independently of Undo Load', async () => {
+  for (const [label,action] of [['Restore','restore'],['Dismiss','dismiss-reset']]) {
+    const {slots,calls,time} = restartFixture()
+    const list = await slots()
+    assert.match(menuText(list),/Undo Load.*Before Start fresh/)
+    const backup = chooseItem(list,'Before Start fresh')
+    assert.ok(menuText(backup).includes(time))
+    const prompt = chooseItem(backup,label)
+    assert.ok(cancelSelected(prompt).includes(time))
+    const again = await press(prompt,'return')
+    assert.equal(again.model.title,'Before Start fresh')
+    assert.deepEqual(calls,[])
+    const result = await chooseItem(chooseItem(again,label),label)
+    assert.deepEqual(calls,[{action,confirmed:action,stamp:'shown',revision:7}])
+    if (action === 'restore') assert.equal(result.kind,'pause')
+    else {
+      assert.match(menuText(result),/Undo Load/)
+      assert.doesNotMatch(menuText(result),/Before Start fresh/)
+    }
+  }
+})
+
+test('a failed Restore keeps the backup and undo visible in Save slots', async () => {
+  const {slots} = restartFixture({fail:true})
+  const backup = chooseItem(await slots(),'Before Start fresh')
+  const result = await chooseItem(chooseItem(backup,'Restore'),'Restore')
+  assert.match(menuText(result),/Previous progress kept.*Undo Load.*Before Start fresh/)
+})
+
 test('an unavailable emulator explains the fix without a diagnostic page, launch or selection write', async () => {
   for (const status of ['missing','incompatible']) {
     const report = {status, revision:'/private/build', abi:99}

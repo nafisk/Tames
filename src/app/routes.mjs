@@ -169,8 +169,10 @@ export function navigation({root = home, flags, context, open, changed, refresh,
     switch (action.kind) {
       case 'pause': return play.pause()
       case 'restart':
-        return pages.restart ? pages.restart(options()) :
-          play.pause('Restart unavailable. Your game is still paused.')
+        if (pages.restart) return pages.restart(options())
+        if (pages.restartMenu)
+          return slotsMenu(play, {restart:true, recover:pages.recoverSlot}, pages.restartMenu)
+        return play.pause('Restart unavailable. Your game is still paused.')
       case 'console':
         if (action.system) selection.choose(action.system)
         return consoleMenu({...options(), selectedSystem:selection.system, back: parent()})

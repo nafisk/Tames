@@ -82,7 +82,7 @@ function buildPause({title, frame, activeMs = 0, legacy, focus, warning, snapsho
       decorate: item => {
         if (!items.length) return {description:'No matching actions'}
         if (!snapshots) return {description:'This emulator cannot save checkpoints, slots or undo.'}
-        if (candidate && item.id === 'slots') return {description:'Manage manual save slots and undo.'}
+        if (candidate && item.id === 'slots') return {description:'Manage slots, Undo Load and Before Start fresh.'}
         if (legacy && item?.id === 'settings') return {description:'Legacy key repeat active · Speed toggle available.'}
         return {description: item ? notes[item.id] : undefined}
       }

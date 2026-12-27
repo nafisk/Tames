@@ -38,7 +38,56 @@ export function candidateSlotsMenu(play, options) {
   return openSlots(play, options, true)
 }
 
-async function openSlots(play,{selected,warning,pathField,recover}={},candidate) {
+function startFresh({slots,preReset},run) {
+  const title='Start fresh?'
+  const cancel=()=>({kind:'pause'})
+  const reset=options=>run({action:'reset',confirmed:'reset',...options})
+  const kept='Restarting keeps your in-game saves. '
+  if (!preReset) return decision({title,label:'Start fresh',cancel,accept:()=>reset(),
+    consequence:kept+'Your paused position will be saved as Before Start fresh.'})
+
+  const aside=picture(preReset)
+  const warning=kept+'Your paused position replaces the backup from '+time(preReset)+'. '
+  const free=slots.filter(slot=>slot.ref===null && !slot.locked)
+  if (!free.length) {
+    const manage=slots.every(slot=>slot.locked)
+      ? 'All four slots are locked. Cancel and choose Save slots to unlock one.'
+      : 'All four slots are full. Cancel and choose Save slots to free one.'
+    return decision({title,aside,label:'Replace backup only',cancel,
+      consequence:warning+manage+' Slots and Undo Load stay intact.',accept:()=>reset({replaceBackup:true})})
+  }
+  function choose() {
+    return menu('restart',{title,aside,consequence:warning+'Choose an empty slot to keep a copy.',
+      items:[{id:'cancel',label:'Cancel'},...free.map(slot=>({id:slot.number,label:'Copy to '+label(slot)})),
+        {id:'replace',label:'Replace backup only'}],
+      hint:'Enter Choose    Esc Cancel'},{back:'pause',select({id}){
+        if (id==='cancel') return cancel()
+        if (id==='replace') return decision({title,aside,label:'Replace backup only',cancel:choose,
+          consequence:warning+'No copy will be kept. Slots and Undo Load stay intact.',
+          accept:()=>reset({replaceBackup:true})})
+        return decision({title,aside,label:'Copy and start fresh',cancel:choose,
+          consequence:warning+'Copy that backup to Slot '+id+' first.',accept:()=>reset({copyTo:id})})
+      }})
+  }
+  return choose()
+}
+
+function beforeStartFresh(slot,run) {
+  const title='Before Start fresh', subtitle=time(slot), aside=picture(slot)
+  function choose() {
+    return menu('preReset',{title,subtitle,aside,hint:'Enter Choose    Esc Back',
+      items:[{id:'restore',label:'Restore'},{id:'dismiss-reset',label:'Dismiss'}]},
+      {back:'slots',select({id,label}){
+        return decision({title,label,aside,cancel:choose,accept:()=>run({action:id,confirmed:id}),
+          consequence:id==='restore'
+            ? 'Restore the position, in-game saves and clock from '+subtitle+'. This uses the backup. Undo Load is unchanged.'
+            : 'Dismiss only the backup from '+subtitle+'. Your current position, slots and Undo Load stay intact.'})
+      }})
+  }
+  return choose()
+}
+
+async function openSlots(play,{selected,warning,pathField,recover,restart}={},candidate) {
   const {support}=play
   if (!support.enabled) return menu('slots',{title:'Save slots',description:support.reason,
     items:[{id:'pause',label:'Back'}]},{back:'pause'})
@@ -46,9 +95,10 @@ async function openSlots(play,{selected,warning,pathField,recover}={},candidate)
   const refresh=warning=>openSlots(play,{selected,pathField,recover,warning},candidate)
   const back=()=>refresh()
   if (candidate && state.status==='uncertain') return interrupted()
-  if (state.status!=='ready' || candidate && (!state.stamp || state.slots?.length !== 4))
+  if (state.status!=='ready' || candidate && (!state.stamp || !Number.isSafeInteger(state.revision) ||
+      state.slots?.length !== 4 || restart && (!state.automatic?.ref || state.preReset?.incompatible)))
     return menu('slots',{title:'Save slots',warning:'Could not verify the save list.',
-      items:[{id:'slots',label:'Retry'},{id:'pause',label:'Back'}]},{back:'pause'})
+      items:[{id:candidate && restart?'restart':'slots',label:'Retry'},{id:'pause',label:'Back'}]},{back:'pause'})
   function interrupted(review,message='Save unconfirmed. The game stays paused.') {
     const page=menu('slot-retry',{title:'Check save',warning:message,failed:true,
       items:[{id:'retry',label:'Retry'},...(candidate?[]:[{id:'copy',label:'Copy files'}]),
@@ -74,6 +124,7 @@ async function openSlots(play,{selected,warning,pathField,recover}={},candidate)
   async function run(request,review) {
     const result=await play.slots({...request,revision:state.revision,...(candidate && {stamp:state.stamp})})
     if (result.status==='uncertain') return interrupted(review)
+    if (candidate && result.status==='completed' && (restart || selected==='preReset')) return {kind:'pause'}
     if (result.verified && review) return review(result)
     const message=({unavailable:'Could not verify this change. Previous progress kept.',
       stale:'Saves changed. Review the current list.',locked:'Unlock this slot first.',
@@ -102,6 +153,7 @@ async function openSlots(play,{selected,warning,pathField,recover}={},candidate)
         return run({action,number})
       }})
   }
+  if (candidate && restart) return startFresh(state,run)
   if (candidate && state.slots.every(slot=>slot.locked))
     warning??='All four slots are locked. Choose a slot and select Unlock before replacing it.'
   const items=state.slots.map(slot=>({id:slot.number,label:label(slot),slot,
@@ -111,6 +163,7 @@ async function openSlots(play,{selected,warning,pathField,recover}={},candidate)
     items.push({id:'undo',label:'Undo Load',slot:state.undo})
     if (!state.undo.incompatible) items.push({id:'dismiss',label:'Dismiss undo'})
   }
+  if (candidate && state.preReset) items.push({id:'preReset',label:'Before Start fresh',slot:state.preReset})
   if (!candidate) items.push({id:'portable',label:'Portable saves'})
   return menu('slots',{title:'Save slots',warning,items,selected:items.findIndex(item=>item.id===selected),
     hint:'Enter Choose    Esc Back'},{
@@ -125,6 +178,7 @@ async function openSlots(play,{selected,warning,pathField,recover}={},candidate)
       }
       if (slot?.incompatible)
         return refresh('Open this position in its original build. No saves were changed.')
+      if (id==='preReset') return beforeStartFresh(slot,run)
       if (id==='auto') return menu('automatic',{title:'Automatic progress',aside:picture(slot),
         description:slot?'Saved '+time(slot)+'. Updated during play and on detach.':'No automatic save yet.',
         items:[{id:'slots',label:'Back'}]},{back:'slots'})

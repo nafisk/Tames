@@ -93,10 +93,12 @@ export function editSlotV2(lock, positions, base, request) {
   const {action, number, revision, confirmed} = request
   if (base.version !== 2 || !positions.read(lock.dir, base)) throw Error('Missing automatic position.')
   const publish = next => publishIndexV2(lock, base, next)
-  if (action === 'dismiss') {
-    if (revision !== base.revision || !positions.read(lock.dir, base, 'undo')) throw Error('Review Undo Load.')
+  if (action === 'dismiss' || action === 'dismiss-reset') {
+    const pin = action === 'dismiss' ? 'undo' : 'preReset'
+    if (number !== undefined || revision !== base.revision || !positions.read(lock.dir, base, pin))
+      throw Error('Review the saved position.')
     if (confirmed !== action) return {status:'confirm', action, revision}
-    const index = publish({...base, revision:revision + 1, undo:null})
+    const index = publish({...base, revision:revision + 1, [pin]:null})
     return {status:'committed', revision:index.revision, index}
   }
   const slot = slotAt(base, number, revision)

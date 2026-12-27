@@ -137,19 +137,19 @@ function verifyBranch(lock, positions, {prior, candidate, operation}) {
   if (operation === 'recover' && target) return verifyHistory(lock, positions, prior, candidate)
   if (!target || !prior.automatic.ref) throw Error('Missing branch position.')
   const same = ref => ref?.id === target.id && ref.hash === target.hash
-  if ((operation === 'restore' && !same(prior.preReset)) ||
-      (operation === 'reset' && branchRefs(prior).some(same)))
+  if (operation === 'reset' && branchRefs(prior).some(same))
     throw Error('Unexpected source position.')
   const data = positions ? positions.read(lock.dir, candidate) : readGeneration(lock, target)
   if (positions) positions.read(lock.dir, prior)
-  if (operation === 'load' || operation === 'undo') {
-    const refs = operation === 'load' ? prior.slots.map(slot => slot?.ref) : [prior.undo]
+  if (operation === 'load' || operation === 'undo' || operation === 'restore') {
+    const pin = operation === 'restore' ? 'preReset' : 'undo'
+    const refs = operation === 'load' ? prior.slots.map(slot => slot?.ref) : [prior[pin]]
     if (!refs.some(same)) {
       // A converted generation must be a direct child of a protected pin.
       // Recheck the installed route and picture even during crash replay.
       const i = refs.findIndex(ref => ref && ref.id === data.manifest.parent)
       if (i < 0 || !positions || data.source !== positions.destination) throw Error('Unexpected source position.')
-      verifyConversion(positions.read(lock.dir,prior,operation === 'load' ? i + 1 : 'undo'),data)
+      verifyConversion(positions.read(lock.dir,prior,operation === 'load' ? i + 1 : pin),data)
     }
   }
   const next = checkpointIndex(prior, data.manifest.build, target)

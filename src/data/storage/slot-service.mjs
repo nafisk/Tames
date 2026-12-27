@@ -202,17 +202,17 @@ export function slotServiceV2({lock, writer, positions, verify}) {
         choice = {action, state, index:pair.current, rom, stamp, copyTo, replaceBackup}
         return {status:'prepared'}
       }
-      if (action === 'load' || action === 'undo') {
+      if (action === 'load' || action === 'undo' || action === 'restore') {
         if (action === 'load' ? !Number.isInteger(number) : number !== undefined) return unavailable
         if (!positions.read(lock.dir, pair.current)) return unavailable
-        const target = action === 'load' ? number : 'undo'
+        const target = action === 'load' ? number : action === 'undo' ? 'undo' : 'preReset'
         const data = positions.read(lock.dir, pair.current, target)
         if (!data) return unavailable
         if (confirmed !== action) return {status:'confirm', action, number, revision}
         choice = {action, target, state, index:pair.current, rom:request.rom, stamp}
         return {status:'prepared'}
       }
-      if (!['save','replace','delete','rename','lock','unlock','dismiss'].includes(action)) return unavailable
+      if (!['save','replace','delete','rename','lock','unlock','dismiss','dismiss-reset'].includes(action)) return unavailable
       return await edit(request, state, pair)
     } catch { return pending ? uncertain : unavailable }
   }
@@ -245,7 +245,8 @@ export function slotServiceV2({lock, writer, positions, verify}) {
       const converted = prepareGenerationV2(capture,true,base.game,positions)(lock,target.ref.id)
       next = checkpointIndex(base,capture.build,converted)
     } else next = checkpointIndex(base,target.manifest.build,target.ref)
-    next.undo = operation === 'load' ? ref : null
+    if (operation === 'restore') next.preReset = null
+    else next.undo = operation === 'load' ? ref : null
     return next
   }
   return {run, prepare, pending:() => !!pending}
