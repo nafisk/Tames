@@ -1,4 +1,5 @@
 import {menu} from '../menu.mjs'
+import {candidatePortable} from './portable.mjs'
 import {decision} from '../decision.mjs'
 
 const date=ms=>new Date(ms).toLocaleString()
@@ -64,7 +65,7 @@ export function candidateRecoveryMenu({entry, owner, back = 'library', close:rel
     await close()
     return {kind, entry, ...extra}
   }
-  async function run(action) {
+  async function run(action, review) {
     if (active || closing) return
     let result
     try {
@@ -73,6 +74,8 @@ export function candidateRecoveryMenu({entry, owner, back = 'library', close:rel
     } catch {
       return page('Could not confirm recovery. Keep all copies and inspect again.')
     } finally { active = undefined }
+    if (review) return review(result)
+    if (result.status === 'copied') return page(result.explanation ?? 'Copy verified at ' + result.destination + '.')
     if (result.outcome === 'completed')
       return leave('retry', {recovered:true, backup:result.backup, ref:result.ref})
     return page(result.outcome === 'rolled-back' ? 'The original position was kept.' :
@@ -103,7 +106,7 @@ export function candidateRecoveryMenu({entry, owner, back = 'library', close:rel
       }})
   }
   function page(warning) {
-    const {report, choices, pending} = owner.inspect()
+    const {report, choices, pending, portable} = owner.inspect()
     const trusted = report.reason !== 'lost-indexes'
     const available = trusted && pending === false ? choices : []
     const items = [{id:'cancel', label:'Cancel'}]
@@ -112,9 +115,17 @@ export function candidateRecoveryMenu({entry, owner, back = 'library', close:rel
       for (const [i, choice] of available.entries()) items.push({id:'position-' + i,
         label:(i + 1) + '. ' + date(choice.capturedAt) + ' · Frame ' + choice.frameNumber +
           ' · ' + choice.fingerprint.slice(0,8)})
+      if (trusted && portable?.orphan) items.push({id:'adopt',label:'Adopt save'})
+      else if (trusted && portable) {
+        items.push({id:'checkpoint',label:'Back up complete checkpoint'})
+        if (portable.canTravel) items.push({id:'cartridge',label:'Export in-game save'},
+          {id:'import',label:'Import in-game save'})
+      }
       items.push({id:'inspect', label:labels.inspect}, {id:'copy', label:labels.copy})
     }
-    const description = details(report) + (available.length ? ' Choose a verified position.' : '')
+    const description = details(report) + (available.length ? ' Choose a verified position.' : '') +
+      (portable?.orphan ? ' Test a copy of the surviving in-game save before adopting it.' :
+        portable && portable.clock !== 'none' ? ' Clock data requires a complete checkpoint.' : '')
     const view = menu('recovery', {title:'Recover progress', warning, items,
       description, requireDescription:true, hint:'Enter Choose    Esc Cancel'},
       {select({id, label}, index) {
@@ -123,6 +134,8 @@ export function candidateRecoveryMenu({entry, owner, back = 'library', close:rel
         if (id === 'inspect') return inspect(report, available.length)
         if (id === 'copy') return backupField()
         if (available[index - 1]) return backupField(available[index - 1], label)
+        if (trusted && portable)
+          return candidatePortable({action:id,choice:portable,owner,run,back:page,pathField})
       }})
     const handle = view.handle
     return Object.assign(view, {owner:'recovery', close, handle(command) {

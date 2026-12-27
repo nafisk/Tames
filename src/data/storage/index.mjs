@@ -5,8 +5,8 @@ import {dirname, isAbsolute, join} from 'node:path'
 import {ownedGame, protectPublication, publicationPending} from '../lock.mjs'
 import {checkPrivateDirectory, readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
 import {checkGame, checksum, expect, fingerprintId, gbaSave, limits, number, text} from '../../contracts/records.mjs'
-import {emptyIndex, emptyIndexV2, indexV1Codec, indexV2Codec, requireHistoryRoom} from './schema.mjs'
-import {readerIds, readGeneration, slotEvidence} from './read.mjs'
+import {decodeRecord, emptyIndex, emptyIndexV2, indexV1Codec, indexV2Codec, requireHistoryRoom} from './schema.mjs'
+import {decodePart, readerIds, readGeneration, slotEvidence} from './read.mjs'
 
 const pending = new WeakMap()
 const primary = 'game.json'
@@ -295,7 +295,7 @@ export function checkpointIndex(index, build, ref) {
 
 function references(index, verify) {
   for (const history of index.histories) {
-    verify(history.current, history.fingerprint)
+    verify(history.current, history.fingerprint, undefined, true)
     verify(history.previous, history.fingerprint)
   }
   for (const [i,slot] of index.slots.entries()) if (slot) verify(slot.ref, null, i)
@@ -306,6 +306,45 @@ function references(index, verify) {
   }
   for (const pin of index.pins) verify(pin)
   if (index.migration) verify(index.migration.ref)
+}
+
+export function checkSavePicture(frame) {
+  for (let i = 3; i < frame.length; i += 4)
+    if (frame[i] !== 255) throw Error('Invalid checkpoint picture.')
+}
+
+// A portable operation checks every use, including pins found only in the
+// previous copy. Only the active history may lack its exact state file.
+export function verifyPortablePositionsV2(lock, positions, indexes, romId, orphan) {
+  const checked = new Map()
+  for (const index of indexes) if (index) references(index, (ref, fingerprint, slot, current) => {
+    if (!ref) return
+    if (orphan && ref.id === orphan.id) {
+      if (!current || !isDeepStrictEqual(index.automatic.ref, orphan) ||
+          ref.hash !== orphan.hash || readerIds(lock).has(ref.id))
+        throw Error('The missing checkpoint is still protected.')
+      const files = slotEvidence(lock, ref)
+      if (files.has('state.bin') || files.has('clock.bin')) throw Error('Unexpected cartridge contents.')
+      const manifest = decodeRecord(files.get('manifest.json'), 'manifest', ownedGame(lock), ref.id)
+      positions.route(index, manifest, fingerprint)
+      if (manifest.clock !== 'none' || !['sram','eeprom','flash'].includes(manifest.cartridge))
+        throw Error('Unverified cartridge.')
+      decodePart(files.get('battery.srm'), manifest, 'battery')
+      if (files.has('frame.bin')) checkSavePicture(decodePart(files.get('frame.bin'), manifest, 'frame'))
+      return
+    }
+    if (!checked.has(ref.id)) {
+      const data = readGeneration(lock, ref)
+      const {source} = positions.check(index, data, fingerprint)
+      if (data.payloads.state.readUInt32LE(8) !== romId) throw Error('Wrong checkpoint game.')
+      checkSavePicture(data.payloads.frame)
+      checked.set(ref.id, {source, hash:ref.hash})
+    }
+    const item = checked.get(ref.id)
+    if (item.hash !== ref.hash || (fingerprint && item.source !== fingerprint))
+      throw Error('Conflicting portable save references.')
+  })
+  lock.assertHeld()
 }
 
 export function verifyReferences(lock, index) {
@@ -373,6 +412,12 @@ function matches(copy, bytes) {
 
 export function replaceIndex(lock, name, expected, bytes) {
   return replace(lock, name, expected, bytes, indexV1Codec)
+}
+
+// After adoption the prior image points at a missing state. Mirror the
+// committed successor while its checked journal still protects both images.
+export function mirrorAdoptionV2(lock, before, after) {
+  replace(lock, fallback, before, after, indexV2Codec)
 }
 
 function replace(lock, name, expected, bytes, codec) {

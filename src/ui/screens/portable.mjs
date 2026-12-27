@@ -7,6 +7,46 @@ function describe(data,size) {
     ' bytes · Clock '+(clock==='none'?'none':'included')
 }
 
+export function candidatePortable({action, choice, owner, run, back, pathField}) {
+  const cancel = () => back()
+  const here = 'automatic save for ' + choice.game.system.toUpperCase() + ' ' + choice.game.digest.slice(0,12)
+  if (action === 'checkpoint' || action === 'cartridge') {
+    const full = action === 'checkpoint'
+    return pathField({title:'Choose a new folder',cancel,submit:destination => decision({
+      title:full ? 'Back up complete checkpoint' : 'Export in-game save',label:'Save a copy',cancel,
+      consequence:'From ' + here + ' to ' + destination + '. ' + describe(choice,full ? choice.bytes : choice.size) +
+        (full ? ' across saved payloads.' : '.') + ' Existing files stay in place.',
+      accept:() => run(() => owner.exportSave({choice,destination,kind:action,confirmed:'export'}))
+    })})
+  }
+  function backup(input) {
+    const data = input?.header ?? choice
+    const summary = 'From ' + (input?.source ?? 'the surviving cartridge') + ' to ' + here + '. ' +
+      describe(data,data.size) + ' · ' + new Date(data.capturedAt).toLocaleString() + '.'
+    return pathField({title:'Choose a new backup folder',description:summary,cancel,
+      submit:destination => decision({title:'Check in-game save',label:'Back up and test',cancel,
+        consequence:summary + ' Back up both sources to ' + destination + ' and test a copy?',
+        accept:() => run(() => owner.prepare({choice,input,destination,confirmed:'trial'}), proof => {
+          if (!proof.verified) return back('The cartridge could not be verified. Keep the backup.')
+          return decision({title:'Use in-game save?',label:'Use in-game save',
+            consequence:summary + ' ' + proof.explanation + ' Backup verified at ' + proof.backup + '.',
+            cancel:() => { owner.cancel(); return back() },
+            accept:() => run(() => owner.adopt('adopt'))})
+        })
+      })})
+  }
+  if (action === 'adopt') return backup()
+  return pathField({title:'Open a Tames cartridge folder',cancel,submit(source) {
+    const input = owner.incoming(choice,source)
+    if (input.verified) return backup(input)
+    return pathField({title:'Choose a new backup folder',cancel,
+      description:'Unknown game, format or clock. Only copying or cancelling is safe.',
+      submit:destination => decision({title:'Back up unverified files',label:'Save a copy',cancel,
+        consequence:'Copy ' + source + ' to ' + destination + '? Playability is unknown.',
+        accept:() => run(() => owner.copyUnknown({source,destination,confirmed:'copy'}))})})
+  }})
+}
+
 export function portableMenu({play,state,run,back,pathField}) {
   const here=play.title+' (paused)'
   const items=[{id:'checkpoint',label:'Back up checkpoint'}]
