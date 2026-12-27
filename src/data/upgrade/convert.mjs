@@ -57,8 +57,9 @@ export function beginUpgrade(lease) {
   if (!isDeepStrictEqual(entries,inventoryTree(lease.dir))) throw Error('Storage changed before setup.')
   const prior = new Set(inventory.entries.map(item => item.name))
   const created = entries.filter(item => !prior.has(item.name)).map(item => item.name)
+  const recovery = preferenceRecovery(lease, entries, guards)
   const intent = writeIntent(lease,null,{version:1,operation:randomUUID(),phase:'setup',
-    ...inventory,entries,created})
+    ...inventory,entries,created,preferenceRecovery:recovery})
   return {lease,intent,sessions,guards}
 }
 
@@ -175,18 +176,33 @@ function stageCopy(lease,lock,operation,name,bytes,original) {
   }
 }
 
-// The current preference schema is shared. Validate the existing bytes
-// under ownership and retain both originals, including last-good checksums.
-function preferences({lease,intent,guards}) {
+// Identify damaged preferences before sealing. They are recovery inputs,
+// never settings to apply. The settings owner still requires a choice.
+function preferenceRecovery(lease, entries, guards, snapshot) {
   guards.settings.assertHeld()
-  for (const {name,hash} of intent.entries) {
+  const recovery = []
+  for (const {name,hash} of entries) {
     const user = /^config(\.last-good)?\.json$/.test(name)
     if (!user && !/^games\/gba\/[0-9a-f]{64}\/settings(\.last-good)?\.json$/.test(name)) continue
-    const bytes = readPrivate(join(lease.dir,name),65536,{sync:true})
+    const bytes = readPrivate(join(lease.dir,name),65536,{sync:!!snapshot})
     if (checksum(bytes) !== hash) changed()
-    validateSettings(decodePreferences(bytes,name.endsWith('.last-good.json')),undefined,user?'user':'game')
+    try {
+      validateSettings(decodePreferences(bytes,name.endsWith('.last-good.json')),undefined,user?'user':'game')
+    } catch {
+      let version
+      try { version = JSON.parse(bytes).version } catch {}
+      if (version !== undefined && version !== 1) changed()
+      if (snapshot && !readPrivate(join(lease.dir,'rollback',snapshot,name),65536).equals(bytes)) changed()
+      recovery.push({name,hash})
+    }
   }
   guards.settings.assertHeld()
+  return recovery
+}
+
+function verifyPreferences({lease,intent,guards}) {
+  const recovery = preferenceRecovery(lease,intent.entries,guards,intent.snapshot)
+  if (!isDeepStrictEqual(recovery,intent.preferenceRecovery ?? []) || recovery.length && !intent.seal) changed()
 }
 
 export function publishConversion(context) {
@@ -198,7 +214,7 @@ export function publishConversion(context) {
   const targets = plan.targets
   if (intent.phase !== 'sealed' && !isDeepStrictEqual(targets,intent.targets)) changed()
   checkConversionTree(context,plan,intent.phase === 'converted')
-  preferences(context)
+  verifyPreferences(context)
   if (intent.phase === 'converted') return
   if (intent.phase === 'sealed') advanceIntent(context,{phase:'converting',targets,starters:plan.starters})
   for (const {lock,name,bytes} of plan.pending)
@@ -214,7 +230,7 @@ export function publishConversion(context) {
     }
     for (const publish of staged) publish()
   }
-  preferences(context)
+  verifyPreferences(context)
   checkConversionTree(context,plan,true)
   const pending = plan.pending.map(({name,bytes}) => ({name,hash:checksum(bytes)}))
   advanceIntent(context,{phase:'converted',pending})

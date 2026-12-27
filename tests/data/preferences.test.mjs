@@ -1,0 +1,376 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import {join} from 'node:path'
+import {test} from 'node:test'
+import {setTimeout as delay} from 'node:timers/promises'
+import {menuSettings} from '../../src/app/settings-owner.mjs'
+import {gameKey} from '../../src/data/library/catalog.mjs'
+import {checkExclusion, lockGuard, lockSettings} from '../../src/data/lock.mjs'
+import {decodePreferenceRecord} from '../../src/data/preferences.mjs'
+import {openSettings} from '../../src/data/settings.mjs'
+import {openSettingsV2} from '../../src/data/settings-writer.mjs'
+import {openWriter, verifyFormat} from '../../src/data/upgrade/replay.mjs'
+import {game} from '../fixtures/records.mjs'
+import {storageFixture} from '../fixtures/storage.mjs'
+
+function settingsHome(t) {
+  const {dir, snapshot} = storageFixture(t)
+  const root = fs.realpathSync(dir)
+  fs.chmodSync(root, 0o700)
+  return {root, snapshot}
+}
+
+function assertPair(dir, name, overrides, version = 2) {
+  for (const backup of [false, true]) {
+    const file = join(dir, name + (backup ? '.last-good.json' : '.json'))
+    assert.equal(fs.lstatSync(file).mode & 0o777, 0o600)
+    assert.deepEqual(decodePreferenceRecord(fs.readFileSync(file), backup), {version, overrides})
+  }
+}
+
+test('global review is passive and the first edit prepares a guarded v2 root', async t => {
+  const {root, snapshot} = settingsHome(t)
+  const before = snapshot()
+  const owner = openSettingsV2({root, prepare: openWriter, system: 'gba'})
+  try {
+    assert.equal(owner.review().actual.volume, 60)
+    assert.deepEqual(snapshot(), before)
+    await owner.command({op: 'edit', scope: 'user', field: 'volume', value: 75})
+    const report = owner.review()
+    assert.equal(report.temporaryOnly, false)
+    assert.equal(report.actual.volume, 75)
+    assert.equal(report.source.volume, 'user')
+  } finally { await owner.close() }
+  assert.equal(verifyFormat(root), true)
+  assert.equal(fs.lstatSync(join(root, 'settings.lock')).mode & 0o777, 0o400)
+  assertPair(root, 'config', {volume: 75})
+})
+
+test('game edits release the settings guard and leave the session and lease with the caller', async t => {
+  const {root} = settingsHome(t)
+  const lease = await openWriter(root)
+  try {
+    const lock = lease.claim({games: [game]}).sessions.get(gameKey(game))
+    const owner = openSettingsV2({root, lease, lock})
+    try {
+      lockGuard(lease, 'settings').close()
+      await owner.command({op: 'edit', scope: 'user', field: 'volume', value: 80})
+      lockGuard(lease, 'settings').close()
+      await owner.command({op: 'edit', scope: 'game', field: 'volume', value: 25})
+      lockGuard(lease, 'settings').close()
+      const report = owner.review()
+      assert.equal(report.actual.volume, 25)
+      assert.equal(report.source.volume, 'game')
+      assert.equal(report.choices.user.values.volume, 80)
+      assertPair(root, 'config', {volume: 80})
+      assertPair(lock.dir, 'settings', {volume: 25})
+      await owner.command({op: 'edit', scope: 'game', field: 'volume', value: 80})
+      assert.equal(owner.review().source.volume, 'user')
+      assertPair(lock.dir, 'settings', {})
+    } finally { await owner.close() }
+    lease.assertHeld()
+    lock.assertHeld()
+    lockGuard(lease, 'settings').close()
+    assert.equal(verifyFormat(root), true)
+  } finally { lease.close() }
+})
+
+test('a damaged config uses last-good and requires confirmation and a complete backup before reset', async t => {
+  const {root, snapshot} = settingsHome(t)
+  const options = {root, prepare: openWriter, system: 'gba'}
+  const first = openSettingsV2(options)
+  try { await first.command({op: 'edit', scope: 'user', field: 'volume', value: 85}) }
+  finally { await first.close() }
+
+  const main = join(root, 'config.json')
+  const good = join(root, 'config.last-good.json')
+  const original = Buffer.from('{broken')
+  const lastGood = fs.readFileSync(good)
+  fs.writeFileSync(main, original)
+  const before = snapshot()
+  const owner = openSettingsV2(options)
+  try {
+    const review = owner.review()
+    assert.equal(review.needsChoice, true)
+    assert.ok(review.lastGood.includes('user'))
+    assert.equal(review.actual.volume, 85)
+    const reset = {op: 'reset', scope: 'user', stamp: review.choices.user.stamp}
+    await assert.rejects(owner.command({...reset, confirmed: false}))
+    assert.deepEqual(snapshot(), before)
+
+    function assertBackup() {
+      const names = fs.readdirSync(root).filter(name => name.startsWith('settings-backup-'))
+      assert.equal(names.length, 1)
+      const backup = join(root, names[0])
+      assert.deepEqual(fs.readFileSync(join(backup, 'settings.json')), original)
+      assert.deepEqual(fs.readFileSync(join(backup, 'last-good.json')), lastGood)
+    }
+    const lease = await openWriter(root)
+    const rename = fs.renameSync
+    let observed = false
+    const observer = t.mock.method(fs, 'renameSync', (from, to) => {
+      if (to === main || to === good) {
+        checkExclusion(lease, 'settings')
+        assertBackup()
+        observed = true
+      }
+      return rename(from, to)
+    })
+    try { await owner.command({...reset, confirmed: true}) }
+    finally { observer.mock.restore(); lease.close() }
+    assert.ok(observed, 'Expected a guarded replacement of the damaged settings pair')
+    assertBackup()
+    assert.equal(owner.review().needsChoice, false)
+    assert.equal(owner.review().actual.volume, 60)
+    assertPair(root, 'config', {})
+    assert.equal(verifyFormat(root), true)
+  } finally { await owner.close() }
+})
+
+test('the live v1 settings owner still writes a v1 pair with the writable PID lock', t => {
+  const {root} = settingsHome(t)
+  const owner = openSettings({root})
+  const report = owner.command({op: 'edit', scope: 'user', field: 'volume', value: 70})
+  assert.equal(report.temporaryOnly, false)
+  assertPair(root, 'config', {volume: 70}, 1)
+  const path = join(root, 'settings.lock')
+  assert.equal(fs.lstatSync(path).mode & 0o777, 0o600)
+  assert.equal(fs.readFileSync(path, 'utf8'), process.pid + '\n')
+  lockSettings(root).close()
+  for (const name of ['upgrade.lock', 'upgrade.json', 'format.json'])
+    assert.equal(fs.existsSync(join(root, name)), false)
+})
+
+const edit = (field, value) => ({op:'edit', scope:'user', field, value})
+
+function external(root, overrides) {
+  const temp = join(root, 'editor.tmp')
+  fs.writeFileSync(temp, JSON.stringify({version:2, overrides}), {mode:0o600, flag:'wx'})
+  fs.renameSync(temp, join(root, 'config.json'))
+}
+
+async function prepared(t) {
+  const {root} = settingsHome(t)
+  const lease = await openWriter(root)
+  lease.close()
+  const owner = openSettingsV2({root, prepare:openWriter})
+  t.after(() => owner.close())
+  return {root, owner}
+}
+
+test('watch parent through replacement, ignore own pair, merge unrelated fields and reread on focus', async t => {
+  const {root, owner} = await prepared(t)
+  const observed = [], notice = Promise.withResolvers()
+  const off = owner.watch(report => {
+    observed.push(report.actual.volume)
+    notice.resolve(report)
+  })
+  await owner.command(edit('volume', 70))
+  await delay(100)
+  assert.deepEqual(observed, [])
+  external(root, {volume:80, systems:{gb:{bindings:{a:'j'}}}})
+  const timeout = setTimeout(() => notice.reject(Error('No change notice')), 3000)
+  try { assert.equal((await notice.promise).actual.volume, 80) }
+  finally { clearTimeout(timeout); off() }
+  assert.deepEqual(observed, [80])
+  external(root, {volume:45, systems:{gb:{bindings:{a:'j'}}}})
+  assert.equal((await owner.command({op:'focus'})).actual.volume, 45)
+  external(root, {volume:42, systems:{gb:{bindings:{a:'j'}}}})
+  await owner.command(edit('muted', true))
+  assertPair(root, 'config', {volume:42, muted:true, systems:{gb:{bindings:{a:'j'}}}})
+})
+
+test('a swap checks both keys against the latest file and keeps unrelated edits', async t => {
+  const {root, owner} = await prepared(t)
+  const expected = owner.review().choices.user.values.bindings
+  const swap = {op:'bindings', scope:'user', expected, entries:{a:'m', mute:'z'}}
+  for (const name of ['a','mute']) {
+    external(root, {systems:{gba:{bindings:{[name]:'j'}}}})
+    const result = await owner.command(swap)
+    assert.equal(result.conflict, name)
+    assert.deepEqual(result.pending, swap)
+    assert.equal(result.actual.bindings[name], 'j')
+    assert.ok(!fs.existsSync(join(root, 'config.last-good.json')))
+  }
+  external(root, {volume:45, bindings:{detach:'q'}})
+  const saved = await owner.command(swap)
+  assert.equal(saved.conflict, undefined)
+  assert.equal(saved.pending, undefined)
+  assertPair(root, 'config', {volume:45, bindings:{detach:'q'}, systems:{gba:{bindings:swap.entries}}})
+})
+
+test('read-only edits stay temporary and never leak into a repaired file', async t => {
+  const {root, owner} = await prepared(t)
+  await owner.command(edit('volume', 55))
+  const file = join(root, 'config.json')
+  fs.chmodSync(file, 0o400)
+  const before = fs.readFileSync(file)
+  assert.equal((await owner.command({op:'focus'})).needsChoice, true)
+  await owner.command({op:'choose', value:'last-good'})
+  const result = await owner.command(edit('muted', true))
+  assert.ok(result.temporaryOnly)
+  assert.ok(result.actual.muted)
+  assert.deepEqual(fs.readFileSync(file), before)
+  fs.chmodSync(file, 0o600)
+  const saved = await owner.command(edit('volume', 30))
+  assert.ok(!saved.temporaryOnly && !saved.actual.muted)
+  assertPair(root, 'config', {volume:30})
+})
+
+test('a replace race retries once, then preserves the latest bytes and the pending choice', async t => {
+  const {root, owner} = await prepared(t)
+  await owner.command(edit('volume', 39))
+  const rename = fs.renameSync
+  const good = join(root, 'config.last-good.json')
+  for (const limit of [1,2]) {
+    let count = 0
+    const request = edit('layout', limit === 1 ? 'integer' : 'fill')
+    const mock = t.mock.method(fs, 'renameSync', (from, to) => {
+      const result = rename(from, to)
+      if (to === good && decodePreferenceRecord(fs.readFileSync(good), true).overrides.layout === request.value &&
+          ++count <= limit) external(root, {volume:40 + count})
+      return result
+    })
+    let saved
+    try { saved = await owner.command(request) }
+    finally { mock.mock.restore() }
+    assert.equal(count, 2)
+    if (limit === 1) {
+      assert.equal(saved.actual.volume, 41)
+      assertPair(root, 'config', {volume:41, layout:'integer'})
+    } else {
+      assert.equal(saved.temporaryOnly, true)
+      assert.deepEqual(saved.pending, request)
+      assert.equal(saved.actual.layout, 'fill')
+      const current = decodePreferenceRecord(fs.readFileSync(join(root, 'config.json')))
+      assert.deepEqual(current.overrides, {volume:42})
+    }
+  }
+})
+
+test('menu acknowledgments cannot repaint an older edit and close drains queued commands', async t => {
+  const {root} = settingsHome(t)
+  const painted = []
+  const owner = menuSettings({root, system:'gba'}, report => painted.push(report.actual.volume))
+  t.after(() => owner.close())
+  const first = owner.command(edit('volume', 10))
+  const second = owner.command(edit('volume', 20))
+  assert.equal((await first).current, false)
+  assert.equal((await second).current, true)
+  assert.deepEqual(painted, [20])
+  const third = owner.command(edit('muted', true))
+  const closed = owner.close()
+  assert.equal((await third).actual.muted, true)
+  await closed
+  await assert.rejects(owner.command(edit('volume', 90)))
+  assertPair(root, 'config', {volume:20, muted:true})
+})
+
+test('a damaged v1 config remains in rollback and can be backed up before reset without trapping conversion', async t => {
+  const {root} = settingsHome(t)
+  openSettings({root}).edit('user','volume',53)
+  const config = join(root,'config.json')
+  fs.writeFileSync(config, 'broken')
+  const owner = openSettingsV2({root, prepare:openWriter})
+  t.after(() => owner.close())
+  const before = owner.review()
+  assert.equal(before.needsChoice, true)
+  assert.equal(before.actual.volume, 53)
+  const reviewed = before.choices.user.stamp
+  const result = await owner.command({op:'reset', scope:'user', stamp:reviewed, confirmed:true})
+  assert.equal(result.needsChoice, false)
+  assert.equal(fs.readFileSync(join(root,'rollback/config-v1/config.json'),'utf8'), 'broken')
+  assert.ok(!fs.existsSync(join(root,'upgrade.json')))
+  assertPair(root,'config',{})
+})
+
+test('a busy guard does not pin temporary edits after it is released', async t => {
+  const {root, owner} = await prepared(t)
+  const lease = await openWriter(root)
+  try {
+    lease.claim({locks:['settings']})
+    const report = await owner.command(edit('volume', 22))
+    assert.ok(report.temporaryOnly)
+    assert.equal(report.actual.volume, 22)
+    assert.equal(report.pending.value, 22)
+    await assert.rejects(owner.command({op:'choose',value:'defaults'}))
+    assert.equal((await owner.command({op:'reload'})).temporaryOnly, false)
+    assert.equal((await owner.command(edit('volume', 24))).temporaryOnly, true)
+  } finally { lease.close() }
+  const saved = await owner.command(edit('muted', true))
+  assert.equal(saved.temporaryOnly, false)
+  assert.equal(saved.actual.volume, 60)
+  assertPair(root,'config',{muted:true})
+})
+
+test('a stale reset confirmation cannot back up or replace a newer file', async t => {
+  const {root, owner} = await prepared(t)
+  fs.writeFileSync(join(root,'config.json'),'invalid',{mode:0o600})
+  const {choices} = await owner.command({op:'focus'})
+  external(root, {volume:24})
+  await assert.rejects(owner.command({op:'reset', scope:'user', confirmed:true, stamp:choices.user.stamp}))
+  assert.equal(owner.review().actual.volume,24)
+  assert.equal(fs.readdirSync(root).some(name => name.startsWith('settings-backup-')), false)
+})
+
+test('a delayed guard rechecks both swapped keys and keeps an external edit', async t => {
+  const {root} = await prepared(t)
+  const enter = Promise.withResolvers(), resume = Promise.withResolvers()
+  const owner = openSettingsV2({root, async prepare(dir) {
+    enter.resolve()
+    await resume.promise
+    return openWriter(dir)
+  }})
+  t.after(() => owner.close())
+  const expected = owner.review().choices.user.values.bindings
+  const request = {op:'bindings', scope:'user', entries:{a:'m', mute:'z'}, expected}
+  const result = owner.command(request)
+  await enter.promise
+  external(root, {bindings:{mute:'j'}, volume:45})
+  resume.resolve()
+  const report = await result
+  assert.equal(report.conflict, 'mute')
+  assert.equal(report.actual.bindings.a, 'z')
+  assert.equal(report.actual.volume, 45)
+  assert.deepEqual(report.pending, request)
+})
+
+test('rollback leaves an identical pair member installed by another editor alone', async t => {
+  const {root, owner} = await prepared(t)
+  await owner.command(edit('volume', 42))
+  const main = join(root,'config.json'), good = join(root,'config.last-good.json')
+  const rename = fs.renameSync
+  const mock = t.mock.method(fs, 'renameSync', (from,to) => {
+    if (to === main) {
+      const temp = join(root,'editor.tmp')
+      fs.copyFileSync(good, temp)
+      rename(temp,good)
+      throw Object.assign(Error('Full disk'), {code:'ENOSPC'})
+    }
+    return rename(from,to)
+  })
+  try { assert.ok((await owner.command(edit('volume', 32))).temporaryOnly) }
+  finally { mock.mock.restore() }
+  assert.equal(decodePreferenceRecord(fs.readFileSync(good), true).overrides.volume,32)
+  assert.equal(decodePreferenceRecord(fs.readFileSync(main)).overrides.volume,42)
+})
+
+test('a different file installed during the directory sync triggers a fresh merge', async t => {
+  const {root, owner} = await prepared(t)
+  await owner.command(edit('volume', 42))
+  const file = join(root,'config.json')
+  const rename = fs.renameSync
+  let count = 0
+  const mock = t.mock.method(fs, 'renameSync', (from,to) => {
+    rename(from,to)
+    if (to === file && ++count === 1) {
+      const temp = join(root,'editor.tmp')
+      fs.writeFileSync(temp, JSON.stringify({version:2, overrides:{volume:41}}), {mode:0o600, flag:'wx'})
+      rename(temp,file)
+    }
+  })
+  try { assert.equal((await owner.command(edit('layout','integer'))).temporaryOnly, false) }
+  finally { mock.mock.restore() }
+  assert.equal(count,2)
+  assertPair(root,'config',{volume:41,layout:'integer'})
+})
