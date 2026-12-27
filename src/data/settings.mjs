@@ -9,7 +9,8 @@ import {sessionParts} from './session.mjs'
 import {initializeIndex, initializeIndexV2} from './storage/index.mjs'
 import {lockSettings, ownedGame} from './lock.mjs'
 import {checkGame} from '../contracts/records.mjs'
-import {backupPreferences, decodePreferences, preferenceFiles, storePreferences} from './preferences.mjs'
+import {backupPreferences, decodePreferenceRecord, decodePreferences, preferenceFiles,
+  storePreferences} from './preferences.mjs'
 
 const hostKeys = Object.freeze({
   fastForward: 'space', mute: 'm', quieter: '-', louder: '+', layout: 'f', video: 'g',
@@ -108,6 +109,174 @@ export function resolveSettings(layers = {}, capabilities = {}, profile = gba) {
     fallback('layout', 'fit', 'Integer needs measured pane pixels and room for a full-size image.')
   if (capabilities.audio === false) fallback('muted', true, 'Audio output unavailable. Retry audio.')
   return {requested, actual, source, reasons}
+}
+
+// These are control layouts only. Validating an inactive block cannot
+// enable a console, select an adapter or add a system to the registry.
+const handhelds = ['gba', 'gb', 'gbc']
+const eightButtons = gba.buttons.filter(action => action !== 'l' && action !== 'r')
+const eight = {buttons: eightButtons,
+  bindings: Object.fromEntries(eightButtons.map(action => [action, gba.bindings[action]]))}
+
+function controlLayout(system) {
+  if (!handhelds.includes(system)) invalid('systems.' + system, 'user')
+  return system === 'gba' ? gba : eight
+}
+
+function userParts(user) {
+  if (!plain(user)) invalid('settings', 'user')
+  const {systems = {}, menuAudio = true, ...values} = user
+  if (!plain(systems)) invalid('systems', 'user')
+  if (!flag(menuAudio)) invalid('menuAudio', 'user')
+  const shared = validateSettings(values, {buttons: []}, 'user')
+  if (shared.bindings) checkBindings(shared.bindings, shared.bindings, 'user')
+  return {shared, systems, menuAudio}
+}
+
+// In config the top level is shared. A console may replace a host key and
+// a button together, so check collisions only after merging that user map.
+// Only the selected system receives the game, flags and temporary layers.
+export function resolveSettingsV2(layers = {}, capabilities = {}, system = 'gba') {
+  controlLayout(system)
+  const user = Object.hasOwn(layers, 'user') ? layers.user : {}
+  const {shared, systems, menuAudio} = userParts(user)
+  const inactiveErrors = []
+  let report
+  for (const id of new Set([...handhelds, ...Object.keys(systems)])) {
+    try {
+      const profile = controlLayout(id)
+      const block = Object.hasOwn(systems, id) ? validateSettings(systems[id], profile, 'user') : {}
+      const merged = {...shared, ...block, bindings: {...shared.bindings, ...block.bindings}}
+      // Attribute a collision with a shared shortcut to the console override.
+      if (shared.bindings && block.bindings) checkBindings(merged.bindings, block.bindings, 'user')
+      if (id !== system) {
+        resolveSettings({user: merged}, {}, profile)
+        continue
+      }
+      report = resolveSettings({...layers, user: merged}, capabilities, profile)
+      const source = 'user.systems.' + id
+      for (const field of Object.keys(block)) {
+        if (report.source[field] === 'user') report.source[field] = source
+      }
+      for (const action of Object.keys(block.bindings ?? {})) {
+        if (report.source.bindings[action] === 'user') report.source.bindings[action] = source
+      }
+    } catch (error) {
+      if (id === system || error.code !== 'ESETTING') throw error
+      inactiveErrors.push({scope: 'user', system: id, field: error.field, code: 'invalid'})
+    }
+  }
+  report.requested.menuAudio = report.actual.menuAudio = menuAudio
+  report.source.menuAudio = Object.hasOwn(user, 'menuAudio') ? 'user' : 'built-in'
+  return {...report, inactiveErrors}
+}
+
+// Old config had a single flat GBA map. Split it only after checking the
+// whole original. Keep host swaps intact, including a shoulder/host pair
+// whose letter would otherwise be available on an eight-button pad.
+export function convertUserSettingsV1(values) {
+  const {bindings = {}, ...user} = validateSettings(values, gba, 'user')
+  resolveSettings({user: values})
+  for (const field of Object.keys(user)) if (user[field] === defaults[field]) delete user[field]
+  const local = {}, shared = {}
+  for (const [action, key] of Object.entries(bindings)) {
+    if (key === (hostKeys[action] ?? gba.bindings[action])) continue
+    if (Object.hasOwn(hostKeys, action)) shared[action] = key
+    else local[action] = key
+  }
+  // Moving one host back to GBA restores its default elsewhere. Follow
+  // that dependency too, without stranding unrelated shortcuts on GBA.
+  const occupied = new Set(Object.values(eight.bindings))
+  // An eight-button map has no shoulders. Preserve an entire swap cycle
+  // through one of them, but let an independent host assignment travel.
+  const moves = new Map(Object.entries(bindings).map(([action, key]) =>
+    [hostKeys[action] ?? gba.bindings[action], key]))
+  for (const shoulder of ['l', 'r']) {
+    const origin = gba.bindings[shoulder]
+    const seen = new Set()
+    for (let key = origin; moves.has(key) && !seen.has(key); key = moves.get(key)) {
+      seen.add(key)
+      if (moves.get(key) === origin) occupied.add(origin)
+    }
+  }
+  for (const key of occupied) {
+    const action = Object.keys(shared).find(name => shared[name] === key)
+    if (action) {
+      local[action] = key
+      delete shared[action]
+      occupied.add(hostKeys[action])
+    }
+  }
+  if (Object.keys(shared).length) user.bindings = shared
+  if (Object.keys(local).length) user.systems = {gba: {bindings: local}}
+  const {inactiveErrors} = resolveSettingsV2({user})
+  if (inactiveErrors.length) invalid(inactiveErrors[0].field, 'user')
+  return user
+}
+
+// Game bindings were already flat. Leave them in that game and validate
+// against the selected user's controls when resolving the layers.
+export function decodeSettingsV2(bytes, scope, backup = false) {
+  if (scope !== 'user' && scope !== 'game') invalid('settings', scope)
+  const {version, overrides} = decodePreferenceRecord(bytes, backup)
+  return version === 1 && scope === 'user' ? convertUserSettingsV1(overrides) : overrides
+}
+
+// Return just the changed file's sparse overrides. User controls target
+// the selected console. A shared change must work on every handheld.
+// An undefined value resets one field. Validate a swap only as a unit.
+export function editSettingsV2(layers, {system = 'gba', scope, changes}) {
+  if (!['user', 'game', 'shared'].includes(scope) || !plain(changes)) invalid('settings', scope)
+  // An invalid active file belongs in recovery, even if the edit would
+  // happen to hide the damage. Inactive diagnostics do not block local edits.
+  resolveSettingsV2(layers, {}, system)
+  const profile = controlLayout(system)
+  const file = scope === 'game' ? 'game' : 'user'
+  const {user = {}} = layers
+  const {shared} = userParts(user)
+  const next = structuredClone(layers[file] ?? {})
+  const inherited = scope === 'game' ? resolveSettingsV2({user}, {}, system).requested :
+    {...defaults, menuAudio: true, bindings: {...hostKeys, ...profile.bindings,
+      ...(scope === 'user' ? shared.bindings : {})}}
+  function put(target, field, value, base) {
+    if (value === undefined || value === base) delete target[field]
+    else target[field] = value
+  }
+  for (const [field, value] of Object.entries(changes)) {
+    if (field === 'bindings') {
+      if (!plain(value)) invalid(field, scope)
+      let target = next
+      if (scope === 'user') {
+        next.systems ??= {}
+        target = next.systems[system] ??= {}
+      }
+      const keys = target.bindings ??= {}
+      for (const [action, key] of Object.entries(value)) {
+        if (!Object.hasOwn(hostKeys, action) && (scope === 'shared' || !profile.buttons.includes(action)))
+          invalid('bindings.' + action, scope)
+        const normalized = key === undefined ? key : bindingKey(key, 'bindings.' + action, scope)
+        put(keys, action, normalized, inherited.bindings[action])
+      }
+      if (!Object.keys(keys).length) delete target.bindings
+      if (scope === 'user' && !Object.keys(target).length) {
+        delete next.systems[system]
+        if (!Object.keys(next.systems).length) delete next.systems
+      }
+    } else {
+      if (scope === 'shared' || !(Object.hasOwn(checks, field) || (scope === 'user' && field === 'menuAudio')))
+        invalid(field, scope)
+      put(next, field, value, inherited[field])
+    }
+  }
+  const {inactiveErrors} = resolveSettingsV2({...layers, [file]: next}, {}, system)
+  if (scope === 'shared' && inactiveErrors.length) {
+    const {system: id, field} = inactiveErrors[0]
+    const path = 'systems.' + id
+    const block = next.systems?.[id]
+    if (!handhelds.includes(id) || (block !== undefined && !plain(block))) invalid(path, 'user')
+    invalid(path + '.' + field, 'user')
+  }
+  return next
 }
 
 function inspectScope(files, scope, previous, profile) {

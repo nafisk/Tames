@@ -53,13 +53,20 @@ export function bindings(settings) {
   return {keys, hint, resolve: key => lookup.get(chord(key)), name: action => keys(action).map(label).join(' / ')}
 }
 
-export function proposeBinding(settings, scope, action, key) {
-  const original = settings.bindingsFor(scope)
+// Capture against the map through the edited scope. The caller validates
+// and applies the entire delta together, including the displaced action.
+export function bindingDelta(original, scope, action, key) {
   if (!Object.hasOwn(original, action)) throw Error('Unknown binding.')
   const next = bindingKey(typeof key === 'string' ? key : chord(key), 'bindings.' + action, scope)
   const conflict = Object.keys(original).find(other => other !== action && original[other] === next)
   const changes = {[action]: next}
   if (conflict) changes[conflict] = original[action]
+  return {key: next, conflict, entries: changes}
+}
+
+export function proposeBinding(settings, scope, action, key) {
+  const original = settings.bindingsFor(scope)
+  const {key: next, conflict, entries: changes} = bindingDelta(original, scope, action, key)
   const accept = conflict ? 'Swap' : 'Apply'
   let decided = false
   function choose(choice) {

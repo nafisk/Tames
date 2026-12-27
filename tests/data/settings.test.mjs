@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {gba} from '../../src/systems/profile.mjs'
-import {bindingKey, editOverride, openSettings, resolveSettings, validateSettings} from '../../src/data/settings.mjs'
+import {bindingKey, editOverride, openSettings, resolveSettings, validateSettings,
+  convertUserSettingsV1, decodeSettingsV2, editSettingsV2, resolveSettingsV2} from '../../src/data/settings.mjs'
+import {decodePreferences} from '../../src/data/preferences.mjs'
+import {checksum} from '../../src/contracts/records.mjs'
 import {lockGame} from '../../src/data/lock.mjs'
 import {game} from '../fixtures/records.mjs'
 import {readGba} from '../../src/systems/identity.mjs'
@@ -226,7 +229,7 @@ import {settingsMenu,previewSettings} from '../../src/app/preferences.mjs'
 import {padTest} from '../../src/ui/controls/controls.mjs'
 import {layout} from '../../src/ui/layouts/layout.mjs'
 import {inputFocus} from '../../src/ui/controls/focus.mjs'
-import {bindings} from '../../src/ui/controls/bindings.mjs'
+import {bindingDelta, bindings} from '../../src/ui/controls/bindings.mjs'
 
 const keypress=(page,name,flags={})=>page.handle({type:'ui',key:{name,...flags}})
 function pick(page,id,name='return') {
@@ -320,4 +323,205 @@ test('capture previews both sides of a swap and tests the new keys without sendi
   legacy.handle({type:'pad',key:{name:'x'},down:true})
   now=150
   assert.equal(legacy.model.items[0].label,'Press a button')
+})
+
+test('v2 resolves six layers with shared then console-specific user values and exact sources', () => {
+  const base = resolveSettingsV2()
+  assert.equal(base.requested.menuAudio, true)
+  assert.equal(base.source.bindings.mute, 'built-in')
+  assert.equal(base.actual.bindings.mute, 'm')
+  assert.equal(base.source.bindings.a, 'console')
+  assert.equal(base.actual.bindings.a, 'z')
+  for (const key of ['d', 'q']) assert.equal(bindings(base).resolve({name: key}), undefined)
+  const user = {menuAudio: false, volume: 70, bindings: {mute: 'k', detach: 'D'},
+    systems: {gba: {volume: 80, bindings: {mute: 'v', a: 'j'}}}}
+  const layers = {user}
+  const first = resolveSettingsV2(layers)
+  assert.equal(first.actual.volume, 80)
+  assert.equal(first.source.volume, 'user.systems.gba')
+  assert.equal(first.actual.bindings.a, 'j')
+  assert.equal(first.actual.bindings.mute, 'v')
+  assert.equal(first.source.bindings.mute, 'user.systems.gba')
+  assert.equal(first.source.bindings.detach, 'user')
+  for (const [index, scope] of ['game', 'flags', 'temporary'].entries()) {
+    layers[scope] = {volume: 10 * index, bindings: {a: 'alt+' + index}}
+    const result = resolveSettingsV2(layers)
+    assert.equal(result.actual.volume, 10 * index)
+    assert.equal(result.source.volume, scope)
+    assert.equal(result.actual.bindings.a, 'alt+' + index)
+    assert.equal(result.source.bindings.a, scope)
+    assert.equal(result.source.bindings.b, 'console')
+    assert.equal(result.actual.menuAudio, false)
+    assert.equal(result.source.menuAudio, 'user')
+  }
+  for (const system of ['gb', 'gbc']) {
+    const result = resolveSettingsV2({user}, {}, system)
+    assert.equal(result.actual.volume, 70)
+    assert.equal(result.actual.bindings.mute, 'k')
+    assert.equal(result.actual.bindings.a, 'z')
+    assert.equal(result.source.bindings.mute, 'user')
+    assert.deepEqual(gba.buttons.filter(button => button in result.actual.bindings),
+      ['up', 'down', 'left', 'right', 'a', 'b', 'start', 'select'])
+  }
+})
+
+test('v2 reads verified flat preferences, keeps local swaps and shares independent host keys', () => {
+  for (const key of ['D', 'Q']) {
+    const overrides = {volume: 83, bindings: {a: 'm', mute: 'z', l: 's', r: 'a', detach: key}}
+    const record = {version: 1, overrides, checksum: checksum(JSON.stringify(overrides))}
+    const bytes = Buffer.from(JSON.stringify(record))
+    const user = decodeSettingsV2(bytes, 'user', true)
+    assert.deepEqual(user, {volume: 83, bindings: {detach: key.toLowerCase()},
+      systems: {gba: {bindings: {a: 'm', mute: 'z', l: 's', r: 'a'}}}})
+    assert.deepEqual(decodePreferences(bytes, true), overrides)
+    assert.deepEqual(decodeSettingsV2(bytes, 'game', true), overrides)
+    const converted = Buffer.from(JSON.stringify({version: 2, overrides: user}))
+    assert.deepEqual(decodeSettingsV2(converted, 'user'), user)
+    assert.throws(() => decodePreferences(converted), /version/)
+    record.overrides.volume = 84
+    assert.throws(() => decodeSettingsV2(Buffer.from(JSON.stringify(record)), 'user', true), /checksum/)
+    for (const system of ['gba', 'gb', 'gbc']) {
+      const result = resolveSettingsV2({user}, {}, system)
+      assert.deepEqual(result.inactiveErrors, [])
+      assert.equal(result.actual.bindings.a, system === 'gba' ? 'm' : 'z')
+      assert.equal(result.actual.bindings.mute, system === 'gba' ? 'z' : 'm')
+      const map = bindings(result)
+      assert.equal(map.resolve({name: key.toLowerCase()}), 'detach')
+      assert.equal(map.resolve({name: 'd', ctrl: true}), 'detach')
+      assert.equal(map.resolve({name: 'd', super: true}), 'detach')
+    }
+  }
+  assert.deepEqual(convertUserSettingsV1({volume: 60, bindings: {a: 'Z', mute: 'M', statusRow: 'v'}}),
+    {bindings: {statusRow: 'v'}})
+  const hostSwap = {bindings: {mute: 'h', statusRow: 'm'}}
+  assert.deepEqual(convertUserSettingsV1(hostSwap), hostSwap)
+  const shoulderSwap = {bindings: {l: 'm', mute: 'a'}}
+  assert.deepEqual(convertUserSettingsV1(shoulderSwap), {systems: {gba: shoulderSwap}})
+  for (const [button, key] of [['l', 'a'], ['r', 's']]) {
+    const cycle = {bindings: {[button]: 'm', mute: 'h', statusRow: key}}
+    const user = convertUserSettingsV1({...cycle, bindings: {...cycle.bindings, detach: 'q'}})
+    assert.deepEqual(user, {bindings:{detach:'q'}, systems:{gba:cycle}})
+    for (const system of ['gb', 'gbc']) {
+      const {bindings} = resolveSettingsV2({user}, {}, system).actual
+      assert.equal(bindings.mute, 'm')
+      assert.equal(bindings.statusRow, 'h')
+    }
+  }
+  const chain = {bindings: {a: 'm', mute: 'h', statusRow: 'z'}}
+  assert.deepEqual(convertUserSettingsV1(chain), {systems: {gba: chain}})
+  assert.throws(() => convertUserSettingsV1({bindings: {mute: 'z'}}), {field: 'bindings.mute'})
+})
+
+test('v2 swaps use one sparse scope and resets cannot leave a duplicate key', () => {
+  const original = {volume: 75, bindings: {mute: 'k', detach: 'q'},
+    systems: {gb: {bindings: {mute: 'a'}}}}
+  const before = structuredClone(original)
+  const map = resolveSettingsV2({user: original}).actual.bindings
+  const swap = bindingDelta(map, 'user', 'a', {name: 'k'})
+  assert.equal(swap.conflict, 'mute')
+  const user = editSettingsV2({user: original}, {scope: 'user', changes: {bindings: swap.entries}})
+  assert.deepEqual(user, {...before, systems: {...before.systems, gba: {bindings: {a: 'k', mute: 'z'}}}})
+  assert.deepEqual(original, before)
+  assert.equal(resolveSettingsV2({user}, {}, 'gb').actual.bindings.mute, 'a')
+  assert.equal(resolveSettingsV2({user}, {}, 'gbc').actual.bindings.mute, 'k')
+  const play = resolveSettingsV2({user}).actual.bindings
+  const gameSwap = bindingDelta(play, 'game', 'detach', 'k')
+  const game = editSettingsV2({user}, {scope: 'game', changes: {volume: 75, bindings: gameSwap.entries}})
+  assert.deepEqual(game, {bindings: {detach: 'k', a: 'q'}})
+  assert.equal(resolveSettingsV2({user, game}).source.bindings.detach, 'game')
+  const shoulder = editSettingsV2({user, game}, {scope: 'game', changes: {bindings: {l: 'v'}}})
+  assert.deepEqual(resolveSettingsV2({user, game: shoulder}).inactiveErrors, [])
+  assert.deepEqual(editSettingsV2({user, game: shoulder}, {scope: 'game', changes: {bindings: {l: undefined}}}), game)
+  assert.equal(resolveSettingsV2({user}).actual.bindings.detach, 'q')
+  assert.throws(() => editSettingsV2({user, game}, {scope: 'game', changes: {bindings: {a: undefined}}}),
+    {scope: 'game', code: 'ESETTING'})
+  assert.deepEqual(editSettingsV2({user, game}, {scope: 'game', changes: {bindings: {a: 'k', detach: 'Q'}}}), {})
+  assert.deepEqual(editSettingsV2({user}, {scope: 'user', changes: {bindings: {a: 'z', mute: 'k'}}}), before)
+  assert.deepEqual(editSettingsV2({}, {scope: 'user', changes: {bindings: {a: 'z'}, volume: 60}}), {})
+  const layers = {user: {video: 'fast'}, game: {smooth: true}, flags: {volume: 45}, temporary: {muted: true}}
+  assert.equal(resolveSettingsV2(layers, {graphics: false}).actual.video, 'blocks')
+  assert.deepEqual(editSettingsV2(layers, {scope: 'game', changes: {volume: 45}}), {smooth: true, volume: 45})
+})
+
+test('v2 rejects fixed shortcuts, incomplete swaps and hidden damage at their own layer', () => {
+  for (const key of ['escape', 'F1', '?', 'shift+/', 'ctrl+d', 'meta+d']) {
+    const block = {bindings: {a: key}}
+    assert.throws(() => convertUserSettingsV1(block), {code: 'ESETTING', field: 'bindings.a'})
+    assert.throws(() => resolveSettingsV2({user: {systems: {gba: block}}}), {scope: 'user'})
+    for (const scope of ['game', 'flags', 'temporary'])
+      assert.throws(() => resolveSettingsV2({[scope]: block}), {scope, field: 'bindings.a'})
+  }
+  const reverse = bindingDelta(resolveSettingsV2().actual.bindings, 'user', 'detach', 'z')
+  assert.throws(() => editSettingsV2({}, {scope: 'user', changes: {bindings: reverse.entries}}),
+    {field: 'bindings.a', code: 'ESETTING'})
+  const broken = {user: {systems: {gba: {bindings: {a: 'x'}}}}}
+  assert.throws(() => resolveSettingsV2({...broken, temporary: {bindings: {a: 'v'}}}),
+    {scope: 'user', field: 'bindings.a'})
+  assert.throws(() => editSettingsV2(broken, {scope: 'user', changes: {bindings: {a: 'v'}}}),
+    {scope: 'user', field: 'bindings.a'})
+  assert.throws(() => resolveSettingsV2({game: {bindings: {l: 'v'}}}, {}, 'gb'), {field: 'bindings.l'})
+  assert.throws(() => resolveSettingsV2({user: {bindings: {a: 'v'}}}), {field: 'bindings.a'})
+  assert.throws(() => resolveSettingsV2({user: {systems: {gba: {menuAudio: true}}}}), {field: 'menuAudio'})
+  assert.throws(() => resolveSettingsV2({game: {menuAudio: false}}), {scope: 'game'})
+  assert.throws(() => resolveSettingsV2({}, {}, 'nes'), {code: 'ESETTING'})
+})
+
+test('v2 reports and preserves bad inactive blocks, checking shared edits on all three maps', () => {
+  const healthy = {bindings: {detach: 'q'}, systems: {gba: {bindings: {l: 's', r: 'a'}}}}
+  const user = structuredClone(healthy)
+  user.systems.gb = {bindings: {l: 'v'}}
+  user.systems.gbc = {bindings: {a: 'q'}}
+  const before = structuredClone(user)
+  const result = resolveSettingsV2({user})
+  assert.deepEqual(result.actual, resolveSettingsV2({user: healthy}).actual)
+  assert.deepEqual(result.inactiveErrors, [
+    {scope: 'user', system: 'gb', field: 'bindings.l', code: 'invalid'},
+    {scope: 'user', system: 'gbc', field: 'bindings.a', code: 'invalid'}
+  ])
+  assert.throws(() => resolveSettingsV2({user}, {}, 'gb'), {scope: 'user', field: 'bindings.l'})
+  const edited = editSettingsV2({user}, {scope: 'user', changes: {volume: 30}})
+  assert.deepEqual(edited, {...before, volume: 30})
+  assert.deepEqual(user, before)
+  const valid = {systems: {gbc: {bindings: {a: 'v'}}}}
+  const shared = key => editSettingsV2({user: valid}, {scope: 'shared', changes: {bindings: {mute: key}}})
+  assert.throws(() => shared('v'), {code: 'ESETTING', scope: 'user'})
+  assert.deepEqual(shared('k'), {...valid, bindings: {mute: 'k'}})
+  assert.throws(() => editSettingsV2({}, {system: 'gb', scope: 'shared', changes: {bindings: {mute: 'a'}}}),
+    {code: 'ESETTING', scope: 'user'})
+  const malformed = resolveSettingsV2({user: {systems: {gb: null, nes: {}}}})
+  assert.deepEqual(malformed.inactiveErrors.map(error => error.system), ['gb', 'nes'])
+  for (const [id, block] of [['gb', null], ['nes', {}]]) {
+    const user = {systems: {[id]: block}}
+    assert.throws(() => editSettingsV2({user}, {scope: 'shared', changes: {bindings: {mute: 'k'}}}),
+      {field: 'systems.' + id})
+  }
+})
+
+test('v2 uses keys freed by inherited user controls when reading and editing a flat game', () => {
+  const legacy = (scope, bindings) => decodeSettingsV2(
+    Buffer.from(JSON.stringify({version: 1, overrides: {bindings}})), scope)
+  const user = legacy('user', {a: 'v', mute: 'k', detach: 'D'})
+  const game = legacy('game', {a: 'm', b: 'Z', detach: 'Q'})
+  const {actual, source} = resolveSettingsV2({user, game})
+  assert.equal(actual.bindings.a, 'm')
+  assert.equal(actual.bindings.b, 'z')
+  assert.equal(actual.bindings.detach, 'q')
+  assert.equal(source.bindings.detach, 'game')
+  assert.deepEqual(editSettingsV2({user, game}, {scope: 'game', changes: {bindings: {a: 'V', detach: 'd'}}}),
+    {bindings: {b: 'Z'}})
+  assert.equal(resolveSettingsV2({user}).actual.bindings.detach, 'd')
+})
+
+test('v2 identifies the colliding console override in either host shortcut order', () => {
+  for (const [shared, local] of [['statusRow', 'mute'], ['mute', 'statusRow']]) {
+    const systems = {gb: {bindings: {[local]: 'k'}}}
+    const bindings = {[shared]: 'K'}
+    const user = {systems, bindings}
+    assert.deepEqual(resolveSettingsV2({user}).inactiveErrors, [
+      {scope: 'user', system: 'gb', field: 'bindings.' + local, code: 'invalid'}
+    ])
+    assert.throws(() => resolveSettingsV2({user}, {}, 'gb'), {field: 'bindings.' + local})
+    assert.throws(() => editSettingsV2({user: {systems}}, {scope: 'shared', changes: {bindings}}),
+      {field: 'systems.gb.bindings.' + local})
+  }
 })
