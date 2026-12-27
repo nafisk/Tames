@@ -5,8 +5,8 @@ import fs from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
-import {openRunner as installedRunner,openView} from '../../src/app/controller.mjs'
-import {candidateBuild,expectedBuild} from '../../src/systems/mgba/compat.mjs'
+import {openPlayerRunner as openRunner,openView} from '../../src/app/controller.mjs'
+import {candidateBuild as build} from '../../src/systems/mgba/compat.mjs'
 import {frameDelivery} from '../../src/runtime/frames.mjs'
 import {presentFirst} from '../../src/app/startup.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
@@ -20,9 +20,7 @@ export function verifyReportedTiming(info, build) {
   assert.ok(Math.abs(info.fps/(16777216/280896)-1)<=.0001)
 }
 
-export async function measurePlay({candidate=false}={}) {
-  const openRunner=candidate ? (await import('../../tests/fixtures/candidate-runner.mjs')).openRunner : installedRunner
-  const build=candidate ? candidateBuild : expectedBuild
+export async function measurePlay() {
   const root=fs.mkdtempSync(join(tmpdir(),'tames-timing-'))
   let view,runner,delivery
   try {

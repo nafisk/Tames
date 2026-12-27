@@ -14,7 +14,7 @@ import {cartridgeEvidence, inspectCartridge} from '../../src/data/storage/portab
 import {keypadLog, keypadRom} from '../fixtures/keypad.mjs'
 import {mgba, openGame, restoreCheckpoint} from '../fixtures/mgba.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
-import {openRunner} from '../../src/app/controller.mjs'
+import {openRunner} from '../fixtures/legacy-runner.mjs'
 import {presentToMemory} from '../fixtures/presentation.mjs'
 import {initializeIndex} from '../../src/data/storage/index.mjs'
 import {readGeneration} from '../../src/data/storage/read.mjs'

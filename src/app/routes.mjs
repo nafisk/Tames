@@ -52,10 +52,11 @@ export function playSession(game, {pane, now = () => performance.now(), videoFor
 // Only a live save failure may send a recover command to the player.
 // Offline recovery holds its own lock until the page leaves the stack.
 export async function recoveryMenu({root=home,entry,report,runner,back='library',inspectOnly=false,
-  open=recoveryOwner,advice}={}) {
+  open=recoveryOwner,advice,recoverHistory,present}={}) {
   let owner,info
   if (!runner && entry?.game && !['busy','no-history','missing-game','setup'].includes(report?.reason)) {
     try {
+      if (recoverHistory) return await recoverHistory({root,entry,back,inspectOnly,present})
       owner=open(root,entry,{inspectOnly})
       info=await owner.ready
       if (info.report.reason==='new') report??=recoveryFailure(entry.legacy?'conflict':'missing-checkpoint')
@@ -129,9 +130,10 @@ export function navigation({root = home, flags, context, open, changed, refresh,
   }
   async function recovery(entry, report, live = false) {
     await dispose()
-    const {runner} = context()
+    const {runner,presentPosition} = context()
     owner = await recoveryMenu({
       root, entry, report, advice:guidance?.recovery, runner: live ? runner : undefined,
+      recoverHistory:pages.recoverHistory, present:presentPosition,
       inspectOnly: !!runner && !live, back: entry ? 'library' : parent()
     })
     return owner
@@ -246,7 +248,10 @@ export function navigation({root = home, flags, context, open, changed, refresh,
       case 'recovery':
         if (action.entry) pending = {kind:'play', id: action.entry.game.system + ':' + action.entry.game.digest, flags}
         return recovery(action.entry, action.report, !!play && !action.entry)
-      case 'retry': return launch(pending ?? {kind:'auto', flags})
+      case 'retry':
+        if (action.recovered && pages.recoveredPlay && pending?.kind !== 'open')
+          return route(pages.recoveredPlay(root,action,pending?.paused))
+        return launch(pending ?? {kind:'auto', flags})
       default: throw Error('Unknown menu command.')
     }
   }

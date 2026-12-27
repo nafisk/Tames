@@ -146,7 +146,7 @@ export async function candidateRecovery({root, entry, systems, run, present, bac
 // short-lived child owns the game until confirmation or cancellation.
 export function recoveryOwner(root,entry,{inspectOnly=false}={}) {
   const identity=boundaryIdentity(entry.game,resolveSystem(entry.game.system).defaultBuildId)
-  const child=fork(new URL('./v1-entry.mjs',import.meta.url),['recovery'],{execArgv:['--experimental-ffi'],
+  const child=fork(new URL('./app.mjs',import.meta.url),['recovery'],{execArgv:['--experimental-ffi'],
     stdio:['ignore','ignore','ignore','ipc'],serialization:'advanced'})
   let pending,closed=false
   const exit=Promise.withResolvers()

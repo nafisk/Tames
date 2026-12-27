@@ -82,7 +82,9 @@ function measurement({view, probes = terminalProbes(), events = process,
     let reading = await sample(token)
     if (stopped || epoch !== token) return
     const changed = !fresh && last?.state.pixels && !samePixels(last.state.pixels, reading.pixels)
-    if (reading.pixels !== 'untested' && (retain ? changed : !matches(reading, dimensions))) {
+    // A resize can update the renderer's pixel dimensions in place. Rebuilding
+    // a matching renderer would drop the alternate screen and delay the repaint.
+    if (reading.pixels !== 'untested' && (!retain || changed) && !matches(reading, dimensions)) {
       await reset(dimensions)
       if (stopped || epoch !== token) return
       reading = await sample(token)

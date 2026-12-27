@@ -1,5 +1,7 @@
-import {existsSync, lstatSync, readdirSync} from 'node:fs'
+import {existsSync, lstatSync, readdirSync, realpathSync} from 'node:fs'
 import {dirname, extname, join, resolve as absolute} from 'node:path'
+import {sessionParts} from '../data/session.mjs'
+import {inspectIndexesV2} from '../data/storage/index.mjs'
 import {directoryBrowser} from '../data/library/directory.mjs'
 import {home} from '../data/root.mjs'
 import {editCatalogV2, gameKey, peekCatalog as peek, previewCatalogV2} from '../data/library/catalog.mjs'
@@ -14,6 +16,7 @@ import {inspectBuild,inspectCandidateBuild} from './probe.mjs'
 import {registry,systems} from '../systems/registry.mjs'
 import {reconcileLibrary,withCatalogWriter} from './reconcile.mjs'
 import {openVerified} from './controller.mjs'
+import {candidateRecovery} from './recovery.mjs'
 import {homeMenu, homeShortcuts, repairMenu} from '../ui/screens/home.mjs'
 import {menuShortcuts} from '../ui/menu.mjs'
 import {candidatePauseMenu} from '../ui/screens/pause.mjs'
@@ -236,6 +239,18 @@ export function launchPagesV2({systems = registry, inspectCore = inspectCandidat
     return result
   }
   return {...pages,resolve,openMenu,
+    recoverHistory:options => candidateRecovery({systems,...options,...pages.positions}),
+    recoveredPlay(root,{entry,ref},paused) {
+      const {game} = entry
+      // The owner has released its lock. Pin the returned reference so launch
+      // checks it again against the current revision under the runner's lock.
+      try {
+        const {current} = inspectIndexesV2(join(realpathSync(root),...sessionParts(game)),game)
+        if (ref && current.automatic.ref?.id === ref.id && current.automatic.ref.hash === ref.hash)
+          return {kind:'play',id:game.system+':'+game.digest,revision:current.revision,ref,paused}
+      } catch {}
+      return {kind:'library',system:game.system,selected:gameKey(game),notice:'Review the current saves before playing.'}
+    },
     findGame(entry,root = home,changed) {
       const {system} = entry.game
       const extensions = [systems.profile(system).extension]

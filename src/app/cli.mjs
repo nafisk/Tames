@@ -1,4 +1,5 @@
 import {basename, extname} from 'node:path'
+import {v2Registry} from '../systems/registry.mjs'
 
 function usage(message) {
   throw Object.assign(Error(message + ' Run tames --help for usage.'), {code: 'EUSAGE'})
@@ -19,7 +20,7 @@ function gamePath(value, extensions) {
 // Parse argv before importing the emulator, reading a file or using the TTY.
 // The shell already split arguments. Never join, expand or evaluate them.
 export function parseCommand(args, launcher = 'tames') {
-  return parse(args, launcher)
+  return parseCandidateCommand(args, launcher, v2Registry)
 }
 
 export function parseCandidateCommand(args, launcher, registry) {
@@ -61,6 +62,10 @@ function parse(args, launcher, extensions) {
     return {kind: 'config', operation: second}
   }
   const flags = video ? {video} : {}
+  if (!literal && first === 'recover') {
+    if (video || words.length !== 3) usage('Use recover with one .gba file and a separate save folder.')
+    return {kind:'recover', path:gamePath(second), destination:words[2]}
+  }
   if (!literal && first === 'resume') {
     if (words.length !== 2 || !/^[a-z][a-z0-9-]{0,31}:[a-f0-9]{8,64}$/.test(second))
       usage('Use resume with one ID from tames list.')
@@ -85,9 +90,10 @@ function parse(args, launcher, extensions) {
   }
 }
 
-export const help = `Tames — Games for your Terminal
+export const help = `Tames · Games for your Terminal
 
-tames [game.gba | --menu | library | --resume | --resume-paused | resume <id>]
+tames [game.gba | game.zip | --menu | library | --resume | --resume-paused | resume <id>]
+tames recover <game.gba> <new save folder>
 tames [--video blocks] [--test-rom | --preview]
 tames list [--json]   tames doctor [--json]   tames config show|check
 

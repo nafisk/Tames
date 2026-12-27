@@ -13,7 +13,7 @@ import {boundaryIdentity, checksum, fingerprintId} from '../../src/contracts/rec
 import {cartridgeRom, cartridges, clockRom} from '../fixtures/cartridges.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
 import {countResults, suiteInventory} from '../../scripts/suites.mjs'
-import {hardware, installed, playWindows, staged} from '../../scripts/acceptance.mjs'
+import {hardware, installed, playWindows} from '../../scripts/acceptance.mjs'
 
 test('release counts require every selected file and a matching complete total', t => {
   const {root,env} = storageFixture(t)
@@ -41,17 +41,26 @@ test('new runner homes cannot race the legacy player in a parallel test', () => 
     assert.ok(serial.includes(path))
 })
 
+import {layoutAt,verifyLayout} from '../../scripts/verify-layout.mjs'
+
+test('the frozen GBA manifest accepts only the ordered evidence reports', () => {
+  const {retained,added} = layoutAt(106)
+  const files = [...retained,...added]
+  const report = name => 'docs/verification/phase-0/' + name + '.md'
+  assert.throws(() => verifyLayout([...files,report('storage')],106))
+  files.push(report('source'), report('storage'))
+  verifyLayout(files,106)
+  assert.throws(() => verifyLayout([...files, report('extra')],106))
+  assert.throws(() => verifyLayout(files.slice(1),106))
+})
+
 test('release selects every terminal variant and keeps hardware manual', () => {
   const commands = group => group.map(args => args.slice(2).join(' ').split('/').at(-1)).sort()
   assert.deepEqual(commands(installed),[
     'kitty-pty.py','host-pty.py','pane-pty.py','pane-pty.py --home','pane-pty.py --library',
     'matrix-pty.py','library-pty.py','candidate-pty.py','upgrade-pty.py','settings-pty.py',
+    'pane-pty.py --candidate-focus','matrix-pty.py --candidate-focus','import-pty.py','phase-0.mjs',
     'measure.mjs --stall','measure.mjs --play'
-  ].sort())
-  assert.deepEqual(commands(staged),[
-    'pane-pty.py --candidate-focus','matrix-pty.py --candidate-focus','candidate-pty.py --menus',
-    'library-pty.py --picker','settings-pty.py --candidate','import-pty.py','phase-0.mjs',
-    'measure.mjs --play --candidate'
   ].sort())
   assert.deepEqual(hardware.map(args => args.join(' ')).sort(),[
     'python3 -B tests/fixtures/matrix-pty.py --live','node --experimental-ffi tools/checks/measure.mjs --stall --device',
@@ -80,7 +89,20 @@ function checkpoint() {
   } finally { instance.close() }
 }
 
-test('the active library reports the entire native fingerprint and saves it with the checkpoint', () => {
+test('the explicit ABI 3 build leaves the installed bridge and audio alone', () => {
+  const installed = () => ['bridge.dylib','audio.dylib','audio-probe'].map(name => {
+    const file = join(import.meta.dirname, '../../.native', name)
+    return [fs.lstatSync(file).ino, checksum(fs.readFileSync(file))]
+  })
+  const before = installed()
+  const output = execFileSync('sh', ['build-core.sh','--legacy'], {
+    cwd: join(import.meta.dirname, '../..'), encoding:'utf8', maxBuffer:8 << 20
+  })
+  assert.deepEqual(JSON.parse(output.trim().split('\n').at(-1)), expectedBuild)
+  assert.deepEqual(installed(), before)
+})
+
+test('the regression library reports the entire native fingerprint and saves it with the checkpoint', () => {
   const build = nativeBuild()
   assert.deepEqual(build, expectedBuild)
   assert.equal(Object.isFrozen(build), true)
@@ -221,7 +243,7 @@ import {abi4Files, stageCandidateInputs, verifyCandidateInputs,
   verifyStagedCandidateInputs} from '../../scripts/inputs.mjs'
 import {verifyCandidateCache} from '../../scripts/build.mjs'
 import {candidateBridgePath, openAdapter, openCandidateAdapter, probeCandidateBuild} from '../../src/systems/mgba/load.mjs'
-import {inspectCandidateBuild, inspectCandidateStage} from '../../src/app/probe.mjs'
+import {inspectBuild, inspectCandidateBuild, inspectCandidateStage} from '../../src/app/probe.mjs'
 import {gbaDescriptor} from '../../src/systems/registry.mjs'
 
 test('the ABI 4 candidate pin is independent of source paths and rejects tampering before compile', t => {
@@ -280,46 +302,47 @@ test('the ABI 4 candidate pin is independent of source paths and rejects tamperi
   assert.equal(verifyCandidateCache(cacheDir, wrong), false)
 })
 
-test('build-core.sh --candidate stages ABI 4 in .native/candidate while preserving ABI 3', async t => {
+test('the default build installs ABI 4 while preserving the separate ABI 3 fixture', async t => {
   const repoRoot = fileURLToPath(new URL('../..', import.meta.url))
-  const abi3Path = join(repoRoot, '.native', 'bridge.dylib')
+  const abi3Path = join(repoRoot, '.native', 'legacy', 'bridge.dylib')
   const abi3Before = checksum(fs.readFileSync(abi3Path))
   assert.deepEqual(nativeBuild(), expectedBuild)
   assert.equal(gbaDescriptor.acceptsBuild(candidateBuild), false)
 
-  const runCandidate = () => {
-    const result = spawnSync('sh', ['build-core.sh', '--candidate'], {
+  const runBuild = () => {
+    const result = spawnSync('sh', ['build-core.sh'], {
       cwd: repoRoot, encoding: 'utf8', maxBuffer: 8 << 20
     })
     assert.ifError(result.error)
     assert.equal(result.status, 0, result.stderr.slice(-1600))
     return result.stdout
   }
-  const firstOut = runCandidate()
+  const firstOut = runBuild()
   const lines = firstOut.trim().split('\n')
   assert.deepEqual(JSON.parse(lines.at(-1)), candidateBuild)
 
-  const secondOut = runCandidate()
+  const secondOut = runBuild()
   assert.match(secondOut, new RegExp('Verified cached mGBA archive ' + fingerprintId(candidateBuild)))
 
-  assert.equal(candidateBridgePath('gba'), join(repoRoot, '.native', 'candidate', 'bridge.dylib'))
+  assert.equal(candidateBridgePath('gba'), join(repoRoot, '.native', 'bridge.dylib'))
   assert.deepEqual(probeCandidateBuild('gba'), {
     system: 'gba', build: candidateBuild, buildId: fingerprintId(candidateBuild)
   })
-  assert.deepEqual(await inspectCandidateBuild(), {
+  assert.deepEqual(await inspectBuild(), await inspectCandidateBuild())
+  assert.deepEqual(await inspectBuild(), {
     status: 'ready', adapter: candidateBuild.adapter,
     revision: candidateBuild.revision.slice(0, 12),
     abi: candidateBuild.abi, serialization: candidateBuild.serialization
   })
 
-  // Installed ABI 3 binary and identity must remain untouched.
+  // The regression binary still has its original identity.
   assert.equal(checksum(fs.readFileSync(abi3Path)), abi3Before)
   assert.deepEqual(nativeBuild(), expectedBuild)
 
   // Candidate stage probe rejects traversal, symlinks, non-private dirs and swapped ABI 3 libraries.
   for (const bad of ['..', 'bridge.dylib', 'build.12345678/../', '/tmp/build.12345678', {}, null])
     await assert.rejects(inspectCandidateStage(bad), /Invalid build stage/)
-  const stage = fs.mkdtempSync(join(repoRoot, '.native', 'candidate', 'build.ab'))
+  const stage = fs.mkdtempSync(join(repoRoot, '.native', 'build.ab'))
   t.after(() => {
     try { fs.chmodSync(stage, 0o700) } catch {}
     fs.rmSync(stage, {recursive: true, force: true})
@@ -350,14 +373,14 @@ test('a library reporting the right fingerprint without core methods fails the s
   await assert.rejects(inspectCandidateStage(stage.split('/').at(-1)), /incompatible/)
 })
 
-test('only the live ABI 3 bridge keeps the original sound and volume API', () => {
+test('only the ABI 3 fixture keeps the original sound and volume API', () => {
   const inspect = file => execFileSync('nm',['-gU',join(import.meta.dirname,'../../.native',file)],
     {encoding:'utf8'})
-  const live = inspect('bridge.dylib'), sound = inspect('candidate/audio.dylib')
-  assert.match(live,/ _gba_volume$/m)
-  assert.match(live,/ _sound_start$/m)
-  assert.doesNotMatch(live,/ _sound_build$/m)
-  const core = inspect('candidate/bridge.dylib')
+  const legacy = inspect('legacy/bridge.dylib'), sound = inspect('audio.dylib')
+  assert.match(legacy,/ _gba_volume$/m)
+  assert.match(legacy,/ _sound_start$/m)
+  assert.doesNotMatch(legacy,/ _sound_build$/m)
+  const core = inspect('bridge.dylib')
   assert.doesNotMatch(core,/ _(sound_|gba_volume|retro_|tames_)/)
   for (const name of ['build', 'open', 'step', 'seed_cartridge', 'restore'])
     assert.match(core, new RegExp(' _gba_' + name + '$', 'm'))
@@ -365,8 +388,8 @@ test('only the live ABI 3 bridge keeps the original sound and volume API', () =>
   assert.match(sound,/ _sound_capacity$/m)
   assert.match(sound,/ _sound_capacity_bytes$/m)
   assert.match(sound,/ _sound_menu_command$/m)
-  assert.doesNotMatch(live,/ _sound_menu_/m)
-  assert.doesNotMatch(live,/ _sound_capacity/m)
+  assert.doesNotMatch(legacy,/ _sound_menu_/m)
+  assert.doesNotMatch(legacy,/ _sound_capacity/m)
   assert.doesNotMatch(sound,/ _gba_/)
 })
 
@@ -416,16 +439,16 @@ test('ABI 4 preserves ABI 3 v11 state, pictures, battery and clock for identical
 })
 
 
-test('failed candidate staging preserves both bridges and live ABI 3 sound', async t => {
+test('failed updates preserve the installed pair, device probe and ABI 3 fixture', async t => {
   const {root, env} = storageFixture(t)
   const cwd = fs.realpathSync(root)
   const source = join(import.meta.dirname, '../..')
-  const candidate = join(cwd, '.native/candidate')
-  const live = join(cwd, '.native/bridge.dylib'), core = join(candidate, 'bridge.dylib')
-  const cache = '.native/candidate/core-' + fingerprintId(candidateBuild)
-  fs.mkdirSync(candidate, {recursive: true, mode: 0o700})
+  const native = join(cwd, '.native')
+  const legacy = join(native, 'legacy/bridge.dylib'), core = join(native, 'bridge.dylib')
+  const cache = '.native/core-' + fingerprintId(candidateBuild)
+  fs.mkdirSync(join(native, 'legacy'), {recursive: true, mode: 0o700})
   for (const name of ['src', 'scripts', 'native', 'build-core.sh', '.node-version', 'package.json',
-    'package-lock.json', '.native/bridge.dylib', '.native/audio-probe'])
+    'package-lock.json', 'terminal.mjs', '.native/legacy/bridge.dylib'])
     fs.cpSync(join(source, name), join(cwd, name), {recursive: true})
   if (fs.existsSync(join(source, cache))) fs.cpSync(join(source, cache), join(cwd, cache), {recursive: true})
   fs.symlinkSync(join(source, 'node_modules'), join(cwd, 'node_modules'))
@@ -433,28 +456,26 @@ test('failed candidate staging preserves both bridges and live ABI 3 sound', asy
   fs.symlinkSync(join(homedir(), 'Developer/termgba-mgba'), join(cwd, 'Developer/termgba-mgba'))
   env.PATH = cwd + ':' + env.PATH
   const build = (status) => {
-    const result = spawnSync('sh', ['build-core.sh', '--candidate'], {cwd, env, encoding: 'utf8', maxBuffer: 8 << 20})
+    const result = spawnSync('sh', ['build-core.sh'], {cwd, env, encoding: 'utf8', maxBuffer: 8 << 20})
     assert.ifError(result.error)
     assert.equal(result.status, status, result.stderr.slice(-1600))
     return result
   }
   build(0)
   const identify = file => [fs.lstatSync(file).ino, checksum(fs.readFileSync(file))]
-  const installed = () => [live, join(cwd,'.native/audio-probe')].map(identify)
-  const before = installed()
+  const audio = join(native,'audio.dylib')
+  const installed = () => [legacy, core, audio, join(native,'audio-probe')].map(identify)
+  const originalLegacy = checksum(fs.readFileSync(legacy))
   function rejected() {
-    const previous = identify(core)
+    const previous = installed()
     const result = build(1)
-    assert.deepEqual(installed(), before)
-    assert.deepEqual(identify(core), previous)
-    assert.ok(!fs.readdirSync(candidate).some(name => name.startsWith('build.')))
+    assert.deepEqual(installed(), previous)
+    assert.ok(!fs.readdirSync(native).some(name => name.startsWith('build.')))
+    assert.ok(!fs.readdirSync(cwd).some(name => name.startsWith('.native-next.')))
     return result
   }
 
   // A cache hit must still validate the complete sound API before promotion.
-  const audio = join(candidate,'audio.dylib')
-  const soundPair = () => [audio, join(candidate,'audio-probe')].map(identify)
-  const original = soundPair()
   const checkAudio = () => spawnSync(process.execPath,
     ['--experimental-ffi','src/systems/audio.mjs'], {cwd,env,encoding:'utf8'})
   fs.writeFileSync(join(cwd,'cc'), `#!/bin/sh
@@ -466,21 +487,20 @@ case "$*" in
 esac
 `, {mode:0o700})
   rejected()
-  assert.deepEqual(soundPair(),original)
   assert.deepEqual(JSON.parse(checkAudio().stdout),expectedAudioBuild)
   fs.renameSync(join(cwd,'incomplete-audio.dylib'),audio)
   assert.equal(checkAudio().status,1)
   fs.unlinkSync(join(cwd,'cc'))
   assert.match(build(0).stdout,/Verified cached mGBA archive/)
   assert.deepEqual(JSON.parse(checkAudio().stdout),expectedAudioBuild)
-  assert.deepEqual(installed(),before)
+  assert.equal(checksum(fs.readFileSync(legacy)),originalLegacy)
 
   // Keep the genuine build report but omit one runtime entry point.
   fs.writeFileSync(join(cwd, 'cc'), `#!/bin/sh
 set -e
 case "$*" in
   *bridge-v4.c*) /usr/bin/cc -Dgba_seed_cartridge=gba_missing_seed "$@"
-    cp .native/candidate/build.*/bridge.dylib incomplete.dylib ;;
+    cp .native/build.*/bridge.dylib incomplete.dylib ;;
   *) exec /usr/bin/cc "$@" ;;
 esac
 `, {mode: 0o700})
@@ -493,25 +513,31 @@ esac
   fs.writeFileSync(join(cwd, 'cmake'), '#!/bin/sh\necho rebuilding >&2\nexit 1\n', {mode: 0o700})
   assert.match(rejected().stderr, /rebuilding/)
 
+  const {loadCandidateAudio} = await import(join(cwd, 'src/systems/audio.mjs'))
   const {loadSound} = await import(join(cwd, 'src/systems/mgba/load.mjs'))
-  const {lib, functions: sound} = loadSound()
-  try {
-    assert.equal(sound.sound_start(1, 65536, 50, 1), 0)
-    const pcm = Buffer.alloc(4096 * 4), output = Buffer.alloc(4)
-    pcm.writeInt16LE(1000)
-    pcm.writeInt16LE(-500, 2)
-    assert.equal(sound.sound_submit(pcm, pcm.length), 0)
-    assert.equal(sound.sound_read(output, 1), 1)
-    assert.deepEqual([output.readInt16LE(), output.readInt16LE(2)], [500, -250])
-  } finally { sound.sound_close(); lib.close() }
+  for (const load of [loadSound, loadCandidateAudio]) {
+    const {lib, functions: sound} = load()
+    try {
+      assert.equal(sound.sound_start(1, 65536, 50, 1), 0)
+      const pcm = Buffer.alloc(4096 * 4), output = Buffer.alloc(4)
+      pcm.writeInt16LE(1000)
+      pcm.writeInt16LE(-500, 2)
+      assert.equal(sound.sound_submit(pcm, pcm.length), 0)
+      assert.equal(sound.sound_read(output, 1), 1)
+      assert.deepEqual([output.readInt16LE(), output.readInt16LE(2)], [500, -250])
+    } finally { sound.sound_close(); lib.close() }
+  }
 
   // Probe in fresh processes so a mapped library cannot mask a swap.
-  const probe = (...args) => spawnSync(process.execPath,
-    ['--experimental-ffi', 'src/app/probe.mjs', ...args, 'gba'], {cwd, env}).status
+  const probe = () => spawnSync(process.execPath,
+    ['--experimental-ffi', 'src/app/probe.mjs', 'gba'], {cwd, env}).status
+  const probeLegacy = () => spawnSync(process.execPath,
+    ['--experimental-ffi', '--input-type=module', '-e',
+      "import {probeBuild} from './src/systems/mgba/load.mjs'; probeBuild('gba')"], {cwd,env}).status
   assert.equal(probe(), 0)
-  assert.equal(probe('--candidate'), 0)
-  fs.renameSync(core, live)
+  assert.equal(probeLegacy(), 0)
+  fs.renameSync(core, legacy)
   fs.renameSync(incomplete, core)
   assert.equal(probe(), 1)
-  assert.equal(probe('--candidate'), 1)
+  assert.equal(probeLegacy(), 1)
 })

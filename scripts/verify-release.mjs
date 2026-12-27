@@ -3,7 +3,7 @@ import {spawnSync} from 'node:child_process'
 import fs from 'node:fs'
 import {homedir, tmpdir} from 'node:os'
 import {join, resolve} from 'node:path'
-import {expectedBuild} from '../src/systems/mgba/compat.mjs'
+import {candidateBuild as expectedBuild} from '../src/systems/mgba/compat.mjs'
 import {verifyCandidateInputs, verifyNativeInputs} from './inputs.mjs'
 import {countResults} from './suites.mjs'
 import {inventory, playWindows} from './acceptance.mjs'
@@ -76,7 +76,7 @@ function exercise(name, commands) {
     const begin = performance.now()
     const result = check(name+' '+args.join(' '),...args)
     if (args.includes('--play')) {
-      const abi = args.includes('--candidate') ? 4 : 3
+      const abi = 4
       for (const {speed,frames,elapsed} of playWindows(result, performance.now()-begin, abi)) {
         console.log(speed+'× '+frames+' frames in '+Math.round(elapsed)+' ms')
       }
@@ -123,7 +123,7 @@ try {
         report.build.revision!==expectedBuild.revision.slice(0,12)) throw new Failure('wrong candidate')
   }
   const node=['node','--experimental-ffi','--test','--test-reporter=./scripts/suites.mjs']
-  const built=count('candidate build tests',[build],...node,build)
+  const built=count('installed and legacy build tests',[build],...node,build)
   // Scan both built ABIs before the upgrade suites stage historical players.
   check('source and native content','node','scripts/inspect-content.mjs')
   const first=count('legacy and launch tests',serial,...node,'--test-concurrency=1',...serial)
@@ -132,7 +132,6 @@ try {
   console.log((built+first+rest+installation)+' tests passed across '+(2+serial.length+parallel.length)+' files')
   check('npm run test:pcm','npm','run','test:pcm')
   exercise('Installed',plan.installed)
-  exercise('Staged',plan.staged)
   stage='release input drift'
   if (inventory(source).sha256!==plan.sha256) throw new Failure('release inputs changed')
   console.log(plan.hardware.length+' hardware commands excluded from automation')

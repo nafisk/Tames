@@ -7,7 +7,8 @@ import fs from 'node:fs'
 import {homedir} from 'node:os'
 import {join} from 'node:path'
 import {storageFixture} from '../fixtures/storage.mjs'
-import {expectedBuild} from '../../src/systems/mgba/compat.mjs'
+import {candidateBuild} from '../../src/systems/mgba/compat.mjs'
+import {expectedAudioBuild} from '../../src/systems/audio-compat.mjs'
 import {fingerprintId, checksum} from '../../src/contracts/records.mjs'
 import {inventory} from '../../scripts/acceptance.mjs'
 
@@ -50,22 +51,29 @@ test('source install keeps both launchers usable through bad inputs and an inter
   ok(build('--audio-probe'))
   assert.equal(fs.existsSync(native('bridge.dylib')),false)
   assert.match(ok(run(native('audio-probe'),[])),/^(available|no-output)\n$/)
+  fs.chmodSync(native(),0o755)
   assert.match(ok(build()),/mgba_libretro/)
-  const bridge=()=>checksum(fs.readFileSync(native('bridge.dylib')))
+  assert.equal(fs.lstatSync(native()).mode & 0o777,0o700)
+  const installed=()=>['bridge.dylib','audio.dylib','audio-probe'].map(name=>
+    [fs.lstatSync(native(name)).ino,checksum(fs.readFileSync(native(name)))])
   function verify(previous) {
-    if (previous) assert.equal(bridge(),previous)
+    if (previous) assert.deepEqual(installed(),previous)
+    for (const dir of ['legacy','candidate']) assert.equal(fs.existsSync(native(dir)),false)
+    const probe=script=>JSON.parse(ok(run(process.execPath,['--experimental-ffi',...script])))
+    assert.deepEqual(probe(['src/app/probe.mjs','gba']),candidateBuild)
+    assert.deepEqual(probe(['src/systems/audio.mjs']),expectedAudioBuild)
     for (const name of ['tames','termgba']) {
       const path=native('bin',name)
-      assert.match(ok(run(path,['--help'])),/Games for your Terminal/)
-      const report=JSON.parse(ok(run(path,['doctor','--json'])))
-      assert.equal(report.build.revision,expectedBuild.revision.slice(0,12))
-      assert.equal(report.build.abi,expectedBuild.abi)
+      assert.match(ok(run(path,['--help'],{cwd:root})),/Games for your Terminal/)
+      const report=JSON.parse(ok(run(path,['doctor','--json'],{cwd:root})))
+      assert.equal(report.build.revision,candidateBuild.revision.slice(0,12))
+      assert.equal(report.build.abi,candidateBuild.abi)
     }
     assert.deepEqual(snapshot(),[])
   }
   verify()
   assert.match(ok(build()),/Verified cached mGBA archive/)
-  const archive=native('core-'+fingerprintId(expectedBuild),'mgba_libretro.a')
+  const archive=native('core-'+fingerprintId(candidateBuild),'mgba_libretro.a')
   const good=fs.readFileSync(archive)
   fs.writeFileSync(archive,'stale object')
   const rebuilt=ok(build())
@@ -73,7 +81,7 @@ test('source install keeps both launchers usable through bad inputs and an inter
   assert.equal(fs.readFileSync(archive,'utf8'),'stale object')
   verify()
   fs.writeFileSync(archive,good)
-  const previous=bridge()
+  const previous=installed()
   const compat=file('src','systems','mgba','compat.mjs')
   const original=fs.readFileSync(compat,'utf8')
   fs.writeFileSync(compat,original.replace('tamesPrefix -= skip;', 'tamesPrefix -= 0;'))
@@ -83,17 +91,39 @@ test('source install keeps both launchers usable through bad inputs and an inter
   fs.writeFileSync(compat,original)
   verify(previous)
 
+  const sound=file('native/audio/v2/sound.c')
+  const pinned=fs.readFileSync(sound)
+  fs.appendFileSync(sound,'\n')
+  const changed=build()
+  assert.notEqual(changed.status,0)
+  assert.match(changed.stderr,/audio fingerprint/)
+  fs.writeFileSync(sound,pinned)
+  verify(previous)
+
   const bin=join(root,'interrupt')
   fs.mkdirSync(bin)
   fs.writeFileSync(join(bin,'cc'),`#!/bin/sh
 case "$*" in
-  *-dynamiclib*) echo interrupted >&2; kill -TERM "$PPID"; exit 1 ;;
+  *bridge-v4.c*) echo interrupted >&2; kill -TERM "$PPID"; exit 1 ;;
   *) exec /usr/bin/cc "$@" ;;
 esac
 `,{mode:0o700})
-  const interruption=run('sh',['build-core.sh'],{env:{...settings,PATH:bin+':'+settings.PATH}})
-  assert.notEqual(interruption.status,0)
-  assert.match(interruption.stderr,/interrupted/)
-  verify(previous)
-  assert.ok(!fs.readdirSync(native()).some(name=>name.startsWith('build.')))
+  function interrupt() {
+    const result=run('sh',['build-core.sh'],{env:{...settings,PATH:bin+':'+settings.PATH}})
+    assert.notEqual(result.status,0)
+    assert.match(result.stderr,/interrupted/)
+    verify(previous)
+    assert.ok(!fs.readdirSync(native()).some(name=>name.startsWith('build.')))
+    assert.ok(!fs.readdirSync(cwd).some(name=>name.startsWith('.native-next.')))
+  }
+  interrupt()
+  fs.unlinkSync(join(bin,'cc'))
+  // Interrupt after audio has moved into the next installation, before the bridge.
+  fs.writeFileSync(join(bin,'mv'),`#!/bin/sh
+case "$*" in
+  */work/bridge.dylib*) echo interrupted >&2; kill -TERM "$PPID"; exit 1 ;;
+  *) exec /bin/mv "$@" ;;
+esac
+`,{mode:0o700})
+  interrupt()
 })

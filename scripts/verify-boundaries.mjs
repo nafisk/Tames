@@ -11,7 +11,7 @@ const loader = 'src/systems/mgba/load.mjs'
 const stagedRunner = 'tests/fixtures/slot-launch.mjs'
 const stagedTrial = 'tests/fixtures/compatibility-trial.mjs'
 const callers = new Set([stagedRunner, stagedTrial, 'src/runtime/runner-entry.mjs','src/runtime/trial.mjs','src/app/probe.mjs'])
-const runnerCallers = new Set(['src/app/v1-entry.mjs','tools/checks/measure.mjs'])
+const runnerCallers = new Set(['src/app/controller.mjs','tools/checks/measure.mjs'])
 const forbidden = {
   ui:['app','terminal','runtime','data','systems'],
   runtime:['app','ui','terminal'],
@@ -62,7 +62,7 @@ function dependencies(file, code) {
     if (!/^\.{1,2}\//.test(spec) || !/\.m?js$/.test(spec)) fail('Unresolved module ' + spec)
     const to = join(dirname(file),spec)
     if (to.startsWith('../')) fail('Module outside source')
-    if (to === audioLoader && (![stagedRunner,'src/app/probe.mjs','src/app/menu-audio.mjs'].includes(file) || kind !== 'dynamic'))
+    if (to === audioLoader && (![stagedRunner,'src/runtime/runner-entry.mjs','src/app/probe.mjs','src/app/menu-audio.mjs'].includes(file) || kind !== 'dynamic'))
       fail('Unauthorized sound loader caller')
     if (to === loader && (!callers.has(file) || kind !== 'dynamic')) fail('Unauthorized loader caller')
     if (to === 'src/runtime/runner-entry.mjs' && !runnerCallers.has(file))
@@ -120,8 +120,8 @@ function dependencies(file, code) {
 function reentry(from,{to,kind}) {
   if (from === to) return (kind === 'worker' && [stagedRunner,'src/data/preview.mjs','src/app/menu-audio.mjs'].includes(from)) ||
     (kind === 'fork' && from === 'src/runtime/trial.mjs')
-  return kind === 'fork' && to === 'src/app/v1-entry.mjs' &&
-    ['src/app/controller.mjs','src/app/recovery.mjs','src/app/reconcile.mjs'].includes(from)
+  return kind === 'fork' && to === 'src/app/app.mjs' &&
+    ['src/app/recovery.mjs','src/app/reconcile.mjs'].includes(from)
 }
 
 export function verifyBoundaries(files) {

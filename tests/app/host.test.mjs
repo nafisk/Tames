@@ -10,12 +10,16 @@ import {memoryPaint} from '../fixtures/presentation.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
 import {gba} from '../../src/systems/profile.mjs'
 import {systems} from '../../src/systems/registry.mjs'
-import {openVerified,openView} from '../../src/app/controller.mjs'
+import {openPlayerRunner,openVerified,openView} from '../../src/app/controller.mjs'
+import {runApplicationV2} from '../../src/app/application.mjs'
+import {playerServices} from '../../src/app/app.mjs'
 import {switchGame} from '../../src/app/switch.mjs'
 import {capability} from '../../src/systems/adapter.mjs'
-import {peekCatalog} from '../../src/data/library/catalog.mjs'
+import {peekCatalog,peekCatalogV2} from '../../src/data/library/catalog.mjs'
+import {inspectIndexesV2} from '../../src/data/storage/index.mjs'
+import {recoveryFailure} from '../../src/data/storage/recovery.mjs'
 import {resolveSettings} from '../../src/data/settings.mjs'
-import {playSession} from '../../src/app/routes.mjs'
+import {navigation,playSession} from '../../src/app/routes.mjs'
 import {leaveDecision} from '../../src/ui/screens/pause.mjs'
 import {paintScreen} from '../../src/ui/screen.mjs'
 import {checksum} from '../../src/contracts/records.mjs'
@@ -211,4 +215,149 @@ test('OpenTUI and memory replay the same GBA, snapshot-free console and resumed 
   const terminal=await replay(t,true)
   assert.deepEqual(terminal,headless)
   t.diagnostic(JSON.stringify({pictures:terminal.frames.length,...terminal.trace}))
+})
+
+test('installed recovery confirms an earlier picture and reopens the selected library position', async t => {
+  const f = storageFixture(t)
+  const root = fs.realpathSync(f.dir), path = join(f.root,'History.gba')
+  fs.writeFileSync(path,keypadRom({animate:true}))
+  const {pages,openRunner} = await playerServices()
+  const flags = {video:'blocks'}, pictures = []
+  const open = async request => {
+    const game = await openVerified(request,{root,resolve:pages.resolve,openRunner,scripted:true,
+      audioSink:'silent',pane:{epoch:1},view:{request:(_,message) => memoryPaint(message)}})
+    if (game.runner) t.after(() => game.runner.disconnect())
+    return game
+  }
+  const started = await open({kind:'open',path,flags})
+  assert.equal(started.screen,'game')
+  await started.runner.request('advance',{},180)
+  assert.equal((await started.runner.close()).code,0)
+  const [entry] = peekCatalogV2(root).entries
+  const index = () => inspectIndexesV2(join(root,'games','gba',entry.game.digest),entry.game).current
+  const before = index()
+  const context = {presentPosition(picture) {
+    pictures.push(picture.frameNumber)
+    const pending = {...picture,action:'frame',kind:'first',epoch:1,paneRevision:1,geometry:1,sequence:1,ticket:1}
+    return {pending,receipt:memoryPaint(pending)}
+  }}
+  const nav = navigation({root,pages,flags,open,context:() => context})
+  t.after(() => nav.dispose())
+  const press = (page,name) => page.handle({type:'ui',key:{name}})
+  const initial = await nav.initial({kind:'auto',flags},{screen:'recovery',entry,report:recoveryFailure('conflict')})
+  assert.equal(initial.model.items[1].id,'position-0')
+  assert.equal((await press(initial,'return')).kind,'library')
+  assert.deepEqual(index(),before)
+  context.runner = {request:assert.fail}
+  const inspect = await nav.route({kind:'recovery',entry})
+  assert.deepEqual(inspect.model.items.map(item => item.id),['cancel','inspect','copy'])
+  await inspect.handle({type:'cancel'})
+  delete context.runner
+  const page = await nav.route({kind:'recovery',entry})
+  press(page,'down')
+  const field = press(page,'return')
+  const backup = join(f.root,'backup')
+  await field.handle({type:'paste',text:backup})
+  const confirm = await press(field,'return')
+  assert.equal(confirm.model.items[confirm.model.selected].id,'cancel')
+  assert.deepEqual(pictures,[])
+  press(confirm,'down')
+  const retry = await press(confirm,'return')
+  assert.equal(retry.recovered,true)
+  assert.deepEqual(retry.ref,before.histories[0].previous)
+  assert.deepEqual(pictures,[started.first.status.frameNumber])
+  assert.ok(fs.existsSync(join(backup,'game','game.json')))
+  const resumed = await nav.route(retry)
+  assert.equal(resumed.screen,'game')
+  assert.equal(resumed.first.status.frameNumber,pictures[0])
+  assert.deepEqual(index().automatic.ref,retry.ref)
+  assert.equal((await resumed.runner.close()).code,0)
+})
+
+test('installed live save failure retries on the running game', async t => {
+  const {pages} = await playerServices()
+  const calls = []
+  const runner = {request(type,data) { calls.push([type,data.action]); return {saves:{closed:false}} }}
+  const nav = navigation({pages,context:() => ({runner,play:{}}),open:assert.fail})
+  t.after(() => nav.dispose())
+  const page = await nav.recovery(undefined,recoveryFailure('save-failed'),true)
+  assert.equal(page.model.failed,true)
+  assert.equal((await page.handle({type:'ui',key:{name:'return'}})).kind,'recovered')
+  assert.deepEqual(calls,[['recover','retry']])
+})
+
+test('paused v2 slot changes require the live view and reopen the exact position before detach',
+  {timeout:30000}, async t => {
+  const {root,dir} = storageFixture(t)
+  const rom = keypadRom({animate:true}), path = join(root,'Slot test.gba')
+  fs.writeFileSync(path,rom)
+  const fd = fs.openSync(join(root,'terminal'),'wx')
+  let view, runner
+  try { view = await openView({fd,width:80,height:24}) }
+  finally { fs.closeSync(fd) }
+  const live = Promise.withResolvers(), done = Promise.withResolvers(), pictures = []
+  const flags = {video:'blocks'}
+  const app = runApplicationV2({kind:'open',path,flags}, {
+    root:dir, openRunner:openPlayerRunner, scripted:true, audioSink:'silent', observe:live.resolve,
+    pages:{resolve:() => ({screen:'ready',system:'gba',rom,root:dir,route:{path,direct:true,flags}})},
+    openSession({pane}) {
+      const measured = Promise.resolve().then(() =>
+        pane.report({epoch:1,source:'kitty',protocol:'blocks',state:view.ready}))
+      return {measured,closed:done.promise,force:() => done.resolve({clean:false}),setRunner() {},
+        view:{async request(type,pending) {
+          const receipt = await view.request(type,pending)
+          if (runner && pending.kind === 'first') {
+            pictures.push([pending.frameNumber,hash(pending.frame.pixels),pending.video])
+            if (pictures.length === 1) return {...receipt,branch:'stale'}
+          }
+          return receipt
+        }}}
+    }
+  })
+  t.after(async () => {
+    done.resolve({clean:true})
+    await runner?.disconnect()
+    await view.disconnect()
+    await app
+  })
+  const {game,play} = await Promise.race([live.promise,app.then(() => assert.fail('Launch failed.'))])
+  runner = game.runner
+  play.focus.show('pause')
+  const read = () => play.slots({action:'read'})
+  async function change(action, extra = {}, expected = 'completed') {
+    const {stamp,revision} = await read()
+    const result = await play.slots({action,confirmed:action,stamp,revision,...extra})
+    assert.equal(result.status,expected,action)
+    assert.deepEqual(play.status.reasons,['menu'])
+    assert.equal(play.audio.volume,37)
+    return play.status
+  }
+  async function pause(at) {
+    const {status,result:{frame}} = await runner.request('advance',{},at)
+    await runner.request('event',{type:'menu'})
+    return [status.frameNumber,hash(frame.pixels),'Blocks']
+  }
+  const first = await pause(120)
+  await play.preferences({op:'edit',scope:'game',field:'volume',value:37})
+  await change('save',{number:4,name:'Fourth'},'committed')
+  const saved = await read()
+  assert.deepEqual(saved.game,game.game)
+  assert.ok(saved.size && saved.bytes > saved.size && saved.slots[3].capturedAt > 0)
+  await runner.request('event',{type:'resume'})
+  const second = await pause(450)
+  assert.notEqual(first[0],second[0])
+  assert.equal((await change('load',{number:4},'unavailable')).frameNumber,second[0])
+  assert.equal((await read()).undo,null)
+  assert.equal((await change('load',{number:4})).frameNumber,first[0])
+  assert.equal((await change('undo')).frameNumber,second[0])
+  assert.equal((await change('reset')).activeMs,0)
+  assert.equal((await read()).preReset.frameNumber,second[0])
+  assert.equal((await change('restore')).frameNumber,second[0])
+  assert.equal((await read()).preReset,null)
+  assert.deepEqual(pictures.slice(0,3),[first,first,second])
+  assert.equal(pictures.length,5)
+  assert.deepEqual(pictures[4],second)
+  assert.equal(hash((await runner.request('picture',{geometry:1})).result.pixels),second[1])
+  assert.equal((await runner.close()).code,0)
+  assert.equal(runner.receipt.outcome,'committed')
 })

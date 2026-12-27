@@ -5,7 +5,7 @@ import {setTimeout as delay} from 'node:timers/promises'
 import {mkdtempSync, rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {openRunner} from '../../tests/fixtures/candidate-runner.mjs'
+import {openPlayerRunner as openRunner} from '../../src/app/controller.mjs'
 import {presentToMemory} from '../../tests/fixtures/presentation.mjs'
 import {audioRom} from './audio-fixture.mjs'
 

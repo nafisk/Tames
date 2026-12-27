@@ -1,7 +1,7 @@
 import {fork} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
 import {checkBoundary, checkGame, checkRunnerFields} from '../contracts/records.mjs'
-import {registry} from '../systems/registry.mjs'
+import {v2Registry} from '../systems/registry.mjs'
 
 const monotonic = () => Number(process.hrtime.bigint()) / 1e6
 
@@ -17,10 +17,11 @@ export function runnerFactory(systems, spawn, {allowSlot = false} = {}) {
   return options => connect(systems, spawn, options, allowSlot)
 }
 
-export const openRunner = runnerFactory(registry, (args, options) =>
-  fork(new URL('./v1-entry.mjs', import.meta.url), args, options))
+export const openPlayerRunner = runnerFactory(v2Registry, (args, options) =>
+  fork(new URL('../runtime/runner-entry.mjs', import.meta.url), args, options), {allowSlot:true})
+export const openRunner = openPlayerRunner
 
-async function connect(systems, spawn, {purpose = 'play', scripted = false, onSaveFailure, ...options}, allowSlot) {
+async function connect(systems, spawn, {purpose = 'play', scripted = false, onSaveFailure, presentPosition, ...options}, allowSlot) {
   if (!['play', 'recovery'].includes(purpose)) throw RangeError('Invalid runner purpose.')
   checkRunnerFields(options,allowSlot)
   const {system = 'gba', rom} = options
@@ -67,12 +68,33 @@ async function connect(systems, spawn, {purpose = 'play', scripted = false, onSa
     return closed
   }
   child.on('error', () => child.pid ? stop() : ended(null, null))
+  async function paintSlot(request, picture) {
+    let proof
+    try {
+      if (!closing && picture?.session === session) proof = await presentPosition?.(picture)
+    } catch {
+      // No receipt cancels publication. The worker reopens the frozen source.
+    }
+    if (!child.connected || !pending.has(request.sequence)) return
+    try {
+      child.send({...request, type:'slot-receipt', proof:closing ? undefined : proof},
+        error => { if (error) stop() })
+    } catch { stop() }
+  }
   child.on('message', reply => {
     if (reply?.type === 'save-failure' && reply.session === session && reply.branch === branch) {
       onSaveFailure?.(reply)
       return
     }
     const op = pending.get(reply?.sequence)
+    if (reply?.type === 'slot-picture') {
+      if (allowSlot && op?.request.action === 'slots' && !op.painting &&
+          reply.session === session && reply.branch === branch) {
+        op.painting = true
+        void paintSlot(op.request, reply.picture)
+      }
+      return
+    }
     if (!op || !matchesReply(op.request, reply)) return
     pending.delete(reply.sequence)
     if (reply.type === 'failure') op.reject(Object.assign(Error(reply.message), reply))

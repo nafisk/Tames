@@ -86,7 +86,7 @@ async function candidatePaneFixture(t) {
   const view = {async request(action, data) {
     calls.push(action)
     if (action === 'resize' || action === 'recreate') columns = data.width
-    if (action === 'recreate') pixels = screen.pixels
+    if (action === 'recreate' || (action === 'resize' && screen.livePixels)) pixels = screen.pixels
     const state = {columns, rows:24, pixels:{width:pixels, height:384}}
     const width = screen.pixels
     if (held?.action === action) {
@@ -163,6 +163,15 @@ test('candidate resizes the grid in place and rebuilds once for a pixel-only cha
   assert.equal(changed.pixels.width, 720)
   assert.deepEqual(changed.state.pixels, changed.pixels)
   assert.deepEqual(calls, ['control', 'reply', 'info', 'recreate', 'control', 'reply', 'info'])
+})
+
+test('a matching grid and pixel resize keeps the live renderer', async t => {
+  const {pane, screen, calls} = await candidatePaneFixture(t)
+  Object.assign(screen,{columns:100,pixels:800,livePixels:true})
+  const resized = await pane.refresh('resize')
+  assert.equal(resized.state.columns,100)
+  assert.equal(resized.state.pixels.width,800)
+  assert.deepEqual(calls,['resize','control','reply','info'])
 })
 
 test('candidate restores the last published grid after an interrupted resize reverses', async t => {
@@ -287,12 +296,15 @@ function terminalFixture(request, raw = false) {
   return {options, input, restored}
 }
 
+import {expectedAudioBuild} from '../../src/systems/audio-compat.mjs'
+
 test('an unavailable audio device does not prevent a pane report, and no probe means untested', async () => {
   let calls = 0
   for (const supplied of [false, true]) {
     const {options, restored} = terminalFixture(async type => type === 'info' ? {columns:120,rows:41} : undefined)
     delete options.pane.audio
-    if (supplied) options.pane.audio = () => inspectAudio({run:async () => {
+    if (supplied) options.pane.audio = () => inspectAudio({run:async command => {
+      if (command === process.execPath) return {status:'ok',output:JSON.stringify(expectedAudioBuild)}
       ++calls
       return {status:'ok', output:'no-output\n'}
     }})

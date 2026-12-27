@@ -533,7 +533,7 @@ test('both ends of IPC verify system, digest and build locally and reject path i
 })
 
 test('native loader resolves bridges locally, verifies build and ROM identity and refuses path selection', () => {
-  const expectedPath = fileURLToPath(new URL('../../.native/bridge.dylib', import.meta.url))
+  const expectedPath = fileURLToPath(new URL('../../.native/legacy/bridge.dylib', import.meta.url))
   assert.equal(bridgePathFor('gba'), expectedPath)
   assert.equal(bridgePathFor({system: 'gba'}), expectedPath)
   for (const bad of ['gb', 'simulated', '../bridge.dylib', '/tmp/bridge.dylib', 'bridge.dylib',
@@ -626,7 +626,7 @@ function ensureCandidateStaged() {
     try { probeCandidateBuild('gba'); ready = true }
     catch { ready = false }
   }
-  if (!ready) execFileSync('sh', ['build-core.sh', '--candidate'], {cwd: repoRoot, stdio: 'pipe'})
+  if (!ready) execFileSync('sh', ['build-core.sh'], {cwd: repoRoot, stdio: 'pipe'})
   return repoRoot
 }
 

@@ -23,13 +23,13 @@ test('the product has exactly three core entry points and an independent sound l
   assert.ok(graph.get('terminal.mjs').some(edge => edge.kind === 'exec'))
   const sound = 'src/systems/audio.mjs'
   assert.deepEqual([...graph].filter(([,edges]) => edges.some(e => e.to === sound))
-    .map(([file]) => file).sort(), ['src/app/menu-audio.mjs','src/app/probe.mjs','tests/fixtures/slot-launch.mjs'])
+    .map(([file]) => file).sort(), ['src/app/menu-audio.mjs','src/app/probe.mjs','src/runtime/runner-entry.mjs','tests/fixtures/slot-launch.mjs'])
   for (const [file,source] of [
     ['src/app/probe.mjs',"import '../systems/audio.mjs'"],
     ['src/app/menu-audio.mjs',"import '../systems/audio.mjs'"],
     ['src/app/app.mjs',"await import('../systems/audio.mjs')"],
     ['src/runtime/trial.mjs',"await import('../systems/audio.mjs')"],
-    ['src/runtime/runner-entry.mjs',"await import('../systems/audio.mjs')"]
+    ['src/runtime/runner-entry.mjs',"import '../systems/audio.mjs'"]
   ]) assert.throws(() => check({[file]:source,[sound]:''}),/sound loader/)
   const starterImports = [...graph].filter(([,edges]) => edges.some(e => e.to === 'starters/registry.mjs'))
   assert.equal(starterImports.length,0)
@@ -136,33 +136,35 @@ test('trace native opens for passive commands, isolated doctor probe and offline
   }
   for (const args of [['--help'],['list','--json'],['config','show'],['config','check']])
     assert.deepEqual(run('terminal.mjs',...args),[])
-  assert.deepEqual(run('terminal.mjs','doctor','--json'),[
-    {library:'bridge.dylib',script:'probe.mjs',symbols:['gba_build','sound_device_changed']}
-  ])
+  const probes = run('terminal.mjs','doctor','--json')
+  assert.deepEqual(probes.map(row=>row.library).sort(),['audio.dylib','bridge.dylib'])
+  const report = probes.find(row=>row.script==='probe.mjs')
+  assert.ok(report.symbols.includes('gba_build') && !report.symbols.some(s=>s.startsWith('sound_')))
+  assert.ok(probes.find(row=>row.script==='audio.mjs').symbols.includes('sound_build'))
   assert.deepEqual(f.snapshot(),[])
   const opened = run('--input-type=module','-e',`
-    import {openRunner} from './src/app/controller.mjs'
+    import {openRunner} from './tests/fixtures/legacy-runner.mjs'
     import {testRom} from './src/diagnostics/test-rom.mjs'
     const runner = await openRunner({root:process.env.TAMES_HOME,rom:testRom(),scripted:true,audioSink:'offline'})
     await runner.disconnect()
   `)
   const bridge = opened.filter(o => o.library === 'bridge.dylib')
   assert.equal(bridge.length,2)
-  assert.ok(bridge.every(o => o.script === 'v1-entry.mjs'))
+  assert.ok(bridge.every(o => o.script === 'legacy-runner.mjs'))
   assert.equal(bridge.filter(o => o.symbols.includes('gba_open')).length,1)
   assert.equal(bridge.filter(o => o.symbols.includes('sound_submit')).length,1)
   const candidate = run('--input-type=module','-e',`
-    import {openRunner} from './tests/fixtures/candidate-runner.mjs'
+    import {openPlayerRunner as openRunner} from './src/app/controller.mjs'
     import {testRom} from './src/diagnostics/test-rom.mjs'
     const runner = await openRunner({root:process.env.HOME+'/staged',rom:testRom(),scripted:true,audioSink:'offline'})
     await runner.disconnect()
   `)
   const core = candidate.filter(o => o.library === 'bridge.dylib')
   assert.equal(core.filter(o => o.symbols.includes('gba_open')).length,1)
-  assert.ok(core.every(o => o.script === 'slot-launch.mjs' && !o.symbols.some(name => name.startsWith('sound_'))))
+  assert.ok(core.every(o => o.script === 'runner-entry.mjs' && !o.symbols.some(name => name.startsWith('sound_'))))
   const streams = candidate.filter(o => o.library === 'audio.dylib')
   assert.equal(streams.length,1)
-  assert.equal(streams[0].script,'slot-launch.mjs')
+  assert.equal(streams[0].script,'runner-entry.mjs')
   assert.ok(streams[0].symbols.includes('sound_submit'))
   assert.ok(!streams[0].symbols.some(name => name.startsWith('gba_')))
 })

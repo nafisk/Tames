@@ -197,8 +197,8 @@ test('the reviewed open replacement is bound to both revision and full image dig
 })
 
 // Run after tests/build/build.test.mjs or stage both ABIs with
-// npm run core and npm run core -- --candidate before running standalone.
-for (const [dir, build] of [['.native', expectedBuild], ['.native/candidate', candidateBuild]]) {
+// npm run core and sh build-core.sh --legacy before running standalone.
+for (const [dir, build] of [['.native', candidateBuild], ['.native/legacy', expectedBuild]]) {
   const bridge = dir + '/bridge.dylib'
   const archive = dir + '/core-' + fingerprintId(build) + '/mgba_libretro.a'
   test('ABI ' + build.abi + ' accepts the compiled core only at reviewed paths and still scans it', () => {
@@ -263,11 +263,13 @@ test('only the native build accepts the two exact launcher links', t => {
   fs.mkdirSync(bin, {recursive:true})
   fs.writeFileSync(join(root, 'terminal.mjs'), prefix)
   fs.writeFileSync(join(native, 'bridge.dylib'), source('.native/bridge.dylib'))
-  assert.equal(inspectTree(root, 'archive'), 2)
+  assert.throws(() => inspectTree(native, 'native'), /Incomplete/)
+  fs.writeFileSync(join(native, 'audio.dylib'), source('.native/audio.dylib'))
+  assert.equal(inspectTree(root, 'archive'), 3)
   for (const name of ['tames', 'termgba']) {
     const link = join(bin, name)
     fs.symlinkSync('../../terminal.mjs', link)
-    assert.equal(inspectTree(native, 'native'), 1)
+    assert.equal(inspectTree(native, 'native'), 2)
     assert.throws(() => inspectTree(root, 'archive'), /Unexpected link/)
     fs.unlinkSync(link)
     fs.symlinkSync('../../other.mjs', link)

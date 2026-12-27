@@ -2,40 +2,37 @@
 set -eu
 cd -P "$(dirname "$0")"
 umask 077
-case "${1-}" in ''|--audio-probe|--candidate) ;; *) echo 'Use npm run core, npm run core -- --audio-probe, or npm run core -- --candidate' >&2; exit 2 ;; esac
+case "$#:${1-}" in
+  0:|1:--audio-probe|1:--legacy) ;;
+  *) echo 'Use npm run core, sh build-core.sh --audio-probe or sh build-core.sh --legacy' >&2; exit 2 ;;
+esac
 test ! -L .native || { echo 'Use a local .native directory.' >&2; exit 1; }
 mkdir -p .native
+# A previous source install may have used the default 0755 umask result.
+# Refuse links, other owners and writable shared directories before staging.
+node --input-type=module -e '
+  import {lstatSync,chmodSync} from "node:fs"
+  const dir = lstatSync(".native")
+  if (!dir.isDirectory() || dir.uid !== process.getuid() || (dir.mode & 0o022))
+    throw Error("Use a private .native directory owned by this account.")
+  if (dir.mode & 0o077) chmodSync(".native",0o700)
+'
 export SDKROOT="${SDKROOT:-$(xcrun --sdk macosx --show-sdk-path)}"
-if [ "${1-}" = --candidate ]; then
-  test ! -L .native/candidate || { echo 'Use a local .native/candidate directory.' >&2; exit 1; }
-  node scripts/build.mjs --audio
-  stage=$(mktemp -d "$PWD/.native/candidate/build.XXXXXXXX")
-  trap 'rm -rf -- "$stage"' EXIT
-  trap 'exit 1' INT TERM HUP
-  node --experimental-ffi scripts/inputs.mjs --candidate
-  # Reuse the local source already prepared by the installed build.
-  src="$HOME/Developer/termgba-mgba"
-  rev=$(node --input-type=module -e 'import {candidateBuild} from "./src/systems/mgba/compat.mjs"; console.log(candidateBuild.revision)')
-  test "$(git -C "$src" rev-parse HEAD)" = "$rev" || { echo 'Run npm run core first.' >&2; exit 1; }
-  node scripts/build.mjs --candidate "$src" "$stage" "$PWD/.native/candidate"
-  node --experimental-ffi --input-type=module -e 'import {inspectCandidateStage} from "./src/app/probe.mjs"; console.log(JSON.stringify(await inspectCandidateStage(process.argv[1])))' "${stage##*/}"
-  # Rename to the exact path. A directory at the destination must fail.
-  node -e 'require("node:fs").renameSync(process.argv[1], ".native/candidate/bridge.dylib")' "$stage/bridge.dylib"
-  exit 0
-fi
 stage=$(mktemp -d "$PWD/.native/build.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 trap 'exit 1' INT TERM HUP
-# Keep audio inspection available even if the emulator build fails.
-if [ "${1-}" != --audio-probe ]; then node --experimental-ffi scripts/inputs.mjs; fi
-cc -std=c11 -O2 -Wall -Wextra -Werror native/audio/audio-probe.c -framework CoreAudio -o "$stage/audio-probe"
-cc -std=c11 -O2 -Wall -Wextra -Werror native/macos/tty-probe.c -o "$stage/tty-probe"
-mv -f "$stage/audio-probe" .native/audio-probe
-mv -f "$stage/tty-probe" .native/tty-probe
-if [ "${1-}" = --audio-probe ]; then exit 0; fi
+# Keep device inspection available even without the core or its dependencies.
+if [ "${1-}" = --audio-probe ]; then
+  cc -std=c11 -O2 -Wall -Wextra -Werror native/audio/audio-probe.c -framework CoreAudio -o "$stage/audio-probe"
+  cc -std=c11 -O2 -Wall -Wextra -Werror native/macos/tty-probe.c -o "$stage/tty-probe"
+  mv -f "$stage/audio-probe" .native/audio-probe
+  mv -f "$stage/tty-probe" .native/tty-probe
+  exit 0
+fi
+node --experimental-ffi scripts/inputs.mjs "$@"
 src="$HOME/Developer/termgba-mgba"
-rev=$(node --input-type=module -e 'import {expectedBuild} from "./src/systems/mgba/compat.mjs"; console.log(expectedBuild.revision)')
-if [ ! -d "$src" ]; then
+rev=$(node --input-type=module -e 'import {candidateBuild} from "./src/systems/mgba/compat.mjs"; console.log(candidateBuild.revision)')
+if [ ! -d "$src" ] && [ "${1-}" != --legacy ]; then
   mkdir -p "$HOME/Developer"
   git clone --depth=1 --revision="$rev" https://github.com/libretro/mgba.git "$src"
 fi
@@ -43,24 +40,50 @@ if [ "$(git -C "$src" rev-parse HEAD)" != "$rev" ]; then
   echo "Expected mGBA $rev at $src. Leaving existing checkout alone." >&2
   exit 1
 fi
-node scripts/build.mjs "$src" "$stage" "$PWD/.native"
-target="$stage/bridge.dylib"
-probe="$stage/legacy-owner"
-cc -std=c11 -O2 -Wall -Wextra -Werror native/macos/legacy-owner.c -o "$probe"
-node --experimental-ffi --input-type=module -e 'import {inspectStage} from "./src/app/probe.mjs"; console.log(JSON.stringify(await inspectStage(process.argv[1])))' "${stage##*/}"
-# Both launcher names stay local to this source release. A build in a
-# second checkout never replaces a command on the current PATH.
-if [ ! -e .native/bin ] && [ ! -L .native/bin ]; then
-  mkdir "$stage/bin"
-  ln -s ../../terminal.mjs "$stage/bin/tames"
-  ln -s ../../terminal.mjs "$stage/bin/termgba"
-  mv "$stage/bin" .native/bin
+if [ "${1-}" = --legacy ]; then
+  test ! -L .native/legacy || exit 1
+  mkdir -p .native/legacy
+  node scripts/build.mjs --legacy "$src" "$stage" "$PWD/.native/legacy"
+  node --experimental-ffi --input-type=module -e 'import {inspectLegacyStage} from "./src/app/probe.mjs"; console.log(JSON.stringify(await inspectLegacyStage(process.argv[1])))' "${stage##*/}"
+  node -e 'require("node:fs").renameSync(process.argv[1], ".native/legacy/bridge.dylib")' "$stage/bridge.dylib"
+  exit 0
 fi
-test ! -L .native/bin && test -d .native/bin || exit 1
-for command in tames termgba; do
-  test "$(readlink ".native/bin/$command")" = ../../terminal.mjs || exit 1
-  test -x ".native/bin/$command" || exit 1
+cc -std=c11 -O2 -Wall -Wextra -Werror native/macos/tty-probe.c -o "$stage/tty-probe"
+cc -std=c11 -O2 -Wall -Wextra -Werror native/macos/legacy-owner.c -o "$stage/legacy-owner"
+cc -std=c11 -Wall -Wextra -Werror -x c - -o "$stage/publish" <<'C'
+#define _DARWIN_C_SOURCE
+#include <stdio.h>
+int main(int argc, char **argv) {
+    if (argc == 2 && renamex_np(argv[1], ".native", RENAME_SWAP) == 0) return 0;
+    perror("Cannot publish native build");
+    return 1;
+}
+C
+node scripts/build.mjs "$src" "$stage" "$PWD/.native"
+node --experimental-ffi --input-type=module -e 'import {inspectStage} from "./src/app/probe.mjs"; console.log(JSON.stringify(await inspectStage(process.argv[1])))' "${stage##*/}"
+# Keep both names local to this release. Refuse to replace unrelated launchers.
+test -x terminal.mjs && test ! -L .native/bin || exit 1
+if [ -e .native/bin ]; then
+  for command in tames termgba; do
+    test "$(readlink ".native/bin/$command")" = ../../terminal.mjs || exit 1
+    test -x ".native/bin/$command" || exit 1
+  done
+fi
+# Publish the entire verified pair in one Darwin directory exchange. A signal
+# before or after the swap can never leave audio and the bridge half updated.
+release=$(mktemp -d "$PWD/.native-next.XXXXXXXX")
+trap 'rm -rf -- "$stage" "$release"' EXIT
+mv "$stage" "$release/work"
+# Clone existing caches and local tools without following links or copying
+# the temporary compiler tree. Older players can keep their images mapped.
+cp -cRpP .native "$release/next"
+if [ ! -d "$release/next/bin" ]; then
+  mkdir "$release/next/bin"
+  ln -s ../../terminal.mjs "$release/next/bin/tames"
+  ln -s ../../terminal.mjs "$release/next/bin/termgba"
+fi
+for name in audio-probe tty-probe legacy-owner audio.dylib bridge.dylib; do
+  test ! -d "$release/next/$name" || exit 1
+  mv -f "$release/work/$name" "$release/next/$name"
 done
-# Older processes may still have their original library mapped.
-mv -f "$probe" .native/legacy-owner
-mv -f "$target" .native/bridge.dylib
+"$release/work/publish" "$release/next"

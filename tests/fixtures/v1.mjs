@@ -15,7 +15,7 @@ const files = ['player.mjs', 'mgba.mjs', 'test-rom.mjs', 'playback.mjs', 'sessio
 function prepareWriter() {
   const ready = () => existsSync(join(cache, '.native', 'bridge.dylib'))
   if (ready()) return
-  mkdirSync(join(root, '.native'), {recursive: true})
+  mkdirSync(join(root, '.native'), {recursive: true, mode: 0o700})
   const stage = mkdtempSync(join(root, '.native', 'build-v1-'))
   const env = {...process.env, GIT_ALLOW_PROTOCOL: 'file', GIT_NO_LAZY_FETCH: '1',
     GIT_NO_REPLACE_OBJECTS: '1'}

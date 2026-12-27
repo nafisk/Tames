@@ -124,11 +124,10 @@ export function verifyInputs(root) {
 }
 
 if (import.meta.main) {
-  if (process.argv[2] === '--candidate' && process.argv.length === 3) {
-    audioInputs()
-    verifyCandidateInputs()
-  } else if (process.argv.length === 2) {
+  if (process.argv[2] === '--legacy' && process.argv.length === 3) {
     verifyNativeInputs()
+  } else if (process.argv.length === 2) {
+    audioInputs()
     verifyCandidateInputs()
   } else throw Error('Unexpected inputs check argument.')
   verifyInputs(root)

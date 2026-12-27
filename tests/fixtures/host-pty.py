@@ -30,7 +30,7 @@ def check_entries(home):
         import {join} from 'node:path'
         import {isMainThread} from 'node:worker_threads'
         const [,script,role,...args]=process.argv
-        if (isMainThread && script?.endsWith('/v1-entry.mjs')) {
+        if (isMainThread && (script?.endsWith('/src/app/app.mjs') || script?.endsWith('/src/runtime/runner-entry.mjs'))) {
             const row=[process.pid,script,role,...(role==='controller'?args:[])]
             appendFileSync(join(process.env.HOME,'writers'),JSON.stringify(row)+'\n')
         }
@@ -40,7 +40,7 @@ def check_entries(home):
     subprocess.run(["node","--input-type=module","-e",
         "import {testRom} from './src/diagnostics/test-rom.mjs';import fs from 'node:fs';fs.writeFileSync(process.argv[1],testRom())",
         path],cwd=ROOT,env=env,check=True)
-    writer=str(ROOT/"src/app/v1-entry.mjs")
+    writer=str(ROOT/"src/app/app.mjs")
     for exe in (command("tames"),command("termgba"),str(ROOT/"terminal.mjs")):
         if exe!=str(ROOT/"terminal.mjs"):
             assert os.readlink(exe)=="../../terminal.mjs"
@@ -52,7 +52,7 @@ def check_entries(home):
             p.exit()
         rows=[json.loads(line) for line in trace.read_text().splitlines()]
         assert [p.child.pid,writer,"controller",exe,*args] in rows
-        assert any(row[1:]==[writer,"runner"] for row in rows)
+        assert any(row[1:]==[str(ROOT/"src/runtime/runner-entry.mjs"),"runner"] for row in rows)
 
     trace.write_text("")
     with Terminal(env,["--menu"],executable=command("tames"),checkout=home) as p:
@@ -66,7 +66,7 @@ def check_entries(home):
         import {reconcileLibrary} from './src/app/reconcile.mjs'
         import {recoveryOwner} from './src/app/recovery.mjs'
         import {readGba} from './src/systems/identity.mjs'
-        const root=process.env.TAMES_HOME, path=process.argv[1]
+        const root=process.env.HOME+'/earlier', path=process.argv[1]
         await reconcileLibrary(root)
         const owner=recoveryOwner(root,{game:readGba(path).identity,path},{inspectOnly:true})
         try { await owner.ready } finally { await owner.close() }
@@ -89,10 +89,17 @@ def check(home):
     subprocess.run(["node","--input-type=module","-e",
         "import {testRom} from './src/diagnostics/test-rom.mjs';import fs from 'node:fs';fs.writeFileSync(process.argv[1],testRom())",
         path],env=env,cwd=ROOT,check=True)
-    with Terminal(env,[path]) as p:
-        p.wait("Detach")
-        p.press("ctrl+d")
-        p.exit()
+    # The simulated profile uses the earlier test registry. Seed this home
+    # with its matching GBA runner, separate from the installed v2 checks.
+    subprocess.run(["node","--experimental-ffi","--input-type=module","-e","""
+        import {testRunner} from './tests/fixtures/runner.mjs'
+        import {openVerified} from './src/app/controller.mjs'
+        import {memoryPaint} from './tests/fixtures/presentation.mjs'
+        const result = await openVerified({kind:'open',path:process.argv[1],flags:{}},
+          {openRunner:testRunner, root:process.env.TAMES_HOME, scripted:true, audioSink:'silent',
+           pane:{epoch:1},view:{request:(_,data)=>memoryPaint(data)}})
+        if ((await result.runner.close()).code!==0) throw Error('Could not seed GBA save.')
+    """,path],env=env,cwd=ROOT,check=True)
 
     def wait_for_missing(p):
         # The async preview replaces Resume with Locate. OpenTUI can

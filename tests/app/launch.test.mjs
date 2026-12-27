@@ -7,7 +7,8 @@ import {storageFixture, snapshot} from '../fixtures/storage.mjs'
 import {createV1} from '../fixtures/v1.mjs'
 import {keypadRom} from '../fixtures/keypad.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
-import {openRunner, openVerified, runnerFactory} from '../../src/app/controller.mjs'
+import {openRunner} from '../fixtures/legacy-runner.mjs'
+import {openVerified, runnerFactory} from '../../src/app/controller.mjs'
 import {launchResolved,launchSlot} from '../../src/app/launch.mjs'
 import {fork} from 'node:child_process'
 import {createRegistry} from '../../src/systems/registry.mjs'
@@ -27,7 +28,7 @@ function fixture(t, original) {
   const game = readGba(path).identity
   const pictures = []
   async function run(args, options = {}) {
-    const result = await openVerified(parseCommand(args), {scripted:true, audioSink:'offline',
+    const result = await openVerified(parseCommand(args), {openRunner,scripted:true, audioSink:'offline',
       root:f.dir, pane:{epoch:1}, view:{async request(type, request) {
         assert.equal(type, 'frame')
         pictures.push(request.frame)
@@ -425,7 +426,7 @@ test('Open game launches a quoted local path through the verified runner and res
   const f = fixture(t)
   const path = join(f.root,'- Island $USER & clouds.gba')
   fs.renameSync(f.path,path)
-  const page = picker('open',{root:f.dir,cwd:f.root,scripted:true,audioSink:'silent',pane:{epoch:1},
+  const page = picker('open',{openRunner,root:f.dir,cwd:f.root,scripted:true,audioSink:'silent',pane:{epoch:1},
     view:{async request(_,message) {
       return memoryPaint(message)
     }}})

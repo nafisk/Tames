@@ -1,6 +1,15 @@
-import {registry} from '../systems/registry.mjs'
+import {Worker} from 'node:worker_threads'
+import {registry,v2Registry} from '../systems/registry.mjs'
+import {runPlayerTrial} from './trial.mjs'
 
-if (import.meta.main) throw Error('Private game channel required.')
+if (import.meta.main) {
+  if (!process.send) throw Error('Private game channel required.')
+  const {runChild}=await import('./child.mjs')
+  const {loadCandidateAdapter}=await import('../systems/mgba/load.mjs')
+  const {loadCandidateAudio}=await import('../systems/audio.mjs')
+  runChild(v2Registry,loadCandidateAdapter,loadCandidateAudio,undefined,
+    workerData => new Worker(new URL('../data/player-worker.mjs',import.meta.url),{workerData}),runPlayerTrial)
+}
 
 export async function startRunner(systems = registry, select, stats) {
   const {runChild} = await import('./child.mjs')

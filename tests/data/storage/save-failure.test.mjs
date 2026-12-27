@@ -1,3 +1,4 @@
+import {openRunner} from '../../fixtures/legacy-runner.mjs'
 import {memoryPaint} from '../../fixtures/presentation.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -32,7 +33,7 @@ function setup(t) {
         else process.env[name] = previous
       })
     }
-    const result = await openVerified(parseCommand([path],'tames'), {root:f.dir, scripted:true, audioSink,
+    const result = await openVerified(parseCommand([path],'tames'), {openRunner,root:f.dir, scripted:true, audioSink,
       pane:{epoch:1}, onSaveFailure:frozen.resolve, view:{async request(_, msg) {
         during?.()
         return memoryPaint(msg)
@@ -161,7 +162,7 @@ for (const destination of ['home','detach']) test('shortcut failure after ' + de
   assert.equal(direct.first.status.frameNumber,frozen.status.frameNumber)
   await direct.runner.close()
   fs.writeFileSync(catalog,before)
-  const byId = await openVerified(parseCommand(['resume','gba:'+game.digest]),{root:f.dir,
+  const byId = await openVerified(parseCommand(['resume','gba:'+game.digest]),{openRunner,root:f.dir,
     scripted:true,audioSink:'silent',pane:{epoch:1},view:{request:(_,message) => memoryPaint(message)}})
   t.after(() => byId.runner?.disconnect())
   assert.equal(byId.screen,'game')
@@ -236,7 +237,7 @@ test('a 4× detach supersedes an older autosave, then both launcher routes resum
     } finally { lock.close() }
     for (const launcher of ['termgba','tames']) {
       const frames = []
-      const next = await openVerified(parseCommand(['--resume-paused'],launcher), {root:f.dir,
+      const next = await openVerified(parseCommand(['--resume-paused'],launcher), {openRunner,root:f.dir,
         scripted:true,audioSink:'silent',pane:{epoch:1},view:{async request(_,msg) {
           frames.push(msg.frame.pixels)
           return memoryPaint(msg)
@@ -273,7 +274,7 @@ test('a failed source sync cancels the reservation and leaves recovery with the 
   fs.writeFileSync(path,testRom())
   const target = peekCatalog(f.dir).target
   f.fail('sync')
-  const blocked = await switchGame(source,{kind:'open',path},{root:f.dir,pane:{epoch:1},scripted:true,
+  const blocked = await switchGame(source,{kind:'open',path},{openRunner,root:f.dir,pane:{epoch:1},scripted:true,
     view:{request(){ throw Error('Must not display the destination.') }}})
   assert.equal(blocked.screen,'recovery')
   assert.equal(blocked.report.reason,'uncertain')
@@ -304,7 +305,7 @@ test('recovering a failed detach cannot present a deferred rollback',async t => 
     return reply
   }}
   const restored = await switchGame({...source,runner},{kind:'open',path},{
-    root:f.dir,pane:{epoch:1},scripted:true,view:{request:()=>assert.fail('Unexpected write')}})
+    openRunner,root:f.dir,pane:{epoch:1},scripted:true,view:{request:()=>assert.fail('Unexpected write')}})
   assert.equal(restored.first.deferred,true)
   f.fail('stage')
   await assert.rejects(original.close())

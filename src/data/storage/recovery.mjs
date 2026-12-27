@@ -19,6 +19,8 @@ const reasons = {
   'missing-game': ['The game file is missing.', ['locate', 'cancel']],
   'setup': ['The emulator is unavailable.', ['check-setup', 'cancel']],
   'busy': ['Another session owns this game. Detach it first.', ['retry', 'cancel']],
+  'old-session': ['Close old players. Leave the marker in place. Run tames recover GAME.gba NEW_FOLDER.', ['cancel']],
+  'unfinished-copy': ['Recovery is incomplete. Repeat tames recover from the original save folder.', ['cancel']],
   'lost-indexes': ['No usable save index remains. Inspect or copy the files elsewhere.', ['inspect', 'copy']],
   'damaged-index': ['A save index is missing or damaged.', ['inspect', 'copy', 'cancel']],
   'missing-checkpoint': ['A checkpoint file is missing.', ['copy', 'cancel']],
@@ -38,7 +40,8 @@ const reasons = {
 function result(reason, operation, durability, {owner, checkpoint, earlier, requiredBuild, revision} = {}) {
   const [message, allowed] = reasons[reason]
   const actions = earlier ? ['restore-earlier', ...allowed] : [...allowed]
-  const explanation = message + (owner ? ' Reported PID ' + owner + '.' : '') +
+  // A legacy process scan can report a launcher in another save folder.
+  const explanation = (owner ? 'Another player may be open. Wait or detach it, then retry. Reported PID ' + owner + '.' : message) +
     (durability === 'none' && operation === 'save' ? ' No verified save exists.' : '')
   return Object.freeze({reason, operation, durability, explanation, actions: Object.freeze(actions),
     owner, checkpoint, earlier, requiredBuild, revision})
