@@ -15,19 +15,52 @@ const probe = join(import.meta.dirname, '../../../.native/legacy-owner')
 
 // Neither PID files nor the process table alone exclude a new v1 open.
 // Repeat this check under the migration lock after fencing a game.
-function scan() {
-  return childProcess.spawnSync(probe, [], {
+function scan(upgrade) {
+  return childProcess.spawnSync(probe, upgrade ? ['--upgrade'] : [], {
     env: {}, timeout: 3000, killSignal: 'SIGKILL', maxBuffer: 65536,
     stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf8'
   })
 }
 
-function requireStopped() {
+function scanOwners(upgrade) {
   // Node can be between fork and exec while the process list is read.
   // A new complete scan must succeed. Never reuse a partial result.
-  let result = scan()
-  for (let remaining = 2; remaining && !result.error && result.status === 2 &&
-       result.stdout === ''; --remaining) result = scan()
+  for (let remaining = 2; ; --remaining) {
+    const result = scan(upgrade)
+    if (!remaining || result.error || result.signal || result.status !== 2 || result.stdout !== '')
+      return result
+  }
+}
+
+function uncertainScan() {
+  const message = 'Could not check for older Tames players. Keep saves closed and check the installation.'
+  return Object.assign(Error(message), {code: 'EUNCERTAIN', publicMessage: message})
+}
+
+// Only root preparation needs to exclude the three-slot writers too.
+// Repeat under the root and writer locks and again before sealing.
+export function requireOlderPlayersStopped() {
+  let result
+  try { result = scanOwners(true) } catch { throw uncertainScan() }
+  if (!result || result.error || result.signal) throw uncertainScan()
+  const {status, stdout} = result
+  if (status === 0 && stdout === 'clear\n') return
+  // The old probe silently ignores arguments. Its empty success cannot
+  // authorize an upgrade. Exit 3 identifies a possible owner only.
+  if ((status !== 0 && status !== 3) || typeof stdout !== 'string' || !/^[1-9]\d{0,9}\n$/.test(stdout))
+    throw uncertainScan()
+  const owner = Number(stdout)
+  if (owner <= 1 || owner > 2147483647 || owner === process.pid) throw uncertainScan()
+  const label = status === 0 ? 'Older Tames or TermGBA player' : 'Possible older Tames or TermGBA player'
+  const message = label + ' (PID ' + owner + '). Wait for imports to finish. ' +
+    'Choose Quit at Home or save and detach in the game (Ctrl+D in Tames, D in the original TermGBA). Then retry.'
+  throw Object.assign(Error(message), {
+    code: status === 0 ? 'EBUSY' : 'EUNCERTAIN', owner, publicMessage: message
+  })
+}
+
+function requireStopped() {
+  const result = scanOwners(false)
   if (result.error || result.status !== 0 || typeof result.stdout !== 'string' ||
       !/^(?:[1-9]\d{0,9}\n)?$/.test(result.stdout) || Number(result.stdout) > 2147483647) {
     throw Object.assign(Error('Could not verify legacy ownership. Keep saves closed and check the installation.'),
