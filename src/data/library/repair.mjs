@@ -1,6 +1,30 @@
 import {realpathSync} from 'node:fs'
 import {home} from '../root.mjs'
-import {gameKey, readCatalog, repairCatalog, updateCatalog, writeRecents} from './catalog.mjs'
+import {editCatalogV2, gameKey, readCatalog, repairCatalog, updateCatalog, writeRecents} from './catalog.mjs'
+
+// Repair only an existing visible row. Never infer a title or a new path
+// from a checkpoint, or mint a play order to work around a missing receipt.
+export async function repairPlayedGame(lease, game, verifiedActivity) {
+  const key = gameKey(game)
+  let status = 'stale'
+  await editCatalogV2(lease, data => {
+    const entry = data.entries.find(row => gameKey(row.game) === key)
+    if (!entry || entry.hidden) return false
+    const played = verifiedActivity(entry.visibility)
+    if (!played || played.order >= data.nextOrder || played.order <= (entry.activity?.order ?? 0) ||
+        data.entries.some(row => row.activity?.order === played.order)) return false
+    const {order, playedAt} = played
+    entry.activity = {order, playedAt}
+    status = 'recorded'
+    if (order > data.cleared && order > (data.target?.order ?? 0) &&
+        !data.entries.some(row => row.activity?.order > order)) {
+      data.target = {key, order}
+      data.lastPlayableSystem = game.system
+      status = 'target'
+    }
+  })
+  return {status}
+}
 
 export async function libraryStatus(root = home) {
   try {

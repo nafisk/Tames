@@ -1,6 +1,7 @@
 import {home} from '../data/root.mjs'
 import {inspectAudio} from './probe.mjs'
 import {openMeasuredTerminal} from '../terminal/session.mjs'
+import {shortcutWarning} from './supervisor.mjs'
 import {openRunner as productionRunner,openVerified} from './controller.mjs'
 import {resolveLaunch,launchResolved} from './launch.mjs'
 import {switchGame} from './switch.mjs'
@@ -182,8 +183,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
   }
   async function finishReturnHome(current) {
     current.delivery.close()
-    const warning = current.runner.receipt?.shortcut?.status === 'library-failed'
-      ? 'Game saved, but the launch shortcut could not be cleared.' : undefined
+    const warning = shortcutWarning(current.runner.receipt)
     game = play = undefined
     returningHome = false
     focus = inputFocus({owner:'menu', resolve:() => undefined, source:pane.source})
@@ -191,7 +191,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     const homePage = await openMenu({kind:'home'}, {root, pane})
     if (warning && homePage.model) {
       const base = homePage
-      const wrapped = {...base, get model() { return {...base.model, warning: base.model.warning ?? warning} }}
+      const wrapped = {...base, get model() { return {...base.model, warning} }}
       return show(wrapped)
     }
     show(homePage)

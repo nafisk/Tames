@@ -3,6 +3,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import {join} from 'node:path'
+import {EventEmitter} from 'node:events'
+import {PassThrough} from 'node:stream'
+import {shortcutWarning, supervise} from '../../../src/app/supervisor.mjs'
 import {storageFixture} from '../../fixtures/storage.mjs'
 import {openVerified} from '../../../src/app/controller.mjs'
 import {keypadRom, keypadLog} from '../../fixtures/keypad.mjs'
@@ -130,6 +133,41 @@ test('a broken catalog after reservation cannot turn a committed game into a fai
   assert.match(game.warning,/Game saved\. Recent games need repair\./)
   assert.equal(game.first.recovery,undefined)
   await game.runner.close()
+  assert.match(shortcutWarning(game.runner.receipt),/Game saved.*path or ID/)
+})
+
+for (const destination of ['home','detach']) test('shortcut failure after ' + destination + ' exits cleanly and preserves progress', async t => {
+  const f = setup(t)
+  const {runner,game} = await f.open()
+  const frozen = await runner.request('advance',{},245)
+  const catalog = join(f.dir,'library.json')
+  const before = fs.readFileSync(catalog)
+  const input = new PassThrough(), events = new EventEmitter()
+  input.isTTY = true
+  input.setRawMode = value => { input.isRaw = value }
+  const ended = Promise.withResolvers()
+  const view = {closed:ended.promise, close() { ended.resolve({code:0}); return ended.promise }}
+  const owner = supervise({input,events,runner,view,onBytes() {}})
+  fs.writeFileSync(catalog,'damaged')
+  const result = await owner.close({destination})
+  assert.equal(result.saved,true)
+  assert.equal(result.clean,true)
+  assert.match(result.warning,/Game saved.*Shortcut.*path or ID.*repair/)
+  assert.equal(input.isRaw,false)
+  assert.equal(events.listenerCount('SIGINT'),0)
+  assert.equal(fs.readFileSync(catalog,'utf8'),'damaged')
+  lockGame(game,f.dir).close()
+  const direct = await f.open()
+  assert.equal(direct.first.status.frameNumber,frozen.status.frameNumber)
+  await direct.runner.close()
+  fs.writeFileSync(catalog,before)
+  const byId = await openVerified(parseCommand(['resume','gba:'+game.digest]),{root:f.dir,
+    scripted:true,audioSink:'silent',pane:{epoch:1},view:{request:(_,message) => memoryPaint(message)}})
+  t.after(() => byId.runner?.disconnect())
+  assert.equal(byId.screen,'game')
+  assert.equal(byId.first.status.frameNumber,frozen.status.frameNumber)
+  await byId.runner.close()
+  assert.equal(shortcutWarning(byId.runner.receipt),undefined)
 })
 
 test('a committed launch can retry writer setup without spending its ticket twice', async t => {

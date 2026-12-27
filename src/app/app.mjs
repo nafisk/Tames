@@ -10,6 +10,7 @@ async function main([launcher,...args]) {
   }
   const {runApplication}=await import('./application.mjs')
   const result=await runApplication(request)
+  if (result.warning) console.error(result.warning)
   if (!result.clean || result.failed) process.exitCode=1
 }
 

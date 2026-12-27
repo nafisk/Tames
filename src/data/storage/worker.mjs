@@ -5,7 +5,7 @@ import {MessageChannel} from 'node:worker_threads'
 import {join} from 'node:path'
 import {home} from '../root.mjs'
 import {lockGame, publicationPending} from '../lock.mjs'
-import {classifyIndexes, classifyIndexesV2, verifyPositionsV2, verifyReferences} from './index.mjs'
+import {classifyIndexes, classifyIndexesV2, ownedIndexesV2, verifyPositionsV2, verifyReferences} from './index.mjs'
 import {exportFrozen} from './portable.mjs'
 import {inspectRecovery, inspectRecoveryV2, readRecoveryChoice, readResumeV2} from './recovery.mjs'
 import {positionReader} from './read.mjs'
@@ -132,9 +132,16 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner) 
           writer = createWriter()
           result = published
           if (['target','recorded'].includes(result.status)) finish = launch.finish
+          if (result.status === 'library-failed' || result.status === 'unlisted')
+            finish = () => ({status:'library-failed'})
           published = undefined
           launch = undefined
-        } else if (launch && v2) throw Error('Present the first picture before saving.')
+        } else if (op === 'copy') {
+          if (v2 && !writer.status().failed && !launch?.canReturn() && !publicationPending(lock) && !published)
+            throw Error('Expected a failed checkpoint.')
+          result = exportFrozen(lock, request.snapshot, request.destination)
+        } else if (launch && v2 && !(op === 'return' && launch.canReturn()))
+          throw Error('Present the first picture before saving.')
         else if (op==='slots' && !launch && !v2) {
           slots??=slotService(lock,writer,build,verify)
           result=await slots(request)
@@ -143,15 +150,18 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner) 
           try {
             result = await preferences.command(request)
           } catch { result = {rejected:true} }
-        } else if (op === 'copy' && !v2) {
-          result = exportFrozen(lock, request.snapshot, request.destination)
         } else if (op === 'return') {
           const state = v2 ? classifyIndexesV2(lock) : classifyIndexes(lock)
           if (published || !state.writable || state.current.index.revision !== writer.status().revision)
             throw Error('Unconfirmed save.')
-          if (v2) verifyPositionsV2(lock, state)
-          else verifyReferences(lock, state.current.index)
+          if (v2) {
+            if (ownedIndexesV2(lock)?.current.revision !== state.current.index.revision)
+              throw Error('Unconfirmed save.')
+            verifyPositionsV2(lock, state)
+          } else verifyReferences(lock, state.current.index)
           if (writer.status().failed) writer.clearFailure()
+          if (launch) finish = () => ({status:'library-failed'})
+          launch = undefined
           result = {outcome:'unsaved'}
         } else if (op === 'retry') result = await writer.retry()
         else if (op === 'resume') result = writer.resumeBranch(request)
