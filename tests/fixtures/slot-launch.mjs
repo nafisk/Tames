@@ -15,5 +15,7 @@ if (isMainThread) {
   const {openWriter} = await import('../../src/data/upgrade/replay.mjs')
   const {prepareLaunchV2,reconcileGame} = await import('../../src/data/launch.mjs')
   const {readArchive} = await import('../../src/data/library/selection.mjs')
-  await runStorageWorkerV2(parentPort,workerData,systems,{openWriter,prepareLaunchV2,reconcileGame,readArchive})
+  const {slotServiceV2} = await import('../../src/data/storage/slot-service.mjs')
+  await runStorageWorkerV2(parentPort,workerData,systems,
+    {openWriter,prepareLaunchV2,reconcileGame,readArchive},undefined,slotServiceV2)
 }

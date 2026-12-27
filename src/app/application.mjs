@@ -42,7 +42,18 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
   let failed=explicit && !!initial.error,timer,padTimer,fatal,queue=Promise.resolve()
   let waitingForPane,lastHold,feedback
   let focus=inputFocus({owner:'menu',resolve:()=>undefined})
-  const context=()=>({pane,runner:game?.runner,play})
+  let pictureSequence = 0
+  async function presentPosition({session, branch, frame, frameNumber}) {
+    if (!usablePane() || closing) throw Error('No active terminal.')
+    const epoch = focus.status().epoch, sequence = ++pictureSequence
+    const pending = {action:'frame', kind:'first', force:true, session, branch, frame, frameNumber,
+      pane, paneRevision:pane.epoch, geometry:pane.epoch, epoch, sequence, ticket:sequence}
+    const receipt = await owner.view.request('frame', pending)
+    if (!usablePane() || closing || pane !== pending.pane || epoch !== focus.status().epoch)
+      throw Error('Terminal changed during load.')
+    return {pending,receipt}
+  }
+  const context=()=>({pane,runner:game?.runner,play,presentPosition})
   const refresh=()=>owner.pane.refresh('retry')
   const nav=navigation({pages,root,flags:request.flags,context,open,refresh,changed})
   function changed(current,next) {
