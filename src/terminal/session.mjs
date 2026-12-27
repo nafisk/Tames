@@ -1,7 +1,7 @@
 import {openView} from '../app/view-channel.mjs'
 import {supervise} from '../app/supervisor.mjs'
 import {terminalProbes} from './probes.mjs'
-import {measurePane} from './pane.mjs'
+import {measurePane, measureCandidatePane} from './pane.mjs'
 
 export async function openTerminal({createView = openView, ...options}) {
   let view
@@ -17,7 +17,10 @@ export async function openTerminal({createView = openView, ...options}) {
 
 // Live screens share one keyboard owner. Pending probe replies are never
 // forwarded as input, even on the pause menu or during a slow repaint.
-export async function openMeasuredTerminal({onInput, pane: options = {}, ...config}) {
+export const openMeasuredTerminal = options => measuredSession(options, measurePane)
+export const openCandidateTerminal = options => measuredSession(options, measureCandidatePane)
+
+async function measuredSession({onInput, pane: options = {}, ...config}, measure) {
   // A byte-only session never needs OpenTUI's keyboard parser or its FFI.
   const {terminalInput} = await import('./input.mjs')
   const probes = terminalProbes()
@@ -31,7 +34,7 @@ export async function openMeasuredTerminal({onInput, pane: options = {}, ...conf
         // A reattached client may send focus-in with no preceding blur.
         // Probe once when idle. Even late echoes cannot feed that probe
         // back into itself without intervening input or a real transition.
-        if (focused && canRecheck && pane?.current) {
+        if (measure === measurePane && focused && canRecheck && pane?.current) {
           canRecheck = false
           pane.refresh('reconnect').catch(failure)
         }
@@ -50,7 +53,7 @@ export async function openMeasuredTerminal({onInput, pane: options = {}, ...conf
   function failure() { return owner.force('measurement') }
   owner.closed.then(() => { pane?.stop(); input.reset() })
   try {
-    pane = measurePane({...options, probes, view: owner.view, failure, startup: output})
+    pane = measure({...options, probes, view: owner.view, failure, startup: output})
     const measured = pane.refresh()
     measured.catch(failure)
     return {...owner, pane, measured}

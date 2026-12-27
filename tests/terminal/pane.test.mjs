@@ -4,7 +4,7 @@ import {EventEmitter} from 'node:events'
 import {execFileSync} from 'node:child_process'
 import {storageFixture} from '../fixtures/storage.mjs'
 import {inspectAudio} from '../../src/app/probe.mjs'
-import {measurePane} from '../../src/terminal/pane.mjs'
+import {measurePane, measureCandidatePane} from '../../src/terminal/pane.mjs'
 import {openMeasuredTerminal} from '../../src/terminal/session.mjs'
 import {launchPreview} from '../../src/diagnostics/preview.mjs'
 import {playback} from '../../src/runtime/playback.mjs'
@@ -72,6 +72,112 @@ test('resize invalidates at once and only probes the latest size after a stalled
     assert.equal((await done).epoch,2)
     assert.deepEqual(probes,[100])
   } finally {pane.stop()}
+})
+
+
+async function candidatePaneFixture(t) {
+  const screen = {columns:80, pixels:640}, calls = [], reports = [], invalidated = []
+  let held, columns = screen.columns, pixels = screen.pixels
+  function hold(action) {
+    const entered = Promise.withResolvers(), release = Promise.withResolvers()
+    held = {action, entered, release}
+    return {entered:entered.promise, release:release.resolve}
+  }
+  const view = {async request(action, data) {
+    calls.push(action)
+    if (action === 'resize' || action === 'recreate') columns = data.width
+    if (action === 'recreate') pixels = screen.pixels
+    const state = {columns, rows:24, pixels:{width:pixels, height:384}}
+    const width = screen.pixels
+    if (held?.action === action) {
+      const {entered, release} = held
+      held = undefined
+      entered.resolve()
+      await release.promise
+    }
+    if (action === 'control') pane.observe('\x1b[4;384;' + width + 't')
+    if (action === 'info') return state
+  }}
+  const pane = measureCandidatePane({view, events:new EventEmitter(), waitMs:1,
+    size:() => ({width:screen.columns, height:24}), invalidate:n => invalidated.push(n),
+    report:result => reports.push(result)})
+  t.after(() => pane.stop())
+  const first = await pane.refresh()
+  calls.length = reports.length = invalidated.length = 0
+  return {pane, screen, calls, reports, invalidated, first, hold}
+}
+
+test('candidate focus reacknowledges unchanged geometry without probing or invalidating', async t => {
+  const {pane, calls, reports, invalidated, first} = await candidatePaneFixture(t)
+  for (let i = 0; i < 2; ++i) assert.equal(await pane.refresh('focus'), first)
+  assert.equal(pane.current, first)
+  assert.deepEqual(reports, [first, first])
+  assert.deepEqual(invalidated, [])
+  assert.deepEqual(calls, ['info', 'info'])
+})
+
+test('late candidate focus info cannot republish or invalidate a newer resize', async t => {
+  const {pane, screen, hold, reports, invalidated} = await candidatePaneFixture(t)
+  const info = hold('info'), focus = pane.refresh('focus')
+  await info.entered
+  screen.columns = 90
+  const resized = await pane.refresh('resize')
+  info.release()
+  await focus
+  assert.equal(pane.current, resized)
+  assert.equal(resized.state.columns, 90)
+  assert.deepEqual(reports, [resized])
+  assert.deepEqual(invalidated, [2])
+})
+
+test('candidate drops a superseded pixel reply before it reaches the view', async t => {
+  const {pane, screen, hold, calls, reports} = await candidatePaneFixture(t)
+  screen.pixels = 960
+  const query = hold('control'), pending = pane.refresh('resize')
+  await query.entered
+  screen.pixels = 640
+  screen.columns = 90
+  const latest = pane.refresh('resize')
+  assert.equal(pane.current, undefined)
+  query.release()
+  const result = await latest
+  assert.equal(await pending, result)
+  assert.equal(result.epoch, 3)
+  assert.equal(result.pixels.width, 640)
+  assert.equal(result.state.columns, 90)
+  assert.deepEqual(reports, [result])
+  assert.equal(calls.filter(action => action === 'reply').length, 1)
+  assert.equal(calls.filter(action => action === 'info').length, 1)
+  assert.ok(!calls.includes('recreate'))
+})
+
+test('candidate resizes the grid in place and rebuilds once for a pixel-only change', async t => {
+  const {pane, screen, calls} = await candidatePaneFixture(t)
+  screen.columns = 90
+  const resized = await pane.refresh('resize')
+  assert.equal(resized.state.columns, 90)
+  assert.deepEqual(calls, ['resize', 'control', 'reply', 'info'])
+  calls.length = 0
+  screen.pixels = 720
+  const changed = await pane.refresh('resize')
+  assert.equal(changed.pixels.width, 720)
+  assert.deepEqual(changed.state.pixels, changed.pixels)
+  assert.deepEqual(calls, ['control', 'reply', 'info', 'recreate', 'control', 'reply', 'info'])
+})
+
+test('candidate restores the last published grid after an interrupted resize reverses', async t => {
+  const {pane, screen, hold, reports} = await candidatePaneFixture(t)
+  const resize = hold('resize')
+  screen.columns = 90
+  const pending = pane.refresh('resize')
+  await resize.entered
+  screen.columns = 80
+  const restored = pane.refresh('resize')
+  resize.release()
+  const result = await restored
+  assert.equal(await pending, result)
+  assert.equal(result.state.columns, 80)
+  assert.deepEqual(reports, [result])
 })
 
 function importTrace(t) {

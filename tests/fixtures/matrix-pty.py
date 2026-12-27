@@ -307,7 +307,69 @@ def tiny_start(home):
     print('Tiny startup waited for a usable pane and a fresh key',flush=True)
 
 
+def candidate_focus(home, terminal, mode, graphics):
+    env,path,folder = game(home)
+    env['TERMGBA_HOME'] = env['TAMES_HOME']
+    args = ['--experimental-ffi',ROOT/'tests/fixtures/focus.mjs',path,mode]
+    query = b'\x1b[14t'
+    rebuild = (b'\x1b[2J',b'\x1b[?1049l',b'\x1b[?1049h',b'\x1b[<u',b'\x1b[>11u')
+
+    def retained(data):
+        for seq in rebuild:
+            assert seq not in data, (mode,graphics,seq)
+
+    def repeated(paused=False):
+        p.output.clear()
+        p.send(b'\x1b[I\x1b[I')
+        p.settle(.45)
+        retained(p.output)
+        assert query not in p.output, (mode,graphics,'duplicate focus queried pixels')
+        if paused:
+            assert b'\x1b_G' not in p.output, 'Changed a paused Kitty picture'
+
+    with terminal(env,args,executable='node',graphics=graphics) as p:
+        first = p.wait('Detach')
+        p.settle(.4)
+        first += bytes(p.output)
+        assert (b'a=t,' in first) == (graphics and mode=='auto')
+        assert ('retryG' in text(first)) == (not graphics)
+        if mode=='blocks':
+            assert 'Blocks' in text(first)
+        repeated()
+        p.output.clear()
+        p.send(b'\x1b[O')
+        p.settle(.2)
+        p.send(b'\x1b[I')
+        returned = p.wait('Press a key')
+        p.settle(.4)
+        returned += bytes(p.output)
+        retained(returned)
+        assert query not in returned
+        repeated(paused=True)
+        paused_frame = record(folder)['frameNumber']
+        p.press('j')
+        # OpenTUI may keep individual letters of the old footer. Check
+        # playback by its saved frame instead of matching a partial repaint.
+        p.settle(.4)
+        if not graphics:
+            p.graphics = True
+            p.press('g')
+            retry = p.wait(b'a=t,')
+            assert query in retry
+            p.settle(.4)
+        repeated()
+        p.press('ctrl+d')
+        p.exit()
+    assert record(folder)['frameNumber'] > paused_frame
+
+
 def main():
+    if sys.argv[1:]==['--candidate-focus']:
+        for terminal,mode,graphics in [(Echo,'auto',True),(Terminal,'blocks',True),(Echo,'auto',False)]:
+            with tempfile.TemporaryDirectory() as tmp:
+                candidate_focus(Path(tmp),terminal,mode,graphics)
+        print('Candidate focus, forced Blocks and Kitty retry OK',flush=True)
+        return
     if sys.argv[1:]==['--live']:
         size = tuple(os.get_terminal_size())
         if size not in SIZES:
