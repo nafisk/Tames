@@ -9,6 +9,8 @@ const smoke = 'tests/diagnostics/test.mjs'
 const install = 'tests/build/install.test.mjs'
 // The old player detects running copies across homes. Run this group alone.
 const serial = [
+  // Finish publishing the candidate before the parallel adapter tests load it.
+  'tests/build/build.test.mjs',
   'tests/data/upgrade/rollback.test.mjs',
   'tests/data/upgrade/replay.test.mjs',
   'tests/data/upgrade/conversion.test.mjs',
@@ -28,7 +30,6 @@ const parallel = [
   'tests/build/boundaries.test.mjs',
   'tests/systems/adapter.test.mjs',
   'tests/ui/bindings.test.mjs',
-  'tests/build/build.test.mjs',
   'tests/systems/cartridge.test.mjs',
   'tests/data/catalog.test.mjs',
   'tests/app/cli.test.mjs',

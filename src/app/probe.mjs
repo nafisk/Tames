@@ -1,5 +1,6 @@
 import {spawn} from 'node:child_process'
 import {fileURLToPath} from 'node:url'
+import {verifyCandidateBuild} from '../systems/mgba/compat.mjs'
 import {verifyBuildFor, verifyProbeRequest} from '../systems/registry.mjs'
 
 const local = path => fileURLToPath(new URL(path, import.meta.url))
@@ -36,16 +37,28 @@ export async function inspectStage(name) {
   return probeStagedBuild(name)
 }
 
-export async function inspectBuild({system = 'gba', run = capture, ...extra} = {}) {
+export async function inspectCandidateStage(name) {
+  const {probeStagedCandidateBuild} = await import('../systems/mgba/load.mjs')
+  return probeStagedCandidateBuild(name)
+}
+
+async function inspectCore({system = 'gba', run = capture, ...extra} = {}, candidate) {
   try { verifyProbeRequest({system,...extra}) }
   catch { return {status:'incompatible'} }
-  const result = await run(process.execPath, ['--experimental-ffi', local('./probe.mjs'), system])
+  const args = ['--experimental-ffi', local('./probe.mjs')]
+  if (candidate) args.push('--candidate')
+  const result = await run(process.execPath, [...args, system])
   if (result.status !== 'ok') return {status: result.status}
   try {
-    const {adapter, revision, abi, serialization} = verifyBuildFor(system,JSON.parse(result.output)).build
+    const build = JSON.parse(result.output)
+    const {adapter, revision, abi, serialization} = candidate
+      ? verifyCandidateBuild(build) : verifyBuildFor(system, build).build
     return {status: 'ready', adapter, revision: revision.slice(0, 12), abi, serialization}
   } catch { return {status: 'incompatible'} }
 }
+
+export const inspectBuild = options => inspectCore(options, false)
+export const inspectCandidateBuild = options => inspectCore(options, true)
 
 export async function inspectAudio({audio = local('../../.native/audio-probe'), run = capture} = {}) {
   const result = await run(audio, [])
@@ -57,10 +70,13 @@ export async function inspectAudio({audio = local('../../.native/audio-probe'), 
 if (import.meta.main) {
   const {existsSync} = await import('node:fs')
   try {
-    if (process.argv.length !== 3) throw Error('Expected one system ID.')
-    const {system} = verifyProbeRequest(process.argv[2])
-    const {bridgePathFor, probeBuild} = await import('../systems/mgba/load.mjs')
-    if (!existsSync(bridgePathFor(system))) process.exitCode = 2
-    else process.stdout.write(JSON.stringify(probeBuild(system).build))
+    const candidate = process.argv.length === 4 && process.argv[2] === '--candidate'
+    if (!candidate && process.argv.length !== 3) throw Error('Expected one system ID.')
+    const {system} = verifyProbeRequest(process.argv[candidate ? 3 : 2])
+    const {bridgePathFor, candidateBridgePath, probeBuild, probeCandidateBuild} =
+      await import('../systems/mgba/load.mjs')
+    const path = candidate ? candidateBridgePath(system) : bridgePathFor(system)
+    if (!existsSync(path)) process.exitCode = 2
+    else process.stdout.write(JSON.stringify((candidate ? probeCandidateBuild(system) : probeBuild(system)).build))
   } catch { process.exitCode = 1 }
 }

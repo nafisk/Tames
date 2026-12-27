@@ -16,7 +16,7 @@ export function loadedBuild(core) {
   return verifyBuild(JSON.parse(bytes.toString('utf8', 0, n)))
 }
 
-function readRam(core) {
+export function readRam(core) {
   const length = core.gba_ram_size()
   memoryKind(core.gba_ram_type(), length)
   const bytes = Buffer.alloc(length)
@@ -24,7 +24,7 @@ function readRam(core) {
   return bytes
 }
 
-function readClock(core) {
+export function readClock(core) {
   const bytes = Buffer.alloc(gbaSave.maxima.clock)
   const status = core.gba_get_clock(bytes, bytes.length)
   if (status === 0) return null
@@ -32,7 +32,7 @@ function readClock(core) {
   return checkClock(bytes)
 }
 
-function restoreMemory(core, state, ram, clock, expectedKind) {
+export function restoreMemory(core, state, ram, clock, expectedKind) {
   const type = validateState(state, ram, clock, expectedKind)
   if (!core.gba_write_ram(ram, ram.length)) throw Error('Cannot seed cartridge memory.')
   if (!!readClock(core) !== !!clock) throw Error('Cartridge clock does not match this game.')
@@ -52,7 +52,7 @@ export function restoreCheckpoint(core, saved, build, screen) {
   picture.copy(screen)
 }
 
-function captureNative(core) {
+export function captureNative(core) {
   const size = core.gba_state_size()
   const capacity = core.gba_ram_size()
   memoryKind(core.gba_ram_type(), capacity)

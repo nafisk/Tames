@@ -2,13 +2,29 @@
 set -eu
 cd -P "$(dirname "$0")"
 umask 077
-case "${1-}" in ''|--audio-probe) ;; *) echo 'Use npm run core or npm run core -- --audio-probe' >&2; exit 2 ;; esac
+case "${1-}" in ''|--audio-probe|--candidate) ;; *) echo 'Use npm run core, npm run core -- --audio-probe, or npm run core -- --candidate' >&2; exit 2 ;; esac
 test ! -L .native || { echo 'Use a local .native directory.' >&2; exit 1; }
 mkdir -p .native
+export SDKROOT="${SDKROOT:-$(xcrun --sdk macosx --show-sdk-path)}"
+if [ "${1-}" = --candidate ]; then
+  test ! -L .native/candidate || { echo 'Use a local .native/candidate directory.' >&2; exit 1; }
+  mkdir -p .native/candidate
+  stage=$(mktemp -d "$PWD/.native/candidate/build.XXXXXXXX")
+  trap 'rm -rf -- "$stage"' EXIT
+  trap 'exit 1' INT TERM HUP
+  node --experimental-ffi scripts/inputs.mjs --candidate
+  # Reuse the local source already prepared by the installed build.
+  src="$HOME/Developer/termgba-mgba"
+  rev=$(node --input-type=module -e 'import {candidateBuild} from "./src/systems/mgba/compat.mjs"; console.log(candidateBuild.revision)')
+  test "$(git -C "$src" rev-parse HEAD)" = "$rev" || { echo 'Run npm run core first.' >&2; exit 1; }
+  node scripts/build.mjs --candidate "$src" "$stage" "$PWD/.native/candidate"
+  node --experimental-ffi --input-type=module -e 'import {inspectCandidateStage} from "./src/app/probe.mjs"; console.log(JSON.stringify(await inspectCandidateStage(process.argv[1])))' "${stage##*/}"
+  mv -f "$stage/bridge.dylib" .native/candidate/bridge.dylib
+  exit 0
+fi
 stage=$(mktemp -d "$PWD/.native/build.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 trap 'exit 1' INT TERM HUP
-export SDKROOT="${SDKROOT:-$(xcrun --sdk macosx --show-sdk-path)}"
 # Keep audio inspection available even if the emulator build fails.
 if [ "${1-}" != --audio-probe ]; then node --experimental-ffi scripts/inputs.mjs; fi
 cc -std=c11 -O2 -Wall -Wextra -Werror native/audio/audio-probe.c -framework CoreAudio -o "$stage/audio-probe"

@@ -129,3 +129,19 @@ export function verifyBuild(build) {
     throw Error('The loaded mGBA library is incompatible. Run npm run core.')
   return Object.freeze({...build})
 }
+
+export const candidateFrameworks = Object.freeze(['CoreFoundation'])
+
+// P047 stages an independent ABI 4 GBA candidate without altering ABI 3 pins.
+export const abi4Inputs = 'c593bdfe7b6f125f7104b67d1f43eab6942bc4e12a23d8ff8699d386cc5aa17b'
+
+export const candidateBuild = Object.freeze({
+  ...expectedBuild,
+  abi: 4
+})
+
+export function verifyCandidateBuild(build) {
+  if (fingerprintId(build) !== fingerprintId(candidateBuild))
+    throw Error('The loaded candidate mGBA library is incompatible. Run npm run core -- --candidate.')
+  return Object.freeze({...build})
+}

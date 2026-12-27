@@ -1,37 +1,89 @@
 import {basename, dirname, join, resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
-import {checkBoundary, fingerprintId} from '../../contracts/records.mjs'
-import {checkBridgeName, verifyBoundary, verifyBuildFor, verifyProbeRequest} from '../registry.mjs'
+import {checkBoundary, fingerprintId, gbaSave} from '../../contracts/records.mjs'
+import {checkBridgeName, createRegistry, systemDescriptor, verifyBoundary, verifyBuildFor,
+  verifyProbeRequest} from '../registry.mjs'
 import {lstatSync, realpathSync} from 'node:fs'
 import {dlopen} from 'node:ffi'
 import {adapterFor} from '../adapter.mjs'
 import {gba} from '../profile.mjs'
+import {candidateBuild} from './compat.mjs'
 import {loadedBuild, openGba} from './mgba.mjs'
+import {loadedCandidateBuild, openCandidateGba} from './candidate.mjs'
 
 const nativeDir = resolve(fileURLToPath(new URL('../../../.native', import.meta.url)))
+const candidateDir = resolve(join(nativeDir, 'candidate'))
 
 const bufferLen = {arguments:['buffer','uint32'],return:'int32'}
 const size = {arguments:[],return:'uint32'}
-const symbols = {
+const common = {
   gba_build:bufferLen,
   gba_get_clock:bufferLen, gba_set_clock:bufferLen,
   gba_civil_time:{arguments:['double'],return:'void'},
   gba_frame_status:{arguments:[],return:'int32'}, gba_seed_frame:bufferLen,
   gba_open:bufferLen, gba_close:{arguments:[],return:'void'},
-  gba_run:{arguments:['uint32','uint32','buffer','uint32'],return:'void'},
-  gba_volume:{arguments:['uint32'],return:'int32'}, sound_played:size,
   gba_fps:{arguments:[],return:'double'},
   gba_sample_rate:{arguments:[],return:'double'},
   gba_reset:{arguments:[],return:'void'}, gba_reset_audio:{arguments:[],return:'void'},
-  gba_step:{arguments:['uint32','buffer','buffer','uint32'],return:'int32'},
   gba_state_size:size, gba_ram_size:size, gba_ram_type:{arguments:[],return:'int32'},
-  gba_save:bufferLen, gba_restore:bufferLen, gba_read_ram:bufferLen, gba_write_ram:bufferLen,
+  gba_save:bufferLen, gba_restore:bufferLen, gba_read_ram:bufferLen, gba_write_ram:bufferLen
 }
+
+const symbols = {
+  ...common,
+  gba_run:{arguments:['uint32','uint32','buffer','uint32'],return:'void'},
+  gba_volume:{arguments:['uint32'],return:'int32'}, sound_played:size,
+  gba_step:{arguments:['uint32','buffer','buffer','uint32'],return:'int32'}
+}
+
+const candidateSymbols = {
+  ...common,
+  gba_width:size, gba_height:size,
+  gba_aspect:{arguments:[],return:'double'},
+  gba_last_error:{arguments:[],return:'int32'},
+  gba_step:{arguments:['uint32','buffer','uint32','buffer','uint32'],return:'int32'}
+}
+
+const candidateDescriptor = systemDescriptor({
+  profile: gba,
+  model: 'gba',
+  factory: 'mgba-gba-candidate',
+  bridge: 'bridge.dylib',
+  builds: [candidateBuild],
+  clockFormat: gbaSave.clockFormat,
+  memorySizes: gbaSave.memorySizes
+})
+const candidateRegistry = createRegistry([candidateDescriptor])
 
 function nativeBuild(path) {
   const {functions, lib} = dlopen(path, {gba_build:bufferLen, sound_device_changed:size})
   try { return loadedBuild(functions) }
   finally { lib.close() }
+}
+
+function nativeCandidateBuild(path) {
+  const {functions, lib} = dlopen(path, {gba_build:bufferLen})
+  try { return loadedCandidateBuild(functions) }
+  finally { lib.close() }
+}
+
+function checkPrivateDir(path, expectedParent) {
+  const stat = lstatSync(path)
+  if (!stat.isDirectory() || stat.uid !== process.getuid() || (stat.mode & 0o077))
+    throw Error('Invalid staged bridge.')
+  if (expectedParent !== undefined && realpathSync(path) !== join(realpathSync(expectedParent), basename(path)))
+    throw Error('Invalid staged bridge.')
+  return stat
+}
+
+function checkPrivateFile(dirPath, filename) {
+  const file = join(dirPath, filename)
+  const dir = lstatSync(dirPath), bridge = lstatSync(file)
+  if (!dir.isDirectory() || dir.uid !== process.getuid() || (dir.mode & 0o077) ||
+      !bridge.isFile() || bridge.uid !== dir.uid || bridge.nlink !== 1 || (bridge.mode & 0o022) ||
+      realpathSync(file) !== join(realpathSync(dirPath), filename))
+    throw Error('Invalid staged bridge.')
+  return file
 }
 
 // Only the build probe sees a staging directory. Resolve the bridge name
@@ -44,8 +96,19 @@ export function probeStagedBuild(name) {
   const dir = lstatSync(stage), bridge = lstatSync(file)
   if (!dir.isDirectory() || dir.uid !== process.getuid() || (dir.mode & 0o077) ||
       !bridge.isFile() || bridge.uid !== dir.uid || bridge.nlink !== 1 ||
-      realpathSync(file) !== file) throw Error('Invalid staged bridge.')
+      realpathSync(file) !== join(realpathSync(nativeDir),name,basename(file))) throw Error('Invalid staged bridge.')
   return verifyBuildFor(gba.id,nativeBuild(file)).build
+}
+
+export function probeStagedCandidateBuild(name) {
+  if (typeof name !== 'string' || !/^build\.[A-Za-z0-9]{8}$/.test(name))
+    throw Error('Invalid build stage.')
+  if (!lstatSync(nativeDir).isDirectory()) throw Error('Invalid staged bridge.')
+  checkPrivateDir(candidateDir, nativeDir)
+  const stage = join(candidateDir, name)
+  checkPrivateDir(stage, candidateDir)
+  const file = checkPrivateFile(stage, candidateDescriptor.bridge)
+  return candidateRegistry.verifyBuild(gba.id, nativeCandidateBuild(file)).build
 }
 
 // The legacy game API is still used by the local measurement tools.
@@ -138,7 +201,10 @@ export function openAdapter(received, rom, options) {
   const {descriptor, identity} = verifyBoundary(received, {rom})
   const {factory} = resolveFactory(descriptor)
   // The driver takes its private copy before invoking the core.
-  const instance = factory.open(rom, openOptions)
+  return checkInstance(factory.open(rom, openOptions), descriptor, identity)
+}
+
+function checkInstance(instance, descriptor, identity) {
   try {
     const info = instance.describe()
     const actualBuildId = fingerprintId(info.build)
@@ -158,13 +224,17 @@ export function openAdapter(received, rom, options) {
 export function loadAdapter(request) {
   const descriptor = verifyProbeRequest(request)
   resolveFactory(descriptor)
+  return bindAdapter(descriptor, probeBuild, openAdapter)
+}
+
+function bindAdapter(descriptor, probe, open) {
   const {profile} = descriptor
   return Object.freeze({
     system: descriptor.system,
     descriptor,
     profile,
     probe: profile.probe,
-    probeBuild: () => probeBuild(descriptor.system),
+    probeBuild: () => probe(descriptor.system),
     open(rom, options) {
       if (options !== undefined && (!options || Object.getPrototypeOf(options) !== Object.prototype))
         throw TypeError('Invalid adapter open options.')
@@ -172,7 +242,47 @@ export function loadAdapter(request) {
       const parsed = checkBoundary(boundary)
       if (parsed.system !== descriptor.system)
         throw Object.assign(Error('Boundary system does not match bound adapter.'), {code: 'EIDENTITY'})
-      return openAdapter(parsed, rom, rest)
+      return open(parsed, rom, rest)
     }
   })
+}
+
+export function candidateBridgePath(request = gba.id) {
+  const descriptor = candidateRegistry.verifyProbeRequest(request)
+  const name = checkBridgeName(descriptor.bridge)
+  const bridgePath = resolve(join(candidateDir, name))
+  if (dirname(bridgePath) !== candidateDir || basename(bridgePath) !== name)
+    throw Error('Invalid native candidate bridge path.')
+  return bridgePath
+}
+
+function verifiedCandidateBridge(request = gba.id) {
+  const bridgePath = candidateBridgePath(request)
+  if (!lstatSync(nativeDir).isDirectory()) throw Error('Invalid staged bridge.')
+  checkPrivateDir(candidateDir, nativeDir)
+  checkPrivateFile(candidateDir, basename(bridgePath))
+  return bridgePath
+}
+
+const candidateMgba = adapterFor(gba, {
+  open: (rom, options) => openCandidateGba(() => dlopen(verifiedCandidateBridge(gba.id), candidateSymbols), rom, options)
+})
+
+export function probeCandidateBuild(request = gba.id) {
+  const descriptor = candidateRegistry.verifyProbeRequest(request)
+  const build = nativeCandidateBuild(verifiedCandidateBridge(descriptor.system))
+  const verified = candidateRegistry.verifyBuild(descriptor.system, build)
+  return Object.freeze({system: descriptor.system, build: verified.build, buildId: verified.buildId})
+}
+
+export function openCandidateAdapter(received, rom, options) {
+  const openOptions = checkOpenOptions(options)
+  if (rom === undefined) throw TypeError('Missing cartridge.')
+  const {descriptor, identity} = candidateRegistry.verifyBoundary(received, {rom})
+  return checkInstance(candidateMgba.open(rom, openOptions), descriptor, identity)
+}
+
+export function loadCandidateAdapter(request = gba.id) {
+  const descriptor = candidateRegistry.verifyProbeRequest(request)
+  return bindAdapter(descriptor, probeCandidateBuild, openCandidateAdapter)
 }
