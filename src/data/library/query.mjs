@@ -3,7 +3,7 @@ import {consoleSorts} from './catalog-records.mjs'
 import {hasSystem, profileFor, registry as defaultRegistry} from '../../systems/registry.mjs'
 import {starterForGame, starters} from '../../../starters/registry.mjs'
 import {checkGame} from '../../contracts/records.mjs'
-import {gameKey, peekCatalog, updateCatalog, updateCatalogV2} from './catalog.mjs'
+import {editCatalogV2, gameKey, peekCatalog, updateCatalog, updateCatalogV2} from './catalog.mjs'
 import {isManagedCopy} from './managed.mjs'
 
 const collate = new Intl.Collator('en', {numeric: true, sensitivity: 'base'})
@@ -37,7 +37,7 @@ function visible(catalog, {includeStarters = false, root} = {}) {
   })
   return entries.map((row, i) => {
     const {game} = row
-    const starter = starterForGame(game)
+    const starter = catalog.version === 2 ? null : starterForGame(game)
     const length = Math.max(8, 1 + shared(game, entries[i - 1]?.game),
       1 + shared(game, entries[i + 1]?.game))
     const id = game.system + ':' + game.digest.slice(0, length)
@@ -84,6 +84,48 @@ export function browse(catalog, {view = 'library', search = '', system, previous
     systems: consoles, showConsolePicker: consoles.length > 1}
 }
 
+// Build the search index from a single catalog snapshot. No paths are probed.
+export function consoleQuery(catalog, system, {registry = defaultRegistry} = {}) {
+  if (catalog.version !== 2) throw Error('Expected a v2 library.')
+  if (!registry.has(system))
+    throw Object.assign(Error('Console unavailable.'), {code: 'EUNSUPPORTED', system})
+  const saved = catalog.views[system]
+  const games = visible(catalog).filter(row => row.game.system === system)
+  const counts = new Map()
+  for (const row of games) {
+    row.normalized = fold(row.label)
+    counts.set(row.normalized, (counts.get(row.normalized) ?? 0) + 1)
+  }
+  for (const row of games) row.duplicate = counts.get(row.normalized) > 1
+
+  let ordered, order
+  return function query({sort = saved?.sort ?? consoleSorts[0], search = '', selectedKey = saved?.selectedKey,
+      scroll = saved?.scroll ?? 0, previousIndex = scroll, pageSize} = {}) {
+    if (!consoleSorts.includes(sort) || (pageSize !== undefined && (!Number.isSafeInteger(pageSize) || pageSize < 1)) ||
+        !Number.isSafeInteger(previousIndex) || !Number.isSafeInteger(scroll) || scroll < 0)
+      throw Error('Invalid library view.')
+    if (order !== sort) {
+      ordered = games.toSorted((a, b) => {
+        let first = 0
+        if (sort === 'last-played') first = (b.activity?.order ?? 0) - (a.activity?.order ?? 0)
+        if (sort === 'recently-added') first = a.addedAt === null && b.addedAt === null
+          ? b.ordinal - a.ordinal : (b.addedAt ?? -1) - (a.addedAt ?? -1)
+        return first || collate.compare(a.normalized, b.normalized) ||
+          (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
+      })
+      order = sort
+    }
+    const needle = fold(search.trim())
+    const rows = needle ? ordered.filter(row => row.normalized.includes(needle) || row.id.includes(needle)) : ordered
+    const found = rows.findIndex(row => row.key === selectedKey)
+    const index = found >= 0 ? found : Math.min(Math.max(0, previousIndex), rows.length - 1)
+    // Preserve the saved top until layout measures this pane.
+    scroll = Math.max(0, Math.min(index, scroll))
+    if (pageSize) scroll = Math.max(0, Math.min(rows.length - pageSize, Math.max(scroll, index - pageSize + 1)))
+    return {rows, sort, index, selectedKey:rows[index]?.key ?? null, scroll}
+  }
+}
+
 function visibleEntry(data, key) {
   const row = data.entries.find(entry => !entry.hidden && gameKey(entry.game) === key)
   if (!row) throw Object.assign(Error('The selected game is no longer visible.'), {code: 'ESTALE'})
@@ -119,14 +161,13 @@ export function resolveLastPlayableSystem(catalog, {registry = defaultRegistry} 
   return registry.has('gba') ? 'gba' : registry.ids[0]
 }
 
-export async function rememberConsoleView(root, system, {sort, selectedKey, scroll} = {},
-    {registry = defaultRegistry} = {}) {
+function consoleViewEdit(system, {sort, selectedKey, scroll} = {}, registry) {
   if (!registry.has(system))
     throw Object.assign(Error('Console unavailable.'), {code: 'EUNSUPPORTED', system})
   if (!consoleSorts.includes(sort) || (selectedKey !== null && typeof selectedKey !== 'string') ||
       !Number.isSafeInteger(scroll) || scroll < 0 || scroll > 50000)
     throw Error('Invalid view position.')
-  return updateCatalogV2(root, data => {
+  return data => {
     if (selectedKey !== null) {
       const row = visibleEntry(data, selectedKey)
       if (row.game.system !== system)
@@ -136,7 +177,15 @@ export async function rememberConsoleView(root, system, {sort, selectedKey, scro
     if (existing && existing.sort === sort && existing.selectedKey === selectedKey &&
         existing.scroll === scroll) return false
     data.views[system] = {sort, selectedKey, scroll}
-  }, {registry})
+  }
+}
+
+export async function rememberConsoleView(root, system, view, {registry = defaultRegistry} = {}) {
+  return updateCatalogV2(root, consoleViewEdit(system, view, registry), {registry})
+}
+
+export async function saveConsoleView(lease, system, view, {registry = defaultRegistry} = {}) {
+  return editCatalogV2(lease, consoleViewEdit(system, view, registry), {registry})
 }
 
 export async function rememberLastPlayableSystem(root, system, {registry = defaultRegistry} = {}) {

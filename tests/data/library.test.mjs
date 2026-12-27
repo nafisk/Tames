@@ -408,3 +408,217 @@ test('selected preview checks the real bytes, shows all actions and preserves sa
   fs.unlinkSync(join(dir,'games','gba',row.game.digest,'generations',second.id,'manifest.json'))
   assert.equal((await press(await show('Recover'),'return')).kind,'recovery')
 })
+
+import {additionTime, editCatalogV2, peekCatalogV2, updateCatalogV2} from '../../src/data/library/catalog.mjs'
+import {convertCatalogV1ToV2, emptyCatalogV1, emptyCatalogV2, libraryEntryV2} from '../../src/data/library/catalog-records.mjs'
+import {consoleQuery, saveConsoleView} from '../../src/data/library/query.mjs'
+import {writerLease} from '../../src/data/upgrade/lease.mjs'
+import {libraryV2} from '../../src/ui/screens/library.mjs'
+
+test('v2 orders by launch, addition or folded title, then full key, preserving undated ordinals', () => {
+  const entries = ['Zed', 'Ｂeta', 'beta', 'Alpha', 'Moss', 'Aster'].map((title, i) =>
+    libraryEntry({system:'gba', digest:String(i).repeat(64)}, '/games/' + title + '.gba', 1))
+  entries[0].activity = {order:2, playedAt:1}
+  entries[3].activity = {order:1, playedAt:2}
+  const catalog = convertCatalogV1ToV2({...emptyCatalogV1(), revision:1, nextOrder:3, entries})
+  const [zed, beta, other, alpha, moss, aster] = catalog.entries
+  assert.equal(additionTime(zed, 9), null)
+  for (const row of [beta, other, aster]) row.addedAt = additionTime(null, 5)
+  moss.addedAt = 0
+  catalog.entries.reverse()
+  const query = consoleQuery(catalog, 'gba')
+  const order = sort => query({sort}).rows.map(row => row.ordinal)
+  assert.deepEqual(order(), [1,4,6,2,3,5])
+  assert.deepEqual(order('alphabetical'), [4,6,2,3,5,1])
+  assert.deepEqual(order('recently-added'), [6,2,3,5,4,1])
+  assert.equal(additionTime(beta, 8), 5)
+  alpha.hidden = true
+  assert.equal(consoleQuery(catalog, 'gba')({selectedKey:gameKey(alpha.game), previousIndex:1}).index, 1)
+  alpha.addedAt = additionTime(alpha, 9)
+  alpha.hidden = false
+  assert.equal(consoleQuery(catalog, 'gba')({sort:'recently-added'}).rows[0].key, gameKey(alpha.game))
+  const page = libraryV2({system:'gba', query, rememberView:assert.fail})
+  for (const item of page.model.items.slice(3,5)) assert.match(item.label, /gba:/)
+})
+
+test('v2 filters a thousand games in place without probing paths or shortening IDs', t => {
+  const catalog = emptyCatalogV2()
+  catalog.entries = Array.from({length:1000}, (_, i) => {
+    const digest = ('c0ffee00' + i.toString(16).padStart(3,'0')).padEnd(64,'a')
+    return libraryEntryV2({system:'gba', digest}, '/missing/Game ' + i + '.gba', 1, {ordinal:i+1, addedAt:i})
+  })
+  const hidden = {...catalog.entries[0], hidden:true, ordinal:1001,
+    game:{system:'gba', digest:'c0ffee00000'.padEnd(64,'b')}}
+  catalog.entries.push(hidden)
+  const before = structuredClone(catalog)
+  const probes = ['readdirSync','realpathSync','lstatSync','readFileSync'].map(name => t.mock.method(fs, name, assert.fail))
+  const query = consoleQuery(catalog, 'gba')
+  const sort = 'recently-added'
+  const all = query({sort}).rows
+  const matches = query({sort, search:' ＧaMe 99 '}).rows
+  const one = query({sort, search:'Game 0'}).rows
+  const byId = query({sort, search:'GBA:C0FFEE00000'})
+  for (const probe of probes) {
+    probe.mock.restore()
+    assert.equal(probe.mock.callCount(), 0)
+  }
+  assert.equal(all.length, 1000)
+  assert.equal(new Set(all.map(row => row.id)).size, 1000)
+  assert.deepEqual(matches.map(row => row.addedAt), [999,998,997,996,995,994,993,992,991,990,99])
+  assert.deepEqual(one.map(row => row.id), ['gba:c0ffee00000'])
+  assert.equal(byId.selectedKey, all.at(-1).key)
+  assert.deepEqual(catalog, before)
+})
+
+test('v2 persists each console view across restart without saving search or changing activity', async t => {
+  const {dir} = storageFixture(t)
+  const registry = new Set(['gba','gbc'])
+  const initial = await updateCatalogV2(dir, data => {
+    data.entries = Array.from({length:60}, (_, i) => {
+      const system = i < 30 ? 'gba' : 'gbc'
+      const game = {system, digest:checksum('title' + i % 30)}
+      return libraryEntryV2(game, '/missing/Title ' + i % 30 + '.' + system, 1, {ordinal:i+1, addedAt:i})
+    })
+    data.entries[0].activity = {order:2, playedAt:9}
+    data.target = {order:2, key:gameKey(data.entries[0].game)}
+    data.nextOrder = 3
+    data.cleared = 1
+    data.lastPlayableSystem = 'gba'
+  })
+  assert.throws(() => consoleQuery(initial, 'gbc'), {code:'EUNSUPPORTED'})
+  // A prepared test guard keeps this parallel suite independent of old player detection.
+  fs.chmodSync(join(dir,'catalog.lock'), 0o400)
+  for (const name of ['upgrade.lock','format.json']) fs.writeFileSync(join(dir,name), 'fixture', {mode:0o600})
+  const lease = await writerLease(dir, {verify:root => fs.readFileSync(join(root,'format.json'),'utf8') === 'fixture'})
+  t.after(() => lease.close())
+  const open = system => libraryV2({system, query:consoleQuery(peekCatalogV2(dir), system, {registry}),
+    rememberView:view => saveConsoleView(lease, system, view, {registry})})
+  const gba = open('gba'), gbc = open('gbc')
+  await press(gba, 's')
+  assert.deepEqual(gba.model.items.map(item => item.label), ['Last played','Recently added','A to Z'])
+  await press(gba, 'down')
+  await press(gba, 'return')
+  assert.equal(gba.selected, initial.target.key)
+  assert.equal(gba.model.selected, 29)
+  assert.equal(peekCatalogV2(dir).views.gba.sort, 'recently-added')
+  await press(gba, 'up')
+  gba.painted({visible:true, accepts:true, top:23, count:7})
+  await press(gba, '/')
+  await press(gba, 's')
+  assert.equal(gba.owner, 'field')
+  assert.equal(gba.selected, null)
+  assert.equal(gba.model.total, 0)
+  gba.painted({visible:true, accepts:true, top:0, count:0})
+  await cancel(gba)
+  assert.equal(gba.selected, gameKey(initial.entries[1].game))
+  assert.equal(gba.model.top, 23)
+  await cancel(gba)
+  await press(gbc, 's')
+  await press(gbc, 'down')
+  await cancel(gbc)
+  assert.equal(gbc.model.kickerRight, 'Last played')
+  await press(gbc, 's')
+  await press(gbc, 'end')
+  await press(gbc, 'return')
+  await press(gbc, '/')
+  await gbc.handle({type:'paste', text:'Title 17'})
+  assert.equal(gbc.selected, gameKey(initial.entries[47].game))
+  await cancel(gbc)
+  await cancel(gbc)
+  const saved = peekCatalogV2(dir)
+  assert.deepEqual(saved.views, {
+    gba:{sort:'recently-added', selectedKey:gba.selected, scroll:23},
+    gbc:{sort:'alphabetical', selectedKey:gbc.selected, scroll:6}
+  })
+  for (const system of registry) {
+    const page = open(system)
+    assert.equal(page.model.kickerRight, system === 'gba' ? 'Recently added' : 'A to Z')
+    assert.equal(page.selected, saved.views[system].selectedKey)
+    assert.equal(page.model.top, saved.views[system].scroll)
+    assert.equal(page.model.total, 30)
+    assert.equal(page.owner, 'menu')
+    await page.remember()
+  }
+  assert.deepEqual(peekCatalogV2(dir), saved)
+  for (const field of ['entries','target','lastPlayableSystem','nextOrder','cleared'])
+    assert.deepEqual(saved[field], initial[field])
+  await editCatalogV2(lease, data => { data.entries[1].hidden = true })
+  await assert.rejects(saveConsoleView(lease, 'gba', saved.views.gba), {code:'ESTALE'})
+  const next = open('gba').selected
+  assert.ok(next && next !== gba.selected)
+})
+
+function viewCatalog(titles = ['Alpha','Beta']) {
+  const catalog = emptyCatalogV2()
+  catalog.entries = titles.map((title, i) => libraryEntryV2({system:'gba', digest:checksum(title)},
+    '/missing/' + title + '.gba', 1, {ordinal:i+1}))
+  return catalog
+}
+
+test('v2 skips the writer on empty, untouched and already saved views', async () => {
+  const writes = []
+  const open = catalog => libraryV2({system:'gba', query:consoleQuery(catalog, 'gba'),
+    rememberView(view) { writes.push(view); catalog.views.gba = view }})
+  assert.equal((await cancel(open(emptyCatalogV2()))).kind, 'console')
+  const catalog = viewCatalog()
+  await cancel(open(catalog))
+  catalog.views.gba = {sort:'last-played', selectedKey:gameKey(catalog.entries[1].game), scroll:1}
+  const stale = open(catalog), active = open(catalog)
+  stale.painted({visible:true, accepts:true, top:0, count:2})
+  await press(active, 'up')
+  await press(active, 's')
+  await press(active, 'down')
+  await press(active, 'return')
+  assert.equal(writes.length, 1)
+  await cancel(active)
+  await cancel(stale)
+  await open(catalog).remember()
+  assert.deepEqual(writes, [{sort:'recently-added', selectedKey:gameKey(catalog.entries[0].game), scroll:0}])
+})
+
+test('v2 keeps the last search selection and original scroll across empty results', async () => {
+  const catalog = viewCatalog(['Able','Alpha','Beta','Gamma'])
+  const beta = gameKey(catalog.entries[2].game)
+  const writes = []
+  const page = libraryV2({system:'gba', query:consoleQuery(catalog, 'gba'),
+    selected:gameKey(catalog.entries[1].game), rememberView:view => writes.push(view)})
+  page.painted({visible:true, accepts:true, top:1, count:2})
+  await press(page, '/')
+  await press(page, 'down')
+  assert.equal(page.selected, beta)
+  await press(page, 'z')
+  assert.equal(page.selected, null)
+  page.painted({visible:true, accepts:true, top:0, count:0})
+  await page.remember()
+  await press(page, 'backspace')
+  assert.equal(page.selected, beta)
+  assert.equal(page.model.top, 1)
+  await cancel(page)
+  assert.equal(page.selected, beta)
+  assert.equal(page.model.top, 1)
+  await cancel(page)
+  assert.deepEqual(writes, [{sort:'last-played', selectedKey:beta, scroll:1}])
+})
+
+test('v2 shows a failed view save before leaving and allows retry or Escape', async () => {
+  const query = consoleQuery(viewCatalog(), 'gba')
+  for (const action of ['escape','retry','add']) {
+    let attempts = 0
+    const page = libraryV2({system:'gba', query, rememberView() {
+      if (++attempts === 1) throw Error('busy')
+    }})
+    await press(page, 'down')
+    const result = action === 'add' ? await press(page, 'a') : await cancel(page)
+    assert.equal(result.kind, 'paint')
+    const screen = layout(page.model, {columns:80, rows:24})
+    assert.match(screen.plain.join(' '), /Library view could not be saved/)
+    assert.deepEqual(page.model.footer, [{key:'Enter', label:'Retry'}, {key:'Esc', label:'Leave anyway'}])
+    if (action === 'retry') {
+      await press(page, 'return')
+      assert.equal(page.model.warning, undefined)
+    }
+    if (action === 'add') assert.deepEqual(await press(page, 'a'), {kind:'add', system:'gba'})
+    else assert.equal((await cancel(page)).kind, 'console')
+    assert.equal(attempts, action === 'retry' ? 2 : 1)
+  }
+})
