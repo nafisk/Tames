@@ -90,6 +90,27 @@ export function openSeededTrial(open, identity, rom, snapshot, options) {
   }
 }
 
+// Only the private candidate supplies a cold adapter. Keep the installed
+// trial entry and its read permissions unchanged.
+export async function resetTrial(open, {ticket, rom, input}, options) {
+  if (ticket.kind !== 'reset') throw Error('Expected a restart trial.')
+  const {coldPicture} = await import('./frame.mjs')
+  const {player, readback} = openSeededTrial(open, ticket.identity, rom, input, options)
+  try {
+    // Take the proof before the game can change either device.
+    const seeded = {}
+    for (const part of ['battery','clock'])
+      if (readback[part]) seeded[part] = checksum(readback[part])
+    const {frame, steps} = await coldPicture(player)
+    const picture = checksum(frame.pixels)
+    const snapshot = player.capture()
+    if (frame.width !== snapshot.width || frame.height !== snapshot.height ||
+        frame.aspect !== player.describe().aspect || picture !== checksum(snapshot.payloads.frame))
+      throw Error('Boot picture differs from the captured frame.')
+    return {ticket, result:{verified:true, source:input.hashes.state, seeded, frames:steps, picture, snapshot}}
+  } finally { player.close() }
+}
+
 async function check(request) {
   fields(request,['ticket','rom','input'])
   const {ticket,rom,input} = request

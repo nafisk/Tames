@@ -51,6 +51,19 @@ export function trialService(run, session = randomUUID(), branch = () => 0, syst
     verifySnapshot(snapshot,game,{width:profile.width,height:profile.height,build:descriptor.defaultBuild,
       clock:expected.clock !== 'none',maxStateBytes:limits.state})
     if (snapshot.cartridge !== expected.cartridge || snapshot.clock !== expected.clock) stale()
+    if (kind === 'reset') {
+      fields(result,['verified','source','seeded','frames','picture','snapshot'])
+      fields(snapshot.hashes,Object.keys(snapshot.payloads))
+      const parts = ['battery','clock'].filter(part => input.payloads[part])
+      fields(result.seeded,parts)
+      if (result.source !== input.hashes.state || result.source !== checksum(input.payloads.state) ||
+          parts.some(part => result.seeded[part] !== input.hashes[part] ||
+            result.seeded[part] !== checksum(input.payloads[part]) ||
+            snapshot.payloads[part]?.length !== input.payloads[part].length) ||
+          !Number.isSafeInteger(result.frames) || result.frames < 1 || result.frames > Math.floor(2 * profile.fps) ||
+          result.picture !== snapshot.hashes.frame) stale()
+      return {snapshot,frames:result.frames}
+    }
     if (adopt) {
       fields(snapshot,['game','build','width','height','format','cartridge','clock','payloads','hashes'])
       if (!['sram','eeprom','flash'].includes(expected.cartridge) ||

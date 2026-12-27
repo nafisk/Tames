@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
-import {fork} from 'node:child_process'
-import {fileURLToPath} from 'node:url'
+import {candidateTrial as run} from '../../fixtures/candidate-trial.mjs'
 import fs, {readFileSync} from 'node:fs'
 import {basename, join} from 'node:path'
 import {test} from 'node:test'
@@ -32,7 +31,7 @@ import {inventoryTree} from '../../../src/data/upgrade/inventory.mjs'
 import {preparationLease} from '../../../src/data/upgrade/lease.mjs'
 import {openWriter} from '../../../src/data/upgrade/replay.mjs'
 import {sealSnapshot, verifySealedHome} from '../../../src/data/upgrade/snapshot.mjs'
-import {receiveTrial, runTrial} from '../../../src/runtime/trial.mjs'
+import {runTrial} from '../../../src/runtime/trial.mjs'
 
 for (const style of [0, 1, 2, 3]) {
   test(`archived flat style ${style} restores the saved and next frames`, async t => {
@@ -143,17 +142,6 @@ async function upgradeHomes(t) {
 }
 
 const systems = createRegistry([loadCandidateAdapter().descriptor])
-function run(request) {
-  const root = fileURLToPath(new URL('../../../', import.meta.url))
-  const entry = 'tests/fixtures/compatibility-trial.mjs'
-  const paths = [entry, 'src/runtime/trial.mjs', 'src/contracts/', 'src/systems/', '.native/']
-  const child = fork(join(root, entry), [], {
-    env:{}, cwd:join(root, 'src/systems'), serialization:'advanced', stdio:['ignore','ignore','ignore','ipc'],
-    execArgv:['--permission','--experimental-ffi','--allow-ffi',
-      ...paths.map(path => '--allow-fs-read=' + join(root, path))]
-  })
-  return receiveTrial(child, request)
-}
 
 async function present(picture) {
   let pending

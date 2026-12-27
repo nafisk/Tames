@@ -7,7 +7,7 @@ import fs from 'node:fs'
 import {join} from 'node:path'
 import {isDeepStrictEqual} from 'node:util'
 import {syncDirectory} from '../files.mjs'
-import {resolveTransition} from './transition.mjs'
+import {resetSlotsV2,resolveTransition} from './transition.mjs'
 import {ownedGame,publicationPending} from '../lock.mjs'
 import {ownCapture,prepareGenerationV2,readGeneration} from './generation.mjs'
 import {generationSnapshot,timedCapture} from '../../contracts/snapshot.mjs'
@@ -112,6 +112,31 @@ export function slotPositionV2(lock, positions, target, revision, shown) {
     source:data.source,destination:data.destination,loader:data.loader}
 }
 
+async function checkedTrial(verify, lock, rom, kind, snapshot) {
+  const result = await verify(lock, rom, kind, snapshot)
+  const proof = kind === 'upgrade' ? result?.snapshot : result?.verified && result
+  if (!proof || ['frame','battery','clock'].some(part =>
+      proof.hashes?.[part] !== snapshot.hashes[part])) throw Error('Slot trial failed.')
+  return proof
+}
+
+// Both entry points hold the verified original under the same game lock.
+// A compatible older save must be restored without stepping before seed.
+export async function prepareResetV2(lock, positions, verify, base, frozen, {rom, copyTo, replaceBackup}) {
+  const slots = resetSlotsV2(base,{copyTo,replaceBackup})
+  const convert = fingerprintId(frozen.build) !== positions.destination
+  const proof = await checkedTrial(verify,lock,rom,convert ? 'upgrade' : 'source',frozen)
+  if (!isDeepStrictEqual(ownedIndexesV2(lock).current,base)) throw Error('Restart position changed.')
+  if (copyTo !== undefined) positions.read(lock.dir,{...base,slots},copyTo)
+  const {snapshot,frames} = await verify(lock,rom,'reset',convert ? proof : frozen)
+  // Reopen the actual boot state on a disposable core before it can
+  // replace the previous backup. This second restore never steps.
+  await checkedTrial(verify,lock,rom,'source',snapshot)
+  const capture = timedCapture(snapshot,{frameNumber:frames, activeMs:0, capturedAt:Date.now()})
+  const ref = prepareGenerationV2(capture,true,base.game,positions)(lock,base.automatic.ref.id)
+  return {...checkpointIndex(base,capture.build,ref), slots, preReset:base.automatic.ref}
+}
+
 // Installed workers never receive this owner. A menu receipt belongs to
 // the exact two copies displayed under this lock, including slot metadata.
 export function slotServiceV2({lock, writer, positions, verify}) {
@@ -169,6 +194,14 @@ export function slotServiceV2({lock, writer, positions, verify}) {
       }
       if (!shown || shown.stamp !== stamp || revision !== state.revision || !isDeepStrictEqual(shown.pair, pair))
         return {status:'stale'}
+      if (action === 'reset') {
+        if (number !== undefined || !positions.read(lock.dir,pair.current)) return unavailable
+        if (confirmed !== action) return {status:'confirm', action, revision}
+        const {rom, copyTo, replaceBackup} = request
+        resetSlotsV2(pair.current,{copyTo,replaceBackup})
+        choice = {action, state, index:pair.current, rom, stamp, copyTo, replaceBackup}
+        return {status:'prepared'}
+      }
       if (action === 'load' || action === 'undo') {
         if (action === 'load' ? !Number.isInteger(number) : number !== undefined) return unavailable
         if (!positions.read(lock.dir, pair.current)) return unavailable
@@ -200,17 +233,12 @@ export function slotServiceV2({lock, writer, positions, verify}) {
         !isDeepStrictEqual(base, checkpointIndex(selected.index, manifest.build, ref)) ||
         manifest.frameNumber !== input.frameNumber || manifest.activeMs !== input.activeMs ||
         !isDeepStrictEqual(frozen.hashes, input.hashes)) throw Error('Frozen position changed.')
+    if (operation === 'reset') return prepareResetV2(lock, positions, verify, base, frozen, selected)
     const target = positions.read(lock.dir, base, selected.target)
-    async function check(kind,snapshot) {
-      const result = await verify(lock, selected.rom, kind, snapshot)
-      const proof = kind === 'upgrade' ? result?.snapshot : result?.verified && result
-      if (!proof || ['frame','battery','clock'].some(part =>
-          proof.hashes?.[part] !== snapshot.hashes[part])) throw Error('Slot trial failed.')
-      return proof
-    }
-    await check('source',frozen)
+    await checkedTrial(verify,lock,selected.rom,'source',frozen)
     const convert = target.source !== positions.destination
-    const proof = await check(convert ? 'upgrade' : operation,generationSnapshot(target,target.ref))
+    const proof = await checkedTrial(verify,lock,selected.rom,convert ? 'upgrade' : operation,
+      generationSnapshot(target,target.ref))
     let next
     if (convert) {
       const capture = timedCapture(proof,target.manifest)
