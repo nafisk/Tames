@@ -52,16 +52,19 @@ function unpack(bytes, game, version = 1) {
 
 export const transitionOperations = Object.freeze(['load', 'undo', 'reset', 'restore', 'adopt', 'import', 'recover'])
 
+function branchRefs(index) {
+  return [index.undo, index.preReset, index.migration?.ref, ...index.pins,
+    ...index.slots.map(slot => slot?.ref),
+    ...index.histories.flatMap(row => [row.current, row.previous])]
+}
+
 // Derive the pin set from both images, including the pins a successful
 // operation would release. A journal cannot supply independent references.
 function evidence(prior, candidate, damage) {
   hash(damage)
   const pins = new Map()
   for (const index of [prior, candidate]) {
-    const refs = [index.undo, index.preReset, index.migration?.ref, ...index.pins,
-      ...index.slots.map(slot => slot?.ref),
-      ...index.histories.flatMap(row => [row.current, row.previous])]
-    for (const ref of refs) if (ref) {
+    for (const ref of branchRefs(index)) if (ref) {
       if (pins.has(ref.id) && pins.get(ref.id).hash !== ref.hash) throw Error('Conflicting transition pins.')
       pins.set(ref.id, ref)
     }
@@ -115,15 +118,27 @@ function verifyHistory(lock, positions, prior, candidate) {
   return data
 }
 
-// Only a new automatic checkpoint and the corresponding branch pin may
-// change. Action owners select and trial the target under the game lock.
+// A copy is another durable reference to the same immutable generation.
+// Derive its complete metadata here so replay can check it independently.
+export function resetSlotsV2(index, {copyTo, replaceBackup = false}) {
+  if (copyTo === undefined) {
+    if (replaceBackup !== !!index.preReset) throw Error('Review the previous restart backup.')
+    return index.slots
+  }
+  if (!index.preReset || replaceBackup !== false || !Number.isInteger(copyTo) ||
+      index.slots[copyTo - 1] !== null) throw Error('Choose an empty slot.')
+  return index.slots.with(copyTo - 1, {name:'Before Start fresh', locked:false, ref:index.preReset})
+}
+
+// Action owners select and trial the target under the game lock. Rebuild
+// the complete allowed successor before paint and during journal replay.
 function verifyBranch(lock, positions, {prior, candidate, operation}) {
   const target = candidate.automatic.ref
   if (operation === 'recover' && target) return verifyHistory(lock, positions, prior, candidate)
   if (!target || !prior.automatic.ref) throw Error('Missing branch position.')
   const same = ref => ref?.id === target.id && ref.hash === target.hash
   if ((operation === 'restore' && !same(prior.preReset)) ||
-      (operation === 'reset' && same(prior.automatic.ref)))
+      (operation === 'reset' && branchRefs(prior).some(same)))
     throw Error('Unexpected source position.')
   const data = positions ? positions.read(lock.dir, candidate) : readGeneration(lock, target)
   if (positions) positions.read(lock.dir, prior)
@@ -140,7 +155,12 @@ function verifyBranch(lock, positions, {prior, candidate, operation}) {
   const next = checkpointIndex(prior, data.manifest.build, target)
   if (operation === 'load') next.undo = prior.automatic.ref
   if (operation === 'undo') next.undo = null
-  if (operation === 'reset') next.preReset = prior.automatic.ref
+  if (operation === 'reset') {
+    if (data.manifest.parent !== prior.automatic.ref.id) throw Error('Unexpected restart parent.')
+    next.preReset = prior.automatic.ref
+    const added = prior.slots.findIndex((slot,i) => !slot && candidate.slots[i])
+    if (added >= 0) next.slots = resetSlotsV2(prior,{copyTo:added + 1})
+  }
   if (operation === 'restore') next.preReset = null
   if (!isDeepStrictEqual(next, candidate)) throw Error('Unexpected branch successor.')
   return data

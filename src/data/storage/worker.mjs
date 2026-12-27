@@ -129,7 +129,7 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner, 
     if (v2 && (prepareTransition || slots)) changes = transitionServiceV2(lock, writer, positions, {
       aspect,
       prepare(request) {
-        if (slots && ['load','undo'].includes(request.operation)) return slots.prepare(request)
+        if (slots && ['load','undo','reset'].includes(request.operation)) return slots.prepare(request)
         if (!prepareTransition) throw Error('Unsupported transition.')
         return prepareTransition({lock, positions, verify, ...request})
       },

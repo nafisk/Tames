@@ -81,7 +81,11 @@ export function slotCommandsV2(saves, {rom, paused, park, reopen, present}) {
       }
       await saves.drain()
       const command = {action, stamp, revision, number, confirmed, name}
-      if (action === 'load' || action === 'undo') {
+      if (action === 'reset') {
+        command.copyTo = request.copyTo
+        command.replaceBackup = request.replaceBackup
+      }
+      if (action === 'load' || action === 'undo' || action === 'reset') {
         const result = await saves.slots({...command, rom})
         if (result.status !== 'prepared') return result
         return await change(action, stamp, timing)
@@ -165,12 +169,20 @@ export async function checkpointService(player, {root, game, session, onFailure,
       checkBoundary(ticket.identity,identity)
       const upgrade = active?.op === 'transition' && ['load','undo'].includes(change?.ticket.operation) &&
         ticket.kind === 'upgrade'
+      const reset = active?.op === 'transition' && change?.ticket.operation === 'reset' &&
+        ticket.kind === 'reset' && !change.booted
       if (trial || player || closing || standby || reserved || ticket.session !== session ||
           ticket.branch !== (state?.branch ?? 0) ||
-          (state ? !['slots','transition'].includes(active?.op) || !upgrade && !['load','source','undo','adopt'].includes(ticket.kind) ||
+          (state ? !['slots','transition'].includes(active?.op) ||
+            !upgrade && !reset && !['load','source','undo','adopt'].includes(ticket.kind) ||
             active.op === 'transition' && (!active.present || ticket.revision !== state.revision)
                  : ticket.kind !== 'migrate'))
         throw storageError('ESTALE')
+      if (reset) {
+        if (!change.seed.state || ['state','frame','battery','clock'].some(part =>
+            change.seed[part] !== request.input?.hashes?.[part])) throw storageError('ESTALE')
+        change.booted = true
+      }
       trial = request
       const result = await trials.run(request)
       if (!closing) reply.postMessage(result)
@@ -451,6 +463,7 @@ export async function checkpointService(player, {root, game, session, onFailure,
     const ticket = {session, branch:state.branch, sequence:state.sequence, revision:state.revision,
       operation, id:randomBytes(16).toString('hex')}
     change = {ticket}
+    if (operation === 'reset') change.seed = {...input?.hashes}
     return sendTransition('transition', {...ticket, input}, present)
   }
 

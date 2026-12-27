@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import {randomBytes} from 'node:crypto'
 import {isDeepStrictEqual} from 'node:util'
 import {dirname, isAbsolute, join} from 'node:path'
 import {openSettingsV2} from './settings-writer.mjs'
@@ -8,9 +9,11 @@ import {verifyUnmigratedFence, verifyBarrier, checkLegacyInputs, legacyInputs} f
 import {reserveOrder, recordActivity, reserveOrderV2, recordActivityV2, finishTargetV1, finishTargetV2} from './library/activity.mjs'
 import {repairLibrary as repair, rebuildRecents as rebuild, repairPlayedGame} from './library/repair.mjs'
 import {readActivity, recordOpen, recordOpenV2} from './storage/activity.mjs'
-import {prepareSlotOpenV2} from './storage/slot-service.mjs'
 import {activityForVisibility, classifyIndexes, ownedIndexesV2, retryPublication} from './storage/index.mjs'
-import {resolveTransition} from './storage/transition.mjs'
+import {resetSlotsV2, resolveTransition, transitionServiceV2} from './storage/transition.mjs'
+import {prepareResetV2, prepareSlotOpenV2, slotPositionV2} from './storage/slot-service.mjs'
+import {saveWriterV2} from './storage/writer.mjs'
+import {trialService} from './storage/trial.mjs'
 import {inspectRecovery, recoveryFailure} from './storage/recovery.mjs'
 import {profileFor} from '../systems/registry.mjs'
 import {ownedGame, publicationPending} from './lock.mjs'
@@ -202,6 +205,36 @@ export async function prepareLaunch(lock, build, route, verify) {
     return result
   }
   return {details, preferences, publish, finish:destination => finishTargetV1(lock, ticket, destination)}
+}
+
+// The private Library owner holds the game lock from selection through
+// launch. There is no live core or manual save to insert before the barrier.
+export async function resetFromLibraryV2(lock, positions, {shown, confirmed, copyTo, replaceBackup,
+  systems, rom, run, present}) {
+  if (confirmed !== 'reset') return {result:{outcome:'cancelled'}}
+  const {profile,identity} = systems.prepareBoundary({...ownedGame(lock),rom})
+  const pair = ownedIndexesV2(lock)
+  const {snapshot} = slotPositionV2(lock,positions,'automatic',shown.revision,shown.automatic)
+  if (identity.buildId !== positions.destination ||
+      !isDeepStrictEqual(pair.current.preReset,shown.preReset?.ref ?? null))
+    throw Error('Review the restart position again.')
+  const selection = {rom,copyTo,replaceBackup}
+  resetSlotsV2(pair.current,selection)
+  const writer = saveWriterV2(lock,{positions})
+  const state = writer.status()
+  const verify = trialService(run,state.session,() => writer.status().branch,systems)
+  const change = transitionServiceV2(lock,writer,positions,{
+    aspect:profile.aspect, present,
+    prepare({base}) {
+      if (!isDeepStrictEqual(ownedIndexesV2(lock),pair)) throw Error('Restart position changed.')
+      return prepareResetV2(lock,positions,verify,base,snapshot,selection)
+    }
+  })
+  change.checkBarrier()
+  const barrier = await writer.submit({...state,kind:'barrier',sequence:state.sequence + 1})
+  change.freeze()
+  const ticket = {...barrier,operation:'reset',id:randomBytes(16).toString('hex')}
+  return {result:await change.run(ticket), retry:() => change.run(ticket,true)}
 }
 
 // Called only by the v2 worker, after it owns this game. The host checks the
