@@ -20,7 +20,8 @@ import {candidatePauseMenu} from '../ui/screens/pause.mjs'
 import {candidateSlotsMenu} from '../ui/screens/slots.mjs'
 import {consoleMenu as consoles} from '../ui/screens/console.mjs'
 import {library as showLibrary, libraryV2, differentGame} from '../ui/screens/library.mjs'
-import {addGameScreen as add, selectionPreview} from '../ui/screens/add.mjs'
+import {addGameScreen as add} from '../ui/screens/add.mjs'
+import {previewFiles} from './selection.mjs'
 import {reviewAdd} from '../ui/screens/import.mjs'
 import {picker as pick, directoryPicker} from '../ui/screens/picker.mjs'
 import {checkSetup} from './preferences.mjs'
@@ -190,7 +191,7 @@ export function candidateLibrary({catalog, system, root = home, lease, build, av
 
 // Only the private composition supplies the candidate settings and save pages.
 export function candidatePages({settingsMenu:openSettings, positions, systems = registry,
-  previewAdd = selectionPreview, ...services}) {
+  previewAdd = previewFiles, ...services}) {
   if (typeof openSettings !== 'function') throw TypeError('Supply a settings page.')
   const pages = libraryActions({...services, guidance:menuGuidance, decorateHome:homeShortcuts,
     setup:({liveBuild = {}}) => menuGuidance.launch(liveBuild)})
@@ -199,7 +200,7 @@ export function candidatePages({settingsMenu:openSettings, positions, systems = 
       const extensions = [systems.profile(system).extension,'.zip']
       const browser = directoryBrowser({cwd,extensions})
       return directoryPicker({...options,system,extensions,resolve:absolute,browser,display:browser.display,
-        review:selection => previewAdd({...selection,root})})
+        review:selection => previewAdd({...selection,root,changed:options.changed,registry:systems})})
     },
     guidance:menuGuidance, pauseMenu:candidatePauseMenu, shortcuts:menuShortcuts,
     async settingsMenu(options) {

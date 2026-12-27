@@ -19,6 +19,7 @@ import {reconcileLibrary} from './reconcile.mjs'
 import {inspectBuild, inspectCandidateBuild} from './probe.mjs'
 import {frameDelivery} from '../runtime/frames.mjs'
 import {presentFirst} from './startup.mjs'
+import {directSelection} from './selection.mjs'
 
 function unavailable(request, report) {
   return {screen: 'setup', error: request.kind !== 'auto', report,
@@ -121,7 +122,8 @@ export async function resolveLaunch(request, {root = home, inspect = inspectBuil
 // Resolve a single target. The worker owns reservations and the final
 // checkpoint verification under the game lock.
 export async function resolveLaunchV2(request, {
-  root = home, systems = registry, inspect = inspectCandidateBuild, choice
+  root = home, systems = registry, inspect = inspectCandidateBuild, choice,
+  interactive = !!(process.stdin.isTTY && process.stdout.isTTY), signal, changed:notify
 } = {}) {
   const {kind, flags = {}} = request
   if (kind === 'slot') return launchSlot(request.key,request.slot,request.expectedRevision,
@@ -161,16 +163,18 @@ export async function resolveLaunchV2(request, {
       }
       descriptor = systems.resolve(entry.game.system)
       if (!entry.path) return recovery({code:'ENOENT'}, entry, request)
-    } else descriptor = demo ? systems.resolve('gba') : systems.forExtension(request.path)
+    } else if (direct) {
+      file = await directSelection(request.path, {registry:systems, interactive, signal, changed:notify})
+      if (file.screen) return file
+      descriptor = systems.resolve(file.identity.system)
+    } else descriptor = systems.resolve('gba')
 
-    if (!demo) {
+    if (entry) {
       try {
-        if (!descriptor) throw Error('Unsupported game.')
-        file = descriptor.profile.probe(direct ? request.path : entry.path, {noFollow:!direct})
-        if (entry) checkGame(file.identity, entry.game)
+        file = descriptor.profile.probe(entry.path, {noFollow:true})
+        checkGame(file.identity, entry.game)
       } catch (error) {
-        if (entry) return recovery({code:error.code === 'ENOENT' ? 'ENOENT' : 'EIDENTITY'}, entry, request)
-        return {screen:'open', error:true, message:'Choose a readable, uncompressed .gba game up to 32 MiB.'}
+        return recovery({code:error.code === 'ENOENT' ? 'ENOENT' : 'EIDENTITY'}, entry, request)
       }
     }
     const {system} = descriptor

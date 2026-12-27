@@ -84,9 +84,11 @@ export function picker(mode,options={}) {
 export function directoryPicker({browser,extensions,resolve,display,review,changed,
   value='',warning,back='library',system}) {
   let field = textField(value), listing = false, selected = 0, top = 0, count = 24
-  let entries = [], directory, pending, started = false, closed = false
+  let entries = [], directory, pending, inspection, started = false, closed = false
   const paint = {kind:'paint'}
   function cancel() {
+    inspection?.abort()
+    inspection = undefined
     if (pending && started) browser.cancel()
     pending = undefined
   }
@@ -111,8 +113,11 @@ export function directoryPicker({browser,extensions,resolve,display,review,chang
     try {
       const result = await job
       if (pending !== job || !result) return
-      if (result.kind === 'path') return await review({path:result.path,directory,
-        input:field.value,system,folder:!!result.folder,entries:browser.current?.entries})
+      if (result.kind === 'path') {
+        inspection = new AbortController()
+        return await review({path:result.path,directory,signal:inspection.signal,
+          input:field.value,system,folder:!!result.folder,entries:browser.current?.entries})
+      }
       if (result.kind === 'listing') field = textField()
       return show(result)
     } catch {
@@ -127,6 +132,7 @@ export function directoryPicker({browser,extensions,resolve,display,review,chang
     pending = job
     const work = run(job).then(next => {
       if (pending !== job || closed) return
+      inspection = undefined
       pending = undefined
       if (changed) changed(page,next === paint ? undefined : next)
       return next
