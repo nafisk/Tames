@@ -1,15 +1,19 @@
 import fs from 'node:fs'
+import {isDeepStrictEqual} from 'node:util'
 import {dirname, join} from 'node:path'
 import {resolveSystem} from '../../systems/registry.mjs'
-import {generationSnapshot} from '../../contracts/snapshot.mjs'
+import {generationSnapshot, timedCapture} from '../../contracts/snapshot.mjs'
 import {openSettings} from '../settings.mjs'
 import {readGba, validateGba} from '../../systems/identity.mjs'
 import {gameKey, libraryEntry, readCatalog, updateCatalog} from '../library/catalog.mjs'
 import {lockGame, ownedGame} from '../lock.mjs'
-import {beginMigration, checkLegacyInputs, decodeLegacy, decodeLegacyPointer, legacyInputs} from './legacy.mjs'
+import {beginMigration, checkLegacyInputs, decodeLegacy, decodeLegacyPointer, guardedSource, legacyInputs,
+  verifyBarrier} from './legacy.mjs'
 import {checkPrivateDirectory, readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
-import {checkpointIndex, classifyIndexes, initializeIndex, publishIndex} from '../storage/index.mjs'
-import {readGeneration, stageGeneration} from '../storage/generation.mjs'
+import {checkpointIndex, classifyIndexes, classifyIndexesV2, initializeIndex, initializeIndexV2,
+  publishIndex, publishMigrationV2} from '../storage/index.mjs'
+import {describeGeneration, prepareGenerationV2, readGeneration, stageGeneration} from '../storage/generation.mjs'
+import {positionReader} from '../storage/read.mjs'
 import {checksum, fingerprintId} from '../../contracts/records.mjs'
 
 const exists = path => !!fs.lstatSync(path, {throwIfNoEntry: false})
@@ -126,6 +130,92 @@ export async function convertLegacy(lock, rom, registered, verify) {
     checkLegacyInputs(legacyInputs(root, game), index.migration)
     return {rollback, index, current: latest}
   } finally { source.close() }
+}
+
+// Death after staging can leave one complete, unpublished import. Reuse
+// it only when every manifest field and payload can be reproduced.
+function interruptedImport(lock,game,capture) {
+  const dir = join(lock.dir,'generations')
+  if (!exists(dir)) return
+  checkPrivateDirectory(dir)
+  const files = fs.readdirSync(dir)
+  if (!files.length) return
+  const [id] = files
+  if (files.length !== 1 || !/^[a-f0-9]{32}$/.test(id)) conflict()
+  const ref = {id,hash:checksum(describeGeneration(game,id,null,capture))}
+  readGeneration(lock,ref)
+  syncDirectory(dir)
+  return ref
+}
+
+// The migration pin is the original import. Only the automatic position
+// identifies the picture to restore after the user has played further.
+export async function reconcileLegacy(lock, guards, rom, registered, verify) {
+  const game = ownedGame(lock)
+  if (game.system !== 'gba' || checksum(rom) !== game.digest) conflict()
+  validateGba(rom)
+  const root = dirname(dirname(dirname(lock.dir)))
+  const source = guardedSource(guards.migration)
+  if (source.dir !== root || guards.settings.dir !== root) conflict()
+  const state = classifyIndexesV2(lock)
+  if (!state.empty && !state.writable) conflict()
+  let index = state.current.index
+  const prior = index?.migration
+  const older = state.previous.index?.migration
+  if (index?.automatic === 'unresolved' || (older && (!prior ||
+      !isDeepStrictEqual(older.ref, prior.ref) || older.revision > prior.revision))) conflict()
+  if (registered?.status === 'registered' && (!prior || prior.revision < registered.revision)) conflict()
+  if (prior || registered) verifyBarrier(root,game)
+  else source.fence(game)
+  const inputs = legacyInputs(root,game)
+  for (const copy of [registered,prior,older]) if (copy) checkLegacyInputs(inputs,copy)
+  if (!inputs.checkpoint && !inputs.battery) {
+    if (prior || registered || exists(join(lock.dir,'v1'))) conflict()
+    return null
+  }
+  if (index?.revision && !prior) conflict()
+  const build = resolveSystem(game.system).defaultBuild
+  const reader = positionReader(build)
+  const decoded = decodeLegacy(game,inputs.checkpoint,inputs.battery,build)
+  const initial = prior && readGeneration(lock,prior.ref)
+  if (initial && !isDeepStrictEqual(generationSnapshot(initial,prior.ref).hashes,decoded.snapshot.hashes))
+    conflict()
+  const active = prior && reader.read(lock.dir,index)
+  if (prior && !active) conflict()
+  const snapshot = active ? generationSnapshot(active,active.ref) : decoded.snapshot
+  const rollback = prior && preserve(lock,root,inputs,true)
+  const recheck = () => {
+    lock.assertHeld()
+    guards.settings.assertHeld()
+    source.recheck()
+    checkLegacyInputs(legacyInputs(root,game),decoded.source)
+  }
+  if ((await verify(lock,rom,'migrate',snapshot))?.verified !== true) conflict()
+  recheck()
+  const after = classifyIndexesV2(lock)
+  if (after.journal || after.uncertain || !isDeepStrictEqual(after.current,state.current) ||
+      !isDeepStrictEqual(after.previous,state.previous)) conflict()
+  if (prior) {
+    preserve(lock,root,inputs,true)
+    readGeneration(lock,prior.ref)
+    reader.read(lock.dir,index)
+    if (prior.phase === 'converted' && changed(initial,active))
+      index = publishMigrationV2(lock,index)
+    return {rollback,index,current:active.ref}
+  }
+  const capture = timedCapture(decoded.snapshot,{frameNumber:decoded.frameNumber,
+    activeMs:decoded.activeMs,capturedAt:inputs.capturedAt})
+  const staged = interruptedImport(lock,game,capture)
+  index = initializeIndexV2(lock,staged)
+  const copy = preserve(lock,root,inputs,!!staged)
+  if (!staged) {
+    const settings = openSettings({lock}).importLegacy(decoded.preferences,guards.settings)
+    if (settings.temporaryOnly) conflict()
+  }
+  const ref = staged ?? prepareGenerationV2(capture,false,game,reader)(lock)
+  recheck()
+  index = publishMigrationV2(lock,index,decoded.source,ref)
+  return {rollback:copy,index,current:ref}
 }
 
 function oldPointer(root) {

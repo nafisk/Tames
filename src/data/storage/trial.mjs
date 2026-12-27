@@ -4,10 +4,11 @@ import {verifySnapshot} from '../../contracts/snapshot.mjs'
 import {prepareBoundary} from '../../systems/registry.mjs'
 import {adoptionPrompt} from '../../systems/cartridge.mjs'
 import {ownedGame} from '../lock.mjs'
-import {classifyIndexes} from './index.mjs'
+import {classifyIndexes, classifyIndexesV2} from './index.mjs'
 
 function version(lock) {
-  const {current,previous,journal} = classifyIndexes(lock)
+  const state = classifyIndexes(lock)
+  const {current,previous,journal} = state.usable || state.empty ? state : classifyIndexesV2(lock)
   const mark = item => item.bytes ? checksum(item.bytes) : item.status
   return {revision:current.index?.revision ?? previous.index?.revision ?? 0,
     stamp:[mark(current),mark(previous),journal].join('/')}

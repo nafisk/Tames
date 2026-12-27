@@ -6,21 +6,140 @@ import {test} from 'node:test'
 import fs from 'node:fs'
 import {join} from 'node:path'
 import {inflateRawSync,deflateRawSync} from 'node:zlib'
-import {nativeBuild,restoreCheckpoint} from '../../fixtures/mgba.mjs'
+import {mgba,nativeBuild,restoreCheckpoint} from '../../fixtures/mgba.mjs'
+import {generationSnapshot} from '../../../src/contracts/snapshot.mjs'
+import {captureMoment} from '../../../src/runtime/snapshot.mjs'
 import {createV1} from '../../fixtures/v1.mjs'
 import {cartridgeRom} from '../../fixtures/cartridges.mjs'
 import {convertLegacy, migrateLibrary as migrate} from '../../../src/data/upgrade/migrate.mjs'
 import {stageOffline} from '../../../src/data/upgrade/convert.mjs'
 import {storageFixture} from '../../fixtures/storage.mjs'
 import {lockGame} from '../../../src/data/lock.mjs'
-import {classifyIndexes} from '../../../src/data/storage/index.mjs'
+import {classifyIndexes, ownedIndexesV2, publishIndexV2, checkpointIndex} from '../../../src/data/storage/index.mjs'
 import {checksum} from '../../../src/contracts/records.mjs'
 import {gameKey, readCatalog, updateCatalog} from '../../../src/data/library/catalog.mjs'
 import {hideGame} from '../../../src/data/library/activity.mjs'
 import {browse, locate, rowAction} from '../../../src/data/library/query.mjs'
 import {resolveLaunch} from '../../../src/app/launch.mjs'
+import {reconcileGame} from '../../../src/data/launch.mjs'
+import {openSettings} from '../../../src/data/settings.mjs'
+import {openWriter} from '../../../src/data/upgrade/replay.mjs'
+import {positionReader, readGeneration} from '../../../src/data/storage/read.mjs'
+import {prepareGenerationV2} from '../../../src/data/storage/generation.mjs'
+import {indexV2Codec} from '../../../src/data/storage/schema.mjs'
+import {archivedPlayer} from '../../fixtures/archived-v1.mjs'
+import {createV1Homes, reopenV1} from '../../fixtures/v1-homes.mjs'
 
 const migrateLibrary = (root,paths) => migrate(root,paths,trialService(runTrial))
+
+async function reopen(home, inspect, verify = trialService(runTrial)) {
+  const writer = await openWriter(home.dir)
+  try {
+    const {lock,migration} = await reconcileGame(writer,home.game,home.path,verify)
+    const {current} = ownedIndexesV2(lock)
+    const saved = positionReader(nativeBuild()).read(lock.dir,current)
+    return await inspect({lock,migration,current,saved})
+  } finally { writer.close({abandon:true}) }
+}
+
+test('all flat styles survive newer three-slot progress and repeated v2 trials', async t => {
+  const archive = await archivedPlayer(t)
+  for (const style of [0,1,2,3]) {
+    const {flat,mixed,clock} = await createV1Homes(t,archive,style)
+    fs.chmodSync(join(mixed.dir,'Original fixture.gba'),0o600)
+    const prior = reopenV1(archive,mixed).index
+    assert.notEqual(prior.migration.ref.id,prior.histories[0].current.id)
+    const folder = join(mixed.dir,'games/gba',mixed.game.digest)
+    const old = archive.locks.lockGame(mixed.game,mixed.dir)
+    try {
+      assert.equal(archive.settings.openSettings({lock:old}).edit('game','volume',31).temporaryOnly,false)
+    } finally { old.close() }
+    const prefs = fs.readFileSync(join(folder,'settings.json'))
+    const original = fs.readFileSync(join(flat.dir,flat.id+'.json'))
+    assert.equal(JSON.parse(original).style,style)
+    for (let pass = 0; pass < 3; pass++) {
+      await reopen(mixed,({lock,migration,current,saved}) => {
+        assert.deepEqual(migration.current,prior.histories[0].current)
+        assert.deepEqual(current.migration.ref,prior.migration.ref)
+        for (const part of ['checkpoint','battery'])
+          assert.equal(current.migration[part],prior.migration[part])
+        assert.equal(current.migration.phase,'verified')
+        assert.deepEqual(saved.payloads,mixed.automatic.saved.payloads)
+        assert.deepEqual(fs.readFileSync(join(folder,'settings.json')),prefs)
+        assert.equal(openSettings({lock}).describe().requested.volume,31)
+        for (const dir of [mixed.dir,migration.rollback])
+          assert.deepEqual(fs.readFileSync(join(dir,flat.id+'.json')),original)
+      })
+    }
+    if (style === 0) {
+      await reopen(clock,({saved}) => {
+        assert.ok(saved.payloads.clock)
+        assert.deepEqual(saved.payloads,clock.automatic.saved.payloads)
+      })
+      const file = join(mixed.dir,flat.id+'.srm')
+      const bytes = fs.readFileSync(file)
+      bytes[0] ^= 1
+      fs.writeFileSync(file,bytes)
+      await assert.rejects(reopen(mixed,assert.fail),{code:'ECONFLICT'})
+    } else if (style === 1) {
+      const file = join(folder,'game.json')
+      const ambiguous = indexV2Codec.decode(fs.readFileSync(file),mixed.game)
+      ambiguous.automatic = 'unresolved'
+      ambiguous.histories.push({fingerprint:'f'.repeat(64),current:prior.migration.ref,previous:null})
+      const bytes = indexV2Codec.encode(ambiguous)
+      fs.writeFileSync(file,bytes)
+      await assert.rejects(reopen(mixed,assert.fail,assert.fail),{code:'ECONFLICT'})
+      assert.deepEqual(fs.readFileSync(file),bytes)
+    }
+  }
+})
+
+function advance(home, {lock,current,saved}) {
+  const player = mgba.open(fs.readFileSync(home.path))
+  try {
+    player.restore(generationSnapshot(saved,saved.ref))
+    for (let i=0;i<8;i++) player.step(['a'])
+    const capture = captureMoment(player,{frameNumber:saved.manifest.frameNumber+8,
+      activeMs:saved.manifest.activeMs+136,capturedAt:Date.now()})
+    const reader = positionReader(nativeBuild())
+    const ref = prepareGenerationV2(capture,false,home.game,reader)(lock,saved.ref.id)
+    publishIndexV2(lock,current,checkpointIndex(current,capture.build,ref))
+    return capture
+  } finally { player.close() }
+}
+
+test('trial first, then import once and retain the pin through a changed save and reopen', async t => {
+  const f = await createV1(t,2)
+  fs.chmodSync(f.path,0o600)
+  const home = {...f,game:id(f)}
+  const raw = fs.readFileSync(join(f.dir,f.id+'.json'))
+  await assert.rejects(reopen(home,assert.fail,async () => ({verified:false})),{code:'ECONFLICT'})
+  assert.equal(fs.existsSync(join(f.dir,'games/gba',f.id,'game.json')),false)
+  const rename = fs.renameSync
+  const stop = t.mock.method(fs,'renameSync',(from,to) => {
+    if (to.endsWith('/game.json')) throw Error('stopped after staging')
+    return rename(from,to)
+  })
+  try { await assert.rejects(reopen(home,assert.fail),/stopped after staging/) }
+  finally { stop.mock.restore() }
+  const staged = fs.readdirSync(join(f.dir,'games/gba',f.id,'generations'))
+  const pin = await reopen(home,({lock,migration,current,saved}) => {
+    assert.equal(current.migration.phase,'converted')
+    assert.deepEqual(staged,[current.migration.ref.id])
+    assert.deepEqual(migration.current,current.migration.ref)
+    assert.equal(openSettings({lock}).describe().requested.layout,'integer')
+    advance(home,{lock,current,saved})
+    return saved.ref
+  })
+  for (let i=0;i<2;i++) await reopen(home,({lock,current,migration}) => {
+    assert.equal(current.migration.phase,'verified')
+    assert.deepEqual(current.migration.ref,pin)
+    assert.notDeepEqual(migration.current,pin)
+    assert.deepEqual(readGeneration(lock,pin).payloads.battery,f.saved.ram)
+    assert.deepEqual(fs.readFileSync(join(f.dir,f.id+'.json')),raw)
+    assert.deepEqual(fs.readFileSync(join(migration.rollback,f.id+'.json')),raw)
+  })
+})
 
 async function convert(f) {
   const lock = lockGame(id(f),f.dir)

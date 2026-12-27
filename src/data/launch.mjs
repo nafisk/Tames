@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import {dirname, isAbsolute, join} from 'node:path'
 import {openSettings} from './settings.mjs'
-import {gameKey, peekCatalog, readCatalog} from './library/catalog.mjs'
+import {gameKey, peekCatalog, peekCatalogV2, readCatalog} from './library/catalog.mjs'
 import {verifyUnmigratedFence, verifyBarrier, checkLegacyInputs, legacyInputs} from './upgrade/legacy.mjs'
 import {reserveOrder, recordActivity} from './library/activity.mjs'
 import {repairLibrary as repair, rebuildRecents as rebuild} from './library/repair.mjs'
@@ -15,6 +15,27 @@ import {checkGame, checksum} from '../contracts/records.mjs'
 
 export const rebuildRecents = root => rebuild(readActivity, root)
 export const repairLibrary = root => repair(readActivity, root)
+
+// Candidate launch and offline restore use the same identity and lock order.
+// The caller retains the writer lease until the game has been closed.
+export async function reconcileGame(writer, game, path, verify) {
+  const file = profileFor(game.system).probe(path)
+  checkGame(file.identity,game)
+  const {sessions,guards} = writer.claim({games:[game],locks:['migration','settings','catalog']})
+  const key = gameKey(game)
+  const lock = sessions.get(key)
+  try {
+    const catalog = peekCatalogV2(writer.dir)
+    const row = catalog.entries.find(item => gameKey(item.game) === key)
+    const {reconcileLegacy} = await import('./upgrade/migrate.mjs')
+    const migration = await reconcileLegacy(lock,guards,file.rom,row?.legacy,verify)
+    return {lock,migration}
+  } finally {
+    guards.catalog.close()
+    guards.settings.close()
+    guards.migration.close()
+  }
+}
 
 const reservations = new WeakMap()
 const pendingLaunches = new WeakSet()
