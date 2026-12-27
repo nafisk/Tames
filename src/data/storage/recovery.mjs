@@ -23,6 +23,7 @@ const reasons = {
   'wrong-game': ['The checkpoint belongs to another game.', ['copy', 'cancel']],
   'incompatible': ['This checkpoint requires another emulator build.', ['check-setup', 'copy', 'cancel']],
   'conflict': ['The saved copies disagree. Keep both originals.', ['copy', 'cancel']],
+  'history-limit': ['This game has 64 save histories. Open it with a previous build.', ['copy', 'cancel']],
   'unverified-cartridge': ['The cartridge or its clock data could not be verified.', ['copy', 'cancel']],
   'memory-mismatch': ['The restored memory differs from the save. Play is paused.', ['copy', 'cancel']],
   'uncertain': ['The save is not confirmed. Keep play paused.', ['retry', 'copy', 'confirm-exit']],
@@ -97,7 +98,7 @@ export function inspectRecoveryV2(lock, positions) {
   } catch (error) {
     lock.assertHeld()
     const reason = {EINCOMPATIBLE: 'incompatible', EIDENTITY: 'wrong-game',
-      ECONFLICT: 'conflict', EUNCERTAIN: 'uncertain', ENOENT: 'missing-checkpoint'}[error.code]
+      ECONFLICT: 'conflict', EHISTORY: 'history-limit', EUNCERTAIN: 'uncertain', ENOENT: 'missing-checkpoint'}[error.code]
     return recoveryFailure(reason ?? 'damaged-checkpoint')
   }
 }

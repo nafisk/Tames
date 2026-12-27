@@ -3,8 +3,8 @@ import {randomUUID} from 'node:crypto'
 import {dirname, join} from 'node:path'
 import {ownedGame, protectPublication, publicationPending} from '../lock.mjs'
 import {checkPrivateDirectory, readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
-import {checkGame, expect, fingerprintId, limits, number} from '../../contracts/records.mjs'
-import {emptyIndex, emptyIndexV2, indexV1Codec, indexV2Codec} from './schema.mjs'
+import {checkGame, checksum, expect, fingerprintId, gbaSave, limits, number} from '../../contracts/records.mjs'
+import {emptyIndex, emptyIndexV2, indexV1Codec, indexV2Codec, requireHistoryRoom} from './schema.mjs'
 import {readGeneration} from './read.mjs'
 
 const pending = new WeakMap()
@@ -110,16 +110,55 @@ export function classifyIndexes(lock) {
   return classify(lock, indexV1Codec)
 }
 
+// Settings and verified flat-save copies cannot name a generation. Check
+// them only for cleanup, leaving ordinary index reads independent of them.
+function knownCopies(dir, {current, previous, sideFiles}) {
+  const migrations = [current.index.migration, previous.index?.migration].filter(Boolean)
+  if (!!migrations.length !== sideFiles.includes('v1')) return false
+  try {
+    checkPrivateDirectory(dir)
+    const root = dirname(dirname(dirname(dir)))
+    if (fs.lstatSync(join(root, 'upgrade.json'), {throwIfNoEntry:false})) return false
+    for (const name of sideFiles) {
+      const path = join(dir, name)
+      if (name === 'settings.json' || name === 'settings.last-good.json') {
+        readPrivate(path, 65536)
+      } else if (/^settings-backup-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(name)) {
+        checkPrivateDirectory(path)
+        for (const file of fs.readdirSync(path)) {
+          if (!['settings.json', 'last-good.json'].includes(file)) return false
+          readPrivate(join(path, file), 65536)
+        }
+      } else if (name === 'v1') {
+        checkPrivateDirectory(path)
+        const files = new Set(fs.readdirSync(path))
+        if (files.delete('last.json')) readPrivate(join(path, 'last.json'), 65536)
+        for (const [part, ext, limit] of [['checkpoint', '.json', 8 << 20], ['battery', '.srm', gbaSave.maxima.battery]]) {
+          const file = current.index.game.digest + ext
+          const hash = files.delete(file) ? checksum(readPrivate(join(path, file), limit)) : null
+          if (migrations.some(copy => copy[part] !== hash)) return false
+        }
+        if (files.size) return false
+      } else return false
+    }
+    return true
+  } catch { return false }
+}
+
 export function classifyIndexesV2(lock) {
-  return classify(lock, indexV2Codec)
+  const state = classify(lock, indexV2Codec)
+  if (state.cleanable) state.cleanable = knownCopies(lock.dir, state)
+  lock.assertHeld()
+  return state
 }
 
 function classify(lock, codec) {
   const state = inspectCopies(lock.dir, ownedGame(lock), codec)
   const uncertain = publicationPending(lock)
   const writable = state.paired && !state.journal && !uncertain
+  const cleanable = writable && (codec === indexV1Codec || state.traceable)
   lock.assertHeld()
-  return {...state,uncertain,writable,cleanable:writable}
+  return {...state,uncertain,writable,cleanable}
 }
 
 // A browser can observe the two indexes without acquiring a write lock.
@@ -139,7 +178,13 @@ function inspectCopies(dir, game, codec) {
     pairedRevisions(current.index, previous.index, current.bytes, previous.bytes) &&
     (codec !== indexV2Codec || (current.index.migration?.phase !== 'staged' &&
       (!!current.index.histories.length || !previous.index?.histories.length)))
-  return {current,previous,empty,journal,usable,paired,readOnly:!empty && !usable}
+  const state = {current,previous,empty,journal,usable,paired,readOnly:!empty && !usable}
+  if (codec === indexV2Codec) {
+    state.traceable = paired && [current.index, previous.index].every(copy =>
+      copy?.automatic !== 'unresolved' && copy?.migration?.phase !== 'staged')
+    state.sideFiles = names.filter(name => !['session.lock', primary, fallback, 'generations'].includes(name))
+  }
+  return state
 }
 
 function requireEmpty(lock) {
@@ -213,6 +258,7 @@ function initialize(lock, codec, staged) {
 export function checkpointIndex(index, build, ref) {
   const next = structuredClone(index)
   const key = fingerprintId(build)
+  if (index.version === 2) requireHistoryRoom(index, key)
   const entry = next.histories.find(history => history.fingerprint === key)
   if (entry) {
     entry.previous = entry.current

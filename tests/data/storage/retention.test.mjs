@@ -2,14 +2,21 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import {join} from 'node:path'
 import {test} from 'node:test'
-import {storageFixture} from '../../fixtures/storage.mjs'
-import {build, capture, game} from '../../fixtures/records.mjs'
+import {deflateRawSync} from 'node:zlib'
+import {backupPreferences, preferenceFiles, storePreferences} from '../../../src/data/preferences.mjs'
+import {decodeLegacy} from '../../../src/data/upgrade/legacy.mjs'
+import {storageFixture, snapshot} from '../../fixtures/storage.mjs'
+import {build, capture, game, savedMoment} from '../../fixtures/records.mjs'
 import {lockGame} from '../../../src/data/lock.mjs'
-import {readGeneration, stageGeneration} from '../../../src/data/storage/generation.mjs'
-import {initializeIndex, publishIndex, checkpointIndex} from '../../../src/data/storage/index.mjs'
-import {pruneGenerations, retainGeneration} from '../../../src/data/storage/retention.mjs'
-import {saveWriter} from '../../../src/data/storage/writer.mjs'
-import {checksum, limits} from '../../../src/contracts/records.mjs'
+import {prepareGenerationV2, readGeneration, stageGeneration} from '../../../src/data/storage/generation.mjs'
+import {initializeIndex, publishIndex, checkpointIndex, ownedIndexesV2, publishIndexV2} from '../../../src/data/storage/index.mjs'
+import {pruneGenerations, pruneGenerationsV2, retainGeneration} from '../../../src/data/storage/retention.mjs'
+import {saveWriter, saveWriterV2} from '../../../src/data/storage/writer.mjs'
+import {checksum, fingerprintId, limits} from '../../../src/contracts/records.mjs'
+import {expectedBuild} from '../../../src/systems/mgba/compat.mjs'
+import {positionReader} from '../../../src/data/storage/read.mjs'
+import {inspectRecoveryV2} from '../../../src/data/storage/recovery.mjs'
+import {indexV2Codec} from '../../../src/data/storage/schema.mjs'
 
 function setup(t, identity = game) {
   const io = storageFixture(t)
@@ -406,4 +413,311 @@ test('integrated autosave worker stays bounded with one locked slot through two 
     } finally { await resumed.close({abandon:true}) }
   }
   t.diagnostic(JSON.stringify({count,high,highBytes,maxBytes}))
+})
+
+const positions = positionReader(expectedBuild)
+
+function fixedV2(n, build = expectedBuild) {
+  const frame = savedMoment(build, n, {noBattery:true})
+  frame.activeMs = n * 5000
+  return frame
+}
+
+async function setupV2(t) {
+  const {dir:root} = storageFixture(t)
+  const lock = lockGame(game, root)
+  t.after(() => lock.close({abandon:true}))
+  const folder = join(lock.dir, 'generations')
+  const names = () => fs.readdirSync(folder)
+  const current = () => ownedIndexesV2(lock).current
+  const stage = n => prepareGenerationV2(fixedV2(n), true, game, positions)(lock)
+  const edit = patch => {
+    const base = current()
+    return publishIndexV2(lock, base, {...base, ...patch, revision:base.revision + 1})
+  }
+  await autosave(saveWriterV2(lock, {positions}), fixedV2(0))
+  return {lock, folder, root, names, current, stage, edit}
+}
+
+function migrationFiles(lock, ref, n) {
+  const dir = join(lock.dir, 'v1')
+  fs.mkdirSync(dir, {mode:0o700})
+  const pack = bytes => deflateRawSync(bytes).toString('base64')
+  const {state, frame} = fixedV2(n).payloads
+  const bytes = Buffer.from(JSON.stringify({id:game.digest, version:1, style:0, scene:0, frames:n,
+    game:{build:expectedBuild.revision, fingerprint:expectedBuild,
+      state:pack(state), picture:pack(frame), ram:pack(Buffer.alloc(0))}}))
+  const {source} = decodeLegacy(game, bytes, null)
+  fs.writeFileSync(join(dir, game.digest + '.json'), bytes, {mode:0o600})
+  fs.writeFileSync(join(dir, 'last.json'), JSON.stringify({id:game.digest, path:'/fixture.gba'}), {mode:0o600})
+  return {...source, ref, phase:'verified', revision:2}
+}
+
+test('v2 fixed-size autosaves retain the locked slot within a constant byte bound', async t => {
+  const {lock, root, folder, names, current, edit} = await setupV2(t)
+  const pin = current().automatic.ref
+  const migration = migrationFiles(lock, pin, 0)
+  storePreferences(preferenceFiles(lock.dir, 'settings'), {smooth:true})
+  backupPreferences(preferenceFiles(lock.dir, 'settings'))
+  const evidence = () => snapshot(lock.dir).filter(([name]) => /^(settings|v1\/)/.test(name))
+  const original = evidence()
+  const bound = maxBytes + original.reduce((total, [,bytes]) => total + (bytes?.length ?? 0), 0)
+  edit({migration, slots:[null, null, null, {name:'Keep', locked:true, ref:pin}]})
+  const writer = saveWriterV2(lock, {positions})
+  const count = process.env.TAMES_RETENTION_STRESS === '1' ? 10000 : 12
+  // Two adjacent indexes cover three rolling positions plus a locked
+  // slot. Allow one new stage, one temporary index and the lock record.
+  const indexBytes = 3 * limits.index + 32
+  const generationBytes = limits.manifest + stateSize + frameSize
+  let peak = 0, highBytes = 0
+  const create = fs.mkdtempSync
+  const hook = t.mock.method(fs, 'mkdtempSync', prefix => {
+    const dir = create(prefix)
+    if (prefix === join(folder, '.stage-')) {
+      const copies = names().length
+      peak = Math.max(peak, copies)
+      assert.ok(copies * generationBytes + indexBytes <= maxBytes)
+    }
+    return dir
+  })
+  try {
+    for (let i = 1; i <= count; ++i) {
+      const receipt = await autosave(writer, fixedV2(i))
+      assert.equal(receipt.outcome, 'committed')
+      assert.equal(receipt.revision, i + 2)
+      assert.equal(receipt.cleanup, 'complete')
+      assert.ok(names().length <= 4)
+      if (i % 100 === 0 || i === count) {
+        let bytes = 0
+        for (const name of fs.readdirSync(lock.dir, {recursive:true})) {
+          const stat = fs.lstatSync(join(lock.dir, name))
+          if (stat.isFile()) bytes += stat.size
+        }
+        highBytes = Math.max(highBytes, bytes)
+        assert.ok(bytes <= bound)
+        assert.deepEqual(readGeneration(lock, pin).payloads, fixedV2(0).payloads)
+      }
+      if (i % 1000 === 0) process.stderr.write('V2 committed ' + i + ' checkpoints\n')
+    }
+  } finally { hook.mock.restore() }
+  assert.equal(peak, 5)
+  assert.equal(names().length, 4)
+  assert.deepEqual(evidence(), original)
+  lock.close()
+  const cold = lockGame(game, root)
+  try {
+    const {current, previous} = ownedIndexesV2(cold)
+    assert.deepEqual(current.slots[3], {name:'Keep', locked:true, ref:pin})
+    assert.deepEqual(current.migration, migration)
+    assert.deepEqual(current.fallback, previous.automatic)
+    for (const [ref, n] of [[current.automatic.ref,count], [current.fallback.ref,count-1],
+      [previous.fallback.ref,count-2], [pin,0]]) {
+      assert.deepEqual(readGeneration(cold, ref).payloads, fixedV2(n).payloads)
+    }
+  } finally { cold.close() }
+  t.diagnostic(JSON.stringify({count, peak, highBytes, maxBytes:bound}))
+})
+
+test('v2 protects both indexes, every manual slot, undo, reset, migration, copies and live leases', async t => {
+  const {lock, names, stage, edit} = await setupV2(t)
+  const refs = Array.from({length:10}, (_, i) => stage(i + 1))
+  const slots = refs.slice(0, 4).map((ref,i) => ({name:'Slot ' + (i+1), locked:i === 1, ref}))
+  const migration = migrationFiles(lock, refs[6], 7)
+  edit({slots, undo:refs[4], preReset:refs[5], migration, pins:[refs[7]]})
+  const reader = retainGeneration(lock, refs[8])
+  const copy = retainGeneration(lock, refs[8])
+  const writer = saveWriterV2(lock, {positions})
+  for (let n = 11; n <= 14; n++) assert.equal((await autosave(writer, fixedV2(n))).cleanup, 'complete')
+  assert.ok(!names().includes(refs[9].id))
+  reader()
+  reader()
+  edit({slots:[null, slots[1], null, null], undo:null, preReset:null, pins:[]})
+  pruneGenerationsV2(lock)
+  for (const [i, ref] of refs.slice(0, 9).entries())
+    assert.deepEqual(readGeneration(lock, ref).payloads, fixedV2(i + 1).payloads)
+  copy()
+  edit({})
+  const result = pruneGenerationsV2(lock)
+  assert.equal(result.removed, 7)
+  assert.deepEqual(names().filter(id => refs.some(ref => ref.id === id)).sort(), [refs[1].id, refs[6].id].sort())
+})
+
+test('v2 stops cleanup on missing or altered migration evidence and unknown settings copies', async t => {
+  const {lock, current, edit, stage} = await setupV2(t)
+  const migration = migrationFiles(lock, current().automatic.ref, 0)
+  edit({migration})
+  stage(1)
+  const refuse = () => {
+    const before = snapshot(lock.dir)
+    assert.equal(pruneGenerationsV2(lock).status, 'paused')
+    assert.deepEqual(snapshot(lock.dir), before)
+  }
+  const dir = join(lock.dir, 'v1')
+  const path = join(dir, game.digest + '.json')
+  const bytes = fs.readFileSync(path)
+  fs.writeFileSync(path, 'changed')
+  refuse()
+  fs.unlinkSync(path)
+  refuse()
+  fs.writeFileSync(path, bytes, {mode:0o600})
+  const settings = join(lock.dir, 'settings.json')
+  fs.symlinkSync(path, settings)
+  refuse()
+  fs.unlinkSync(settings)
+  const backup = join(lock.dir, 'settings-backup-' + randomUUID())
+  fs.mkdirSync(backup, {mode:0o700})
+  for (const file of [join(dir, 'extra'), join(backup, 'game.json')]) {
+    fs.writeFileSync(file, bytes, {mode:0o600})
+    refuse()
+    fs.unlinkSync(file)
+  }
+  fs.rmdirSync(backup)
+  assert.equal(pruneGenerationsV2(lock).removed, 1)
+})
+
+test('a v1 rollback excludes loose generations from either cleaner', t => {
+  const {dir} = storageFixture(t)
+  const lock = lockGame(game, join(dir, 'rollback', 'v1'))
+  t.after(() => lock.close())
+  const index = initializeIndex(lock)
+  const ref = stageGeneration(lock, capture(1))
+  publishIndex(lock, index, checkpointIndex(index, build, ref))
+  stageGeneration(lock, capture(2))
+  const before = snapshot(lock.dir)
+  assert.equal(pruneGenerations(lock).status, 'paused')
+  assert.equal(pruneGenerationsV2(lock).status, 'paused')
+  assert.deepEqual(snapshot(lock.dir), before)
+})
+
+test('v2 skips rollback and refuses all cleanup on unknown reachability', async t => {
+  const {lock, root, names, folder, current, stage, edit} = await setupV2(t)
+  edit({})
+  const loose = stage(1)
+  const rollback = join(root, 'rollback', 'v1')
+  fs.mkdirSync(rollback, {recursive:true, mode:0o700})
+  fs.cpSync(join(root, 'games'), join(rollback, 'games'), {recursive:true})
+  const archived = lockGame(game, rollback)
+  try {
+    const before = snapshot(rollback)
+    assert.equal(pruneGenerationsV2(archived).status, 'paused')
+    assert.deepEqual(snapshot(rollback), before)
+  } finally { archived.close() }
+  const before = snapshot(rollback)
+  function refused() {
+    const old = snapshot(lock.dir)
+    assert.equal(pruneGenerationsV2(lock).status, 'paused')
+    assert.deepEqual(snapshot(lock.dir), old)
+  }
+  for (const path of [join(root, 'upgrade.json'), join(lock.dir, 'transition.json'), join(lock.dir, 'import.json'),
+    join(lock.dir, '.index-unfinished'), join(lock.dir, '.settings-unsafe'), join(lock.dir, '.rollback-ABC123'),
+    join(folder, '.stage-ABC123'), join(folder, 'notes')]) {
+    fs.writeFileSync(path, 'unknown', {mode:0o600})
+    refused()
+    fs.unlinkSync(path)
+  }
+  const index = current()
+  for (const name of ['game.json', 'game.previous.json']) {
+    const path = join(lock.dir, name)
+    const bytes = fs.readFileSync(path)
+    fs.writeFileSync(path, 'corrupt')
+    refused()
+    fs.unlinkSync(path)
+    refused()
+    fs.writeFileSync(path, bytes, {mode:0o600})
+  }
+  const path = join(lock.dir, 'game.json')
+  const extra = {...expectedBuild, revision:'second'}
+  const ambiguous = {...index, automatic:'unresolved', histories:[...index.histories,
+    {fingerprint:fingerprintId(extra), current:loose, previous:null}]}
+  fs.writeFileSync(path, indexV2Codec.encode(ambiguous))
+  refused()
+  fs.writeFileSync(path, indexV2Codec.encode(index))
+  assert.equal(pruneGenerationsV2(lock).removed, 1)
+  assert.ok(!names().includes(loose.id))
+  assert.deepEqual(snapshot(rollback), before)
+})
+
+test('v2 resumes after the last unlink but never removes unverified surviving bytes', async t => {
+  const {lock, folder, names, stage, current} = await setupV2(t)
+  const active = current().automatic.ref
+  const loose = stage(1)
+  const dir = join(folder, '.retired-' + loose.id + '-' + loose.hash)
+  const stop = t.mock.method(fs, 'rmdirSync', path => {
+    assert.equal(path, dir)
+    throw Error('interrupted')
+  })
+  try { assert.throws(() => pruneGenerationsV2(lock), /interrupted/) }
+  finally { stop.mock.restore() }
+  assert.deepEqual(fs.readdirSync(dir), [])
+  stage(2)
+  const extra = join(dir, 'frame.bin')
+  fs.writeFileSync(extra, 'preserved', {mode:0o600})
+  const before = snapshot(folder)
+  assert.equal(pruneGenerationsV2(lock).status, 'paused')
+  assert.deepEqual(snapshot(folder), before)
+  fs.unlinkSync(extra)
+  assert.equal(pruneGenerationsV2(lock).status, 'complete')
+  assert.deepEqual(names(), [active.id])
+  assert.deepEqual(readGeneration(lock, active).payloads, fixedV2(0).payloads)
+})
+
+test('v2 preserves two positions in 64 histories and requires recovery before build 65 can save', async t => {
+  const {lock, names, current, folder} = await setupV2(t)
+  const builds = Array.from({length:65}, (_, i) => ({...expectedBuild, revision:'fixture-' + i}))
+  const sources = builds.map(build => ({loader:'gba-v11', fingerprint:fingerprintId(build)}))
+  const reader = build => positionReader(build, () => sources)
+  const histories = builds.slice(0,64).map((build,i) => {
+    const stage = n => prepareGenerationV2(fixedV2(n, build), true, game, reader(build))(lock)
+    return {fingerprint:sources[i].fingerprint, previous:stage(i * 2 + 1), current:stage(i * 2 + 2)}
+  })
+  const active = row => ({fingerprint:row.fingerprint, ref:row.current})
+  const index = {...current(), histories, automatic:active(histories[63]), fallback:active(histories[62])}
+  fs.writeFileSync(join(lock.dir, 'game.json'), indexV2Codec.encode(index))
+  assert.equal(pruneGenerationsV2(lock).removed, 1)
+  assert.equal(names().length, 128)
+  const before = snapshot(folder)
+  const last = reader(builds[64])
+  assert.equal(inspectRecoveryV2(lock, last).reason, 'history-limit')
+  assert.throws(() => saveWriterV2(lock, {positions:last}), {code:'EHISTORY'})
+  assert.throws(() => checkpointIndex(index, builds[64], index.automatic.ref), {code:'EHISTORY'})
+  assert.deepEqual(snapshot(folder), before)
+  const former = reader(builds[0])
+  assert.equal(former.read(lock.dir, current()).manifest.frameNumber, 128)
+  const writer = saveWriterV2(lock, {positions:former, compress:true})
+  const reply = await autosave(writer, fixedV2(129, builds[0]))
+  assert.equal(reply.cleanup, 'complete')
+  const next = current()
+  assert.equal(next.histories.length, 64)
+  assert.deepEqual(next.fallback, index.automatic)
+  assert.deepEqual(next.histories[0].previous, histories[0].current)
+  assert.equal(names().length, 129)
+  await autosave(writer, fixedV2(130, builds[0]))
+  assert.ok(!names().includes(histories[0].previous.id))
+  assert.equal(names().length, 129)
+  for (const row of current().histories) {
+    for (const ref of [row.current, row.previous])
+      assert.equal(fingerprintId(readGeneration(lock, ref).manifest.build), row.fingerprint)
+  }
+})
+
+test('v2 rechecks unfinished operations after retirement and before removing any bytes', async t => {
+  const {lock, stage, folder, names} = await setupV2(t)
+  const orphan = stage(2)
+  const journal = join(lock.dir, 'transition.json')
+  const {fsyncSync} = fs
+  const fault = t.mock.method(fs, 'fsyncSync', fd => {
+    if (!fs.existsSync(journal) && names().some(name => name.startsWith('.retired-')))
+      fs.writeFileSync(journal, 'pending', {mode:0o600})
+    fsyncSync(fd)
+  })
+  assert.equal(pruneGenerationsV2(lock).status, 'paused')
+  fault.mock.restore()
+  const retired = join(folder, '.retired-' + orphan.id + '-' + orphan.hash)
+  const before = snapshot(retired)
+  assert.equal(before.length, 3)
+  assert.equal(pruneGenerationsV2(lock).removed, 0)
+  assert.deepEqual(snapshot(retired), before)
+  fs.unlinkSync(journal)
+  assert.equal(pruneGenerationsV2(lock).removed, 1)
+  assert.ok(!fs.existsSync(retired))
 })
