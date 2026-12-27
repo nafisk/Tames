@@ -1,3 +1,60 @@
+// Use the page's action, including the library's current preview decision.
+// Older prompts supply a hint alone. Never invent an exit for a failed save.
+export function menuShortcuts(screen, model) {
+  const item = model.items[(model.selected ?? 0) - (model.itemOffset ?? 0)]
+  const enter = label => ({key:'Enter', label})
+  const esc = label => ({key:'Esc', label})
+  if (screen === 'pause') {
+    const exit = esc(model.field ? 'Close search' : 'Resume')
+    if (!item) return {full:[exit], short:[exit]}
+    const verb = {settings:'Open', slots:'Open', restart:'Review', leave:'Review',
+      'return-home-unsaved':'Review'}[item.id] ?? item.label
+    const action = enter(verb)
+    const full = model.field ? [action, {key:'Ctrl+U', label:'Clear'}, exit]
+      : [action, {key:'/', label:'Search'}, exit]
+    if (model.field && model.items.length > 1) full.unshift({key:'↑ ↓', label:'Move'})
+    return {full, short:[action, exit]}
+  }
+  let full = model.footer
+  if (!full) {
+    const back = esc(model.hint?.includes('Esc Cancel') ? 'Cancel' : 'Back')
+    if (screen === 'pad') full = [esc('Exit test')]
+    else if (screen === 'capture') full = [back]
+    else if (screen === 'controls') full = item?.id === 'pad' ? [enter('Test'), back]
+      : [enter('Change'), {key:'Backspace', label:'Reset'}, back]
+    else if (model.field) {
+      const verb = {path:'Continue', 'slot-name':'Save', locate:'Check', add:'Preview'}[screen] ?? 'Open'
+      full = [enter(item?.id === 'folder' ? 'Open' : verb), {key:'Ctrl+U', label:'Clear'}, back]
+      if (model.subtitle) full.unshift({key:'↑ ↓', label:'Browse'})
+    } else {
+      full = [enter('Choose')]
+      if (!model.failed) full.push(back)
+    }
+  }
+  const contextual = pairs => pairs.flatMap(pair => {
+    if (pair.key === '⌫' && item?.id === 'scope') return []
+    if (pair.key !== 'Enter') return [pair]
+    if (pair.label !== 'Choose') return [pair]
+    if (!item || item.id === 'file') return []
+    if (screen === 'console') return [enter(item.disabled ? 'Details' : 'Open')]
+    if (item.disabled) return []
+    if (screen === 'slots') {
+      if (item.slot?.incompatible) return [enter('Details')]
+      if (item.slot?.damaged) return [enter('Recover')]
+      if (item.id === 'auto') return [enter('View')]
+      if (item.id === 'portable' || item.id === 'preReset') return [enter('Open')]
+      if (item.id === 'undo' || item.id === 'dismiss') return [enter('Review')]
+      if (typeof item.id === 'number') return [enter(item.slot?.ref ? 'Open' : 'Save')]
+    }
+    if (screen === 'preReset' || screen === 'restart' && item.id !== 'cancel') return [enter('Review')]
+    return [enter(item.label)]
+  })
+  full = contextual(full)
+  const short = model.shortFooter ? contextual(model.shortFooter)
+    : full.filter(({key}) => key === 'Enter' || key === 'Esc')
+  return {full, short}
+}
+
 // A menu emits intents. The controller owns screen changes and I/O.
 export function menu(screen, model, {back='home',select,shortcut,decorate} = {}) {
   let selected = Math.min(Math.max(0,model.selected ?? 0),Math.max(0,model.items.length-1))

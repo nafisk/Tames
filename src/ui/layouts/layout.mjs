@@ -1,6 +1,6 @@
 import {StyledText, bold, bg, fg} from '@opentui/core'
 import {cellTools, clean} from './width.mjs'
-import {homeLayout} from './home.mjs'
+import {compactHome, homeLayout} from './home.mjs'
 import {consoleLayout} from './consoles.mjs'
 import {menuLayout} from './menu.mjs'
 
@@ -110,7 +110,7 @@ export function layout(model, {columns, rows, widthMethod}) {
   const total = model.total ?? items.length
   const selected = Math.min(Math.max(0, total - 1), Math.max(0, model.selected ?? 0))
   const surface = {columns, rows, width, wrap, put, putPill, putInput, finish, selected, total}
-  if (model.mode === 'home') return homeLayout(model, surface)
+  if (model.mode === 'home') return model.shortcuts ? compactHome(model, surface) : homeLayout(model, surface)
   if (model.mode === 'deck') return consoleLayout(model, surface)
   return menuLayout(model, surface)
 }

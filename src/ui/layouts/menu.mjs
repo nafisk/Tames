@@ -50,7 +50,10 @@ export function menuLayout(model, surface, footer) {
   function enlarge() {
     put(left, Math.min(1, rows - 1), model.failed ? 'Save failed' : model.title, 'error', size)
     put(left, Math.min(2, rows - 1), size < 19 ? 'Enlarge' : 'Enlarge to continue', 'hint', size)
-    put(left, rows - 1, 'Esc Back', 'hint')
+    if (model.shortcuts) {
+      const exit = model.shortcuts.full.find(pair => pair.key === 'Esc')
+      if (exit) renderFooter(put, width, left, rows - 1, usable, {shortcuts:{full:[exit], short:[]}})
+    } else put(left, rows - 1, 'Esc Back', 'hint')
     return finish({accepts:false})
   }
 
