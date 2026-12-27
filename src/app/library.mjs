@@ -12,7 +12,8 @@ import {resolveLaunch} from './launch.mjs'
 import {inspectBuild} from './probe.mjs'
 import {reconcileLibrary} from './reconcile.mjs'
 import {openVerified} from './controller.mjs'
-import {homeMenu, repairMenu} from '../ui/screens/home.mjs'
+import {homeMenu, homeShortcuts, repairMenu} from '../ui/screens/home.mjs'
+import {menuShortcuts} from '../ui/menu.mjs'
 import {candidatePauseMenu} from '../ui/screens/pause.mjs'
 import {candidateSlotsMenu} from '../ui/screens/slots.mjs'
 import {consoleMenu as consoles} from '../ui/screens/console.mjs'
@@ -47,7 +48,7 @@ export function libraryActions({resolve = resolveLaunch, exists = existsSync, pe
   repairLibrary = repair, list = choices, inspect = inspectPath, previewSelection = preview,
   locate = locateGame, rows = browse, remove = removeGame, remember = rememberView,
   tagFor = previewTag, readPreview = loadPreview, inspectCore = inspectBuild,
-  reconcileHome = reconcileLibrary, setup = checkSetup, open = openVerified, guidance} = {}) {
+  reconcileHome = reconcileLibrary, setup = checkSetup, open = openVerified, guidance, decorateHome} = {}) {
   async function openMenu(request, options = {}) {
     const {root = home, inspect = inspectCore, reconcile = reconcileHome, runner, pane} = options
     let build
@@ -72,13 +73,20 @@ export function libraryActions({resolve = resolveLaunch, exists = existsSync, pe
       try {
         catalog = peekCatalog(root)
         warning = guidance?.older ?? 'Could not check older saves. Open Settings → Check setup.'
-      } catch { warning = guidance?.catalog ?? 'Library unavailable. Repair the library or open a game by path.' }
+      } catch (error) {
+        if (guidance && error?.code !== 'ECATALOG') {
+          const warning = error?.code === 'EBUSY' ? guidance.repair(error.code)
+            : 'Cannot open the library. Check folder permissions and try again.'
+          return homeMenu({warning}, decorateHome)
+        }
+        warning = guidance?.catalog ?? 'Library unavailable. Repair the library or open a game by path.'
+      }
     }
     if (library) {
       if (!catalog) return repairMenu('home', guidance?.catalog ?? 'Library unavailable. Check the saved copies.')
       return {screen:'library', catalog, warning}
     }
-    return homeMenu({damaged:!catalog, warning, art:['kitty', 'sixel'].includes(pane?.protocol)})
+    return homeMenu({damaged:!catalog, warning, art:['kitty', 'sixel'].includes(pane?.protocol)}, decorateHome)
   }
 
   // Home and Recovery share this repair operation. Re-read the repaired
@@ -161,9 +169,9 @@ export const libraryPages = libraryActions()
 // Only the private composition supplies the candidate settings and save pages.
 export function candidatePages({settingsMenu:openSettings, ...services}) {
   if (typeof openSettings !== 'function') throw TypeError('Supply a settings page.')
-  const pages = libraryActions({...services, guidance:menuGuidance,
+  const pages = libraryActions({...services, guidance:menuGuidance, decorateHome:homeShortcuts,
     setup:({liveBuild = {}}) => menuGuidance.launch(liveBuild)})
-  return {...pages, guidance:menuGuidance, pauseMenu:candidatePauseMenu,
+  return {...pages, guidance:menuGuidance, pauseMenu:candidatePauseMenu, shortcuts:menuShortcuts,
     async settingsMenu(options) {
       try { return await openSettings(options) }
       catch { return menuGuidance.settings(options.back) }

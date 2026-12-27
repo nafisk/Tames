@@ -1,19 +1,33 @@
 import {clean} from './width.mjs'
 
 export function renderFooter(put, width, x, y, usable, model, overrideFooter) {
-  const specs = [overrideFooter, model.footer, model.shortFooter].filter(Boolean)
+  const {shortcuts} = model
+  const separator = ' · '
+  const gap = shortcuts ? width(separator) : 3
+  let exit
+  let specs = [overrideFooter, model.footer, model.shortFooter]
+  if (shortcuts) {
+    const {full, short} = shortcuts
+    exit = short.find(pair => pair.key === 'Esc') ?? full.find(pair => pair.key === 'Esc')
+    // The live deck layout knows which direction its cards move.
+    const wide = overrideFooter?.[0]?.key === '← →'
+    const pairs = wide ? full.map(pair => pair.key === '↑ ↓' ? {...pair, key:'← →'} : pair) : full
+    specs = [pairs, short, exit && [exit]]
+  }
   for (const entries of specs) {
     if (!Array.isArray(entries) || !entries.length) continue
-    const gap = 3
     let total = 0
     for (let i = 0; i < entries.length; i++) {
       if (i) total += gap
       total += width(clean(entries[i].key)) + 1 + width(clean(entries[i].label))
     }
     if (total <= usable) {
-      let cx = x
+      let cx = x + (shortcuts && model.mode === 'home' ? Math.floor((usable - total) / 2) : 0)
       for (let i = 0; i < entries.length; i++) {
-        if (i) cx += gap
+        if (i) {
+          if (shortcuts) put(cx, y, separator, 'muted', gap)
+          cx += gap
+        }
         const k = clean(entries[i].key), l = clean(entries[i].label)
         put(cx, y, k, 'keycap', usable - (cx - x))
         cx += width(k) + 1
@@ -23,6 +37,8 @@ export function renderFooter(put, width, x, y, usable, model, overrideFooter) {
       return
     }
   }
+  if (exit && width(exit.key) <= usable) put(x, y, exit.key, 'keycap', usable)
+  if (shortcuts) return
   const hints = [model.hint, model.shortHint, 'Enter Choose   Esc Back', 'Enter  Esc'].filter(Boolean)
   const hint = hints.find(text => width(clean(text)) <= usable)
   if (hint) put(x, y, hint, 'hint', usable)

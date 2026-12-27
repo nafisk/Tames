@@ -281,6 +281,139 @@ function menuText(page) {
   return text
 }
 
+for (const [columns, rows] of [[64,20],[80,24]]) {
+  const size = {columns, rows}
+  test('candidate Home text and no-color at '+columns+' × '+rows, async () => {
+    const {nav} = menuFixture()
+    const home = await nav.route({kind:'home'})
+    const page = layout(home.model, size)
+    const top = (rows - 12) / 2, left = (columns - 16) / 2
+    const expected = Array(rows).fill('')
+    expected[top] = ' '.repeat(left + 5) + 'Tames'
+    expected[top + 1] = ' '.repeat(left - 4) + 'Games for your Terminal'
+    expected[top + 4] = ' '.repeat(left) + '▸ Select console'
+    expected[top + 6] = ' '.repeat(left + 2) + 'Settings'
+    expected[top + 8] = ' '.repeat(left + 2) + 'Quit'
+    expected[top + 11] = ' '.repeat(left - 14) + '↑ ↓ Move · Enter Open · / Search · Esc Quit'
+    assert.deepEqual(page.plain, expected)
+    assert.equal(screenText(layout({...home.model, color:false}, size), false), expected.join('\n'))
+    assert.deepEqual(page.lines.slice(top, top + 2).map(row => row.map(run => run.tone)),
+      [['brandT','brandRest'],['tagMain','tagGold']])
+    const separators = page.lines[top + 11].filter(run => run.text === ' · ')
+    assert.equal(separators.length, 3)
+    assert.ok(separators.every(run => run.tone === 'muted'))
+    assert.equal(press(home,'return').kind,'console')
+    press(home,'down')
+    assert.equal(press(home,'return').kind,'settings')
+    press(home,'end')
+    const last = layout(home.model, size)
+    assert.equal(last.plain[last.selectedRow].trim(),'▸ Quit')
+    assert.match(last.plain[top + 11],/Enter Quit/)
+    assert.equal(press(home,'return').kind,'quit')
+    assert.equal(cancel(home).kind,'quit')
+    assert.equal(press(home,'/').kind,'search')
+  })
+
+  test('candidate Pause hints follow search and the selected action at '+columns+' × '+rows, () => {
+    const {pages} = menuFixture()
+    const pause = pages.pauseMenu({focus:inputFocus({owner:'pause'})})
+    function hints(page) {
+      const model = page.model
+      return layout({...model, shortcuts:pages.shortcuts(page.screen, model)}, size)
+        .plain.filter(Boolean).at(-1).trim()
+    }
+    assert.equal(hints(pause), 'Enter Resume · / Search · Esc Resume')
+    press(pause,'/')
+    assert.equal(pause.model.canDetach, false)
+    assert.equal(hints(pause), '↑ ↓ Move · Enter Resume · Ctrl+U Clear · Esc Close search')
+    pause.handle({type:'paste', text:'home'})
+    assert.equal(hints(pause), 'Enter Save & return home · Ctrl+U Clear · Esc Close search')
+    assert.equal(press(pause,'return').kind, 'return-home')
+    press(pause,'/')
+    pause.handle({type:'paste', text:'zz'})
+    assert.equal(hints(pause), 'Esc Close search')
+    assert.equal(press(pause,'return'), undefined)
+    pause.handle({type:'ui', key:{name:'u', ctrl:true}})
+    assert.equal(pause.model.field.before, '')
+    assert.match(hints(pause), /Enter Resume .*Esc Close search/)
+    assert.equal(cancel(pause).kind, 'paint')
+    assert.equal(hints(pause), 'Enter Resume · / Search · Esc Resume')
+    press(pause,'end')
+    press(pause,'up')
+    assert.match(hints(pause), /Enter Review/)
+    assert.equal(press(pause,'return').kind, 'restart')
+    const unsaved = pages.pauseMenu({snapshots:false})
+    press(unsaved,'down')
+    assert.match(hints(unsaved), /Enter Review/)
+    assert.equal(press(unsaved,'return').owner, 'confirm')
+  })
+
+  test('candidate shortcuts keep the current action at '+columns+' × '+rows, async () => {
+    const {nav, pages} = menuFixture({readPreview:() => ({action:'Resume'})})
+    const games = await nav.route({kind:'library'})
+    await games.ready
+    const hints = model => layout({...model, shortcuts:pages.shortcuts('library', model)}, size)
+      .plain.filter(Boolean).at(-1).trim()
+    assert.equal(hints(games.model),'Enter Resume · A Add · Esc Back')
+    await press(games,'end')
+    assert.equal(hints(games.model),'↑ ↓ Move · Enter Add · A Add · Esc Back')
+    const long = [{key:'Enter', label:'界'.repeat(25)}, {key:'Esc', label:'Clear'}]
+    assert.equal(hints({...games.model, footer:long, shortFooter:long}),'Esc Clear')
+    games.close()
+  })
+}
+
+test('save hints distinguish opening a backup, reviewing a decision and committing it',async () => {
+  const {pages} = menuFixture()
+  const hint = (screen, item) => pages.shortcuts(screen,{items:[item]}).full[0]
+  assert.deepEqual(hint('slots',{id:1,slot:{ref:{},damaged:true}}),{key:'Enter',label:'Recover'})
+  assert.deepEqual(hint('slots',{id:4,slot:{incompatible:true}}),{key:'Enter',label:'Details'})
+  const list = await restartFixture().slots()
+  const item = list.model.items.find(row => row.id === 'preReset')
+  assert.deepEqual(hint('slots',item),{key:'Enter',label:'Open'})
+  const backup = chooseItem(list,'Before Start fresh')
+  assert.deepEqual(hint(backup.screen,backup.model.items[0]),{key:'Enter',label:'Review'})
+  const prompt = chooseItem(backup,'Restore')
+  assert.deepEqual(hint(prompt.screen,prompt.model.items[0]),{key:'Enter',label:'Cancel'})
+  assert.deepEqual(hint(prompt.screen,prompt.model.items[1]),{key:'Enter',label:'Restore'})
+})
+
+test('a narrow shortcut footer keeps Esc below the focused action when its label cannot fit', () => {
+  const exit = {key:'Esc', label:'Close search'}
+  const shortcuts = {full:[{key:'Enter', label:'Resume'}, exit], short:[exit]}
+  const model = {title:'Paused', items:[{label:'Resume'}], color:false, shortcuts}
+  for (const [columns, hint] of [[12,'Esc'], [17,'Esc'], [18,'Esc Close search']]) {
+    const page = layout(model, {columns, rows:20})
+    const footer = page.plain.findLastIndex(Boolean)
+    assert.equal(page.plain[page.selectedRow].trim(), '▸ Resume')
+    assert.ok(footer > page.selectedRow)
+    assert.equal(page.plain[footer].trim(), hint)
+  }
+})
+
+test('candidate Home centers only the pixel banner and keeps repair specific to catalog damage', async () => {
+  const pane = {columns:209, rows:56, protocol:'kitty'}
+  const {nav} = menuFixture({}, {pane})
+  const home = await nav.route({kind:'home'})
+  const {art, first} = layout(home.model, pane)
+  assert.deepEqual(Object.keys(art), ['banner'])
+  assert.equal(art.banner.x, Math.floor((pane.columns - art.banner.width) / 2))
+  assert.ok(art.banner.y + art.banner.height < first)
+  assert.equal(layout({...home.model,color:false}, pane).art, undefined)
+  const fail = () => { throw Error('unavailable') }
+  const older = menuFixture({exists:() => true, reconcileHome:fail}).nav
+  assert.doesNotMatch(menuText(await older.route({kind:'home'})), /Repair library/)
+  for (const code of ['EBUSY','EACCES']) {
+    const busy = menuFixture({peekCatalog() { throw Object.assign(Error(), {code}) }}).nav
+    const message = menuText(await busy.route({kind:'home'}))
+    assert.match(message, /busy|permissions/)
+    assert.doesNotMatch(message, /Repair library/)
+    const search = await busy.route({kind:'search'})
+    assert.equal(search.screen, 'home')
+    assert.doesNotMatch(menuText(search), /Repair library/)
+  }
+})
+
 test('candidate menus keep diagnostics out of all five surfaces and leave installed Settings intact', async () => {
   const {nav, pane, report} = menuFixture()
   const home = await nav.route({kind:'home'})
@@ -470,9 +603,12 @@ test('an unavailable emulator explains the fix without a diagnostic page, launch
 
 test('catalog damage offers repair while a failed older save check still allows healthy games', async () => {
   const fail = () => { throw Error('/private/catalog') }
-  const broken = menuFixture({peekCatalog:fail, repairLibrary:fail}).nav
+  const broken = menuFixture({peekCatalog() { throw Object.assign(Error(), {code:'ECATALOG'}) },
+    repairLibrary:fail}).nav
   const home = await broken.route({kind:'home'})
-  assert.match(menuText(home),/Cannot read the library.*Repair library/)
+  press(home,'down')
+  assert.match(menuText(home),/Cannot read the library.*▸ Repair library.*Enter Review/)
+  assert.equal(press(home,'return').kind,'repair')
   const repair = await broken.route({kind:'library'})
   assert.equal(press(repair,'return').kind,'home')
   press(repair,'down')
@@ -524,11 +660,13 @@ test('candidate launch problems preserve settings choices, recovery safeguards a
   assert.match(menuText(incompatible),/version of Tames that created it/)
   assert.equal((await cancel(incompatible)).kind,'home')
 
-  const live = menuFixture({}, {runner:{request:() => assert.fail('unexpected recovery command')}}).nav
+  const {nav:live, pages} = menuFixture({}, {runner:{request:() => assert.fail('unexpected recovery command')}})
   for (const reason of ['save-failed','uncertain']) {
     const recovery = await live.recovery(undefined,recoveryFailure(reason,{operation:'save',durability:'none'}),true)
     assert.match(menuText(recovery),/No verified save exists.*free space.*retry/)
     assert.equal(recovery.handle({type:'cancel'}),undefined)
+    const {full} = pages.shortcuts(recovery.screen, recovery.model)
+    assert.deepEqual(full, [{key:'Enter', label:'Retry'}])
     assert.deepEqual(recovery.model.items.map(item => item.id), reason === 'save-failed'
       ? ['retry','copy','resume-1x','confirm-exit'] : ['retry','copy','confirm-exit'])
   }

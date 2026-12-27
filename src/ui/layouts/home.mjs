@@ -1,5 +1,48 @@
 import {clean} from './width.mjs'
 import {renderFooter} from './footer.mjs'
+import {listWindow} from './library.mjs'
+
+export function compactHome(model, surface) {
+  const {columns, rows, width, wrap, put, finish, selected} = surface
+  const {items, subtitle, title} = model
+  const usable = Math.min(columns - 2, 54)
+  const center = cells => Math.floor((columns - cells) / 2)
+  const notes = (wrap(clean(model.warning), usable) ?? []).slice(0, rows - 2)
+  const room = rows - notes.length - 1
+  const graphics = model.aside?.art === 'home' && model.color !== false && !notes.length &&
+    columns >= 94 && rows >= 22
+  // Never split the wordmark from its subtitle. Give focus and Esc priority.
+  const header = graphics ? 7 : room >= 3 && width(subtitle) <= usable ? 2 : 0
+  const gap = room >= header + 8 ? 2 : 0
+  const before = header + (header ? gap : 0) + notes.length + (gap && notes.length ? 1 : 0)
+  const {top, count, stride, itemsSpan} = listWindow(model, surface, rows - 1 - before - gap)
+  const y = Math.floor((rows - before - itemsSpan - gap - 1) / 2)
+  const first = y + before
+  let art
+  if (graphics) {
+    art = {banner:{image:'banner', x:center(36), y, width:36, height:header, align:'center'}}
+  } else if (header) {
+    const x = center(width(title)), sx = center(width(subtitle))
+    put(x, y, title[0], 'brandT')
+    put(x + 1, y, title.slice(1), 'brandRest')
+    const split = subtitle.lastIndexOf(' ') + 1
+    put(sx, y + 1, subtitle.slice(0, split), 'tagMain')
+    put(sx + width(subtitle.slice(0, split)), y + 1, subtitle.slice(split), 'tagGold')
+  }
+  notes.forEach((line, i) => put(center(width(line)), y + header + (header ? gap : 0) + i, line, 'error'))
+  const size = Math.min(usable, 2 + Math.max(...items.map(item => width(item.label))))
+  const left = center(size)
+  for (let i = top; i < top + count; i++) {
+    const row = first + (i - top) * stride
+    const {id, label} = items[i]
+    const text = width(label) <= size - 2 ? label : {console:'Consoles', repair:'Repair'}[id] ?? label
+    if (i === selected) put(left, row, '▸', 'selected')
+    put(left + 2, row, text, i === selected ? 'selected' : 'text', size - 2)
+  }
+  renderFooter(put, width, center(usable), first + itemsSpan + gap, usable, model)
+  const selectedRow = first + (selected - top) * stride
+  return finish({wide:graphics, accepts:true, top, count, selected, selectedRow, left, first, stride, art})
+}
 
 // Compact panes draw the wordmark as terminal cells.
 const textWordmark = [

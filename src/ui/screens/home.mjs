@@ -10,7 +10,17 @@ const shortFooter = [
   {key:'Q', label:'Quit'}
 ]
 
-export function homeMenu({damaged, warning, art}) {
+export function homeShortcuts(item) {
+  const label = item.id === 'quit' ? 'Quit' : item.id === 'repair' ? 'Review' : 'Open'
+  const enter = {key:'Enter', label}
+  const exit = {key:'Esc', label:'Quit'}
+  return {shortcuts:{
+    full:[{key:'↑ ↓', label:'Move'}, enter, {key:'/', label:'Search'}, exit],
+    short:[enter, exit]
+  }}
+}
+
+export function homeMenu({damaged, warning, art}, decorate) {
   const items = [
     {id:'console', label:'Select console'},
     {id:'settings', label:'Settings'},
@@ -24,12 +34,12 @@ export function homeMenu({damaged, warning, art}) {
     items,
     warning,
     aside: art && !warning ? {art:'home'} : undefined,
-    footer,
-    shortFooter,
-    hint: '↑ ↓ Move    Enter Choose    Q Quit',
-    shortHint: 'Enter Choose    Q Quit'
+    ...(!decorate && {footer, shortFooter,
+      hint: '↑ ↓ Move    Enter Choose    Q Quit',
+      shortHint: 'Enter Choose    Q Quit'})
   }, {
     back: 'quit',
+    decorate,
     select: item => ({kind:item.id}),
     shortcut: key => key.name === 'q' ? {kind:'quit'} :
       key.name === '/' ? {kind:'search', view:'library'} : undefined
