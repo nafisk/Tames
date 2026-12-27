@@ -1,0 +1,95 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {closeSync,openSync,readFileSync,statSync} from 'node:fs'
+import {join} from 'node:path'
+import {storageFixture} from '../fixtures/storage.mjs'
+import {openView} from '../../src/app/view-channel.mjs'
+import {inputFocus} from '../../src/ui/controls/focus.mjs'
+import {textField} from '../../src/ui/field.mjs'
+import {createTestRenderer} from '@opentui/core/testing'
+import {screenRows} from '../../src/terminal/view/view.mjs'
+import {paintScreen} from '../../src/ui/screen.mjs'
+
+test('one view preserves accepted edits and acknowledges an unchanged field',async t => {
+  const path = join(storageFixture(t).root,'capture')
+  const fd = openSync(path,'w')
+  const view = await openView({fd}).finally(() => closeSync(fd))
+  t.after(() => view.disconnect())
+  const {pid} = view
+  const focus = inputFocus({owner:'field',resolve:()=>undefined})
+  const field = textField()
+  const paint = () => paintScreen(view,focus,{title:'Search',color:false,
+    field:field.cursor,items:[{label:'Continue'}]})
+  const first = await paint()
+  assert.equal(first.visible,true)
+  const start = statSync(path).size
+
+  // Replay only the cursor-addressed ASCII edits after the empty field.
+  function visibleField() {
+    const rows = new Map()
+    const bytes = readFileSync(path).subarray(start).toString()
+    let row, x
+    for (const [token,y,col] of bytes.matchAll(/\x1b\[(?:(\d+);(\d+)H|[0-?]*[ -/]*[@-~])|[ -~]/g)) {
+      if (y) {
+        if (!rows.has(y)) rows.set(y,Array(80).fill(' '))
+        row = rows.get(y)
+        x = Number(col)-1
+      } else if (row && token.length===1) row[x++] = token
+    }
+    return [...rows.values()].map(line=>line.join('').trim()).find(line=>line.includes('|'))
+  }
+
+  async function burst(names,expected) {
+    // Accept the whole batch while the previous paint still owns input.
+    const edits = names.map(name=>focus.route({type:'key',key:{name}},0))
+    const results = await Promise.all(edits.map(edit=>{
+      assert.equal(field.handle(edit),true)
+      return paint()
+    }))
+    assert.deepEqual(results.filter(r=>r.visible),[results.at(-1)])
+    assert.equal(results.at(-1).epoch,focus.status().epoch)
+    assert.equal(field.value,expected)
+    assert.equal(visibleField(),expected+'|')
+    return results.at(-1)
+  }
+  await burst([...'bookkeeper'],'bookkeeper')
+  const short = await burst(Array(6).fill('backspace'),'book')
+  const same = await paint()
+  assert.equal(same.visible,true)
+  assert.equal(same.epoch,short.epoch+1)
+  assert.ok(same.sequence>short.sequence)
+  assert.equal(visibleField(),'book|')
+  assert.equal(focus.route({type:'key',key:{name:'return'}},1)?.owner,'field')
+  assert.equal(view.pid,pid)
+  assert.equal((await view.close()).code,0)
+})
+
+test('editing one row leaves the others in place and erases stale cells', async t => {
+  const view = await createTestRenderer({width:42, height:6})
+  t.after(() => view.dispose())
+  const menu = screenRows(view.renderer)
+  const [layer] = view.renderer.root.getChildren()
+  const draw = async (value, tone = 'text', color = true) => {
+    const plain = ['', 'Settings', '', value, '', 'Esc Back']
+    const lines = plain.map((text, y) => text ? [{text, tone:y === 3 ? tone : 'title'}] : [])
+    menu.draw({columns:42, lines, plain}, color)
+    await view.renderOnce()
+    assert.deepEqual(view.captureCharFrame().split('\n').slice(0, 6).map(row => row.trimEnd()), plain)
+    return layer.getChildren().map(node => node.content)
+  }
+  const original = await draw('Size  < Integer >')
+  assert.equal(original.length, 3)
+  const shorter = await draw('Size  < Fit >')
+  assert.equal(shorter[0], original[0])
+  assert.notEqual(shorter[1], original[1])
+  assert.equal(shorter[2], original[2])
+  const same = await draw('Size  < Fit >')
+  same.forEach((row, i) => assert.equal(row, shorter[i]))
+  const styled = await draw('Size  < Fit >', 'error')
+  assert.notEqual(styled[1], same[1])
+  await draw('Size  < Fit >', 'error', false)
+  assert.equal((await draw('')).length, 2)
+  menu.clear()
+  await view.renderOnce()
+  assert.equal(view.captureCharFrame().trim(), '')
+})

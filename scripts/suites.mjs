@@ -28,6 +28,7 @@ const serial = [
   'tests/ui/console-menu.test.mjs'
 ]
 const parallel = [
+  'tests/terminal/view.test.mjs',
   'tests/app/menu-audio.test.mjs',
   'tests/build/audio.test.mjs',
   'tests/build/boundaries.test.mjs',
