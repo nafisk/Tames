@@ -12,7 +12,7 @@ import {timedCapture} from '../../../src/contracts/snapshot.mjs'
 import {resetFromLibraryV2} from '../../../src/data/launch.mjs'
 import {lockGame} from '../../../src/data/lock.mjs'
 import {classifyIndexesV2,ownedIndexesV2,publishIndexV2} from '../../../src/data/storage/index.mjs'
-import {positionReader} from '../../../src/data/storage/read.mjs'
+import {positionReader,readGeneration} from '../../../src/data/storage/read.mjs'
 import {slotServiceV2} from '../../../src/data/storage/slot-service.mjs'
 import {readSlotsV2} from '../../../src/data/storage/slots.mjs'
 import {runStorageWorkerV2} from '../../../src/data/storage/worker.mjs'
@@ -58,7 +58,8 @@ function machine(rom) {
     event(ticket.kind)
     if (ticket.kind !== 'reset') {
       const reply = restoreTrial(open(),ticket,input)
-      if (log.fault === 'restore' && log.events.includes('step')) reply.result.snapshot.payloads.clock[4] ^= 1
+      if (log.fault === 'restore' && (ticket.kind === 'restore' || log.events.includes('step')))
+        reply.result.snapshot.payloads.clock[4] ^= 1
       return reply
     }
     const reply = await resetTrial(cold,request,clock)
@@ -78,9 +79,8 @@ function machine(rom) {
   return Object.assign(log,{rom,game,open,run,present})
 }
 
-async function pausedGame(t) {
-  const {dir} = storageFixture(t)
-  const f = machine(clockRom())
+async function pausedGame(t,dir = storageFixture(t).dir,rom = clockRom()) {
+  const f = machine(rom)
   const {port1,port2} = new MessageChannel()
   port1.once('close',() => port1.emit('exit',0))
   port1.terminate = () => port1.close()
@@ -98,6 +98,18 @@ async function pausedGame(t) {
     player?.close()
     await saves.close({abandon:true})
   })
+  async function restart() {
+    player.close()
+    player = undefined
+    await saves.close()
+    return pausedGame(t,dir,rom)
+  }
+  function restore(position) {
+    player.restore(position.snapshot)
+    f.restoredState = position.snapshot.payloads.state
+    frameNumber = position.frameNumber
+    activeMs = position.activeMs
+  }
   const timing = () => ({paused:true,frameNumber,activeMs})
   const command = slotCommandsV2(saves,{rom:f.rom,present:f.present,paused:() => ({player,timing:timing()}),
     park() {
@@ -109,9 +121,7 @@ async function pausedGame(t) {
       f.events.push('open')
       if (f.fault === 'open') throw Error('Reopen failed.')
       player = f.open()
-      player.restore(position.snapshot)
-      frameNumber = position.frameNumber
-      activeMs = position.activeMs
+      restore(position)
       return player
     }})
   async function send(action, options = {}) {
@@ -125,9 +135,13 @@ async function pausedGame(t) {
     activeMs += count * 17
     return player.capture()
   }
-  advance(14)
-  await saves.automatic(timing(),true)
-  return Object.assign(f,{saves,current,send,advance,command,timing,
+  const resume = saves.takeResume()
+  if (resume) restore(resume)
+  else {
+    advance(14)
+    await saves.automatic(timing(),true)
+  }
+  return Object.assign(f,{saves,current,send,advance,command,timing,restart,
     position:target => positions.read(f.lock.dir,current(),target)})
 }
 
@@ -257,6 +271,106 @@ test('an interrupted reset resolves the visible index once and never repeats boo
       assert.deepEqual(decided.slots[1],prior.slots[1])
     }
   }
+})
+
+function assertPlaying(f,{ref,manifest:{frameNumber,activeMs},payloads}) {
+  const active = f.position()
+  assert.deepEqual(active.ref,ref)
+  assert.deepEqual(active.payloads,payloads)
+  assert.deepEqual(f.timing(),{paused:true,frameNumber,activeMs})
+  assert.deepEqual(f.restoredState,payloads.state)
+  const live = f.advance(0)
+  for (const part of ['frame','battery','clock']) assert.deepEqual(live.payloads[part],payloads[part],part)
+}
+
+async function restartWithCopy(t) {
+  const first = await protectedGame(t)
+  const before = first.current()
+  const copy = first.position('preReset')
+  const undo = first.position('undo')
+  const frozen = first.advance(0)
+  assert.equal((await first.send('reset',{copyTo:4,confirmed:'cancel'})).status,'confirm')
+  assert.deepEqual(first.current(),before)
+  assert.deepEqual(first.events,[])
+  assert.equal((await first.send('reset',{copyTo:4})).status,'completed')
+  const backup = first.position('preReset')
+  assert.deepEqual(backup.payloads,frozen.payloads)
+  for (let i=0;i<3;i++) {
+    first.advance(6)
+    assert.equal((await first.saves.automatic(first.timing(),true)).outcome,'committed')
+  }
+  const saved = first.current()
+  const latest = first.position()
+  const f = await first.restart()
+  assert.deepEqual(f.current(),saved)
+  assertPlaying(f,latest)
+  const shown = await f.command({action:'read'})
+  assert.equal(shown.preReset.capturedAt,backup.manifest.capturedAt)
+  assert.deepEqual(shown.slots[3].ref,copy.ref)
+  return {f,copy,backup,undo}
+}
+
+test('three autosaves and a restart preserve Before Start fresh, Undo Load and the earlier manual copy',async t => {
+  const {f,copy,backup,undo} = await restartWithCopy(t)
+  const left = f.advance(5,['a'])
+  assert.equal((await f.send('restore')).status,'completed')
+  assert.deepEqual(f.events,['park','source','restore','paint','open'])
+  const [{picture,before}] = f.pictures
+  const current = f.current()
+  assert.deepEqual(picture.ref,backup.ref)
+  assert.deepEqual(Buffer.from(picture.frame.pixels.buffer),backup.payloads.frame)
+  assert.deepEqual(before.preReset,backup.ref)
+  assert.deepEqual(current.fallback,before.automatic)
+  assert.deepEqual(readGeneration(f.lock,current.fallback.ref).payloads,left.payloads)
+  assert.equal(current.preReset,null)
+  assert.deepEqual(current.undo,undo.ref)
+  assert.deepEqual(current.slots,before.slots)
+  assertPlaying(f,backup)
+
+  assert.equal((await f.send('undo')).status,'completed')
+  assertPlaying(f,undo)
+  assert.equal((await f.send('load',{number:4})).status,'completed')
+  assertPlaying(f,copy)
+})
+
+test('cancel and a failed restore keep both positions, and dismissal releases only the reset pin',async t => {
+  const {f,copy,backup,undo} = await restartWithCopy(t)
+  const before = f.current()
+  for (const action of ['restore','dismiss-reset']) {
+    assert.equal((await f.send(action,{confirmed:undefined})).status,'confirm')
+    assert.equal((await f.send(action,{confirmed:'cancel'})).status,'confirm')
+    assert.equal((await f.send(action,{stamp:'earlier'})).status,'stale')
+    assert.equal((await f.send(action,{number:4})).status,'unavailable')
+  }
+  assert.deepEqual(f.current(),before)
+  assert.deepEqual(f.events,[])
+
+  const left = f.advance(3,['a'])
+  f.fault = 'restore'
+  assert.equal((await f.send('restore')).status,'unavailable')
+  assert.deepEqual(f.events,['park','source','restore','open'])
+  assert.deepEqual(f.current().preReset,backup.ref)
+  f.events.length = 0
+  f.fault = 'paint'
+  assert.equal((await f.send('restore')).status,'unavailable')
+  assert.deepEqual(f.events,['park','source','restore','paint','open'])
+  const frozen = f.current()
+  assert.deepEqual(frozen.slots,before.slots)
+  assert.deepEqual(frozen.undo,undo.ref)
+  assert.deepEqual(frozen.preReset,backup.ref)
+  assert.deepEqual(f.position('preReset').payloads,backup.payloads)
+  const active = f.position()
+  assert.deepEqual(active.payloads,left.payloads)
+
+  f.fault = undefined
+  f.events.length = 0
+  assert.equal((await f.send('dismiss-reset')).status,'committed')
+  assert.deepEqual(f.current(),{...frozen,revision:frozen.revision + 1,preReset:null})
+  assertPlaying(f,active)
+  assert.deepEqual(f.position(4).payloads,copy.payloads)
+  assert.deepEqual(f.position('undo').payloads,undo.payloads)
+  assert.equal((await f.send('restore')).status,'unavailable')
+  assert.deepEqual(f.events,[])
 })
 
 async function libraryGame(t, cartridge) {

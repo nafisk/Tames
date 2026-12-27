@@ -361,11 +361,11 @@ test('v2 slot edit retries sync and writer reopen without staging a second save'
   assert.equal((await commit(writer,78,'detach')).outcome,'committed')
 })
 
-test('v2 upgrades a locked Slot 4 or Undo Load only after a matching trial', async t => {
+test('v2 upgrades a locked Slot 4, Undo Load or restart backup only after a matching trial', async t => {
   const newer = positionReader(candidateBuild)
   const systems = {prepareBoundary:() => ({profile:gbaSave, descriptor:{defaultBuild:candidateBuild},
     identity:boundaryIdentity(game,candidateBuild)})}
-  for (const operation of ['load','undo']) {
+  for (const operation of ['load','undo','restore']) {
     const lock = slotFixture(t)
     await commit(saveWriterV2(lock,{positions}),1)
     const current = () => ownedIndexesV2(lock).current
@@ -379,7 +379,7 @@ test('v2 upgrades a locked Slot 4 or Undo Load only after a matching trial', asy
     const index = publishIndexV2(lock,first,{...first, revision:2, undo:stage(5), preReset:first.automatic.ref,
       slots:[null,null,null,slot]})
     const number = operation === 'load' ? 4 : undefined
-    const target = newer.read(lock.dir,index,number ?? 'undo')
+    const target = newer.read(lock.dir,index,number ?? (operation === 'restore' ? 'preReset' : 'undo'))
     const original = generationSnapshot(target,target.ref)
     // Distinguish the destination serialization from a relabeled copy of the old state.
     const state = Buffer.from(original.payloads.state)
@@ -404,6 +404,7 @@ test('v2 upgrades a locked Slot 4 or Undo Load only after a matching trial', asy
       const list = await slots.run({action:'read'})
       assert.equal(list.slots[3].requiresUpgrade,true)
       assert.equal(list.undo.requiresUpgrade,true)
+      assert.equal(list.preReset.requiresUpgrade,true)
       const {revision,stamp} = list
       const request = {action:operation,number,revision,stamp,confirmed:operation}
       assert.equal((await slots.run(request)).status,'prepared')
@@ -444,7 +445,9 @@ test('v2 upgrades a locked Slot 4 or Undo Load only after a matching trial', asy
       for (const field of ['frameNumber','activeMs','capturedAt'])
         assert.equal(result.manifest[field],target.manifest[field])
       const next = checkpointIndex(base,candidateBuild,result.ref)
-      next.undo = operation === 'load' ? base.automatic.ref : null
+      if (operation === 'restore') next.preReset = null
+      else next.undo = operation === 'load' ? base.automatic.ref : null
+      assert.deepEqual(next.fallback,base.automatic)
       assert.deepEqual(ownedIndexesV2(lock),{current:next,previous:base})
     }
   }

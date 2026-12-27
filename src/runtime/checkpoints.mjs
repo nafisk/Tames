@@ -85,7 +85,7 @@ export function slotCommandsV2(saves, {rom, paused, park, reopen, present}) {
         command.copyTo = request.copyTo
         command.replaceBackup = request.replaceBackup
       }
-      if (action === 'load' || action === 'undo' || action === 'reset') {
+      if (['load','undo','reset','restore'].includes(action)) {
         const result = await saves.slots({...command, rom})
         if (result.status !== 'prepared') return result
         return await change(action, stamp, timing)
@@ -167,14 +167,16 @@ export async function checkpointService(player, {root, game, session, onFailure,
     try {
       const {ticket} = request
       checkBoundary(ticket.identity,identity)
-      const upgrade = active?.op === 'transition' && ['load','undo'].includes(change?.ticket.operation) &&
+      const upgrade = active?.op === 'transition' && ['load','undo','restore'].includes(change?.ticket.operation) &&
         ticket.kind === 'upgrade'
+      const restore = active?.op === 'transition' && change?.ticket.operation === 'restore' &&
+        ticket.kind === 'restore'
       const reset = active?.op === 'transition' && change?.ticket.operation === 'reset' &&
         ticket.kind === 'reset' && !change.booted
       if (trial || player || closing || standby || reserved || ticket.session !== session ||
           ticket.branch !== (state?.branch ?? 0) ||
           (state ? !['slots','transition'].includes(active?.op) ||
-            !upgrade && !reset && !['load','source','undo','adopt'].includes(ticket.kind) ||
+            !upgrade && !reset && !restore && !['load','source','undo','adopt'].includes(ticket.kind) ||
             active.op === 'transition' && (!active.present || ticket.revision !== state.revision)
                  : ticket.kind !== 'migrate'))
         throw storageError('ESTALE')

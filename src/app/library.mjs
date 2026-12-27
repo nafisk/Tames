@@ -14,6 +14,7 @@ import {reconcileLibrary} from './reconcile.mjs'
 import {openVerified} from './controller.mjs'
 import {homeMenu, repairMenu} from '../ui/screens/home.mjs'
 import {candidatePauseMenu} from '../ui/screens/pause.mjs'
+import {candidateSlotsMenu} from '../ui/screens/slots.mjs'
 import {consoleMenu as consoles} from '../ui/screens/console.mjs'
 import {library as showLibrary, differentGame} from '../ui/screens/library.mjs'
 import {addGameScreen as add} from '../ui/screens/add.mjs'
@@ -157,7 +158,7 @@ export function libraryActions({resolve = resolveLaunch, exists = existsSync, pe
 
 export const libraryPages = libraryActions()
 
-// Only the private composition supplies the candidate settings owner.
+// Only the private composition supplies the candidate settings and save pages.
 export function candidatePages({settingsMenu:openSettings, ...services}) {
   if (typeof openSettings !== 'function') throw TypeError('Supply a settings page.')
   const pages = libraryActions({...services, guidance:menuGuidance,
@@ -166,5 +167,6 @@ export function candidatePages({settingsMenu:openSettings, ...services}) {
     async settingsMenu(options) {
       try { return await openSettings(options) }
       catch { return menuGuidance.settings(options.back) }
-    }}
+    },
+    slotsMenu:candidateSlotsMenu, restartMenu:candidateSlotsMenu}
 }
