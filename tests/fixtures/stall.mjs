@@ -38,8 +38,7 @@ function observeIPC(view) {
 
 async function run() {
   const {runApplication}=await import('../../src/app/application.mjs')
-  const {readGeneration}=await import('../../src/data/storage/generation.mjs')
-  const {initializeIndex}=await import('../../src/data/storage/index.mjs')
+  const {fixturePosition}=await import('./records.mjs')
   const {lockGame}=await import('../../src/data/lock.mjs')
   const path=join(dir,'Motion.gba')
   const reopen=process.argv.includes('--reopen')
@@ -79,8 +78,7 @@ async function run() {
   if (!result.clean && !process.argv.includes('--no-reader')) throw Error('Unclean terminal shutdown')
   const lock=lockGame(runner.ready.game,root)
   try {
-    const ref=initializeIndex(lock).histories[0].current
-    const {manifest,payloads}=readGeneration(lock,ref)
+    const {manifest,payloads}=fixturePosition(lock)
     log('saved',{clean:result.clean,frame:manifest.frameNumber,hash:checksum(payloads.frame),
       keys:keypadLog(payloads.battery).samples,video:view.measurements,metrics:runner.measurements})
   } finally { lock.close() }

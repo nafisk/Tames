@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {openSync, closeSync, readFileSync} from 'node:fs'
+import {openSync, closeSync, readFileSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {execFileSync} from 'node:child_process'
 import {presentFirst} from '../../src/app/startup.mjs'
@@ -9,6 +9,17 @@ import {inputFocus} from '../../src/ui/controls/focus.mjs'
 import {paintScreen} from '../../src/ui/screen.mjs'
 import {frameDelivery} from '../../src/runtime/frames.mjs'
 import {openRunner, openView} from '../../src/app/controller.mjs'
+import {testRom} from '../../src/diagnostics/test-rom.mjs'
+import {checksum, fingerprintId} from '../../src/contracts/records.mjs'
+import {generationSnapshot} from '../../src/contracts/snapshot.mjs'
+import {captureMoment} from '../../src/runtime/snapshot.mjs'
+import {lockGame} from '../../src/data/lock.mjs'
+import {emptyIndex, emptyIndexV2, indexV1Codec, indexV2Codec} from '../../src/data/storage/schema.mjs'
+import {prepareGeneration, readGeneration} from '../../src/data/storage/generation.mjs'
+import {positionReader} from '../../src/data/storage/read.mjs'
+import {inspectRecoveryV2, readResumeV2} from '../../src/data/storage/recovery.mjs'
+import {fixturePosition, assertMarkerFrame} from '../fixtures/records.mjs'
+import {mgba} from '../fixtures/mgba.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
 import {keypadLog, keypadRom} from '../fixtures/keypad.mjs'
 import {simulated} from '../fixtures/console.mjs'
@@ -321,4 +332,98 @@ test('real unchanged screen receipts bind input only to the live pane and focus'
   await runner.close()
   assert.equal(runner.receipt, undefined)
   await view.close()
+})
+
+function terminalRecord(folder) {
+  // Exercise the Python reader used by the PTYs with its own decoder and
+  // checksums. Keep bytecode and generated files out of the checkout.
+  const check = 'import sys, json\nfrom pathlib import Path\nfrom candidate import record\nprint(json.dumps(record(Path(sys.argv[1]))))'
+  return JSON.parse(execFileSync('python3', ['-B', '-c', check, folder], {
+    cwd:join(import.meta.dirname, '../fixtures'), encoding:'utf8', stdio:'pipe'
+  }))
+}
+
+test('resume evidence rejects a valid but superseded first history in both reader implementations', async t => {
+  const {dir} = storageFixture(t)
+  const rom = testRom()
+  const game = {system:'gba', digest:checksum(rom)}
+  const lock = lockGame(game, dir)
+  t.after(() => lock.close())
+  const before = 7, step = 29
+  const source = mgba.open(rom)
+  let earlier, saved
+  try {
+    for (let n = 1; n <= step; n++) {
+      source.step()
+      if (n === before || n === step) {
+        const snapshot = captureMoment(source, {frameNumber:n, activeMs:n * 16, capturedAt:1700000000000 + n})
+        if (n === before) earlier = snapshot
+        else saved = snapshot
+      }
+    }
+  } finally { source.close() }
+  // Give the older fixture its own full fingerprint. Only the actual
+  // pinned build above is restored by the live adapter.
+  earlier.build = {...earlier.build, options:checksum('earlier fixture build')}
+  const oldRef = prepareGeneration(earlier, false)(lock)
+  const activeRef = prepareGeneration(saved, true)(lock)
+  const old = {fingerprint:fingerprintId(earlier.build), current:oldRef, previous:null}
+  const current = {fingerprint:fingerprintId(saved.build), current:activeRef, previous:null}
+  const file = join(lock.dir, 'game.json')
+  const legacy = {...emptyIndex(game), revision:1, histories:[old]}
+  const first = indexV1Codec.encode(legacy)
+  writeFileSync(file, first)
+  const oldSave = fixturePosition(lock)
+  assert.equal(terminalRecord(lock.dir).frameNumber, before)
+  assert.deepEqual(oldSave.ref, oldRef)
+  const prior = {...emptyIndexV2(game), revision:1, histories:[old],
+    automatic:{fingerprint:old.fingerprint, ref:oldRef}}
+  writeFileSync(join(lock.dir, 'game.previous.json'), indexV2Codec.encode(prior), {mode:0o600})
+  const index = {...prior, revision:2, automatic:{fingerprint:current.fingerprint, ref:activeRef}}
+  const positions = positionReader(saved.build)
+
+  for (const histories of [[old, current], [current, old]]) {
+    writeFileSync(file, indexV2Codec.encode({...index, histories}))
+    const evidence = fixturePosition(lock)
+    assert.deepEqual(evidence.ref, activeRef)
+    assert.equal(evidence.manifest.payloads.frame.encoding, 'deflate')
+    assert.deepEqual(terminalRecord(lock.dir), evidence.manifest)
+    const selection = readResumeV2(lock, positions, inspectRecoveryV2(lock, positions))
+    assert.deepEqual(selection.ref, evidence.ref)
+    const player = mgba.open(rom)
+    let restored
+    try {
+      restored = player.restore(generationSnapshot(selection, selection.ref))
+      assert.equal(player.capture().payloads.battery[0], step - 2)
+    } finally { player.close() }
+    const screen = heldView()
+    const target = screen.delivery.bind({session:'fixture', branch:'resume', geometry:options.pane.epoch})
+    const result = screen.delivery.offer(target, {...options, ticket:1,
+      frameNumber:selection.manifest.frameNumber, frame:restored}, 'first')
+    const shown = await screen.sent
+    screen.finish()
+    assert.equal((await result).outcome, 'submitted')
+    assertMarkerFrame(step, evidence, shown)
+    if (histories[0] === old) {
+      // Negative control. Simulate a reader that always uses row zero.
+      // Even if the claimed frame number is correct, the pixels must fail.
+      const wrong = readGeneration(lock, histories[0].current)
+      assert.throws(() => assertMarkerFrame(step, wrong, shown), /Wrong saved step/)
+      const pixels = new Uint32Array(wrong.payloads.frame.buffer, wrong.payloads.frame.byteOffset,
+        wrong.payloads.frame.length / 4)
+      assert.throws(() => assertMarkerFrame(step, evidence, {...shown, frame:{pixels}}), /Wrong first picture/)
+    }
+  }
+  const corrupt = {...index, histories:[old,current],
+    automatic:{fingerprint:current.fingerprint, ref:{...activeRef, hash:oldRef.hash}}}
+  writeFileSync(file, JSON.stringify({record:corrupt, checksum:checksum(JSON.stringify(corrupt))}))
+  assert.throws(() => fixturePosition(lock))
+  assert.throws(() => terminalRecord(lock.dir))
+  writeFileSync(file, indexV2Codec.encode({...index, histories:[old,current]}))
+  const frameFile = join(lock.dir, 'generations', activeRef.id, 'frame.bin')
+  const bytes = readFileSync(frameFile)
+  bytes[0] ^= 1
+  writeFileSync(frameFile, bytes)
+  assert.throws(() => fixturePosition(lock))
+  assert.throws(() => terminalRecord(lock.dir))
 })
