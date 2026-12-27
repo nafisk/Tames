@@ -2,11 +2,22 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import {test} from 'node:test'
 import {storageFixture} from '../../fixtures/storage.mjs'
-import {game, capture, build, manifest} from '../../fixtures/records.mjs'
+import {game, capture, build, manifest, savedMoment} from '../../fixtures/records.mjs'
 import {lockGame} from '../../../src/data/lock.mjs'
 import {readGeneration, stageGeneration} from '../../../src/data/storage/generation.mjs'
 import {initializeIndex, checkpointIndex, publishIndex, classifyIndexes} from '../../../src/data/storage/index.mjs'
-import {saveWriter} from '../../../src/data/storage/writer.mjs'
+import {saveWriter, saveWriterV2} from '../../../src/data/storage/writer.mjs'
+import {checkV2Crashes} from '../../fixtures/v2-crashes.mjs'
+import {expectedBuild} from '../../../src/systems/mgba/compat.mjs'
+import {ownedIndexesV2, publishIndexV2, classifyIndexesV2} from '../../../src/data/storage/index.mjs'
+import {positionReader} from '../../../src/data/storage/read.mjs'
+import {inspectRecoveryV2} from '../../../src/data/storage/recovery.mjs'
+import {boundaryIdentity, checksum, filenames, fingerprintId} from '../../../src/contracts/records.mjs'
+import {runStorageWorkerV2} from '../../../src/data/storage/worker.mjs'
+import {MessageChannel, Worker} from 'node:worker_threads'
+import {once} from 'node:events'
+
+test('v2 interrupts every sync and rename on the first three saves', checkV2Crashes)
 
 function setup(t, schedule) {
   const f = storageFixture(t)
@@ -162,7 +173,6 @@ test('a failed active write halts the queue and reports a pending explicit comma
   assert.equal((await submit('manual', 3)).revision, 2)
 })
 
-import {Worker} from 'node:worker_threads'
 import {join} from 'node:path'
 import {checkpointService} from '../../../src/runtime/checkpoints.mjs'
 import {measurements} from '../../../src/runtime/metrics.mjs'
@@ -170,7 +180,6 @@ import {gameRunner} from '../../../src/runtime/runner.mjs'
 import {testConsole, simulated} from '../../fixtures/console.mjs'
 import {keypadRom} from '../../fixtures/keypad.mjs'
 import {mgba} from '../../fixtures/mgba.mjs'
-import {checksum} from '../../../src/contracts/records.mjs'
 import {exportSave, readBackup} from '../../../src/data/storage/portable.mjs'
 
 async function slowStorage(t, fail = false) {
@@ -350,4 +359,202 @@ test('retry commits the frozen frame even when the failed autosave was older', a
     assert.equal(saved.manifest.activeMs, frozen.activeMs)
     assert.deepEqual(saved.payloads, expected.payloads)
   } finally { lock.close() }
+})
+
+function moment(seed, target = expectedBuild) {
+  const shot = savedMoment(target, seed, {clock:true})
+  shot.payloads.clock.writeBigInt64LE(BigInt(seed), 4)
+  return {...shot, game}
+}
+
+function storeV2(t) {
+  const {dir} = storageFixture(t)
+  const lock = lockGame(game, dir)
+  t.after(() => lock.close({abandon:true}))
+  const positions = positionReader(expectedBuild)
+  const open = (reader = positions) => saveWriterV2(lock, {positions:reader, compress:true})
+  return {lock, positions, open, current:() => ownedIndexesV2(lock).current}
+}
+
+function submitV2(writer, snapshot, kind = 'autosave') {
+  const status = writer.status()
+  return writer.submit({...status, kind, sequence:status.sequence + 1, snapshot})
+}
+
+test('v2 follows the last active position across builds, returning builds and metadata updates', async t => {
+  const {lock, open, current} = storeV2(t)
+  const other = {...expectedBuild, revision:'alternate-test-build'}
+  const sources = () => [expectedBuild, other].map(build => ({fingerprint:fingerprintId(build), loader:'gba-v11'}))
+  const write = async (build, seed) => {
+    const reader = positionReader(build, sources)
+    const writer = open(reader)
+    const shot = moment(seed, build)
+    const receipt = await submitV2(writer, shot, 'detach')
+    assert.equal(receipt.revision, current().revision)
+    const saved = reader.read(lock.dir, current())
+    assert.deepEqual(saved.payloads, shot.payloads)
+    assert.equal(saved.manifest.frameNumber, seed)
+    return current()
+  }
+  const first = await write(expectedBuild, 70)
+  const second = await write(other, 7)
+  assert.throws(() => open(), {code:'EINCOMPATIBLE'})
+  assert.deepEqual(second.fallback, first.automatic)
+  assert.equal(readGeneration(lock, second.automatic.ref).manifest.parent, first.automatic.ref.id)
+  const third = await write(expectedBuild, 8)
+  assert.deepEqual(third.fallback, second.automatic)
+  assert.deepEqual(third.histories[0].previous, first.automatic.ref)
+  assert.equal(readGeneration(lock, third.automatic.ref).manifest.parent, second.automatic.ref.id)
+  const edited = {...third, revision:third.revision + 1,
+    activity:{playedAt:42, path:'/unlisted.gba', order:2, visibility:0}}
+  assert.throws(() => publishIndexV2(lock, third, {...edited, automatic:second.automatic}))
+  assert.throws(() => publishIndexV2(lock, third, {...edited, fallback:first.automatic}))
+  publishIndexV2(lock, third, edited)
+  assert.deepEqual(current(), edited)
+  const last = await write(expectedBuild, 9)
+  assert.deepEqual(last.fallback, third.automatic)
+  assert.deepEqual(last.activity, edited.activity)
+  assert.deepEqual(last.histories[1], second.histories[1])
+})
+
+test('v2 rejects invalid memory, clocks and destination builds before staging', async t => {
+  const {open, current, lock} = storeV2(t)
+  const writer = open()
+  for (const options of [{badMemory:true}, {clock:true, badClock:true}]) {
+    assert.throws(() => submitV2(writer, savedMoment(expectedBuild, 1, options)))
+  }
+  assert.throws(() => submitV2(writer, moment(1, {...expectedBuild, abi:6})), {code:'EINCOMPATIBLE'})
+  assert.equal(current().revision, 0)
+  assert.ok(!fs.existsSync(join(lock.dir, 'generations')))
+  await submitV2(writer, savedMoment(expectedBuild, 1, {noBattery:true}))
+  assert.deepEqual(Object.keys(readGeneration(lock, current().automatic.ref).payloads).sort(), ['frame', 'state'])
+})
+
+for (const cut of ['payload', 'fallback', 'primary', 'confirm']) {
+  test('v2 retries the identical frozen frame after ENOSPC at ' + cut, async t => {
+    const {lock, open, current, positions} = storeV2(t)
+    const writer = open()
+    await submitV2(writer, moment(1))
+    await submitV2(writer, moment(2))
+    const before = current()
+    const frozen = moment(3)
+    const {writeFileSync, fsyncSync} = fs
+    const full = () => { throw Object.assign(Error('Disk full'), {code:'ENOSPC'}) }
+    let writes = 0, directories = 0
+    const inject = cut === 'confirm' ? t.mock.method(fs, 'fsyncSync', fd => {
+      if (fs.fstatSync(fd).isDirectory() && classifyIndexesV2(lock).uncertain && ++directories === 2) full()
+      return fsyncSync(fd)
+    }) : t.mock.method(fs, 'writeFileSync', (fd, bytes) => {
+      const publishing = classifyIndexesV2(lock).uncertain
+      if (publishing ? ++writes === (cut === 'primary' ? 2 : 1) : cut === 'payload') full()
+      return writeFileSync(fd, bytes)
+    })
+    await assert.rejects(submitV2(writer, frozen, 'detach'), {code:'ENOSPC'})
+    inject.mock.restore()
+    assert.equal(writer.status().closed, false)
+    assert.equal(writer.status().revision, 2)
+    assert.equal(writer.status().failed, true)
+    if (cut === 'payload') assert.deepEqual(current(), before)
+    else assert.equal(inspectRecoveryV2(lock, positions).reason, 'uncertain')
+    for (const bytes of Object.values(frozen.payloads)) bytes.fill(0)
+    frozen.frameNumber = 77
+    const reply = await writer.retry()
+    assert.equal(reply.revision, 3)
+    assert.equal(reply.outcome, 'committed')
+    assert.equal(writer.status().closed, true)
+    assert.throws(() => writer.retry())
+    assert.deepEqual(ownedIndexesV2(lock).previous, before)
+    const data = positions.read(lock.dir, current())
+    assert.equal(data.manifest.frameNumber, 3)
+    assert.deepEqual(data.payloads, moment(3).payloads)
+  })
+}
+
+test('v2 never rewinds silently after damage to a payload or one or both indexes', async t => {
+  const {lock, open, current, positions} = storeV2(t)
+  const writer = open()
+  await submitV2(writer, moment(1))
+  await submitV2(writer, moment(2))
+  const {automatic, fallback} = current()
+  const stop = () => {
+    const report = inspectRecoveryV2(lock, positions)
+    assert.equal(report.reason, 'damaged-checkpoint')
+    assert.ok(!report.checkpoint)
+    assert.throws(() => open())
+    assert.deepEqual(readGeneration(lock, fallback.ref).payloads, moment(1).payloads)
+  }
+  for (const file of Object.values(filenames)) {
+    const path = join(lock.dir, 'generations', automatic.ref.id, file)
+    const original = fs.readFileSync(path)
+    fs.writeFileSync(path, original.subarray(1))
+    stop()
+    fs.writeFileSync(path, original)
+  }
+  for (const name of ['game.json', 'game.previous.json']) {
+    fs.writeFileSync(join(lock.dir, name), 'damaged')
+    stop()
+    assert.equal(fs.readFileSync(join(lock.dir, name), 'utf8'), 'damaged')
+  }
+})
+
+test('v2 worker confirms detach, reopens the same raw position and rejects v1 commands', async t => {
+  const {dir:root} = storageFixture(t)
+  const options = {root, game, build:expectedBuild, identity:boundaryIdentity(game, expectedBuild), session:'worker'}
+  async function connect() {
+    const {port1, port2} = new MessageChannel()
+    t.after(() => { port1.close(); port2.close() })
+    const receive = () => once(port1, 'message').then(([message]) => message)
+    const ready = receive()
+    await runStorageWorkerV2(port2, options)
+    const info = await ready
+    assert.equal(info.ready, true)
+    const send = (op, request) => {
+      const reply = receive()
+      port1.postMessage({id:1, op, request})
+      return reply
+    }
+    const close = async () => {
+      const released = once(port1, 'close')
+      port1.postMessage({op:'release', request:{abandon:false}})
+      await released
+    }
+    return {info, send, close}
+  }
+  const first = await connect()
+  const shot = moment(34)
+  const reply = await first.send('submit', {...first.info.status, sequence:1, kind:'detach', snapshot:shot})
+  assert.equal(reply.result.outcome, 'committed')
+  await first.close()
+  const second = await connect()
+  assert.equal(second.info.resume.frameNumber, 34)
+  for (const [key, bytes] of Object.entries(shot.payloads))
+    assert.deepEqual(Buffer.from(second.info.resume.snapshot.payloads[key]), bytes)
+  assert.equal((await second.send('slots', {})).error, 'ESAVE')
+  await second.close()
+})
+
+test('v2 a retry cannot acknowledge an unrelated publication on the same lock', async t => {
+  const {lock, open, current} = storeV2(t)
+  const writer = open()
+  await submitV2(writer, moment(1))
+  const base = current()
+  const {fsyncSync} = fs
+  const stall = () => t.mock.method(fs, 'fsyncSync', fd => {
+    if (fs.fstatSync(fd).isDirectory() && classifyIndexesV2(lock).uncertain)
+      throw Error('sync interrupted')
+    return fsyncSync(fd)
+  })
+  const first = stall()
+  await assert.rejects(submitV2(writer, moment(2), 'detach'), /sync interrupted/)
+  first.mock.restore()
+  const {retryPublication} = await import('../../../src/data/storage/index.mjs')
+  const confirmed = retryPublication(lock)
+  assert.equal(confirmed.revision, base.revision + 1)
+  const later = stall()
+  assert.throws(() => publishIndexV2(lock, confirmed, {...confirmed, revision:3,
+    activity:{playedAt:101, path:'/other.gba', order:1, visibility:1}}), /sync interrupted/)
+  later.mock.restore()
+  await assert.rejects(writer.retry(), /Different save pending/)
+  assert.equal(writer.status().closed, false)
+  assert.equal(classifyIndexesV2(lock).uncertain, true)
 })

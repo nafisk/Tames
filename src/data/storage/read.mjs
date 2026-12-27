@@ -83,6 +83,12 @@ export function positionReader(build, sources = compatibleSources) {
       active?.ref.hash, active?.fingerprint, destination].join(':')
   }
 
+  function check(index, {manifest, payloads}, fingerprint) {
+    const path = route(index, manifest, fingerprint)
+    validateState(payloads.state, payloads.battery ?? Buffer.alloc(0), payloads.clock, manifest.cartridge)
+    return path
+  }
+
   function read(dir, index, target = 'automatic') {
     const item = selection(index, target)
     if (!item) return null
@@ -90,11 +96,9 @@ export function positionReader(build, sources = compatibleSources) {
     const folder = join(dir, 'generations')
     checkPrivateDirectory(folder)
     const data = verifyGeneration(join(folder, ref.id), index.game, ref)
-    const {manifest, payloads} = data
-    const path = route(index, manifest, fingerprint)
-    validateState(payloads.state, payloads.battery ?? Buffer.alloc(0), payloads.clock, manifest.cartridge)
+    const path = check(index, data, fingerprint)
     return {...data, ...path, ref: {...ref}, revision: index.revision}
   }
 
-  return Object.freeze({destination, tag, read, route})
+  return Object.freeze({destination, tag, read, route, check})
 }

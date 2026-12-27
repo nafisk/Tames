@@ -5,7 +5,7 @@ import {join} from 'node:path'
 import {ownedGame, privateDirectory} from '../lock.mjs'
 import {renameExclusive, syncDirectory, writeNew} from '../files.mjs'
 import {verifyGeneration} from './read.mjs'
-import {initializeIndex} from './index.mjs'
+import {initializeIndex, initializeIndexV2} from './index.mjs'
 import {checkGenerationCapture, checkGame, checksum, filenames} from '../../contracts/records.mjs'
 import {encodeRecord} from './schema.mjs'
 export {readGeneration} from './read.mjs'
@@ -40,18 +40,31 @@ export function describeGeneration(game, id, parent, capture, encoded = {}) {
 }
 
 export function prepareGeneration(snapshot, compress = false, game = snapshot.game) {
+  return prepare(snapshot, compress, game, initializeIndex)
+}
+
+export function prepareGenerationV2(snapshot, compress, game, positions) {
+  if (!positions?.destination) throw Error('Missing save destination.')
+  return prepare(snapshot, compress, game, initializeIndexV2, positions)
+}
+
+function prepare(snapshot, compress, game, initialize, positions) {
   const capture = ownCapture(snapshot, game)
   const expected = capture.game ?? {...game}
+  if (positions) {
+    const {payloads, ...manifest} = capture
+    positions.check({game}, {manifest:{...manifest, game}, payloads}, positions.destination)
+  }
   // No live buffer or mutable metadata escapes this closure. A retry
   // stages the same frame without re-reading the emulator.
-  return (lock, parent = null, renamed) => stageOwned(lock, capture, parent, renamed, compress, expected)
+  return (lock, parent = null, renamed) => stageOwned(lock, capture, parent, renamed, compress, expected, initialize)
 }
 
 export function stageGeneration(lock, snapshot, parent = null) {
   return prepareGeneration(snapshot, false, ownedGame(lock))(lock, parent)
 }
 
-function stageOwned(lock, capture, parent, renamed, compress, expected) {
+function stageOwned(lock, capture, parent, renamed, compress, expected, initialize) {
   const game = ownedGame(lock)
   checkGame(expected, game)
   const id = randomBytes(16).toString('hex')
@@ -68,7 +81,7 @@ function stageOwned(lock, capture, parent, renamed, compress, expected) {
   }
   const manifest = describeGeneration(game, id, parent, capture, encoded)
   const ref = Object.freeze({id, hash: checksum(manifest)})
-  initializeIndex(lock)
+  initialize(lock)
   const dir = privateDirectory(lock.dir, 'generations')
   syncDirectory(lock.dir)
   const temp = fs.mkdtempSync(join(dir, '.stage-'))

@@ -5,10 +5,11 @@ import {MessageChannel} from 'node:worker_threads'
 import {join} from 'node:path'
 import {home} from '../root.mjs'
 import {lockGame, publicationPending} from '../lock.mjs'
-import {classifyIndexes, verifyReferences} from './index.mjs'
+import {classifyIndexes, classifyIndexesV2, verifyReferences} from './index.mjs'
 import {exportFrozen} from './portable.mjs'
-import {inspectRecovery, readRecoveryChoice} from './recovery.mjs'
-import {saveWriter} from './writer.mjs'
+import {inspectRecovery, inspectRecoveryV2, readRecoveryChoice, readResumeV2} from './recovery.mjs'
+import {positionReader} from './read.mjs'
+import {saveWriter, saveWriterV2} from './writer.mjs'
 import {generationSnapshot} from '../../contracts/snapshot.mjs'
 import {slotService} from './slot-service.mjs'
 import {boundaryIdentity, checkBoundary, checkGame, checkWorkerFields} from '../../contracts/records.mjs'
@@ -16,6 +17,15 @@ import {registry} from '../../systems/registry.mjs'
 import {trialService} from './trial.mjs'
 
 export async function runStorageWorker(port, workerData, prepareLaunch, systems = registry) {
+  return serve(port, workerData, prepareLaunch, systems, false)
+}
+
+// Selected by the host, never by a request or an on-disk version flag.
+export async function runStorageWorkerV2(port, workerData, systems = registry) {
+  return serve(port, workerData, undefined, systems, true)
+}
+
+async function serve(port, workerData, prepareLaunch, systems, v2) {
   const {game, build, identity, root = home, session, route} = workerData
   let lock, writer, launch, published, preferences, slots
   // Replies use a dedicated port. They can never be interpreted as a save
@@ -44,6 +54,7 @@ export async function runStorageWorker(port, workerData, prepareLaunch, systems 
     checkBoundary(identity,boundaryIdentity(game,build))
     checkWorkerFields(workerData)
     const {profile} = systems.verifyBoundary(identity,{build})
+    if (v2 && route) throw Error('Unsupported launch route.')
     // Refuse a different destination before asking the source to park.
     // Launch rechecks the file under the lock after activation.
     if (route?.demo) {
@@ -63,18 +74,19 @@ export async function runStorageWorker(port, workerData, prepareLaunch, systems 
       launch = await prepareLaunch(lock, build, route, verify)
       preferences = launch.preferences
     }
-    const report = inspectRecovery(lock, build)
+    const positions = v2 && positionReader(build)
+    const report = v2 ? inspectRecoveryV2(lock, positions) : inspectRecovery(lock, build)
     if (!['new', 'ready'].includes(report.reason)) throw Object.assign(Error('Recovery required.'), {code: 'ERECOVERY'})
     if (report.reason === 'new' && ['.json', '.srm'].some(ext =>
       lstatSync(join(root, game.digest + ext), {throwIfNoEntry: false})))
       throw Object.assign(Error('Legacy progress needs migration.'), {code: 'ERECOVERY'})
     let resume
     if (report.reason === 'ready') {
-      const current = readRecoveryChoice(lock, build, report, 'resume')
+      const current = v2 ? readResumeV2(lock, positions, report) : readRecoveryChoice(lock, build, report, 'resume')
       const {frameNumber, activeMs} = current.manifest
       resume = {frameNumber, activeMs, snapshot: generationSnapshot(current, report.checkpoint.ref)}
     }
-    writer = saveWriter(lock, {session, compress: true})
+    writer = v2 ? saveWriterV2(lock, {session, compress:true, positions}) : saveWriter(lock, {session, compress:true})
     port.postMessage({ready: true, identity, status: status(), resume, launch: launch?.details})
   }
 
@@ -99,7 +111,7 @@ export async function runStorageWorker(port, workerData, prepareLaunch, systems 
           result = published
           published = undefined
           launch = undefined
-        } else if (op==='slots' && !launch) {
+        } else if (op==='slots' && !launch && !v2) {
           slots??=slotService(lock,writer,build,verify)
           result=await slots(request)
         } else if (op === 'preference' && preferences && !launch) {
@@ -107,10 +119,10 @@ export async function runStorageWorker(port, workerData, prepareLaunch, systems 
           try {
             result = preferences.command(request)
           } catch { result = {rejected:true} }
-        } else if (op === 'copy') {
+        } else if (op === 'copy' && !v2) {
           result = exportFrozen(lock, request.snapshot, request.destination)
         } else if (op === 'return') {
-          const state = classifyIndexes(lock)
+          const state = v2 ? classifyIndexesV2(lock) : classifyIndexes(lock)
           if (published || !state.writable || state.current.index.revision !== writer.status().revision)
             throw Error('Unconfirmed save.')
           verifyReferences(lock, state.current.index)
