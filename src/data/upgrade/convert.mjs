@@ -1,12 +1,19 @@
-import {fsyncSync, lstatSync, renameSync, unlinkSync} from 'node:fs'
+import fs, {fsyncSync, lstatSync} from 'node:fs'
 import {randomUUID} from 'node:crypto'
 import {isDeepStrictEqual} from 'node:util'
-import {join} from 'node:path'
+import {basename, dirname, join} from 'node:path'
+import {verifyGuards, protectedEntries} from './guards.mjs'
+import {verifySnapshot} from './snapshot.mjs'
+import {advanceIntent, writeIntent} from './journal.mjs'
+export {writeIntent} from './journal.mjs'
+import {decodePreferences} from '../preferences.mjs'
+import {validateSettings} from '../settings.mjs'
+import {upgradeIndexCopies} from '../storage/index.mjs'
 import {checksum} from '../../contracts/records.mjs'
 import {readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
-import {assertPreparing, claimInventory, inventoryHome, inventoryTree} from './inventory.mjs'
-import {peekCatalog} from '../library/catalog.mjs'
-import {convertCatalogV1ToV2, validateCatalogV2} from '../library/catalog-records.mjs'
+import {claimInventory, inventoryHome, inventoryTree} from './inventory.mjs'
+import {gameKey, peekCatalog, upgradeCatalogCopies} from '../library/catalog.mjs'
+import {convertCatalogV1ToV2, emptyCatalogV1, validateCatalogV2} from '../library/catalog-records.mjs'
 import {retireStarters} from './starters.mjs'
 import {stageOffline as stage} from '../storage/offline.mjs'
 
@@ -36,40 +43,6 @@ export function convertLibrary(record, context) {
   return validateCatalogV2(retireStarters(catalog,context))
 }
 
-const journalLimit = 128 << 20
-const encode = intent => Buffer.from(JSON.stringify(intent))
-
-// Publish a new intent exclusively or advance the exact record just observed.
-// A failed sync leaves the visible record in place for inspection on restart.
-export function writeIntent(lease, before, after) {
-  assertPreparing(lease)
-  const dest = join(lease.dir,'upgrade.json')
-  const temp = join(lease.dir,'.upgrade-'+randomUUID())
-  const bytes = encode(after)
-  if (bytes.length > journalLimit) throw Error('Storage inventory is too large.')
-  writeNew(temp,bytes)
-  let installed = false
-  try {
-    if (!readPrivate(temp,journalLimit).equals(bytes)) throw Error('Incomplete upgrade intent.')
-    lease.assertHeld()
-    if (before) {
-      if (after.operation !== before.operation || !readPrivate(dest,journalLimit).equals(encode(before)))
-        throw Error('Upgrade intent changed.')
-      renameSync(temp,dest)
-    } else renameExclusive(temp,dest)
-    installed = true
-    syncDirectory(lease.dir)
-    if (!readPrivate(dest,journalLimit).equals(bytes)) throw Error('Upgrade intent changed.')
-    lease.assertHeld()
-    return after
-  } finally { if (!installed) unlinkSync(temp) }
-}
-
-export function advanceIntent(context, changes) {
-  const {lease,intent} = context
-  context.intent = writeIntent(lease,intent,{...intent,...changes})
-}
-
 export function beginUpgrade(lease) {
   const inventory = inventoryHome(lease)
   const {entries,sessions,guards} = claimInventory(lease,inventory)
@@ -83,4 +56,157 @@ export function beginUpgrade(lease) {
   const intent = writeIntent(lease,null,{version:1,operation:randomUUID(),phase:'setup',
     ...inventory,entries,created})
   return {lease,intent,sessions,guards}
+}
+
+function changed() {
+  throw Error('Conversion evidence changed. Keep the original files and rollback copy.')
+}
+
+const staging = (name,operation) => join(dirname(name),'.upgrade-'+operation+'-'+basename(name))
+const exists = path => !!lstatSync(path,{throwIfNoEntry:false})
+
+// Build every output from the sealed input, never from an in-between pair.
+// Keep only hashes for per-game records until publication of that game.
+function conversion(context) {
+  const {lease,intent,sessions,guards} = context
+  const rollback = join(lease.dir,'rollback/v1')
+  const catalog = intent.revision ? peekCatalog(rollback) : emptyCatalogV1()
+  if (catalog.revision !== intent.revision) changed()
+  const next = convertLibrary(catalog,context)
+  const indexes = []
+  for (const {game,revision} of intent.stores) {
+    if (revision === null) continue
+    const key = gameKey(game)
+    const lock = sessions.get(key)
+    const dir = join('games',key)
+    if (!lock || lock.dir !== join(lease.dir,dir)) changed()
+    indexes.push({dir,lock,pending:'transition.json',
+      copies:() => upgradeIndexCopies(lock,join(rollback,dir))})
+  }
+  const library = {dir:'',lock:guards.catalog,pending:'catalog.pending.json',
+    copies:() => upgradeCatalogCopies(guards.catalog,catalog,next)}
+  const original = new Map(intent.entries.map(item => [item.name,item]))
+  const pending = [], targets = []
+  for (const group of [library,...indexes]) {
+    const files = []
+    for (const [file,bytes] of group.copies()) {
+      const name = join(group.dir,file)
+      const pair = {name,from:original.get(name)?.hash ?? null,to:checksum(bytes)}
+      files.push(pair)
+      targets.push(pair)
+    }
+    const name = join(group.dir,group.pending)
+    const bytes = Buffer.from(JSON.stringify({kind:'storage-upgrade',operation:intent.operation,files}))
+    pending.push({lock:group.lock,name,bytes})
+  }
+  return {pending,groups:[...indexes,library],targets}
+}
+
+// Only exact originals, recorded successors and this operation's own
+// intents are admissible. Rows without a store never gain a directory.
+export function checkConversionTree(context, plan, complete = false) {
+  const {lease,intent} = context
+  verifyGuards(context)
+  const baseline = new Map(protectedEntries(intent).map(entry => [entry.name,entry]))
+  const ignored = new Set(['upgrade.json'])
+  if (intent.seal) ignored.add(intent.seal.final)
+  const live = new Map(inventoryTree(lease.dir,ignored).map(entry => [entry.name,entry]))
+  if (intent.seal && !baseline.has('rollback')) live.delete('rollback')
+  const planned = new Map(plan.targets.map(item => [item.name,item.to]))
+  for (const {name,bytes} of plan.pending) planned.set(name,checksum(bytes))
+  for (const [name,hash] of planned) {
+    const item = live.get(name)
+    const temp = staging(name,intent.operation)
+    const staged = live.get(temp)
+    if (staged) {
+      if (complete || staged.mode !== 0o600 || staged.hash !== hash || intent.phase === 'sealed') changed()
+      live.delete(temp)
+    }
+    if (item?.hash === hash && item.mode === 0o600 && intent.phase !== 'sealed') {
+      live.delete(name)
+      baseline.delete(name)
+    } else if (complete) changed()
+  }
+  if (!isDeepStrictEqual(live,baseline)) changed()
+  lease.assertHeld()
+}
+
+function stageCopy(lease,lock,operation,name,bytes,original) {
+  const path = join(lease.dir,name)
+  const temp = join(lease.dir,staging(name,operation))
+  const dir = dirname(path)
+  const limit = Math.max(original?.size ?? 0,bytes.length)
+  const same = path => readPrivate(path,limit,{sync:true}).equals(bytes)
+  const check = () => {
+    lease.assertHeld()
+    lock.assertHeld()
+    if (!exists(path)) {
+      if (original) changed()
+      return false
+    }
+    if (same(path)) return true
+    const stat = lstatSync(path,{bigint:true})
+    if (!original || String(stat.dev) !== original.dev || String(stat.ino) !== original.ino ||
+        checksum(readPrivate(path,limit)) !== original.hash) changed()
+    return false
+  }
+  const installed = check()
+  if (!installed) {
+    if (!exists(temp)) writeNew(temp,bytes)
+    if (!same(temp)) changed()
+  }
+  return () => {
+    if (!installed) {
+      if (!same(temp) || check()) changed()
+      if (original) fs.renameSync(temp,path)
+      else renameExclusive(temp,path)
+    }
+    syncDirectory(dir)
+    if (!same(path)) changed()
+    lock.assertHeld()
+  }
+}
+
+// The current preference schema is shared. Validate the existing bytes
+// under ownership and retain both originals, including last-good checksums.
+function preferences({lease,intent,guards}) {
+  guards.settings.assertHeld()
+  for (const {name,hash} of intent.entries) {
+    const user = /^config(\.last-good)?\.json$/.test(name)
+    if (!user && !/^games\/gba\/[0-9a-f]{64}\/settings(\.last-good)?\.json$/.test(name)) continue
+    const bytes = readPrivate(join(lease.dir,name),65536,{sync:true})
+    if (checksum(bytes) !== hash) changed()
+    validateSettings(decodePreferences(bytes,name.endsWith('.last-good.json')),undefined,user?'user':'game')
+  }
+  guards.settings.assertHeld()
+}
+
+export function publishConversion(context) {
+  const {lease,intent} = context
+  if (!['sealed','converting','converted'].includes(intent.phase)) changed()
+  verifyGuards(context)
+  verifySnapshot(lease.dir,intent)
+  const plan = conversion(context)
+  const targets = plan.targets
+  if (intent.phase !== 'sealed' && !isDeepStrictEqual(targets,intent.targets)) changed()
+  checkConversionTree(context,plan,intent.phase === 'converted')
+  preferences(context)
+  if (intent.phase === 'converted') return
+  if (intent.phase === 'sealed') advanceIntent(context,{phase:'converting',targets})
+  for (const {lock,name,bytes} of plan.pending)
+    stageCopy(lease,lock,intent.operation,name,bytes,null)()
+  const baseline = new Map(intent.entries.map(item => [item.name,item]))
+  const expected = new Map(targets.map(item => [item.name,item.to]))
+  for (const group of plan.groups) {
+    const staged = []
+    for (const [file,bytes] of group.copies()) {
+      const name = join(group.dir,file)
+      if (checksum(bytes) !== expected.get(name)) changed()
+      staged.push(stageCopy(lease,group.lock,intent.operation,name,bytes,baseline.get(name)))
+    }
+    for (const publish of staged) publish()
+  }
+  preferences(context)
+  checkConversionTree(context,plan,true)
+  advanceIntent(context,{phase:'converted'})
 }

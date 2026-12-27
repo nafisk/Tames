@@ -6,7 +6,7 @@ import {archivePrivate, checkPrivateDirectory, readPrivate, renameExclusive, syn
 import {emptyCatalogV1, encodeCatalogV1} from '../library/catalog-records.mjs'
 import {peekCatalog} from '../library/catalog.mjs'
 import {inspectIndexes} from '../storage/index.mjs'
-import {advanceIntent} from './convert.mjs'
+import {advanceIntent} from './journal.mjs'
 import {protectedEntries, verifyGuards} from './guards.mjs'
 import {inventoryTree} from './inventory.mjs'
 

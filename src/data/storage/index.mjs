@@ -78,6 +78,22 @@ export function convertIndexesV1(game, copies) {
   return {current: convert(current), previous: previous && convert(previous)}
 }
 
+// Build a pair from the sealed copy even if the live pair is half converted.
+// A newly initialized game has no previous revision. Mirror its sole copy.
+export function upgradeIndexCopies(lock, source) {
+  const game = ownedGame(lock)
+  const copies = convertIndexesV1(game,{
+    current:readPrivate(join(source,primary),limits.index),
+    previous:fs.lstatSync(join(source,fallback),{throwIfNoEntry:false}) ?
+      readPrivate(join(source,fallback),limits.index) : null
+  })
+  copies.previous ??= copies.current
+  const pair = decodeIndexesV2(game,copies)
+  verifyReferences(lock,pair.current)
+  verifyReferences(lock,pair.previous)
+  return new Map([[primary,copies.current],[fallback,copies.previous]])
+}
+
 // Only a reserved ticket carries visibility evidence. Preserve zero for a
 // first direct launch, distinct from null on activity copied from v1.
 export function launchActivityV2(game, ticket, {path, playedAt}) {
