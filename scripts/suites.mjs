@@ -14,6 +14,7 @@ const build = 'tests/build/build.test.mjs'
 const serial = [
   'tests/data/import-replay.test.mjs',
   'tests/data/import.test.mjs',
+  'tests/data/library.test.mjs',
   'tests/data/managed.test.mjs',
   'tests/data/preferences.test.mjs',
   'tests/data/upgrade/compatibility.test.mjs',
@@ -67,7 +68,6 @@ const parallel = [
   'tests/runtime/frames.test.mjs',
   'tests/systems/identity.test.mjs',
   'tests/terminal/input.test.mjs',
-  'tests/data/library.test.mjs',
   'tests/runtime/lifecycle.test.mjs',
   'tests/runtime/metrics.test.mjs',
   'tests/terminal/pane.test.mjs',

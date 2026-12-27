@@ -1,6 +1,6 @@
 import {textField} from '../field.mjs'
-import {menu} from '../menu.mjs'
-import {libraryDecision} from '../decision.mjs'
+import {menu, menuShortcuts} from '../menu.mjs'
+import {decision, libraryDecision} from '../decision.mjs'
 import {libraryPositionMenu} from './slots.mjs'
 
 const consoleTitles = {gba:'Game Boy Advance', gbc:'Game Boy Color', gb:'Game Boy'}
@@ -304,7 +304,7 @@ function positions(preview) {
 }
 
 export function libraryV2({system, query, rememberView, selected, search, back = 'console',
-  read, tagFor = row => row.key, changed = () => {}, locate, flags = {}, notice:initialNotice,
+  read, tagFor = row => row.key, changed = () => {}, locate, remove, flags = {}, notice:initialNotice,
   unavailable = 'The emulator is unavailable. Run npm run core and try again.'}) {
   let {rows, sort, index, scroll} = query({selectedKey:selected})
   let field = search ? textField('', 256) : undefined
@@ -399,6 +399,38 @@ export function libraryV2({system, query, rememberView, selected, search, back =
     return {kind,entry:row}
   }
 
+  function canRemove() {
+    return remove && !field && !warning && !branch?.offset && rows[index] && !rows[index].builtin &&
+      ['play','saves','locate','recovery'].includes(libraryDecision(preview).kind)
+  }
+
+  function reviewRemoval(row) {
+    const keep = 'Your original file, saved progress and settings stay safe.'
+    prompt = decision({
+      title:'Remove '+row.label+'?',
+      consequence:(row.duplicate ? row.id+' · ' : '') +
+        (row.managedCopy ? 'Only a verified Tames copy will be deleted. ' : '') + keep,
+      label:row.managedCopy ? 'Remove copy' : 'Remove from library',
+      cancel() { prompt = undefined; return paint },
+      async accept() {
+        if (closed) return
+        try {
+          const {deletedCopy,retainedCopy} = await remove(row)
+          const notice = retainedCopy ? 'Hidden · Copy retained · Saves kept'
+            : deletedCopy ? 'Copy removed · Saves kept' : 'Removed · Saves kept'
+          return {kind:'library',system,selected:(rows[index+1] ?? rows[index-1])?.key,notice}
+        } catch (error) {
+          const notice = error.code === 'ESTALE' ? 'This entry changed. Review the library and try again.'
+            : error.code !== 'EBUSY' ? 'Could not remove this game right now.'
+            : error.lock === 'catalog' ? 'Library is busy. Try again in a moment.'
+            : 'This game is in use. Detach it first.'
+          return {kind:'library',system,selected:row.key,notice}
+        }
+      }
+    })
+    return paint
+  }
+
   function unchanged(selectedKey, top) {
     return sort === saved.sort && selectedKey === saved.selectedKey && top === saved.scroll
   }
@@ -439,6 +471,7 @@ export function libraryV2({system, query, rememberView, selected, search, back =
   async function handle(command) {
     if (closed || !command) return
     if (prompt) {
+      if (command.repeated && prompt.owner === 'confirm') return
       const result = await prompt.handle(command)
       if (!result?.handle) return result
       prompt = result
@@ -489,6 +522,7 @@ export function libraryV2({system, query, rememberView, selected, search, back =
     }
     if (name === 'return' && rows.length) return select()
     if (field) return
+    if (name === 'r' && canRemove()) return reviewRemoval(rows[index])
     if (name === '/') {
       collapse()
       warning = undefined
@@ -513,7 +547,10 @@ export function libraryV2({system, query, rememberView, selected, search, back =
   }
 
   function model() {
-    if (prompt) return prompt.model
+    if (prompt) {
+      const model = prompt.model
+      return prompt.screen === 'confirm' ? {...model,shortcuts:menuShortcuts(prompt.screen,model)} : model
+    }
     if (choices) return choices.model
     const radius = Math.max(64, count)
     const start = Math.max(0, index - radius)
@@ -541,8 +578,9 @@ export function libraryV2({system, query, rememberView, selected, search, back =
     const enter = action.verb && {key:'Enter',label:child?.verb ?? action.verb}
     const exit = {key:'Esc',label:branch ? 'Close' : field ? 'Clear search' : 'Back'}
     const toggle = branch ? {key:'←',label:'Close'} : !field && positions(preview).length ? {key:'→',label:'Saves'} : undefined
+    const removal = canRemove() && {key:'R',label:'Remove'}
     const footer = warning ? [{key:'Enter', label:'Retry'}, {key:'Esc', label:'Leave anyway'}] :
-      [enter, toggle, ...(!field && row && !child ? [{key:'A',label:'Add'},{key:'S',label:'Sort'},{key:'/',label:'Search'}] : []),exit].filter(Boolean)
+      [enter, toggle, ...(!field && row && !child ? [{key:'A',label:'Add'},{key:'S',label:'Sort'},{key:'/',label:'Search'}] : []),removal,exit].filter(Boolean)
     return {
       title:consoleTitles[system] ?? system.toUpperCase(),
       kickerRight:sorts.find(item => item.id === sort).label, warning,
@@ -550,7 +588,7 @@ export function libraryV2({system, query, rememberView, selected, search, back =
       selected:Math.max(0, index) + (branch?.offset ?? 0), top:branch?.top ?? scroll,
       subtitle:!rows.length ? (field ? 'No matching games' : 'Choose a .'+system+' file.') : undefined,
       field:field?.cursor, placeholder:'Filter games…',
-      aside, notice, footer, shortcuts:{full:footer,short:warning ? footer : [enter,toggle,exit].filter(Boolean)}
+      aside, notice, footer, shortcuts:{full:footer,short:warning ? footer : [enter,toggle,removal,exit].filter(Boolean)}
     }
   }
 

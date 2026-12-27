@@ -1,13 +1,18 @@
 import assert from 'node:assert/strict'
 import {spawnSync} from 'node:child_process'
 import fs from 'node:fs'
+import {crc32} from 'node:zlib'
 import {basename, dirname, join} from 'node:path'
 import test from 'node:test'
 import {previewFiles} from '../../src/app/selection.mjs'
+import {launchPagesV2} from '../../src/app/library.mjs'
+import {recordOpenV2} from '../../src/data/storage/activity.mjs'
+import {filenames} from '../../src/contracts/records.mjs'
+import {locateGameV2, removeGameV2, reserveOrderV2, recordActivityV2} from '../../src/data/library/activity.mjs'
 import {lockGame, lockGuard} from '../../src/data/lock.mjs'
 import {gameKey, libraryEntryV2} from '../../src/data/library/catalog-records.mjs'
 import {editCatalogV2, peekCatalogV2} from '../../src/data/library/catalog.mjs'
-import {previewImports} from '../../src/app/reconcile.mjs'
+import {previewImports,withCatalogWriter} from '../../src/app/reconcile.mjs'
 import {managedRomPath, verifyManagedOwnership} from '../../src/data/library/managed.mjs'
 import {cancelSelection, chooseSelection, confirmSelection,
   inspectSelection} from '../../src/data/library/selection.mjs'
@@ -220,6 +225,133 @@ async function prepared(t) {
 async function candidate(path) {
   return {label: basename(path), token: await inspectSelection(path)}
 }
+
+test('Locate accepts only the selected game and leaves a damaged private copy intact', async t => {
+  const {dir,put} = await prepared(t)
+  const path = put('Full name.gba',rom)
+  const other = put('Other.gba',keypadRom())
+  const {selected} = await previewImports(dir,[await candidate(path)]).confirm()
+  const row = () => peekCatalogV2(dir).entries[0]
+  const first = row()
+  const link = () => withCatalogWriter(dir,lease => locateGameV2(lease,first,path))
+  await link()
+  assert.deepEqual(row(),first)
+  fs.writeFileSync(first.path,'changed')
+  const before = inventoryTree(dir)
+  const pages = launchPagesV2({settingsMenu:assert.fail})
+  const locate = pages.findGame(first,dir)
+  t.after(() => locate.close())
+  await locate.ready
+  assert.equal(locate.model.title,'Locate game')
+  async function enter(file) {
+    await locate.handle({type:'paste',text:'"'+file+'"'})
+    return locate.handle({type:'ui',key:{name:'return'}})
+  }
+  await enter(other)
+  assert.match(locate.model.warning,/Different game/)
+  assert.deepEqual(inventoryTree(dir),before)
+  await locate.handle({type:'cancel'})
+  const result = await enter(path)
+  assert.equal(result.selected,selected)
+  assert.equal(result.kind,'library')
+  assert.deepEqual(row(),{...first,path,managedCopy:null,importId:null})
+  assert.equal(fs.readFileSync(first.path,'utf8'),'changed')
+  await assert.rejects(link(),stale)
+  await withCatalogWriter(dir,lease => removeGameV2(lease,row()))
+  assert.deepEqual(fs.readFileSync(path),rom)
+})
+
+test('Locate rechecks the source after inspecting a damaged managed copy', async t => {
+  const {dir,put} = await prepared(t)
+  const path = put('Original.gba',rom)
+  await previewImports(dir,[await candidate(path)]).confirm()
+  const row = peekCatalogV2(dir).entries[0]
+  fs.writeFileSync(row.path,keypadRom())
+  const read = fs.readSync
+  let swapped = false
+  t.mock.method(fs,'readSync',(fd,...args) => {
+    const n = read(fd,...args)
+    if (!swapped && String(fs.fstatSync(fd,{bigint:true}).ino) === row.managedCopy.inode) {
+      swapped = true
+      fs.writeFileSync(path,keypadRom())
+    }
+    return n
+  })
+  await assert.rejects(withCatalogWriter(dir,lease => locateGameV2(lease,row,path)),stale)
+  assert.equal(swapped,true)
+  assert.deepEqual(peekCatalogV2(dir).entries[0],row)
+})
+
+test('removal holds the game through the durable hide and keeps a file swapped during verification', async t => {
+  const {dir,put,lease} = await prepared(t)
+  const path = put('Original.gba',rom)
+  await previewImports(dir,[await candidate(path)]).confirm()
+  const row = peekCatalogV2(dir).entries[0]
+  const {inode} = row.managedCopy
+  const read = fs.readSync
+  let swapped = false
+  const hook = t.mock.method(fs,'readSync',(fd,...args) => {
+    const count = read(fd,...args)
+    if (!swapped && String(fs.fstatSync(fd,{bigint:true}).ino) === inode) {
+      assert.equal(peekCatalogV2(dir).entries[0].hidden,true)
+      assert.throws(() => lockGame(row.game,dir,lease),{code:'EBUSY'})
+      fs.writeFileSync(row.path+'.new',rom,{mode:0o600})
+      fs.renameSync(row.path+'.new',row.path)
+      swapped = true
+    }
+    return count
+  })
+  const result = await withCatalogWriter(dir,owner => removeGameV2(owner,row))
+  hook.mock.restore()
+  assert.ok(swapped)
+  assert.deepEqual(result,{removed:true,deletedCopy:false,retainedCopy:true})
+  assert.deepEqual(fs.readFileSync(row.path),rom)
+  assert.equal((await previewImports(dir,[await candidate(path)]).confirm()).status,'added')
+  assert.equal(peekCatalogV2(dir).entries[0].managedCopy,null)
+})
+
+test('re-add reports restored progress only after reading the saved position and every payload', async t => {
+  const {dir,put} = await prepared(t)
+  const path = put('Original.gba',rom)
+  const add = async () => previewImports(dir,[await candidate(path)]).confirm()
+  const {selected:key} = await add()
+  const row = () => peekCatalogV2(dir).entries[0]
+  const {game} = row()
+  await withCatalogWriter(dir,async lease => {
+    const lock = lease.claim({games:[game]}).sessions.get(key)
+    const ticket = await reserveOrderV2(lease,lock,{path:row().path,direct:false,fresh:true})
+    const initial = {...savedMoment(candidateBuild,1,{clock:true}),game}
+    initial.payloads.state.writeUInt32LE(crc32(rom),8)
+    initial.payloads.frame.fill(255)
+    recordOpenV2(lock,ticket,{path:row().path,playedAt:10,initial},positionReader(candidateBuild))
+    assert.equal((await recordActivityV2(lease,lock,ticket,10)).status,'target')
+  })
+  const session = join(dir,'games',key)
+  const [id] = fs.readdirSync(join(session,'generations'))
+  const saves = snapshot(session)
+  const remove = () => withCatalogWriter(dir,lease => removeGameV2(lease,row()))
+  for (const file of ['manifest.json',...Object.values(filenames)]) {
+    assert.equal((await remove()).deletedCopy,true)
+    const part = join(session,'generations',id,file)
+    const bytes = fs.readFileSync(part)
+    fs.writeFileSync(part,'damaged')
+    const result = await add()
+    assert.equal(result.status,'added',file)
+    assert.ok(!result.restored,file)
+    assert.equal(fs.readFileSync(part,'utf8'),'damaged')
+    fs.writeFileSync(part,bytes)
+  }
+  const old = row()
+  await remove()
+  const result = await add()
+  assert.equal(result.restored,true)
+  assert.equal(result.selected,key)
+  assert.equal(peekCatalogV2(dir).target,null)
+  await assert.rejects(withCatalogWriter(dir,lease => removeGameV2(lease,old)),stale)
+  assert.equal(row().hidden,false)
+  assert.deepEqual(snapshot(session),saves)
+  assert.deepEqual(fs.readFileSync(path),rom)
+})
 
 test('folder inspection closes each source before opening the next and stops at a choice', async t => {
   const {put, zip, snapshot} = fixture(t)

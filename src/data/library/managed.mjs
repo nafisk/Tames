@@ -136,7 +136,7 @@ function legacyPath(path, expected) {
 
 // Read and identify one private descriptor. Never combine the digest of one
 // file with the device and inode of a later replacement at the same path.
-function inspectManaged(root, game, path, registry, proof) {
+function inspectManaged(root, game, path, registry, proof, beforeUnlink) {
   checkGame(game)
   if (path === null) return mismatch('missing-path','missing')
   if (typeof path !== 'string' || !isAbsolute(path)) return mismatch('path')
@@ -181,12 +181,19 @@ function inspectManaged(root, game, path, registry, proof) {
     }
     try { checkGame(profile.identify(bytes),game) }
     catch { return mismatch('digest') }
-    const after = fs.lstatSync(expected,{bigint:true})
+    beforeUnlink?.()
     const current = fs.lstatSync(resolve(root))
     if (!current.isDirectory() || current.dev !== requested.dev || current.ino !== requested.ino)
       return mismatch('unsafe')
+    const after = fs.lstatSync(expected,{bigint:true})
     if (after.dev !== stat.dev || after.ino !== stat.ino || after.ctimeNs !== stat.ctimeNs ||
         after.size !== stat.size || after.nlink !== 1n || !after.isFile()) return mismatch('unsafe')
+    if (beforeUnlink) {
+      // The descriptor is still open and the directory entry still names it.
+      if (!proof || !sameFile(after,proof)) return mismatch('unsafe')
+      fs.unlinkSync(expected)
+      syncDirectory(dirname(expected))
+    }
     return {kind:'managed', verified:true, reason:'verified',
       proof:Object.freeze({path:expected, owner:uid, device, inode, digest:game.digest})}
   } catch (error) {
@@ -204,6 +211,23 @@ export function captureManagedProof(root,game,path,{registry = defaultRegistry} 
 
 export function verifyManagedOwnership(root,entry,{registry = defaultRegistry} = {}) {
   return inspectManaged(root,entry.game,entry.path,registry,entry.managedCopy ?? null)
+}
+
+export function removeOwnedCopy(guard,lock,entry,revision) {
+  const root = guard.dir
+  const check = () => {
+    checkGame(ownedGame(lock),entry.game)
+    guard.assertHeld()
+    const catalog = peekCatalogV2(root)
+    const key = gameKey(entry.game)
+    const hidden = catalog.entries.find(row => gameKey(row.game) === key)
+    if (catalog.revision !== revision || !hidden?.hidden || hidden.visibility !== revision ||
+        hidden.path !== entry.path || catalog.entries.some(row => row !== hidden && row.path === entry.path))
+      changed()
+  }
+  const result = inspectManaged(root,entry.game,entry.path,defaultRegistry,entry.managedCopy ?? null,check)
+  return {deletedCopy:result.verified, retainedCopy:!result.verified &&
+    result.kind !== 'external' && result.kind !== 'missing'}
 }
 
 const changed = () => {

@@ -220,7 +220,7 @@ function importProblem(code) {
 
 // Keep descriptions only. Reopen one source at a time, under its own game
 // lock. The app supplies the writer so preview never needs to prepare a home.
-export function previewImports(root, rows, withWriter) {
+export function previewImports(root, rows, withWriter, verifiedProgress) {
   const known = new Map(peekCatalogV2(root).entries.map(row => [gameKey(row.game),row]))
   const seen = new Set()
   const counts = {new:0,duplicate:0,unsupported:0,skipped:0}
@@ -233,7 +233,7 @@ export function previewImports(root, rows, withWriter) {
   const controller = new AbortController()
   let decision
   async function commit(signal) {
-    let selected = null, count = 0
+    let selected = null, count = 0, restored = false
     const failures = []
     for (const item of items) {
       if (item.status !== 'new') continue
@@ -256,9 +256,15 @@ export function previewImports(root, rows, withWriter) {
               entry?.importId !== prior?.importId || entry?.hidden !== prior?.hidden)
             throw Object.assign(Error('Selection changed.'),{code:'ESTALE'})
           const staged = stageManagedImport(lease,lock,file,{expectedRevision:current.revision,signal,checkSource})
-          staged.publish((catalog, fields) => {
+          const committed = staged.publish((catalog, fields) => {
             addImportedGame(catalog,fields,title,!selected)
           })
+          if (prior?.hidden && !selected && verifiedProgress) {
+            const row = committed.entries.find(entry => gameKey(entry.game) === key)
+            // Verification cannot turn an already committed addition into a failure.
+            try { restored = verifiedProgress(lease.dir,row) }
+            catch { restored = false }
+          }
         })
         selected ??= key
         count++
@@ -269,7 +275,7 @@ export function previewImports(root, rows, withWriter) {
     }
     const status = count ? 'added' : failures.length ? 'failed'
       : !signal.aborted && counts.duplicate ? 'duplicate' : 'cancelled'
-    return {status,count,selected,failures}
+    return {status,count,selected,failures,...(count === 1 && restored && {restored:true})}
   }
   function confirm({signal} = {}) {
     const active = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal

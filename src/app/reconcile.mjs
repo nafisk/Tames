@@ -4,6 +4,7 @@ import {trialOwner} from '../runtime/trial.mjs'
 import {openWriter} from '../data/upgrade/replay.mjs'
 import {repairGuardedCatalogV2} from '../data/library/catalog.mjs'
 import {previewImports as inspectImports} from '../data/library/import.mjs'
+import {verifiedProgress} from '../data/preview.mjs'
 import {staleSession} from '../data/storage/offline.mjs'
 
 // Only confirmed repair and deliberate menu edits enter the writer path.
@@ -13,7 +14,7 @@ export async function withCatalogWriter(root, edit = repairGuardedCatalogV2) {
   finally { lease.close() }
 }
 
-export const previewImports = (root, rows) => inspectImports(root, rows, withCatalogWriter)
+export const previewImports = (root, rows) => inspectImports(root, rows, withCatalogWriter, verifiedProgress)
 
 // The candidate controller offers a copy only after a positive stale-PID
 // check. The action rechecks the source and never removes a session marker.

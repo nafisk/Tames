@@ -8,12 +8,14 @@ import {testRom} from '../../src/diagnostics/test-rom.mjs'
 import {storageFixture, snapshot} from '../fixtures/storage.mjs'
 import {gameKey, libraryEntry, peekCatalog, readCatalog, updateCatalog} from '../../src/data/library/catalog.mjs'
 import {browse, favorite, locate, rememberView, resolveId, rowAction} from '../../src/data/library/query.mjs'
-import {lockGame} from '../../src/data/lock.mjs'
+import {lockGame, lockGuard} from '../../src/data/lock.mjs'
 import {capture} from '../fixtures/records.mjs'
 import {stageGeneration} from '../../src/data/storage/generation.mjs'
 import {initializeIndex, publishIndex, checkpointIndex} from '../../src/data/storage/index.mjs'
 import {checksum} from '../../src/contracts/records.mjs'
-import {hideGame} from '../../src/data/library/activity.mjs'
+import {hideGame, recordActivityV2, removeGameV2, reserveOrderV2} from '../../src/data/library/activity.mjs'
+import {previewImports, withCatalogWriter} from '../../src/app/reconcile.mjs'
+import {inspectSelection} from '../../src/data/library/selection.mjs'
 import {pastedPath} from '../../src/data/library/import.mjs'
 import {previewAdd, readPreview} from '../../src/data/preview.mjs'
 import {isManagedCopy} from '../../src/data/library/managed.mjs'
@@ -414,6 +416,97 @@ import {convertCatalogV1ToV2, emptyCatalogV1, emptyCatalogV2, libraryEntryV2} fr
 import {consoleQuery, saveConsoleView} from '../../src/data/library/query.mjs'
 import {writerLease} from '../../src/data/upgrade/lease.mjs'
 import {libraryV2} from '../../src/ui/screens/library.mjs'
+
+async function removalFixture(t) {
+  const {dir,put} = collection(t)
+  fs.chmodSync(dir,0o700)
+  const original = put('A.gba')
+  const rows = [{label:'A.gba',token:await inspectSelection(original)}]
+  assert.equal((await previewImports(dir,rows).confirm()).status,'added')
+  const catalog = () => peekCatalogV2(dir)
+  const remove = row => withCatalogWriter(dir,lease => removeGameV2(lease,row))
+  return {dir,catalog,original,remove}
+}
+
+test('removing A10 suppresses delayed 9, admits reserved B11 and leaves unrelated targets alone', async t => {
+  const {dir,catalog,remove,original} = await removalFixture(t)
+  await withCatalogWriter(dir,async lease => {
+    await editCatalogV2(lease,data => {
+      data.nextOrder = 9
+      for (const letter of ['b','c']) {
+        const game = {system:'gba',digest:checksum(letter)}
+        data.entries.push(libraryEntryV2(game,'/'+letter+'.gba',data.revision+1,{ordinal:data.entries.length+1}))
+      }
+    })
+    const [a,b,c] = catalog().entries
+    const reserve = (lock,row) => reserveOrderV2(lease,lock,{path:row.path,direct:false})
+    const {sessions} = lease.claim({games:[b.game,c.game]})
+    const slow = sessions.get(gameKey(c.game)), next = sessions.get(gameKey(b.game))
+    const nine = await reserve(slow,c)
+    const current = lockGame(a.game,lease.dir,lease)
+    try {
+      const ticket = await reserve(current,a)
+      await recordActivityV2(lease,current,ticket,100)
+    } finally { current.close() }
+    const eleven = await reserve(next,b)
+    assert.deepEqual(catalog().target,{key:gameKey(a.game),order:10})
+    await assert.rejects(remove(a),{code:'ESTALE'})
+    assert.equal((await remove(catalog().entries[0])).deletedCopy,true)
+    assert.equal(fs.existsSync(a.path),false)
+    assert.equal(checksum(fs.readFileSync(original)),a.game.digest)
+    assert.equal(catalog().cleared,10)
+    assert.equal(catalog().target,null)
+    assert.equal((await recordActivityV2(lease,slow,nine,101)).status,'recorded')
+    assert.equal(catalog().target,null)
+    await recordActivityV2(lease,next,eleven,102)
+  })
+  const [,b,c] = catalog().entries
+  await remove(c)
+  assert.deepEqual(catalog().target,{key:gameKey(b.game),order:11})
+  assert.equal(catalog().cleared,10)
+})
+
+test('removal refuses either busy lock before changing the catalog or touching the copy', async t => {
+  const {dir,catalog,remove} = await removalFixture(t)
+  const before = catalog(), [row] = before.entries
+  const stamp = fs.statSync(row.path,{bigint:true})
+  await withCatalogWriter(dir,async lease => {
+    for (const name of ['game','catalog']) {
+      const lock = name === 'game' ? lockGame(row.game,lease.dir,lease) : lockGuard(lease,'catalog')
+      try { await assert.rejects(remove(row),{code:'EBUSY',...(name === 'catalog' && {lock:name})}) }
+      finally { lock.close() }
+      assert.deepEqual(catalog(),before)
+      assert.equal(fs.statSync(row.path,{bigint:true}).ctimeNs,stamp.ctimeNs)
+    }
+  })
+})
+
+for (const reason of ['changed bytes','new inode','legacy copy']) {
+  test('removal hides but retains a private file with '+reason, async t => {
+    const {dir,catalog,remove} = await removalFixture(t)
+    const {path} = catalog().entries[0]
+    if (reason === 'legacy copy') await withCatalogWriter(dir,lease => editCatalogV2(lease,data => {
+      data.entries[0].managedCopy = data.entries[0].importId = null
+    }))
+    else if (reason === 'new inode') {
+      fs.writeFileSync(path+'.new',fs.readFileSync(path),{mode:0o600})
+      fs.renameSync(path+'.new',path)
+    } else {
+      const bytes = fs.readFileSync(path)
+      bytes[30000] ^= 1
+      fs.writeFileSync(path,bytes)
+    }
+    const [row] = catalog().entries
+    const bytes = fs.readFileSync(path)
+    assert.deepEqual(await remove(row),{removed:true,deletedCopy:false,retainedCopy:true})
+    const [hidden] = catalog().entries
+    assert.ok(hidden.hidden)
+    assert.equal(hidden.managedCopy,null)
+    assert.equal(hidden.importId,null)
+    await assert.rejects(remove(row),{code:'ESTALE'})
+    assert.deepEqual(fs.readFileSync(path),bytes)
+  })
+}
 
 test('v2 orders by launch, addition or folded title, then full key, preserving undated ordinals', () => {
   const entries = ['Zed', 'Ｂeta', 'beta', 'Alpha', 'Moss', 'Aster'].map((title, i) =>
