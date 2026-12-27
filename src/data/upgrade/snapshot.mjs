@@ -1,0 +1,169 @@
+import fs from 'node:fs'
+import {join} from 'node:path'
+import {isDeepStrictEqual} from 'node:util'
+import {checksum} from '../../contracts/records.mjs'
+import {archivePrivate, checkPrivateDirectory, readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
+import {emptyCatalogV1, encodeCatalogV1} from '../library/catalog-records.mjs'
+import {peekCatalog} from '../library/catalog.mjs'
+import {inspectIndexes} from '../storage/index.mjs'
+import {advanceIntent} from './convert.mjs'
+import {protectedEntries, verifyGuards} from './guards.mjs'
+import {inventoryTree} from './inventory.mjs'
+
+const exists = path => !!fs.lstatSync(path,{throwIfNoEntry:false})
+const conflict = () => { throw Error('Rollback evidence changed. Preserve both copies for inspection.') }
+const fingerprint = entries => checksum(JSON.stringify(entries))
+const empty = encodeCatalogV1({...emptyCatalogV1(),revision:1})
+
+function directoryID(path) {
+  checkPrivateDirectory(path)
+  const stat = fs.lstatSync(path,{bigint:true})
+  if ((stat.mode & 0o7777n) !== 0o700n) conflict()
+  return String(stat.dev)+':'+stat.ino
+}
+
+function digest(entries) {
+  return fingerprint(entries.map(({name,dir,mode,size,hash}) => [name,dir,mode,size,hash])
+    .sort(([a],[b]) => a < b ? -1 : a > b ? 1 : 0))
+}
+
+// Derive the digest from the verified input, never from whatever happened
+// to be present at the destination. A settings-only copy has no catalog.
+function plan(intent) {
+  if (!['v1','config-v1'].includes(intent.snapshot) ||
+      !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(intent.operation)) conflict()
+  const entries = []
+  for (const item of protectedEntries(intent)) {
+    const {name,dir} = item
+    if (name === 'upgrade.lock' || name === 'roms' || name.startsWith('roms/')) continue
+    if (name && intent.snapshot === 'config-v1' &&
+        !['config.json','config.last-good.json'].includes(name)) continue
+    if (name && name.split('/').some(part => !part || part === '.' || part === '..')) conflict()
+    entries.push({...item,mode:dir ? 0o700 : 0o600})
+  }
+  if (intent.snapshot === 'v1' && !intent.revision) {
+    if (intent.locks['catalog.lock'] === 'initialized') conflict()
+    for (const name of ['library.json','library.backup.json'])
+      entries.push({name,dir:false,mode:0o600,size:empty.length,hash:checksum(empty),synthetic:true})
+  }
+  return {entries,stage:'rollback/.stage-'+intent.operation,final:'rollback/'+intent.snapshot,
+    digest:digest(entries)}
+}
+
+function inspectSource(context, omit = []) {
+  const {lease,intent} = context
+  verifyGuards(context)
+  const entries = inventoryTree(lease.dir,new Set(['upgrade.json',...omit]))
+  const prior = protectedEntries(intent)
+  const created = !prior.some(item => item.name === 'rollback')
+  if (created && entries.some(item => item.name === 'rollback' && !item.dir)) conflict()
+  const actual = created ? entries.filter(item => item.name !== 'rollback') : entries
+  if (!isDeepStrictEqual(actual,prior)) conflict()
+}
+
+function copy(root, target, entries) {
+  const directories = []
+  for (const entry of entries) {
+    const path = join(target,entry.name)
+    if (entry.dir) {
+      if (!exists(path)) fs.mkdirSync(path,{mode:0o700})
+      directoryID(path)
+      directories.push(path)
+    } else if (exists(path)) {
+      // A killed writer can leave complete bytes before the file barrier.
+      if (checksum(readPrivate(path,entry.size,{sync:true})) !== entry.hash) conflict()
+    } else {
+      if (entry.synthetic) writeNew(path,empty)
+      else {
+        const result = archivePrivate(join(root,entry.name),path,entry.size)
+        if (result.hash !== entry.hash) conflict()
+      }
+    }
+  }
+  for (const path of directories.reverse()) syncDirectory(path)
+}
+
+function verifyCopy(dir, intent, expected) {
+  const entries = inventoryTree(dir)
+  if (digest(entries) !== expected.digest) conflict()
+  if (intent.snapshot === 'v1') {
+    if (peekCatalog(dir).revision !== (intent.revision || 1)) conflict()
+    for (const {game,revision} of intent.stores) {
+      const state = inspectIndexes(join(dir,'games',game.system,game.digest),game)
+      if (revision === null ? !state.empty : !state.paired || state.current.index.revision !== revision)
+        conflict()
+    }
+  }
+  return fingerprint(entries)
+}
+
+export function verifySnapshot(root, intent) {
+  if (!intent.snapshot) {
+    if (intent.snapshot !== null || intent.seal) conflict()
+    return null
+  }
+  const expected = plan(intent)
+  const {seal} = intent
+  if (!seal || seal.digest !== expected.digest || seal.final !== expected.final ||
+      seal.stage !== expected.stage || directoryID(join(root,'rollback')) !== seal.parent ||
+      exists(join(root,expected.stage))) conflict()
+  const target = join(root,expected.final)
+  if (directoryID(target) !== seal.id || verifyCopy(target,intent,expected) !== seal.identities) conflict()
+  return seal.digest
+}
+
+export function sealSnapshot(context) {
+  const {lease} = context
+  const root = lease.dir
+  verifyGuards(context)
+  if (context.intent.phase === 'sealed') return verifySnapshot(root,context.intent)
+  if (!['guarded','copying','publishing'].includes(context.intent.phase)) conflict()
+  if (!context.intent.snapshot) {
+    if (context.intent.phase !== 'guarded') conflict()
+    inspectSource(context)
+    advanceIntent(context,{phase:'sealed',seal:null})
+    return null
+  }
+  const expected = plan(context.intent)
+  const parent = join(root,'rollback')
+  const stage = join(root,expected.stage)
+  const final = join(root,expected.final)
+  if (context.intent.phase === 'guarded') {
+    inspectSource(context)
+    if (!exists(parent)) fs.mkdirSync(parent,{mode:0o700})
+    const id = directoryID(parent)
+    syncDirectory(root)
+    if (exists(stage) || exists(final)) conflict()
+    advanceIntent(context,{phase:'copying',seal:{parent:id,stage:expected.stage,
+      final:expected.final,digest:expected.digest}})
+  }
+  const {seal} = context.intent
+  if (seal.parent !== directoryID(parent) || seal.digest !== expected.digest ||
+      seal.stage !== expected.stage || seal.final !== expected.final) conflict()
+  if (context.intent.phase === 'copying') {
+    if (exists(final)) conflict()
+    if (!exists(stage)) fs.mkdirSync(stage,{mode:0o700})
+    const id = directoryID(stage)
+    if (!seal.id) {
+      if (fs.readdirSync(stage).length) conflict()
+      syncDirectory(parent)
+      advanceIntent(context,{seal:{...seal,id}})
+    } else if (seal.id !== id) conflict()
+    copy(root,stage,expected.entries)
+    const identities = verifyCopy(stage,context.intent,expected)
+    syncDirectory(parent)
+    advanceIntent(context,{phase:'publishing',seal:{...context.intent.seal,identities}})
+  }
+  inspectSource(context,[expected.stage,expected.final])
+  const proof = context.intent.seal
+  if (proof.parent !== directoryID(parent)) conflict()
+  if (exists(stage)) {
+    if (exists(final) || directoryID(stage) !== proof.id ||
+        verifyCopy(stage,context.intent,expected) !== proof.identities) conflict()
+    renameExclusive(stage,final)
+  }
+  syncDirectory(parent)
+  const hash = verifySnapshot(root,context.intent)
+  advanceIntent(context,{phase:'sealed'})
+  return hash
+}
