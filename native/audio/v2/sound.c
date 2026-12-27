@@ -96,7 +96,8 @@ int sound_menu_start(unsigned kind) {
 }
 
 int sound_menu_command(unsigned sequence, unsigned cue, unsigned percent) {
-    if (!menu || sequence <= (command >> 16) || cue > 4 || percent > 100)
+    if (!menu || sequence <= (command >> 16) || cue > 4 || percent > 100 ||
+        (cue && sound_device_changed()))
         return kAudio_ParamError;
     command = ((uint64_t)sequence << 16) | (percent << 8) | (percent ? cue : 0);
     return 0;
@@ -387,7 +388,8 @@ void sound_write(const int16_t *stereo, size_t frames) {
 }
 
 int sound_submit(const int16_t *stereo, unsigned bytes) {
-    if (!stereo || bytes % 4 || bytes > sizeof queue) return kAudio_ParamError;
+    if (!stereo || bytes % 4 || bytes > sizeof queue || menu || sound_device_changed())
+        return kAudio_ParamError;
     sound_write(stereo, bytes / 4);
     return 0;
 }

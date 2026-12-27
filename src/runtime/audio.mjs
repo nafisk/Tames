@@ -114,7 +114,11 @@ export function gameAudio(player, {output, settings, scope = 'game', preferences
     // A change during emulation invalidates this entire burst.
     if (refreshDevice()) return
     start()
-    if (running && (samples.byteLength > burst * 4 || !output.write(samples))) lost()
+    if (!running) return
+    if (samples.byteLength > burst * 4) return lost()
+    // A route notification can race the native submit itself. Never replay
+    // this burst after reopening the output.
+    if (!output.write(samples) && !refreshDevice()) lost()
   }
   function change(field, value) {
     if (settings) {

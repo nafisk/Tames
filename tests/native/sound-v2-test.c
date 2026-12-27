@@ -172,7 +172,80 @@ static void menu_test(void) {
     sound_close();
 }
 
+static void route_test(void) {
+    const int16_t old[] = {1200,-400, 1200,-400, 1200,-400, 1200,-400};
+    const int16_t fresh[] = {-120,400, -140,600, -160,800, -180,1000};
+    const int16_t silence[4] = {0};
+    int16_t out[4];
+    AudioBufferList buffers = { .mNumberBuffers = 1, .mBuffers = {{2, sizeof out, out}} };
+    double times[2];
+
+    for (unsigned is_menu = 0; is_menu < 2; ++is_menu) {
+        assert(!(is_menu ? sound_menu_start(SOUND_OFFLINE)
+                         : sound_start(SOUND_OFFLINE, 65536, 100, 4)));
+        sink = SOUND_DEVICE; // Simulate the listener and render callbacks without opening a unit.
+        const unsigned token = device_stream = atomic_load(&stream);
+        void *stale = (void *)(uintptr_t)token;
+        AudioUnitRenderActionFlags flags = 0;
+        if (is_menu) {
+            assert(!sound_menu_command(1, 2, 100));
+        } else {
+            sound_drift(1);
+            for (unsigned i = 0; i < prefill; ++i) sound_write(old, 4);
+        }
+        assert(!render(stale, &flags, NULL, 0, 2, &buffers));
+        assert(!flags && out[0] && out[1] && !sound_device_changed());
+        if (is_menu) {
+            assert(cursor == 2 && sound_menu_trace(1, times, sizeof times) == 1);
+        } else {
+            sound_write(old, 4);
+            sound_write(old, 3);
+            assert(partial == 3 && sum_l && sum_r && phase && have_prior);
+        }
+        const unsigned depth = sound_depth();
+        invalidate_device(token);
+        assert(sound_device_changed());
+        assert(sound_submit(old, sizeof old));
+        if (is_menu) assert(sound_menu_command(2, 1, 100));
+        assert(!render(stale, &flags, NULL, 0, 2, &buffers));
+        assert((flags & kAudioUnitRenderAction_OutputIsSilence) && !memcmp(out, silence, sizeof out));
+        assert(is_menu ? cursor == 2 : sound_depth() == depth);
+
+        assert(!(is_menu ? sound_menu_start(SOUND_OFFLINE)
+                         : sound_start(SOUND_OFFLINE, 65536, 100, 4)));
+        sink = SOUND_DEVICE;
+        device_stream = atomic_load(&stream);
+        void *current = (void *)(uintptr_t)device_stream;
+        assert(!sound_depth() && !primed && !partial && !sum_l && !sum_r && !phase && !have_prior);
+        memset(out, 1, sizeof out);
+        flags = 0;
+        assert(!render(current, &flags, NULL, 0, 2, &buffers));
+        assert((flags & kAudioUnitRenderAction_OutputIsSilence) && !memcmp(out, silence, sizeof out));
+        if (is_menu) {
+            assert(!sound_menu_command(1, 1, 100));
+            assert(!sound_menu_trace(1, times, sizeof times));
+        } else {
+            for (unsigned i = 0; i < prefill; ++i) sound_write(fresh, 4);
+        }
+        invalidate_device(token); // Delayed notification from the old default output.
+        assert(!sound_device_changed());
+        memset(out, 1, sizeof out);
+        flags = 0;
+        assert(!render(stale, &flags, NULL, 0, 2, &buffers));
+        assert((flags & kAudioUnitRenderAction_OutputIsSilence) && !memcmp(out, silence, sizeof out));
+        assert(is_menu ? !cursor : sound_depth() == prefill);
+        flags = 0;
+        assert(!render(current, &flags, NULL, 0, 2, &buffers) && !flags);
+        for (unsigned i = 0; i < 2; ++i) {
+            assert(out[2*i] == (is_menu ? cues[1][i] : -150));
+            assert(out[2*i+1] == (is_menu ? cues[1][i] : 700));
+        }
+        sound_close();
+    }
+}
+
 int main(void) {
+    route_test();
     menu_test();
     for (int i = 0; i < CAPACITY; ++i) {
         input[2*i] = i + 1;
