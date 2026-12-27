@@ -1,6 +1,6 @@
 import {resetTrial, restoreTrial, serveTrial} from '../../src/runtime/trial.mjs'
 import {inspectCartridge} from '../../src/systems/cartridge.mjs'
-import {loadCandidateAdapter, openCandidateAdapter} from '../../src/systems/mgba/load.mjs'
+const {loadCandidateAdapter, openCandidateAdapter} = await import('../../src/systems/mgba/load.mjs')
 
 // Only this private test composition can select the staged core.
 serveTrial(({ticket, rom, input}) => {

@@ -2,9 +2,12 @@
 // Counts stereo frames pulled by the Mac output callback. No recording.
 import {strict as assert} from 'node:assert'
 import {setTimeout as delay} from 'node:timers/promises'
-import {openDiagnosticGame} from '../../src/runtime/runner-entry.mjs'
+import {mkdtempSync, rmSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {openRunner} from '../../tests/fixtures/candidate-runner.mjs'
+import {presentToMemory} from '../../tests/fixtures/presentation.mjs'
 import {audioRom} from './audio-fixture.mjs'
-import {playback} from '../../src/runtime/playback.mjs'
 
 if (process.argv.includes('--endurance')) {
   const {endurance}=await import('../../tests/fixtures/audio-endurance.mjs')
@@ -12,38 +15,52 @@ if (process.argv.includes('--endurance')) {
 } else await smoke()
 
 async function smoke() {
-  const game=await openDiagnosticGame(audioRom())
+  const root = mkdtempSync(join(tmpdir(),'tames-audio-'))
+  let runner
   try {
-    const clock=playback({fps:game.fps,run:game.run})
-    async function play(speed,ms) {
-      clock.key({name:'space',source:'kitty'},speed===4)
-      const start=performance.now(), before=game.audioFrames
-      while(performance.now()-start<ms){
-        await delay(6)
-        clock.tick()
-      }
-      const duration=(performance.now()-start)/1000
-      const frames=game.audioFrames-before
-      console.log(speed+'×',frames,'stereo frames in',duration.toFixed(2),'seconds')
-      // Account for startup prefill, OS scheduling and device latency.
-      assert.ok(frames>duration*65536*.5 && frames<duration*65536*1.2)
+    runner = await openRunner({root, rom:audioRom(), audioSink:'device',
+      preferences:{volume:1,muteFastForward:false}})
+    const {sampleRate} = runner.ready.info
+    const key = (action,down) => runner.request('key',{action,down,source:'kitty'})
+    const status = () => runner.request('status')
+    await presentToMemory(runner)
+    // The device can take longer to open than the first sample window.
+    const deadline = performance.now()+5000
+    while (!(await status()).audio.metrics.first) {
+      assert.ok(performance.now()<deadline,'No sound reached the device.')
+      await delay(10)
     }
-    assert.equal(game.setVolume(1),0)
-    clock.reset()
-    await play(1,450)
-    await play(4,450)
-    await play(1,450)
-    assert.equal(game.setVolume(0),0)
-    const muted=game.audioFrames
-    game.run(8,0)
+    async function play(speed) {
+      const {audio:before} = await status()
+      const start = performance.now()
+      await delay(450)
+      const {audio,status:game} = await status()
+      const duration = (performance.now()-start)/1000
+      const frames = audio.metrics.played-before.metrics.played
+      assert.equal(game.speed,speed)
+      assert.equal(audio.effectiveVolume,1)
+      assert.equal(audio.failed,false)
+      console.log(speed+'×',frames,'stereo frames in',duration.toFixed(2),'seconds')
+      // Allow for startup prefill, OS scheduling and device latency.
+      assert.ok(frames>duration*sampleRate*.5 && frames<duration*sampleRate*1.2)
+    }
+    await play(1)
+    await key('fastForward',true)
+    await play(4)
+    await key('fastForward',false)
+    await play(1)
+    const {audio:muted} = await key('mute',true)
+    assert.equal(muted.effectiveVolume,0)
+    await key('mute',false)
     await delay(120)
-    assert.equal(game.audioFrames,muted)
-    assert.equal(game.setVolume(1),0)
-    await delay(120)
-    assert.equal(game.audioFrames,muted,'unmute must wait for fresh game audio')
-    clock.reset()
-    await play(1,420)
+    assert.equal((await status()).audio.metrics.played,muted.metrics.played)
+    const {audio:unmuted} = await key('mute',true)
+    assert.equal(unmuted.metrics.depth,0)
+    assert.equal(unmuted.metrics.played,muted.metrics.played)
+    await play(1)
+    assert.equal((await runner.close()).code,0)
   } finally {
-    game.close()
+    await runner?.disconnect()
+    rmSync(root,{recursive:true,force:true})
   }
 }

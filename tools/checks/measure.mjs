@@ -38,10 +38,11 @@ async function preparation() {
 
   const game=await openDiagnosticGame(testRom())
   try {
-    game.run(4,0)
-    await measure('Step 1 frame',()=>game.run(1,0))
-    await measure('Step 4 frames',()=>game.run(4,0,4))
-    await measure('Encode checkpoint',()=>game.checkpoint())
+    const four = () => { for (let i = 0; i < 4; ++i) game.step() }
+    four()
+    await measure('Step 1 frame',()=>game.step())
+    await measure('Step 4 frames',four)
+    await measure('Encode checkpoint',()=>game.capture())
   } finally {game.close()}
 
   // Pan an original 120×80 field doubled onto the GBA raster. Change the
@@ -55,7 +56,7 @@ async function preparation() {
   const caps={kitty_graphics:true}
   Object.defineProperty(renderer,'resolution',{get:()=>({width:1672,height:896})})
   Object.defineProperty(renderer,'capabilities',{get:()=>caps})
-  const screen=display(renderer,{pixels})
+  const screen=display(renderer,{pixels,width:240,height:160})
   let sequence=0, activeMode=0
   try {
     for (const [label,smooth,mode,expected] of [

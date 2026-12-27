@@ -24,13 +24,23 @@ export function stereoOutput(kind = 'device', bindSound) {
   const sink = kind === 'device' ? 2 : 1
   const {lib, functions: f} = bindSound()
   const capacity = f.sound_capacity?.() ?? legacyCapacity
+  let closed = false
+  function live() {
+    if (closed) throw Object.assign(Error('Audio output closed.'), {code:'ECLOSED'})
+    return f
+  }
+  function volume(value) {
+    if (!Number.isInteger(value) || value < 0 || value > 100) throw RangeError('Invalid game volume.')
+    return value
+  }
   return {
     capacity,
-    start: (hz, volume, speed) => f.sound_start(sink, hz, volume, speed) === 0,
-    gain: (hz, volume) => f.sound_configure(sink, hz, volume) === 0,
-    room: f.sound_room,
-    changed: f.sound_device_changed,
+    start: (hz, level, speed) => live().sound_start(sink, hz, volume(level), speed) === 0,
+    gain: (hz, level) => live().sound_configure(sink, hz, volume(level)) === 0,
+    room: () => live().sound_room(),
+    changed: () => live().sound_device_changed(),
     write(samples) {
+      live()
       if (!(samples instanceof Int16Array) || samples.buffer instanceof SharedArrayBuffer ||
           samples.byteLength % 4 || samples.byteLength > capacity * 4)
         throw TypeError('Expected interleaved signed stereo.')
@@ -39,19 +49,24 @@ export function stereoOutput(kind = 'device', bindSound) {
       return f.sound_submit(bytes, bytes.length) === 0
     },
     read(count) {
+      live()
       if (kind !== 'offline' || !Number.isSafeInteger(count) || count < 1 || count > capacity)
         throw RangeError('Only the offline recorder can read stereo.')
       const pcm = new Int16Array(2 * count)
       const frames = f.sound_read(Buffer.from(pcm.buffer), count)
       return {pcm, frames}
     },
-    metrics: () => ({depth: f.sound_depth(), first: f.sound_first(), played: f.sound_played(),
+    metrics: () => ({depth: live().sound_depth(), first: f.sound_first(), played: f.sound_played(),
       drops: f.sound_drops(), underruns: f.sound_underruns(), saturation: f.sound_saturation(),
       correction: f.sound_correction(), largestPull: f.sound_largest_pull(),
       minimumDepth: f.sound_minimum_depth(), shortageRequest: f.sound_shortage_request(),
       shortageAvailable: f.sound_shortage_available()}),
-    stop: f.sound_close,
-    close() { f.sound_close(); lib.close() }
+    stop: () => live().sound_close(),
+    close() {
+      if (closed) return
+      closed = true
+      try { f.sound_close() } finally { lib.close() }
+    }
   }
 }
 

@@ -3,6 +3,11 @@ import {strict as assert} from 'node:assert'
 import {join} from 'node:path'
 import {loadCandidateAudio} from '../../src/systems/audio.mjs'
 import {loadSound, mgba} from '../fixtures/mgba.mjs'
+import {openDiagnosticGame} from '../../src/runtime/runner-entry.mjs'
+import {openRunner} from '../fixtures/candidate-runner.mjs'
+import {presentToMemory} from '../fixtures/presentation.mjs'
+import {capture, inspectCandidateAudio} from '../../src/app/probe.mjs'
+import {candidateBuild} from '../../src/systems/mgba/compat.mjs'
 import {tmpdir} from 'node:os'
 import {mkdtempSync,rmSync} from 'node:fs'
 import {createTestRenderer} from '@opentui/core/testing'
@@ -105,11 +110,18 @@ test('a paused restore waits through focus and resize and consumes the wake key'
   await v.renderer.closed
 })
 
-test('the host routes stereo exactly once and mGBA keeps stepping after output disconnects', async () => {
+const paths = [
+  {abi:3, bind:loadSound, open:rom => mgba.open(rom)},
+  {abi:4, bind:loadCandidateAudio, open:openDiagnosticGame}
+]
+
+for (const {abi,bind,open} of paths)
+test('ABI ' + abi + ' routes stereo exactly once and keeps stepping after output disconnects', async () => {
   const {audioRom} = await import('../../tools/checks/audio-fixture.mjs')
-  const {lib, functions: sink} = loadSound()
-  const game = mgba.open(audioRom())
+  const {lib, functions: sink} = bind()
+  const game = await open(audioRom())
   try {
+    assert.equal(game.describe().build.abi, abi)
     const {sampleRate} = game.describe()
     assert.equal(sink.sound_configure(1, sampleRate, 100), 0)
     for (let i = 0; i < 3; i++) game.step()
@@ -273,6 +285,69 @@ test('a default-device change racing submit reopens once and discards the entire
   assert.ok(audio.status().running && !audio.status().failed)
   for (let i=0;i<3;i++) audio.write(new Int16Array(1000))
   assert.deepEqual([...output.read(1).pcm],[0,0])
+})
+
+test('the separate audio preflight verifies its own library before querying the device', async () => {
+  const seen = []
+  const result = await inspectCandidateAudio({run(command,args) {
+    if (args.length) return capture(command,args)
+    seen.push(command)
+    return {status:'ok',output:'no-output'}
+  }})
+  assert.equal(result.status,'no-output')
+  assert.equal(seen.length,1)
+  assert.match(seen[0],/\/\.native\/candidate\/audio-probe$/)
+  for (const [status,expected] of [['missing','missing'],['failed','failed'],['ok','incompatible']]) {
+    const bad = await inspectCandidateAudio({run:async (_,args) => {
+      assert.ok(args.length)
+      return {status,output:'{}'}
+    }})
+    assert.equal(bad.status,expected)
+  }
+})
+
+test('the endurance runner measures ABI 4 stereo at 1% and flushes on mute', async t => {
+  const {audioRom} = await import('../../tools/checks/audio-fixture.mjs')
+  const f = storageFixture(t)
+  const runner = await openRunner({rom:audioRom({onsetOnly:true}), root:f.dir, scripted:true,
+    measure:true, audioSink:'offline', preferences:{volume:1}})
+  try {
+    assert.deepEqual(runner.ready.info.build,candidateBuild)
+    await presentToMemory(runner)
+    await runner.request('advance',{},68)
+    const {audio,result} = await runner.request('metrics')
+    assert.equal(audio.effectiveVolume,1)
+    assert.ok(result.game.stereoPairs>0)
+    assert.equal(audio.metrics.depth,result.game.stereoPairs)
+    const muted = await runner.request('key',{action:'mute',down:true})
+    assert.equal(muted.audio.metrics.depth,0)
+    assert.equal(muted.audio.effectiveVolume,0)
+    assert.equal((await runner.close()).code,0)
+    assert.ok(runner.receipt)
+  } finally { await runner.disconnect() }
+})
+
+test('volume and played pairs belong to the audio output even after the emulator closes', async () => {
+  const {audioRom} = await import('../../tools/checks/audio-fixture.mjs')
+  const output = stereoOutput('offline',loadCandidateAudio)
+  try {
+    const game = await openDiagnosticGame(audioRom())
+    try {
+      assert.ok(output.start(game.describe().sampleRate,100,1))
+      for (const level of [NaN,-1,101,0.5,2**32]) assert.throws(()=>output.gain(65536,level),/volume/)
+      const samples = new Int16Array(8192).fill(800)
+      assert.ok(output.write(samples))
+    } finally { game.close() }
+    const before = output.metrics().played
+    assert.ok(output.gain(65536,25))
+    assert.deepEqual([...output.read(1).pcm],[200,200])
+    output.stop()
+    assert.equal(output.metrics().played,before+1)
+    assert.equal(output.metrics().depth,0)
+  } finally { output.close() }
+  output.close()
+  for (const op of [output.start,output.gain,output.read,output.write,output.room,output.changed,
+    output.metrics,output.stop]) assert.throws(op,{code:'ECLOSED'})
 })
 
 test('the loaded libraries, byte guards and offline recorders agree on stereo capacity', () => {
@@ -462,7 +537,7 @@ for (const [from, to, freshPairs] of [[0, 1, 1095], [3, 0, 1096]]) {
 
 test('endurance fixture produces a short stereo marker followed by silence', async () => {
   const {audioRom} = await import('../../tools/checks/audio-fixture.mjs')
-  const game = mgba.open(audioRom({onsetOnly: true}))
+  const game = await openDiagnosticGame(audioRom({onsetOnly: true}))
   try {
     let distinct = false
     for (let n = 0; n < 125; ++n) {
@@ -477,12 +552,12 @@ test('endurance fixture produces a short stereo marker followed by silence', asy
   } finally { game.close() }
 })
 
-for (const bind of [loadSound, loadCandidateAudio])
+for (const {bind,open:openGame} of paths)
 for (const change of ['speed', 'mute', 'pause', 'device', 'during step', 'retry', 'detach', 'restore']) {
   test(bind.name + ' ' + change + ' discards queued, partial and hardware markers on both channels', async () => {
     const {audioRom} = await import('../../tools/checks/audio-fixture.mjs')
     const {sealSnapshot} = await import('../../src/contracts/snapshot.mjs')
-    const game = mgba.open(audioRom({onsetOnly: true}))
+    const game = await openGame(audioRom({onsetOnly: true}))
     let audio, output, changed = false, available = true, resets = 0
     function open() {
       output = stereoOutput('offline', bind)

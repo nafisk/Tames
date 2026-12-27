@@ -31,7 +31,8 @@ export async function runApplicationV2(request, options) {
 // Only the controller reads the terminal. Game edges go straight to the
 // runner, independent of the view. Menus serialize their own decisions.
 export async function runApplication(request,{root=home,measure=false,audioSink,observe,openSession=openMeasuredTerminal,
-  scripted=false,pages=libraryPages,resolve=pages.resolve ?? resolveLaunch,openRunner=productionRunner,openFeedback}={}) {
+  scripted=false,pages=libraryPages,resolve=pages.resolve ?? resolveLaunch,openRunner=productionRunner,openFeedback,
+  audioProbe=inspectAudio}={}) {
   const {openMenu} = pages
   const explicit=['resume','open','demo'].includes(request.kind)
   const initial=await resolve(request,{root,changed})
@@ -359,7 +360,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     redraw()
   }
 
-  owner=await openSession({onInput:input,output:{measure},pane:{audio:inspectAudio,invalidate,report}})
+  owner=await openSession({onInput:input,output:{measure},pane:{audio:audioProbe,invalidate,report}})
   owner.closed.then(()=>{closing=true;finishWait();question?.answer.resolve(false)})
   try {
     await owner.measured

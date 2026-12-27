@@ -1,6 +1,7 @@
 import {spawn} from 'node:child_process'
 import {fileURLToPath} from 'node:url'
 import {verifyCandidateBuild} from '../systems/mgba/compat.mjs'
+import {expectedAudioBuild} from '../systems/audio-compat.mjs'
 import {verifyBuildFor, verifyProbeRequest} from '../systems/registry.mjs'
 
 const local = path => fileURLToPath(new URL(path, import.meta.url))
@@ -70,6 +71,13 @@ export async function inspectAudio({audio = local('../../.native/audio-probe'), 
 export async function inspectAudioStage(name) {
   const {probeStagedAudio} = await import('../systems/audio.mjs')
   return probeStagedAudio(name)
+}
+
+export async function inspectCandidateAudio({run = capture} = {}) {
+  const result = await run(process.execPath, ['--experimental-ffi', local('../systems/audio.mjs')])
+  if (result.status !== 'ok') return {status: result.status}
+  if (result.output !== JSON.stringify(expectedAudioBuild)) return {status:'incompatible'}
+  return inspectAudio({audio:local('../../.native/candidate/audio-probe'),run})
 }
 
 if (import.meta.main) {

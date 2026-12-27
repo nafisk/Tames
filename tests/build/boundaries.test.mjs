@@ -14,7 +14,8 @@ test('the product has exactly three core entry points and an independent sound l
   const graph = checkProject()
   const callers = [...graph].filter(([,edges]) => edges.some(e => e.to === loader))
   assert.deepEqual(callers.map(([file]) => file).sort(),
-    ['src/app/probe.mjs','src/runtime/runner-entry.mjs','src/runtime/trial.mjs'])
+    ['src/app/probe.mjs','src/runtime/runner-entry.mjs','src/runtime/trial.mjs',
+      'tests/fixtures/compatibility-trial.mjs','tests/fixtures/slot-launch.mjs'])
   assert.ok(graph.get('src/runtime/checkpoints.mjs').some(edge =>
     edge.kind === 'worker' && edge.to === 'src/data/worker-entry.mjs'))
   assert.ok(graph.get('src/app/view-channel.mjs').some(edge =>
@@ -22,7 +23,7 @@ test('the product has exactly three core entry points and an independent sound l
   assert.ok(graph.get('terminal.mjs').some(edge => edge.kind === 'exec'))
   const sound = 'src/systems/audio.mjs'
   assert.deepEqual([...graph].filter(([,edges]) => edges.some(e => e.to === sound))
-    .map(([file]) => file).sort(), ['src/app/menu-audio.mjs','src/app/probe.mjs'])
+    .map(([file]) => file).sort(), ['src/app/menu-audio.mjs','src/app/probe.mjs','tests/fixtures/slot-launch.mjs'])
   for (const [file,source] of [
     ['src/app/probe.mjs',"import '../systems/audio.mjs'"],
     ['src/app/menu-audio.mjs',"import '../systems/audio.mjs'"],
@@ -150,4 +151,18 @@ test('trace native opens for passive commands, isolated doctor probe and offline
   assert.ok(bridge.every(o => o.script === 'v1-entry.mjs'))
   assert.equal(bridge.filter(o => o.symbols.includes('gba_open')).length,1)
   assert.equal(bridge.filter(o => o.symbols.includes('sound_submit')).length,1)
+  const candidate = run('--input-type=module','-e',`
+    import {openRunner} from './tests/fixtures/candidate-runner.mjs'
+    import {testRom} from './src/diagnostics/test-rom.mjs'
+    const runner = await openRunner({root:process.env.HOME+'/staged',rom:testRom(),scripted:true,audioSink:'offline'})
+    await runner.disconnect()
+  `)
+  const core = candidate.filter(o => o.library === 'bridge.dylib')
+  assert.equal(core.filter(o => o.symbols.includes('gba_open')).length,1)
+  assert.ok(core.every(o => o.script === 'slot-launch.mjs' && !o.symbols.some(name => name.startsWith('sound_'))))
+  const streams = candidate.filter(o => o.library === 'audio.dylib')
+  assert.equal(streams.length,1)
+  assert.equal(streams[0].script,'slot-launch.mjs')
+  assert.ok(streams[0].symbols.includes('sound_submit'))
+  assert.ok(!streams[0].symbols.some(name => name.startsWith('gba_')))
 })

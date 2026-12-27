@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
-import {openRunner} from '../../src/app/controller.mjs'
+import {openRunner, systems} from './candidate-runner.mjs'
 import {presentToMemory} from './presentation.mjs'
 import {audioRom} from '../../tools/checks/audio-fixture.mjs'
 
@@ -19,7 +19,9 @@ export async function endurance() {
   let runner
   try {
     runner=await openRunner({root,rom:onsetRom(),measure:true,audioSink:'device',preferences:{volume:1}})
-    const hz=runner.ready.info.sampleRate
+    const {sampleRate:hz, fps}=systems.profile('gba')
+    assert.equal(runner.ready.info.sampleRate,hz)
+    assert.ok(Math.abs(runner.ready.info.fps/fps-1)<0.0001)
     const sample=async()=>{
       const {status,audio,result}=await runner.request('metrics')
       if (audio.metrics.underruns || audio.metrics.drops)
@@ -74,7 +76,7 @@ export async function endurance() {
     }
     const pairs=end.played-start.played,steps=end.steps-start.steps
     const observedPPM=(pairs*1000/(hz*elapsed)-1)*1e6
-    const speed=steps*280896000/(16777216*elapsed)
+    const speed=steps*1000/(fps*elapsed)
     assert.ok(Math.abs(speed-1)<0.01)
     const supplied=end.supplied-start.supplied,active=end.active-start.active
     const depthChange=end.depth-start.depth

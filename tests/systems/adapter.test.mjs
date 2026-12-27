@@ -907,3 +907,26 @@ test('staged ABI 4 candidate opens, boots and stays isolated from ABI 3 activati
   // Installed ABI 3 probe and adapter remain live and unchanged.
   assert.deepEqual(probeBuild('gba').build, expectedBuild)
 })
+
+test('closed adapters reject calls without disturbing a new owner on either ABI', async () => {
+  ensureCandidateStaged()
+  const rom = testRom()
+  for (const [build,open] of [[expectedBuild,openAdapter],[candidateBuild,openCandidateAdapter]]) {
+    const identity = boundaryIdentity(gba.identify(rom),build)
+    const closed = open(identity,rom)
+    try { assert.deepEqual(closed.describe().build,build) }
+    finally { closed.close() }
+    const next = open(identity,rom)
+    try {
+      next.step()
+      const before = next.capture()
+      closed.close()
+      // Even invalid arguments must be rejected before any native access.
+      const {close,flushMemory,...methods} = closed
+      for (const [name,call] of Object.entries(methods))
+        assert.throws(call,{code:'ECLOSED'},'ABI '+build.abi+' '+name)
+      await assert.rejects(flushMemory({}),{code:'ECLOSED'})
+      assert.deepEqual(next.capture(),before)
+    } finally { next.close() }
+  }
+})
