@@ -2,10 +2,10 @@ import {existsSync, lstatSync, readdirSync} from 'node:fs'
 import {dirname, extname, join, resolve as absolute} from 'node:path'
 import {directoryBrowser} from '../data/library/directory.mjs'
 import {home} from '../data/root.mjs'
-import {editCatalogV2, gameKey, peekCatalog as peek, peekCatalogV2} from '../data/library/catalog.mjs'
+import {editCatalogV2, gameKey, peekCatalog as peek, previewCatalogV2} from '../data/library/catalog.mjs'
 import {locateGameV2, removeGame, removeGameV2} from '../data/library/activity.mjs'
 import {displayNameForPath} from '../data/library/managed.mjs'
-import {browse, consoleQuery, locate as locateGame, rememberView, rememberConsoleView, saveConsoleView} from '../data/library/query.mjs'
+import {browse, consoleQuery, locate as locateGame, rememberView, saveConsoleView} from '../data/library/query.mjs'
 import {pastedPath} from '../data/library/import.mjs'
 import {loadPreview, previewSelection as preview, previewTag, previewServiceV2} from '../data/preview.mjs'
 import {repairLibrary as repair} from '../data/launch.mjs'
@@ -186,7 +186,8 @@ export function candidateLibrary({catalog, system, root = home, lease, build, av
   const config = {registry:systems}
   return libraryV2({system, query:consoleQuery(catalog,system,config),
     remove:row => withCatalogWriter(root,owner => removeGameV2(owner,row)),
-    rememberView:view => lease ? saveConsoleView(lease,system,view,config) : rememberConsoleView(root,system,view,config),
+    rememberView:view => lease ? saveConsoleView(lease,system,view,config) :
+      withCatalogWriter(root,writer => saveConsoleView(writer,system,view,config)),
     ...previewServiceV2(root,{build,available}), ...options})
 }
 
@@ -215,7 +216,7 @@ export function candidatePages({settingsMenu:openSettings, positions, systems = 
 // while deciding what to show in a v2 menu.
 export function launchPagesV2({systems = registry, inspectCore = inspectCandidateBuild, ...services}) {
   const resolve = (request,options) => resolveLaunchV2(request,{systems,inspect:inspectCore,...options})
-  const pages = candidatePages({...services,systems,resolve,inspectCore,peekCatalog:root => peekCatalogV2(root,{registry:systems})})
+  const pages = candidatePages({...services,systems,resolve,inspectCore,peekCatalog:root => previewCatalogV2(root,{registry:systems})})
   async function openMenu(request,{root = home,pane,rememberConsole = true} = {}) {
     const result = await resolve(request,{root})
     if (result.screen === 'home') return homeMenu({damaged:result.damaged,
@@ -266,8 +267,7 @@ export function launchPagesV2({systems = registry, inspectCore = inspectCandidat
       catch { status = 'failed' }
       if (status !== 'ready') return pages.consoleMenu({...options,selectedSystem:system})
       return candidateLibrary({...options,systems,
-        build:systems === registry ? undefined : systems.resolve(system).defaultBuild,
-        rememberView:view => withCatalogWriter(root,lease => saveConsoleView(lease,system,view,{registry:systems}))})
+        build:systems === registry ? undefined : systems.resolve(system).defaultBuild})
     },
     async repairFromMenu({root = home,back = 'home',...options}) {
       try {

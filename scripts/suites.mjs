@@ -17,6 +17,7 @@ const serial = [
   'tests/data/library.test.mjs',
   'tests/data/managed.test.mjs',
   'tests/data/preferences.test.mjs',
+  'tests/data/upgrade/first-write.test.mjs',
   'tests/data/upgrade/compatibility.test.mjs',
   'tests/data/upgrade/rollback.test.mjs',
   'tests/data/upgrade/replay.test.mjs',

@@ -22,7 +22,7 @@ import {hideGame} from '../../../src/data/library/activity.mjs'
 import {browse, locate, rowAction} from '../../../src/data/library/query.mjs'
 import {resolveLaunch} from '../../../src/app/launch.mjs'
 import {reconcileGame} from '../../../src/data/launch.mjs'
-import {openSettings} from '../../../src/data/settings.mjs'
+import {openSettingsV2} from '../../../src/data/settings-writer.mjs'
 import {openWriter} from '../../../src/data/upgrade/replay.mjs'
 import {positionReader, readGeneration} from '../../../src/data/storage/read.mjs'
 import {prepareGenerationV2} from '../../../src/data/storage/generation.mjs'
@@ -41,7 +41,9 @@ async function reopen(home, inspect, verify = trialService(runTrial)) {
     const {lock,migration} = await reconcileGame(writer,home.game,home.path,verify)
     const {current} = ownedIndexesV2(lock)
     const saved = positionReader(nativeBuild()).read(lock.dir,current)
-    return await inspect({lock,migration,current,saved})
+    const settings = openSettingsV2({root:writer.dir,lease:writer,lock})
+    try { return await inspect({lock,migration,current,saved,preferences:settings.review()}) }
+    finally { await settings.close() }
   } finally { writer.close({abandon:true}) }
 }
 
@@ -61,7 +63,7 @@ test('all flat styles survive newer three-slot progress and repeated v2 trials',
     const original = fs.readFileSync(join(flat.dir,flat.id+'.json'))
     assert.equal(JSON.parse(original).style,style)
     for (let pass = 0; pass < 3; pass++) {
-      await reopen(mixed,({lock,migration,current,saved}) => {
+      await reopen(mixed,({migration,current,saved,preferences}) => {
         assert.deepEqual(migration.current,prior.histories[0].current)
         assert.deepEqual(current.migration.ref,prior.migration.ref)
         for (const part of ['checkpoint','battery'])
@@ -69,7 +71,7 @@ test('all flat styles survive newer three-slot progress and repeated v2 trials',
         assert.equal(current.migration.phase,'verified')
         assert.deepEqual(saved.payloads,mixed.automatic.saved.payloads)
         assert.deepEqual(fs.readFileSync(join(folder,'settings.json')),prefs)
-        assert.equal(openSettings({lock}).describe().requested.volume,31)
+        assert.equal(preferences.requested.volume,31)
         for (const dir of [mixed.dir,migration.rollback])
           assert.deepEqual(fs.readFileSync(join(dir,flat.id+'.json')),original)
       })
@@ -126,11 +128,11 @@ test('trial first, then import once and retain the pin through a changed save an
   try { await assert.rejects(reopen(home,assert.fail),/stopped after staging/) }
   finally { stop.mock.restore() }
   const staged = fs.readdirSync(join(f.dir,'games/gba',f.id,'generations'))
-  const pin = await reopen(home,({lock,migration,current,saved}) => {
+  const pin = await reopen(home,({lock,migration,current,saved,preferences}) => {
     assert.equal(current.migration.phase,'converted')
     assert.deepEqual(staged,[current.migration.ref.id])
     assert.deepEqual(migration.current,current.migration.ref)
-    assert.equal(openSettings({lock}).describe().requested.layout,'integer')
+    assert.equal(preferences.requested.layout,'integer')
     advance(home,{lock,current,saved})
     return saved.ref
   })

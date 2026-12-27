@@ -53,12 +53,12 @@ export function receiveTrial(child, request, signal) {
 
 // The runner can lose its controller while the storage worker is still
 // starting. Own the trial before waiting for that worker's ready message.
-export function trialOwner() {
+export function trialOwner(execute = runTrial) {
   const stop = new AbortController()
   let active
   async function run(request) {
     if (active) throw Error('Trial already running.')
-    active = runTrial(request,stop.signal)
+    active = execute(request,stop.signal)
     try { return await active }
     finally { active = undefined }
   }

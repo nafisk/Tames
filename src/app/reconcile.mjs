@@ -18,7 +18,7 @@ export const previewImports = (root, rows) => inspectImports(root, rows, withCat
 
 // The candidate controller offers a copy only after a positive stale-PID
 // check. The action rechecks the source and never removes a session marker.
-export function offlineChoice({game, root, path}, verify) {
+export function offlineChoice({game, root, path}, verify, build) {
   if (!staleSession(root,game)) return null
   return {
     screen:'offline',
@@ -30,7 +30,7 @@ export function offlineChoice({game, root, path}, verify) {
       if (action !== 'copy' || typeof destination !== 'string' || !destination.trim())
         throw Error('Choose a separate destination.')
       const {migrateOffline} = await import('../data/upgrade/migrate.mjs')
-      const result = await migrateOffline(game,root,destination,path,verify)
+      const result = await migrateOffline(game,root,destination,path,verify,build)
       return {status:'copied',...result}
     }
   }

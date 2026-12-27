@@ -17,7 +17,7 @@ if (import.meta.main || role !== 'runner' || !process.send || !session || !branc
   throw Error('Private game channel required.')
 
 let systems, loadAdapter, bindSound, readStats, launchWorker
-const trials = trialOwner()
+let trials
 let player, lock, runner, life, timer, frame, audio, saves, input, memoryFlush
 let metrics, restored = false, pendingPicture, activity, finalReceipt
 let activate, reopen, parked, rollback = false
@@ -448,8 +448,9 @@ async function shortcut(action) {
 
 // Only the process entry point provides these bindings. No command can
 // replace them or name a file to import.
-export function runChild(registry, load, sound, stats, storageWorker) {
+export function runChild(registry, load, sound, stats, storageWorker, executeTrial) {
   if (systems) throw Error('Runner already started.')
+  trials = trialOwner(executeTrial)
   systems = registry
   loadAdapter = load
   bindSound = sound

@@ -10,6 +10,6 @@ serveTrial(({ticket, rom, input}) => {
     return {ticket,result:inspectCartridge({profile,open},rom,input)}
   }
   if (ticket.kind === 'reset') return resetTrial(openCandidateAdapter,{ticket,rom,input})
-  if (!['upgrade','source','restore'].includes(ticket.kind)) throw Error('Unknown candidate trial.')
+  if (!['migrate','upgrade','source','restore'].includes(ticket.kind)) throw Error('Unknown candidate trial.')
   return restoreTrial(openCandidateAdapter(ticket.identity, rom), ticket, input)
 })

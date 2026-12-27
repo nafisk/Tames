@@ -3,7 +3,7 @@ import {homedir} from 'node:os'
 import {extname, isAbsolute, join, resolve} from 'node:path'
 import {profileForExtension} from '../../systems/registry.mjs'
 import {home} from '../root.mjs'
-import {additionTime, gameKey, libraryEntry, peekCatalog, peekCatalogV2, updateCatalog} from './catalog.mjs'
+import {additionTime, gameKey, libraryEntry, peekCatalog, peekCatalogV2, previewCatalogV2, updateCatalog} from './catalog.mjs'
 import {libraryEntryV2, nextOrdinal} from './catalog-records.mjs'
 import {copyManagedRom, displayNameForPath, isManagedCopy, managedRomPath, stageManagedImport} from './managed.mjs'
 import {cancelSelection, confirmSelection} from './selection.mjs'
@@ -219,7 +219,7 @@ function importProblem(code) {
 // Keep descriptions only. Reopen one source at a time, under its own game
 // lock. The app supplies the writer so preview never needs to prepare a home.
 export function previewImports(root, rows, withWriter, verifiedProgress) {
-  const known = new Map(peekCatalogV2(root).entries.map(row => [gameKey(row.game),row]))
+  const known = new Map(previewCatalogV2(root).entries.map(row => [gameKey(row.game),row]))
   const seen = new Set()
   const counts = {new:0,duplicate:0,unsupported:0,skipped:0}
   const items = rows.map(row => {

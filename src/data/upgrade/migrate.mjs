@@ -3,7 +3,7 @@ import {isDeepStrictEqual} from 'node:util'
 import {dirname, join} from 'node:path'
 import {resolveSystem} from '../../systems/registry.mjs'
 import {generationSnapshot, timedCapture} from '../../contracts/snapshot.mjs'
-import {openSettings} from '../settings.mjs'
+import {importFlatSettings, openSettings} from '../settings.mjs'
 import {readGba, validateGba} from '../../systems/identity.mjs'
 import {gameKey, guardedCatalogV2, libraryEntry, readCatalog, updateCatalog} from '../library/catalog.mjs'
 import {libraryEntryV2} from '../library/catalog-records.mjs'
@@ -154,7 +154,7 @@ function interruptedImport(lock,game,capture) {
 
 // The migration pin is the original import. Only the automatic position
 // identifies the picture to restore after the user has played further.
-export async function reconcileLegacy(lock, guards, rom, registered, verify) {
+export async function reconcileLegacy(lock, guards, rom, registered, verify, destination) {
   const game = ownedGame(lock)
   if (game.system !== 'gba' || checksum(rom) !== game.digest) conflict()
   validateGba(rom)
@@ -178,7 +178,7 @@ export async function reconcileLegacy(lock, guards, rom, registered, verify) {
     return null
   }
   if (index?.revision && !prior) conflict()
-  const build = resolveSystem(game.system).defaultBuild
+  const build = destination ?? resolveSystem(game.system).defaultBuild
   const reader = positionReader(build)
   const decoded = decodeLegacy(game,inputs.checkpoint,inputs.battery,build)
   const initial = prior && readGeneration(lock,prior.ref)
@@ -212,10 +212,7 @@ export async function reconcileLegacy(lock, guards, rom, registered, verify) {
   const staged = interruptedImport(lock,game,capture)
   index = initializeIndexV2(lock,staged)
   const copy = preserve(lock,root,inputs,!!staged)
-  if (!staged) {
-    const settings = openSettings({lock}).importLegacy(decoded.preferences,guards.settings)
-    if (settings.temporaryOnly) conflict()
-  }
+  if (!staged) importFlatSettings(lock,guards.settings,decoded.preferences)
   const ref = staged ?? prepareGenerationV2(capture,false,game,reader)(lock)
   recheck()
   index = publishMigrationV2(lock,index,decoded.source,ref)
@@ -224,7 +221,7 @@ export async function reconcileLegacy(lock, guards, rom, registered, verify) {
 
 // An offline destination belongs to one title. A retry may finish a pending
 // registration, but never redirect an existing row or change recents.
-export async function migrateOffline(game, root, destination, path, verify) {
+export async function migrateOffline(game, root, destination, path, verify, build) {
   const file = readGba(path)
   if (gameKey(file.identity) !== gameKey(game)) conflict()
   const copy = offlineSource(game,root,destination)
@@ -248,7 +245,7 @@ export async function migrateOffline(game, root, destination, path, verify) {
       const proof = await verify(...args)
       check()
       return proof
-    })
+    },build)
     if (!result) conflict()
     check()
     if (!row) {

@@ -7,7 +7,7 @@ import {home} from '../root.mjs'
 import {readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
 import {checksum} from '../../contracts/records.mjs'
 import {catalogLimit as limit, emptyCatalogV1, emptyCatalogV2, encodeCatalogV1, encodeCatalogV2,
-  decodeCatalogV1, decodeCatalogV2, requireValid, gameKey} from './catalog-records.mjs'
+  convertCatalogV1ToV2, decodeCatalogV1, decodeCatalogV2, requireValid, gameKey} from './catalog-records.mjs'
 export {gameKey, libraryEntry} from './catalog-records.mjs'
 
 const primary = 'library.json', mirror = 'library.backup.json', pending = 'catalog.pending.json'
@@ -325,6 +325,20 @@ export async function editCatalogV2(lease, edit, options) {
 }
 export const readCatalogV2 = (root, options) => v2Store.read(root, options)
 export const peekCatalogV2 = (root = home, options) => v2Store.peek(root, options)
+
+// Project a pristine v1 pair for selection before the first edit. Never
+// use the old decoder for a partially converted or already marked root.
+export function previewCatalogV2(root = home, options) {
+  const marked = () => ['upgrade.json','.upgrade-next','format.json'].some(name =>
+    fs.lstatSync(join(root,name),{throwIfNoEntry:false}))
+  try { return peekCatalogV2(root,options) }
+  catch (error) {
+    if (error.code !== 'ECATALOG' || marked()) throw error
+    const prior = peekCatalog(root)
+    if (!prior.revision || marked()) throw error
+    return convertCatalogV1ToV2(prior,options)
+  }
+}
 export const updateCatalogV2 = (root, edit, options) => v2Store.update(root, edit, options)
 export const repairCatalogV2 = (root, options) => v2Store.repair(root, options)
 export async function repairGuardedCatalogV2(lease, options) {
