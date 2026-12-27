@@ -1,4 +1,7 @@
 // An in-memory test system. It is never registered as a playable console.
+import {join} from 'node:path'
+import {setImmediate} from 'node:timers/promises'
+import {readPrivate, syncDirectory, writeNew} from '../../src/data/files.mjs'
 import {adapterFor} from '../../src/systems/adapter.mjs'
 import {frameStream} from '../../src/runtime/frame.mjs'
 import {systemProfile} from '../../src/systems/profile.mjs'
@@ -6,16 +9,18 @@ import {createRegistry, gbaDescriptor} from '../../src/systems/registry.mjs'
 import {checksum} from '../../src/contracts/records.mjs'
 
 const cartridge = Buffer.from('tames test console 1')
+const memoryCartridge = Buffer.from('tames test console with SRAM')
 const build = Object.freeze({adapter: 'simulated', revision: '1', abi: 1, serialization: 1,
   patch: checksum('test console'), options: checksum('default')})
 
 export const simulated = systemProfile({
   id: 'simulated', name: 'Simulated console', extension: '.sim', firmware: 'none',
   width: 320, height: 240, aspect: 4 / 3, fps: 60, sampleRate: 30000, channels: 2,
-  bindings: {jump: 'j', duck: 'k', dash: 'l'}, memory: ['none'], clock: 'none',
+  bindings: {jump: 'j', duck: 'k', dash: 'l'}, memory: ['none', 'sram'], clock: 'none',
   probe(path) {
-    if (path !== 'fixture.sim') throw Error('Unknown test cartridge')
-    return {rom: Buffer.from(cartridge), identity: {system: 'simulated', digest: checksum(cartridge)}}
+    const rom = path === 'fixture.sim' ? cartridge : path === 'memory.sim' ? memoryCartridge : null
+    if (!rom) throw Error('Unknown test cartridge')
+    return {rom: Buffer.from(rom), identity: {system: 'simulated', digest: checksum(rom)}}
   }
 })
 
@@ -32,14 +37,26 @@ export function testConsole() {
     throw Error('Unexpected serialization of the simulated console')
   }
   function open(bytes) {
-    if (!cartridge.equals(bytes)) throw Error('Invalid test cartridge')
+    const memory = memoryCartridge.equals(bytes)
+    if (!memory && !cartridge.equals(bytes)) throw Error('Invalid test cartridge')
     stats.opens++
     const frames = frameStream()
     const raw = new Uint32Array(stride * height)
     let n = 0, aspect = simulated.aspect
     return {
       describe: () => ({width, height, aspect, fps, sampleRate, channels, build,
-        memory: 'none', clock: false, maxStateBytes: 0}),
+        memory: memory ? 'sram' : 'none', clock: false, maxStateBytes: 0}),
+      ...(memory && {
+        readMemory() { return Buffer.from([n]) },
+        async flushMemory({dir, assertHeld}) {
+          await setImmediate()
+          assertHeld()
+          const path = join(dir, 'memory.srm'), bytes = this.readMemory()
+          writeNew(path, bytes)
+          syncDirectory(dir)
+          return readPrivate(path, bytes.length).equals(bytes)
+        }
+      }),
       capture: unsupported, restore: unsupported,
       step(buttons) {
         ++n

@@ -24,13 +24,13 @@ export function slotsMenu(play, options) {
     {...options, pathField:choosePath})
 }
 
-export function playSession(game, {pane, now = () => performance.now(), videoFor = videoOptions} = {}) {
+export function playSession(game, {pane, now = () => performance.now(), videoFor = videoOptions, pauseMenu} = {}) {
   const {runner, delivery, settings, first, warning} = game
   const {info, resumed, session, branch} = runner.ready
   const title = game.entry?.title || (game.demo ? 'Tames demo' :
     game.path ? basename(game.path, extname(game.path)) : 'Game')
   return playScreen({title, info, snapshots:capability(info, 'detach').enabled,
-    resumed, first, warning, settings, pane, now, videoFor,
+    resumed, first, warning, settings, pane, now, videoFor, pauseMenu,
     changed(next) { game.settings = next },
     controls:{
       now:() => runner.now(),
@@ -168,6 +168,9 @@ export function navigation({root = home, flags, context, open, changed, refresh,
       return guidance.launch({}, from?.screen === 'library' ? 'library' : parent())
     switch (action.kind) {
       case 'pause': return play.pause()
+      case 'restart':
+        return pages.restart ? pages.restart(options()) :
+          play.pause('Restart unavailable. Your game is still paused.')
       case 'console':
         if (action.system) selection.choose(action.system)
         return consoleMenu({...options(), selectedSystem:selection.system, back: parent()})

@@ -1,3 +1,5 @@
+import {fixedExitKeys} from '../../contracts/bindings.mjs'
+import {chord} from '../controls/bindings.mjs'
 import {textField} from '../field.mjs'
 import {menu} from '../menu.mjs'
 import {decision} from '../decision.mjs'
@@ -12,19 +14,12 @@ export function leaveDecision(accept, cancel) {
   })
 }
 
-const snapshotChoices = [
-  {id:'resume', label:'Resume'},
-  {id:'return-home', label:'Save & return home'},
-  {id:'detach', label:'Save & detach'},
-  {id:'slots', label:'Save slots'},
-  {id:'settings', label:'Settings'}
-]
-
 const notes = {
   'resume': 'Continue playing right where you paused.',
   'return-home': 'Save progress and choose another game.',
   'detach': 'Save progress and return to your terminal.',
   'slots': 'Manage three manual save slots and undo.',
+  'restart': 'Start over and keep your in-game saves.',
   'settings': 'Adjust display, audio and controls.'
 }
 
@@ -36,16 +31,32 @@ function formatTime(ms = 0) {
   return [h, m, s].map(v => String(v).padStart(2, '0')).join(':')
 }
 
-export function pauseMenu({title, frame, activeMs = 0, legacy, focus, warning, snapshots = true}) {
+export function pauseMenu(options) {
+  return buildPause(options, false)
+}
+
+export function candidatePauseMenu(options) {
+  return buildPause(options, true)
+}
+
+function buildPause({title, frame, activeMs = 0, legacy, focus, warning, snapshots = true}, candidate) {
   let field, list
-  const available = snapshots ? snapshotChoices : [
-    {id:'resume', label:'Resume'},
-    {id:'return-home-unsaved', label:'Return home'},
-    {id:'leave', label:'Leave without saving'}
-  ]
+  const resume = {id:'resume', label:'Resume'}
+  const home = snapshots ? {id:'return-home', label:'Save & return home'}
+    : {id:'return-home-unsaved', label:'Return home'}
+  const exit = snapshots ? {id:'detach', label:'Save & detach'} : {id:'leave', label:'Leave without saving'}
+  const more = []
+  if (snapshots) more.push({id:'slots', label:'Save slots'})
+  if (candidate && snapshots) more.push({id:'restart', label:'Restart / Start fresh'})
+  if (candidate || snapshots) more.push({id:'settings', label:'Settings'})
+  const available = [resume, home, exit, ...more]
+  const actions = candidate ? [
+    {...resume, action:'Esc'}, {...home, action:'H'}, {...exit, action:'Ctrl+D'}, ...more
+  ] : available
+
   function filter() {
     const query = field?.value.trim().toLowerCase()
-    const items = available.filter(item => !query || item.label.toLowerCase().includes(query))
+    const items = field ? available.filter(item => item.label.toLowerCase().includes(query)) : actions
     const kicker = 'Paused · ' + formatTime(activeMs)
     const footer = field
       ? [{key:'↑ ↓', label:'Move'}, {key:'Enter', label:'Choose'}, {key:'Esc', label:'Clear'}]
@@ -59,6 +70,7 @@ export function pauseMenu({title, frame, activeMs = 0, legacy, focus, warning, s
       fixedNote: true,
       items,
       playing: true,
+      ...(candidate && {canDetach:snapshots && !field}),
       warning,
       aside: frame && {art:'frame', frame, label:'Game Boy Advance'},
       footer,
@@ -66,9 +78,11 @@ export function pauseMenu({title, frame, activeMs = 0, legacy, focus, warning, s
       hint: field ? '↑ ↓ Move    Enter Choose    Esc Clear search' : '↑ ↓ Move    Enter Choose    Esc Resume',
       shortHint: field ? 'Esc Clear search' : 'Enter Choose    Esc Resume'
     }, {
+      back: candidate ? 'resume' : 'home',
       decorate: item => {
         if (!items.length) return {description:'No matching actions'}
         if (!snapshots) return {description:'This emulator cannot save checkpoints, slots or undo.'}
+        if (candidate && item.id === 'slots') return {description:'Manage manual save slots and undo.'}
         if (legacy && item?.id === 'settings') return {description:'Legacy key repeat active · Speed toggle available.'}
         return {description: item ? notes[item.id] : undefined}
       }
@@ -77,26 +91,31 @@ export function pauseMenu({title, frame, activeMs = 0, legacy, focus, warning, s
   filter()
   function handle(command) {
     if (!command) return
+    if (candidate && command.owner && command.owner !== (field ? 'field' : 'pause')) return
     if (field && command.type === 'cancel') { field = undefined; filter(); return {kind:'paint'} }
     if (field && !['return', 'up', 'down', 'pageup', 'pagedown'].includes(command.key?.name) &&
         field.handle(command) !== undefined) {
       filter()
       return {kind:'paint'}
     }
-    if (!field && command.type === 'ui' && command.key.name === '/' && !command.key.ctrl && !command.key.meta) {
+    const key = !field && command.type === 'ui' && command.key
+    const shortcut = candidate && key && !command.repeated && chord(key)
+    if (candidate ? shortcut === '/' : key && key.name === '/' && !key.ctrl && !key.meta) {
       field = textField('', 128)
       focus.push('field')
+      if (candidate) filter()
       return {kind:'paint'}
     }
-    const intent = list.handle(command)
+    const intent = shortcut === 'h' ? {kind:home.id}
+      : fixedExitKeys.includes(shortcut) ? {kind:exit.id}
+      : list.handle(command)
     if (field && intent && !['paint', 'resume'].includes(intent.kind)) {
       focus.back()
       field = undefined
       filter()
     }
-    if (intent?.kind === 'leave') return leaveDecision(() => ({kind:'leave'}), () => ({kind:'pause'}))
-    if (intent?.kind === 'return-home-unsaved')
-      return leaveDecision(() => ({kind:'return-home-unsaved'}), () => ({kind:'pause'}))
+    if (intent?.kind === 'leave' || intent?.kind === 'return-home-unsaved')
+      return leaveDecision(() => intent, () => ({kind:'pause'}))
     return intent
   }
   return {

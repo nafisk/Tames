@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {openSync, closeSync, readFileSync, writeFileSync} from 'node:fs'
+import {openSync, closeSync, readFileSync, readdirSync, unlinkSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {execFileSync} from 'node:child_process'
 import {presentFirst} from '../../src/app/startup.mjs'
@@ -172,6 +172,44 @@ test('real OpenTUI Blocks fallback presents the first valid simulated frame and 
   assert.equal((await runner.close({leaveWithoutSaving:true})).code,0)
   assert.equal(runner.receipt,undefined)
 })
+
+for (const destination of ['home', 'detach']) {
+  test('snapshot-free ' + destination + ' flushes only after confirmation and keeps ownership on failure', async t => {
+    const {dir} = storageFixture(t)
+    const {rom} = simulated.probe('memory.sim')
+    const runner = await runnerFor(t, dir, {system:simulated.id, rom}, testRunner)
+    const {game, info} = runner.ready
+    assert.equal(info.snapshots, false)
+    await presentToMemory(runner)
+    await runner.request('advance', {}, 100)
+    const frozen = await runner.request('event', {type:'menu'})
+    const memory = (await runner.request('memory')).result
+    const folder = join(dir, 'games', game.system, game.digest)
+    const path = join(folder, 'memory.srm')
+    await assert.rejects(runner.close({destination}), {code:'EUNSUPPORTED'})
+    assert.deepEqual(readdirSync(folder), ['session.lock'])
+
+    // Block exclusive publication without touching the live cartridge.
+    writeFileSync(path, 'prior', {flag:'wx', mode:0o600})
+    const confirm = () => runner.close({leaveWithoutSaving:true, destination})
+    await assert.rejects(confirm(), {code:'EMEMORY', action:'close', durable:false})
+    assert.equal(readFileSync(path, 'utf8'), 'prior')
+    assert.equal(runner.receipt, undefined)
+    assert.throws(() => lockGame(game, dir), {code:'EBUSY'})
+    const held = await runner.request('advance', {}, 500)
+    assert.deepEqual(held.status.reasons, ['menu'])
+    assert.equal(held.status.frameNumber, frozen.status.frameNumber)
+    assert.equal(held.result.stats.serializationAttempts, 0)
+    assert.deepEqual((await runner.request('memory')).result, memory)
+
+    unlinkSync(path)
+    assert.equal((await confirm()).code, 0)
+    assert.equal(runner.receipt, undefined)
+    lockGame(game, dir).close()
+    assert.deepEqual(readdirSync(folder).sort(), ['memory.srm', 'session.lock'])
+    assert.deepEqual(readFileSync(path), Buffer.from(memory))
+  })
+}
 
 test('the runtime loads the cold boot and receipt contract without app startup', t => {
   const {root, env, snapshot} = storageFixture(t)

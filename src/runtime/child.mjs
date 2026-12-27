@@ -18,7 +18,7 @@ if (import.meta.main || role !== 'runner' || !process.send || !session || !branc
 
 let systems, loadAdapter, bindSound, readStats
 const trials = trialOwner()
-let player, lock, runner, life, timer, frame, audio, saves, input
+let player, lock, runner, life, timer, frame, audio, saves, input, memoryFlush
 let metrics, restored = false, pendingPicture, activity, finalReceipt
 let activate, reopen, parked, rollback = false
 let slotAction,slotPending
@@ -43,6 +43,8 @@ async function stop(code = 0) {
   process.exitCode = code
   setTimeout(() => process.exit(1), 1500).unref()
   if (player) life?.event('detach')
+  // A lost controller must not release the lock under an in-flight flush.
+  if (memoryFlush) await memoryFlush.catch(() => {})
   try { await release(true) }
   catch { process.exitCode = 1 }
   finally { if (process.connected) process.disconnect() }
@@ -385,11 +387,21 @@ async function dispatch(command) {
         const info = player.describe()
         if (info.snapshots || data.leaveWithoutSaving !== true) requireCapability(info, 'detach')
         if (saves?.status().failed) throw Error('Resolve the save failure first.')
+        if (!info.snapshots && info.memory !== 'none') {
+          if (!['home', 'detach'].includes(data.destination)) throw Error('Invalid exit destination.')
+          // Keep the frozen menu and game lock available for retry on failure.
+          life.event('menu', {at})
+          memoryFlush = player.flushMemory(lock)
+          try { await memoryFlush }
+          finally { memoryFlush = undefined }
+          if (ended) return
+        }
         life.event('detach')
         let receipt = finalReceipt
         // A parked source already committed play. It can detach at its
         // frozen position while its replacement picture awaits a pane.
-        if (!receipt && saves && frame?.pixels && (rollback || !life.status().reasons.includes('present'))) {
+        if (info.snapshots && !receipt && saves && frame?.pixels &&
+            (rollback || !life.status().reasons.includes('present'))) {
           receipt = await saves.detach(life.status(), data.destination)
           if (receipt.outcome !== 'committed' || !saves.status().closed) throw Error('Unconfirmed detach.')
         }

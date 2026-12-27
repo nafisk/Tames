@@ -13,6 +13,7 @@ import {inspectBuild} from './probe.mjs'
 import {reconcileLibrary} from './reconcile.mjs'
 import {openVerified} from './controller.mjs'
 import {homeMenu, repairMenu} from '../ui/screens/home.mjs'
+import {candidatePauseMenu} from '../ui/screens/pause.mjs'
 import {consoleMenu as consoles} from '../ui/screens/console.mjs'
 import {library as showLibrary, differentGame} from '../ui/screens/library.mjs'
 import {addGameScreen as add} from '../ui/screens/add.mjs'
@@ -161,7 +162,7 @@ export function candidatePages({settingsMenu:openSettings, ...services}) {
   if (typeof openSettings !== 'function') throw TypeError('Supply a settings page.')
   const pages = libraryActions({...services, guidance:menuGuidance,
     setup:({liveBuild = {}}) => menuGuidance.launch(liveBuild)})
-  return {...pages, guidance:menuGuidance,
+  return {...pages, guidance:menuGuidance, pauseMenu:candidatePauseMenu,
     async settingsMenu(options) {
       try { return await openSettings(options) }
       catch { return menuGuidance.settings(options.back) }

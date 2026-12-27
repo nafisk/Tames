@@ -250,18 +250,73 @@ def menus(tmp):
     with launch('play') as p:
         p.wait('Detach')
         p.press('esc')
-        screen(p,'Save slots')
+        paused = screen(p,'Save slots')
+        for label in ('Resume', 'Save&returnhome', 'Save&detach', 'Restart/Startfresh', 'Settings', 'Ctrl+D'):
+            assert label in paused, (label, paused[-300:])
+        p.press('/')
+        p.press('h')
+        p.press('ctrl+d')
+        p.send(b'\x1b[200~settings\x1b[201~')
+        p.wait('No matching actions')
+        p.press('esc')
+        p.wait('Save slots')
         p.press('esc')
         p.wait('Resumed')
         p.press('ctrl+d')
         p.exit()
+    def catalog():
+        return json.loads((root/'library.json').read_bytes())['record']
+    assert catalog()['target']
+    with launch('return-home') as p:
+        p.wait('Detach')
+        p.press('menu')
+        screen(p,'Save slots')
+        p.press('h')
+        screen(p,'Select console')
+        assert catalog()['target'] is None
+        p.press('q')
+        p.exit()
+    with launch('play') as p:
+        p.wait('Detach')
+        target = catalog()['target']
+        assert target
+        p.resize(11,4)
+        p.settle(.4)
+        p.send(b'\x1b[100;5:1u\x1b[100;5:2u\x1b[100;5:3u')
+        p.exit()
+        assert catalog()['target'] == target
+    with launch('play') as p:
+        p.wait('Detach')
+        p.press('cmd+d')
+        p.exit()
+    for shortcut in ('h','ctrl+d'):
+        with launch('memory') as p:
+            p.wait('Leave')
+            p.press('esc')
+            screen(p,'Leave without saving')
+            memory = next((root/'games'/'simulated').glob('*/session.lock')).with_name('memory.srm')
+            memory.write_bytes(b'prior')
+            for blocked in (True,False):
+                p.press(shortcut)
+                screen(p,'Cancel')
+                p.press('down')
+                p.press('enter')
+                if blocked:
+                    screen(p,'Cartridge save failed')
+                    assert memory.read_bytes() == b'prior'
+                    memory.unlink()
+            if shortcut == 'h':
+                screen(p,'Select console')
+                p.press('q')
+            p.exit()
+            assert len(memory.read_bytes()) == 1
     before = files(root)
     with launch('missing') as p:
         p.exit(1)
         assert b'Emulator unavailable' in p.child.stderr.read()
         assert b'\x1b[?1049h' not in p.output
     assert files(root) == before
-    print('Candidate menus, Pause, missing emulator and explicit exit verified')
+    print('Menus, Pause search, Home, 11 x 4 detach, forwarded Command+D and cartridge retry verified')
 
 if __name__=="__main__" and sys.argv[1:]==["--menus"]:
     with tempfile.TemporaryDirectory(prefix="tames-menus-") as tmp:
