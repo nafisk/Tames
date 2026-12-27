@@ -1,4 +1,4 @@
-import {presentToMemory} from '../fixtures/presentation.mjs'
+import {memoryPaint, presentToMemory} from '../fixtures/presentation.mjs'
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {terminalInput} from '../../src/terminal/input.mjs'
@@ -6,7 +6,12 @@ import {terminalProbes} from '../../src/terminal/probes.mjs'
 import {inputFocus} from '../../src/ui/controls/focus.mjs'
 import {openRunner, routeInput} from '../../src/app/controller.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
-import {keypadRom} from '../fixtures/keypad.mjs'
+import {playSession} from '../../src/app/routes.mjs'
+import {presentFirst} from '../../src/app/startup.mjs'
+import {frameDelivery} from '../../src/runtime/frames.mjs'
+import {resolveSettings} from '../../src/data/settings.mjs'
+import {testRom} from '../../src/diagnostics/test-rom.mjs'
+import {keypadLog, keypadRom} from '../fixtures/keypad.mjs'
 
 function decode(chunks, options) {
   const events = []
@@ -375,3 +380,122 @@ test('fresh Play detach survives the resize receipt gap without arming a confirm
   f.send('return','release')
   assert.equal(f.tap('return').owner,'confirm')
 })
+
+test('Kitty modifier keys alone cannot wake play or finish a binding capture', () => {
+  const f = screen({wake: true})
+  const modifiers = []
+  for (let code = 57441; code <= 57454; ++code)
+    modifiers.push('\x1b[' + code + ';1:1u', '\x1b[' + code + ';1:3u')
+  const events = decode(modifiers)
+  assert.equal(events.length, 28)
+  for (const event of events) assert.equal(f.route(event, 0), undefined, event.key.name)
+  assert.equal(f.status().wake, true)
+  f.push('capture')
+  f.paint()
+  for (const event of events) assert.equal(f.route(event, 1), undefined, event.key.name)
+  assert.equal(f.route(decode(['\x1b[120;5:1u'])[0], 2).key.ctrl, true)
+})
+
+// Hold an ordinary Play receipt after the first frame has made input visible.
+async function stalledPlay(t, rom, {source = 'kitty', speedMode = 'hold', bindings = {}} = {}) {
+  const {dir} = storageFixture(t)
+  const runner = await openRunner({root: dir, rom, scripted: true, audioSink: 'silent', speedMode})
+  t.after(() => runner.disconnect())
+  const pane = {epoch: 1, source}
+  const started = Promise.withResolvers(), gate = Promise.withResolvers()
+  const delivery = frameDelivery({async request(type, message) {
+    if (message.kind === 'ordinary') {
+      started.resolve()
+      await gate.promise
+    }
+    return memoryPaint(message)
+  }})
+  const first = await presentFirst(runner, delivery, {pane})
+  const settings = resolveSettings({user: {speedMode, bindings}})
+  const play = playSession({runner, delivery, first, settings}, {pane})
+  const draw = play.draw()
+  await started.promise
+  const send = (at, bytes) => Promise.all(decode([bytes]).map(event => play.input(event, at)))
+  const advance = async at => (await runner.request('advance', {}, at)).status
+  async function release() {
+    assert.equal(delivery.depth, 1)
+    gate.resolve()
+    assert.ok((await draw).submitted)
+  }
+  return {runner, play, first, send, advance, release}
+}
+
+test('paired 5 ms taps keep their gap beside held buttons during a stalled draw', {timeout: 10000}, async t => {
+  const {runner, send, advance, release} = await stalledPlay(t, keypadRom(), {bindings: {b: 'shift+z'}})
+  const dt = 1000 / runner.ready.info.fps
+  const expected = []
+  for (let ms = 0; ms <= 16; ++ms) {
+    const start = expected.length * dt, at = start + ms
+    await send(start, '\x1b[1;1:1C\x1b[97;1:1u') // Right and L
+    await send(at, '\x1b[122;2:1u') // Shift+Z maps to B.
+    await send(at + 2, '\x1b[122;2:2u')
+    await send(at + 5, '\x1b[122;1:3u') // Shift was released before Z.
+    await send(at + 6, '\x1b[122;2:1u')
+    await send(at + 11, '\x1b[122;2:3u')
+    await send(start + 30, '\x1b[97;1:3u')
+    await send(start + 52, '\x1b[1;1:3C')
+    expected.push(0x212, 0x10, 0x12, 0)
+    await advance(expected.length * dt)
+  }
+  const {samples} = keypadLog((await runner.request('memory')).result)
+  assert.deepEqual(samples.slice(-expected.length), expected)
+  await release()
+  await runner.close()
+})
+
+test('100 Space cycles accelerate only held intervals before a draw completes', {timeout: 10000}, async t => {
+  const {runner, first, send, advance, release} = await stalledPlay(t, testRom())
+  let held = 0
+  for (let i = 0; i < 100; ++i) {
+    const at = 20 * i, duration = [0, 1, 5, 17][i % 4]
+    await send(at, '\x1b[32;1:1u\x1b[32;1:2u')
+    await send(at + duration, '\x1b[32;1:3u')
+    held += duration
+    const status = await advance(at + 20)
+    const gameMs = at + 20 + 3 * held
+    assert.equal(status.speed, 1)
+    assert.ok(Math.abs(status.gameMs - gameMs) < 1e-7)
+    assert.equal(status.frameNumber - first.status.frameNumber, Math.floor(gameMs * runner.ready.info.fps / 1000))
+  }
+  assert.equal((await runner.request('status')).audio.stream - first.audio.stream, 200)
+  await release()
+  await runner.close()
+})
+
+for (const speedMode of ['hold', 'toggle']) {
+  test('legacy ' + speedMode + ' respects expiry and one wake after overlapping pauses', {timeout: 10000}, async t => {
+    const {runner, play, send, advance, release} = await stalledPlay(t, testRom(), {source: 'legacy', speedMode})
+    await send(0, ' ')
+    await send(90, ' ')
+    assert.equal((await advance(239)).speed, 4)
+    assert.equal((await advance(240)).speed, speedMode === 'hold' ? 1 : 4)
+    if (speedMode === 'hold') await send(241, ' ')
+    const fast = await advance(250)
+    assert.equal(fast.speed, 4)
+    await send(251, '\x1b[O')
+    await play.input(size(11), 252)
+    await send(253, '\x1b[Iz')
+    await play.input(size(), 254)
+    await release()
+    assert.equal(play.focus.status().visible, false)
+    await play.draw()
+    await send(255, 'z') // Still held from the tiny pane.
+    const paused = await advance(260)
+    assert.deepEqual(paused.reasons, ['wake'])
+    assert.equal(paused.frameNumber, fast.frameNumber)
+    await send(410, ' ') // A fresh Space and its repeat only wake the game.
+    await send(420, ' ')
+    const awake = await advance(430)
+    assert.deepEqual(awake.reasons, [])
+    assert.equal(awake.speed, 1)
+    assert.ok(awake.frameNumber > paused.frameNumber)
+    await send(570, ' ')
+    assert.equal((await advance(571)).speed, 4)
+    await runner.close()
+  })
+}

@@ -5,7 +5,8 @@ const defaultButtons = Object.freeze(Object.keys(gbaBindings))
 // The stack belongs to the controller, never the renderer. A paint token
 // identifies the controls that were actually visible when input arrived.
 const scroll = new Set(['up', 'down', 'pageup', 'pagedown'])
-const modifiers = new Set(['shift', 'ctrl', 'control', 'alt', 'meta', 'super', 'hyper'])
+// Kitty also reports the modifier itself before a chord, such as leftctrl before Ctrl+D.
+const modifier = /^(?:(?:left|right)?(?:shift|ctrl|control|alt|meta|super|hyper)|iso_level[35]_shift)$/
 
 export function inputFocus({owner = 'play', wake = false, source = 'legacy', resolve, profile} = {}) {
   const stack = [owner], held = new Map()
@@ -100,7 +101,7 @@ export function inputFocus({owner = 'play', wake = false, source = 'legacy', res
     if (event.type !== 'key') return
     const {key} = event
     const id = key.name
-    if (!id || modifiers.has(id)) return
+    if (!id || modifier.test(id)) return
     for (const [name, entry] of held) if (entry.until <= at) held.delete(name)
     const previous = held.get(id), down = key.eventType !== 'release'
     const repeated = down && (!!previous || !!key.repeated || key.eventType === 'repeat')
