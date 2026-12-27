@@ -137,6 +137,28 @@ export async function prepareResetV2(lock, positions, verify, base, frozen, {rom
   return {...checkpointIndex(base,capture.build,ref), slots, preReset:base.automatic.ref}
 }
 
+// Both entry points verify the frozen source and the destination. Only
+// Pause has an intervening manual checkpoint before reaching this point.
+export async function preparePositionV2(lock,positions,verify,base,frozen,selected,trialKind = selected.action) {
+  const operation = selected.action
+  if (operation === 'reset') return prepareResetV2(lock, positions, verify, base, frozen, selected)
+  const target = positions.read(lock.dir, base, selected.target)
+  const upgrade = fingerprintId(frozen.build) !== positions.destination
+  await checkedTrial(verify,lock,selected.rom,upgrade ? 'upgrade' : 'source',frozen)
+  const convert = target.source !== positions.destination
+  const proof = await checkedTrial(verify,lock,selected.rom,convert ? 'upgrade' : trialKind,
+    generationSnapshot(target,target.ref))
+  let next
+  if (convert) {
+    const capture = timedCapture(proof,target.manifest)
+    const converted = prepareGenerationV2(capture,true,base.game,positions)(lock,target.ref.id)
+    next = checkpointIndex(base,capture.build,converted)
+  } else next = checkpointIndex(base,target.manifest.build,target.ref)
+  if (operation === 'restore') next.preReset = null
+  else next.undo = operation === 'load' ? base.automatic.ref : null
+  return next
+}
+
 // Installed workers never receive this owner. A menu receipt belongs to
 // the exact two copies displayed under this lock, including slot metadata.
 export function slotServiceV2({lock, writer, positions, verify}) {
@@ -233,21 +255,7 @@ export function slotServiceV2({lock, writer, positions, verify}) {
         !isDeepStrictEqual(base, checkpointIndex(selected.index, manifest.build, ref)) ||
         manifest.frameNumber !== input.frameNumber || manifest.activeMs !== input.activeMs ||
         !isDeepStrictEqual(frozen.hashes, input.hashes)) throw Error('Frozen position changed.')
-    if (operation === 'reset') return prepareResetV2(lock, positions, verify, base, frozen, selected)
-    const target = positions.read(lock.dir, base, selected.target)
-    await checkedTrial(verify,lock,selected.rom,'source',frozen)
-    const convert = target.source !== positions.destination
-    const proof = await checkedTrial(verify,lock,selected.rom,convert ? 'upgrade' : operation,
-      generationSnapshot(target,target.ref))
-    let next
-    if (convert) {
-      const capture = timedCapture(proof,target.manifest)
-      const converted = prepareGenerationV2(capture,true,base.game,positions)(lock,target.ref.id)
-      next = checkpointIndex(base,capture.build,converted)
-    } else next = checkpointIndex(base,target.manifest.build,target.ref)
-    if (operation === 'restore') next.preReset = null
-    else next.undo = operation === 'load' ? ref : null
-    return next
+    return preparePositionV2(lock,positions,verify,base,frozen,selected)
   }
   return {run, prepare, pending:() => !!pending}
 }

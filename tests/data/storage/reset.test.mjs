@@ -9,7 +9,7 @@ import {storageFixture} from '../../fixtures/storage.mjs'
 import {memoryPaint} from '../../fixtures/presentation.mjs'
 import {candidateTrial} from '../../fixtures/candidate-trial.mjs'
 import {timedCapture} from '../../../src/contracts/snapshot.mjs'
-import {resetFromLibraryV2} from '../../../src/data/launch.mjs'
+import {changeFromLibraryV2,resetFromLibraryV2} from '../../../src/data/launch.mjs'
 import {lockGame} from '../../../src/data/lock.mjs'
 import {classifyIndexesV2,ownedIndexesV2,publishIndexV2} from '../../../src/data/storage/index.mjs'
 import {positionReader,readGeneration} from '../../../src/data/storage/read.mjs'
@@ -391,8 +391,113 @@ async function libraryGame(t, cartridge) {
   const list = () => readSlotsV2(lock,positions)
   const reset = (shown,options) => resetFromLibraryV2(lock,positions,
     {systems,rom:f.rom,run:f.run,present:f.present,shown,confirmed:'reset',...options})
-  return Object.assign(f,{source,current,list,reset})
+  function row() {
+    const {revision,automatic,slots,undo,preReset} = list()
+    const pin = item => item && {ref:item.ref,capturedAt:item.capturedAt}
+    return {revision,automatic:automatic.ref,undo:pin(undo),preReset:pin(preReset),
+      slots:slots.map(slot => slot.ref && {...pin(slot),name:slot.name,locked:slot.locked})}
+  }
+  const change = (action,options,shown = row()) => changeFromLibraryV2(lock,positions,
+    {systems,rom:f.rom,run:f.run,present:f.present,shown,command:{action,confirmed:action,...options}})
+  return Object.assign(f,{source,current,list,reset,row,change})
 }
+
+async function librarySlots(t) {
+  const f = await libraryGame(t,'sram')
+  assert.equal((await f.change('reset')).result.outcome,'completed')
+  assert.equal((await f.change('reset',{copyTo:4})).result.outcome,'completed')
+  const before = f.current()
+  const recent = {ref:before.preReset,name:'Recent',locked:false}
+  const slot = {...before.slots[3],name:'Keep',locked:true}
+  publishIndexV2(f.lock,before,{...before,revision:before.revision + 1,slots:[null,recent,null,slot]})
+  f.events.length = f.pictures.length = 0
+  return f
+}
+
+test('Library loads a locked older Slot 4, restores the restart backup and retains Undo Load',async t => {
+  const f = await librarySlots(t)
+  const before = f.current()
+  const slot = positions.read(f.lock.dir,before,4)
+  const backup = positions.read(f.lock.dir,before,'preReset')
+  const active = positions.read(f.lock.dir,before)
+  f.fault = 'paint'
+  const failed = await f.change('load',{number:4})
+  assert.equal(failed.result.outcome,'rolled-back')
+  assert.deepEqual(await failed.retry(),failed.result)
+  assert.deepEqual(f.current(),before)
+  f.fault = undefined
+  f.events.length = 0
+  const load = await f.change('load',{number:4})
+  assert.equal(load.result.outcome,'completed')
+  assert.deepEqual(await load.retry(),load.result)
+  assert.deepEqual(f.events,['source','upgrade','paint'])
+  assert.deepEqual(f.pictures.at(-1).before,before)
+  assert.equal(load.result.manifest.parent,slot.ref.id)
+  assert.equal(load.result.manifest.capturedAt,slot.manifest.capturedAt)
+  assert.deepEqual(load.result.position.snapshot.payloads.frame,slot.payloads.frame)
+  const loaded = f.current()
+  assert.deepEqual(ownedIndexesV2(f.lock).previous,before)
+  assert.deepEqual(loaded.undo,active.ref)
+  assert.deepEqual(loaded.preReset,backup.ref)
+  const restore = await f.change('restore')
+  assert.equal(restore.result.outcome,'completed')
+  assert.deepEqual(restore.result.position.snapshot.payloads,backup.payloads)
+  assert.deepEqual(f.current().fallback,loaded.automatic)
+  assert.equal(f.current().preReset,null)
+  assert.deepEqual(f.current().undo,active.ref)
+  f.run = request => {
+    f.events.push(request.ticket.kind)
+    return candidateTrial(request)
+  }
+  const undo = await f.change('undo')
+  assert.equal(undo.result.outcome,'completed')
+  assert.equal(undo.result.operation,'undo')
+  assert.deepEqual(undo.result.position.snapshot.payloads,active.payloads)
+  assert.equal(f.current().undo,null)
+  assert.deepEqual(f.current().slots,before.slots)
+  assert.deepEqual(f.events,['source','upgrade','paint','source','restore','paint','source','restore','paint'])
+})
+
+test('Library binds confirmation to the displayed positions and dismisses each pin once without play',async t => {
+  const f = await librarySlots(t)
+  const earlier = f.row()
+  const load = await f.change('load',{number:2})
+  assert.equal(load.result.outcome,'completed')
+  assert.deepEqual(load.result.ref,earlier.slots[1].ref)
+  const shown = f.row()
+  const before = f.current()
+  f.events.length = 0
+  for (const action of ['load','undo','dismiss','reset','restore','dismiss-reset'])
+    assert.equal((await f.change(action,{confirmed:'cancel'})).result.outcome,'cancelled')
+  const stale = [earlier,{...shown,automatic:shown.undo.ref},{...shown,undo:shown.preReset},
+    {...shown,preReset:null},{...shown,undo:{...shown.undo,capturedAt:0}},
+    {...shown,slots:shown.slots.with(3,{...shown.slots[3],ref:shown.automatic})},
+    {...shown,slots:shown.slots.with(3,{...shown.slots[3],locked:false})}]
+  for (const row of stale) await assert.rejects(f.change('dismiss',{},row),{code:'ESTALE'})
+  await assert.rejects(f.change('delete',{number:4}))
+  await assert.rejects(f.change('dismiss-reset',{number:4}))
+  await assert.rejects(f.change('load',{number:1}))
+  assert.deepEqual(f.current(),before)
+
+  const rename = fs.renameSync
+  const cut = t.mock.method(fs,'renameSync',(from,to) => {
+    rename(from,to)
+    if (to === join(f.lock.dir,'game.json')) throw Error('Interrupted dismissal.')
+  })
+  let change
+  try { change = await f.change('dismiss') }
+  finally { cut.mock.restore() }
+  assert.equal(change.result.outcome,'uncertain')
+  const decided = await change.retry()
+  assert.equal(decided.outcome,'completed')
+  assert.deepEqual(await change.retry(),decided)
+  assert.deepEqual(f.current(),{...before,revision:before.revision + 1,undo:null})
+  const dismissed = await f.change('dismiss-reset')
+  assert.equal(dismissed.result.outcome,'completed')
+  assert.deepEqual(await dismissed.retry(),dismissed.result)
+  assert.deepEqual(f.current(),{...before,revision:before.revision + 2,undo:null,preReset:null})
+  assert.deepEqual(f.events,[])
+})
 
 test('Library retains the exact verified older build and boots a title-free SRAM game once',async t => {
   const f = await libraryGame(t,'sram')

@@ -30,7 +30,7 @@ test('one verified action drives the row, footer and dispatch at minimum size', 
     [{action:'Recover'},'Recover','Recover','recovery'],
     [{action:'Adopt save'},'Adopt save','Adopt save','recovery'],
     [resume,'Resume','Resume','play'],
-    [{action:'Saves',slots:[{},null,{},null]},'Saves (2)','Open','saves'],
+    [{action:'Saves',slots:[{},null,{},null]},'Saves (2)','Open','paint'],
     [{action:'Play'},'Play','Play','play'],
     [{action:'Resume'},'Recover','Recover','recovery'],
     [{action:'unknown'},'Recover','Recover','recovery']
@@ -43,6 +43,7 @@ test('one verified action drives the row, footer and dispatch at minimum size', 
     assert.ok(screen.plain.some(line => line.includes('Enter '+verb+' · ')))
     const intent = await press(page,'return')
     assert.equal(intent.kind,kind)
+    if (verb === 'Open') assert.equal(page.model.items[page.model.selected].target,1)
     if (kind === 'play') assert.equal(intent.id,page.selected.replace('/',':'))
     if (preview === resume) {
       assert.equal(intent.ref,preview.ref)
@@ -144,4 +145,110 @@ test('the candidate worker inspects only the selected ROM and never writes to pl
   writeFileSync(path,'changed')
   await press(page,'return')
   await check(page,'Locate')
+})
+
+const slot = n => ({ref:{id:'manual'+n},name:'Map '+n,capturedAt:frame.capturedAt,locked:n === 1})
+const saved = {...resume,slots:[slot(1),slot(2),{...slot(3),damaged:true},slot(4)],
+  undo:slot(5),preReset:slot(6)}
+const cancel = page => page.handle({type:'cancel'})
+function draw(page) {
+  const screen = layout(page.model,{columns:64,rows:20})
+  assert.ok(screen.accepts)
+  page.painted({...screen,visible:true})
+  return screen.plain.join('\n')
+}
+
+test('one expanded game keeps five positions separate from undo and restart',async () => {
+  const page = library({read:() => saved},['Map','Ship'])
+  await page.ready
+  assert.match(draw(page),/→ Saves/)
+  await press(page,'right')
+  assert.match(draw(page),/← Close/)
+  assert.deepEqual(page.model.items.map(item => item.target),
+    [undefined,'automatic',1,2,3,4,'undo','preReset','reset',undefined])
+  await press(page,'down')
+  assert.equal((await press(page,'return')).ref,saved.ref)
+  await press(page,'down')
+  assert.match(draw(page),/Slot 1 \(locked\)/)
+  await press(page,'return')
+  assert.match(draw(page),/Cancel/)
+  assert.equal(page.model.selected,0)
+  await cancel(page)
+  assert.equal(page.model.selected,2)
+  await press(page,'down')
+  await press(page,'down')
+  assert.match(draw(page),/Enter Recover/)
+  const recover = await press(page,'return')
+  assert.equal(recover.kind,'position')
+  assert.deepEqual(recover.command,{action:'recover',number:3})
+  assert.equal(recover.shown.revision,11)
+  await press(page,'left')
+  assert.equal(page.model.selected,0)
+  assert.equal(page.model.total,2)
+  await press(page,'right')
+  await press(page,'down')
+  await cancel(page)
+  assert.equal(page.model.total,2)
+  await press(page,'down')
+  await page.ready
+  assert.equal(page.model.selected,1)
+})
+
+test('manual-only games open occupied slots, never Start fresh, and stale confirmation rechecks', async () => {
+  let revision = 1
+  const page = library({read:() => ({action:'Saves',revision,slots:[null,slot(2),null,null]}),
+    tagFor:() => revision})
+  await page.ready
+  await press(page,'return')
+  assert.deepEqual(page.model.items.map(item => item.target),[undefined,2])
+  assert.doesNotMatch(draw(page),/Start fresh|Automatic/)
+  await press(page,'return')
+  assert.equal(page.owner,'confirm')
+  await press(page,'down')
+  revision++
+  assert.equal((await press(page,'return')).kind,'paint')
+  await page.ready
+  assert.equal(page.model.total,1)
+  await press(page,'return')
+  await press(page,'return')
+  await press(page,'down')
+  const intent = await press(page,'return')
+  assert.equal(intent.shown.revision,2)
+  assert.equal(intent.command.number,2)
+  assert.equal(intent.command.confirmed,'load')
+})
+
+test('restart and reset backup decisions offer cancellation without blocking Undo Load', async () => {
+  const page = library({read:() => ({...saved,slots:saved.slots.map(s => ({...s,locked:true}))})})
+  await page.ready
+  await press(page,'right')
+  for (let i=0;i<6;i++) await press(page,'down')
+  assert.equal(page.model.items[page.model.selected].target,'undo')
+  assert.match(draw(page),/Undo Load/)
+  await press(page,'down')
+  await press(page,'return')
+  assert.match(draw(page),/Restore[\s\S]*Dismiss/)
+  await cancel(page)
+  await press(page,'down')
+  await press(page,'return')
+  assert.match(draw(page),/locked[\s\S]*Cancel[\s\S]*Replace backup only/)
+  assert.equal(page.model.selected,0)
+  await press(page,'return')
+  assert.equal(page.model.items[page.model.selected].target,'reset')
+  await press(page,'return')
+  await press(page,'down')
+  const intent = await press(page,'return')
+  assert.equal(intent.command.action,'reset')
+  assert.equal(intent.command.replaceBackup,true)
+  assert.equal(intent.shown.automatic,resume.ref)
+})
+
+test('Right cannot invent a branch for a new, missing or unverified game', async () => {
+  for (const action of ['Play','Locate','Recover','Adopt save','Busy','Unavailable']) {
+    const page = library({read:() => ({action,slots:saved.slots})})
+    await page.ready
+    await press(page,'right')
+    assert.equal(page.model.total,1)
+    assert.doesNotMatch(draw(page),/→ Saves|Start fresh/)
+  }
 })

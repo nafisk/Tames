@@ -187,11 +187,11 @@ export function candidateLibrary({catalog, system, root = home, lease, build, av
 }
 
 // Only the private composition supplies the candidate settings and save pages.
-export function candidatePages({settingsMenu:openSettings, ...services}) {
+export function candidatePages({settingsMenu:openSettings, positions, ...services}) {
   if (typeof openSettings !== 'function') throw TypeError('Supply a settings page.')
   const pages = libraryActions({...services, guidance:menuGuidance, decorateHome:homeShortcuts,
     setup:({liveBuild = {}}) => menuGuidance.launch(liveBuild)})
-  return {...pages, guidance:menuGuidance, pauseMenu:candidatePauseMenu, shortcuts:menuShortcuts,
+  return {...pages, positions, guidance:menuGuidance, pauseMenu:candidatePauseMenu, shortcuts:menuShortcuts,
     async settingsMenu(options) {
       try { return await openSettings(options) }
       catch { return menuGuidance.settings(options.back) }
