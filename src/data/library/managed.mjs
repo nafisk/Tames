@@ -1,9 +1,10 @@
 import fs from 'node:fs'
 import {randomUUID} from 'node:crypto'
-import {basename, dirname, extname, join, resolve} from 'node:path'
-import {profileFor} from '../../systems/registry.mjs'
+import {basename, dirname, extname, isAbsolute, join, resolve} from 'node:path'
+import {isManagedProofShape} from './catalog-records.mjs'
+import {profileFor, registry as defaultRegistry} from '../../systems/registry.mjs'
 import {checkPrivateDirectory, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
-import {privateDirectory} from '../lock.mjs'
+import {O_NOFOLLOW_ANY, privateDirectory} from '../lock.mjs'
 import {checkGame} from '../../contracts/records.mjs'
 
 function resolvedRoot(root) {
@@ -106,4 +107,91 @@ export function displayNameForPath(filePath) {
   const base = basename(filePath)
   const ext = extname(base)
   return (ext ? base.slice(0, -ext.length) : base).replace(/[\p{Cc}\p{Bidi_Control}]/gu, '').trim()
+}
+
+function mismatch(reason, kind = 'managed-mismatch') {
+  return {kind, verified:false, reason}
+}
+
+// Filesystem aliases matter only for describing an old entry. They never
+// satisfy a proof, even when both names identify the same private file.
+function legacyPath(path, expected) {
+  if (resolve(path) === expected) return true
+  try {
+    const file = fs.statSync(expected,{bigint:true})
+    const other = fs.statSync(path,{bigint:true})
+    return file.isFile() && file.dev === other.dev && file.ino === other.ino
+  } catch { return false }
+}
+
+// Read and identify one private descriptor. Never combine the digest of one
+// file with the device and inode of a later replacement at the same path.
+function inspectManaged(root, game, path, registry, proof) {
+  checkGame(game)
+  if (path === null) return mismatch('missing-path','missing')
+  if (typeof path !== 'string' || !isAbsolute(path)) return mismatch('path')
+  if (!registry.has(game.system)) return mismatch('unsupported','unsupported')
+  const profile = registry.profile(game.system)
+  const realRoot = resolvedRoot(root)
+  const suffix = ['roms',game.system,game.digest + profile.extension]
+  const expected = join(realRoot,...suffix)
+  if (proof === null) {
+    const legacy = resolve(root,...suffix) === resolve(path) || legacyPath(path,expected)
+    return legacy ? mismatch('unproven','legacy') : mismatch('external','external')
+  }
+  if (proof !== undefined && !isManagedProofShape(proof)) return mismatch('invalid-proof')
+  if (path !== expected || (proof && proof.path !== expected)) return mismatch('path')
+  const uid = process.getuid()
+  if (proof && proof.owner !== uid) return mismatch('owner')
+  if (proof && proof.digest !== game.digest) return mismatch('digest')
+
+  let fd
+  try {
+    const requested = fs.lstatSync(resolve(root))
+    if (!requested.isDirectory()) return mismatch('unsafe')
+    const parent = fs.lstatSync(realRoot)
+    if (requested.dev !== parent.dev || requested.ino !== parent.ino) return mismatch('unsafe')
+    if (parent.uid !== uid) return mismatch('owner')
+    if (!parent.isDirectory() || parent.mode & 0o022) return mismatch('unsafe')
+    checkPrivateDirectory(join(realRoot,'roms'))
+    checkPrivateDirectory(dirname(expected))
+    fd = fs.openSync(expected,O_NOFOLLOW_ANY | fs.constants.O_NONBLOCK | fs.constants.O_RDONLY)
+    const stat = fs.fstatSync(fd,{bigint:true})
+    if (!stat.isFile() || stat.nlink !== 1n || stat.mode & 0o077n) return mismatch('unsafe')
+    if (stat.uid !== BigInt(uid)) return mismatch('owner')
+    const device = String(stat.dev), inode = String(stat.ino)
+    if (proof && proof.device !== device) return mismatch('device')
+    if (proof && proof.inode !== inode) return mismatch('inode')
+    if (stat.size < BigInt(profile.minBytes) || stat.size > BigInt(profile.maxBytes)) return mismatch('digest')
+    const bytes = Buffer.alloc(Number(stat.size))
+    for (let offset=0; offset<bytes.length;) {
+      const n = fs.readSync(fd,bytes,offset,bytes.length-offset,offset)
+      if (!n) return mismatch('digest')
+      offset += n
+    }
+    try { checkGame(profile.identify(bytes),game) }
+    catch { return mismatch('digest') }
+    const after = fs.lstatSync(expected,{bigint:true})
+    const current = fs.lstatSync(resolve(root))
+    if (!current.isDirectory() || current.dev !== requested.dev || current.ino !== requested.ino)
+      return mismatch('unsafe')
+    if (after.dev !== stat.dev || after.ino !== stat.ino || after.ctimeNs !== stat.ctimeNs ||
+        after.size !== stat.size || after.nlink !== 1n || !after.isFile()) return mismatch('unsafe')
+    return {kind:'managed', verified:true, reason:'verified',
+      proof:Object.freeze({path:expected, owner:uid, device, inode, digest:game.digest})}
+  } catch (error) {
+    return mismatch(error.code === 'ENOENT' ? 'missing' : 'unsafe')
+  } finally { if (fd !== undefined) fs.closeSync(fd) }
+}
+
+// Capture only for an import whose copy is being committed. A migrated
+// path alone never authorizes this operation.
+export function captureManagedProof(root,game,path,{registry = defaultRegistry} = {}) {
+  const result = inspectManaged(root,game,path,registry)
+  if (!result.verified) throw Object.assign(Error('Cannot verify the managed copy.'),{code:'EIDENTITY'})
+  return result.proof
+}
+
+export function verifyManagedOwnership(root,entry,{registry = defaultRegistry} = {}) {
+  return inspectManaged(root,entry.game,entry.path,registry,entry.managedCopy ?? null)
 }

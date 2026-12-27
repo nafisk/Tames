@@ -3,7 +3,17 @@ import fs from 'node:fs'
 import {join} from 'node:path'
 import {test} from 'node:test'
 import {storageFixture} from '../fixtures/storage.mjs'
-import {libraryEntry, readCatalog, updateCatalog} from '../../src/data/library/catalog.mjs'
+import {randomUUID} from 'node:crypto'
+import {consoleSorts, convertCatalogV1ToV2, decodeCatalogV1, decodeCatalogV2, emptyCatalogV2,
+  encodeCatalogV1, encodeCatalogV2, libraryEntryV2, nextOrdinal, validateCatalogV2} from '../../src/data/library/catalog-records.mjs'
+import {gameKey, libraryEntry, peekCatalog, peekCatalogV2, readCatalog, readCatalogV2, repairCatalog,
+  repairCatalogV2, updateCatalog, updateCatalogV2} from '../../src/data/library/catalog.mjs'
+import {rememberConsoleView, rememberLastPlayableSystem, resolveLastPlayableSystem} from '../../src/data/library/query.mjs'
+import {captureManagedProof, copyManagedRom, verifyManagedOwnership} from '../../src/data/library/managed.mjs'
+import {checksum} from '../../src/contracts/records.mjs'
+import {systemProfile} from '../../src/systems/profile.mjs'
+import {createRegistry, gbaDescriptor, systemDescriptor} from '../../src/systems/registry.mjs'
+import {expectedBuild} from '../../src/systems/mgba/compat.mjs'
 import {lockGame} from '../../src/data/lock.mjs'
 import {hideGame} from '../../src/data/library/activity.mjs'
 import {reserveLaunch, finishLaunch, reservePath, repairLibrary, rebuildRecents} from '../../src/data/launch.mjs'
@@ -448,4 +458,772 @@ test('a pending edit preserves every original when the other copy cannot be reco
     await assert.rejects(updateCatalog(f.dir, () => {}), {code: 'ECATALOG'})
     assert.deepEqual(f.snapshot(), before)
   }
+})
+
+function multiConsoleRegistry() {
+  const gbc = systemProfile({
+    id: 'gbc',
+    model: 'gbc',
+    name: 'Game Boy Color',
+    extension: '.gbc',
+    minBytes: 192,
+    maxBytes: 8 * 1024 * 1024,
+    firmware: 'none',
+    probe(filePath) {
+      const rom = fs.readFileSync(filePath)
+      return {location: filePath, rom, identity: {system: 'gbc', digest: checksum(rom)}}
+    },
+    validate(rom) {
+      if (rom.length < 192) throw RangeError('Short GBC ROM')
+    },
+    fps: 8388608 / 140448,
+    width: 160,
+    height: 144,
+    aspect: 10 / 9,
+    sampleRate: 131072,
+    channels: 2,
+    clock: 'optional',
+    memory: ['none', 'mbc1', 'mbc3', 'mbc5'],
+    bindings: {
+      up: 'up', down: 'down', left: 'left', right: 'right',
+      a: 'z', b: 'x', start: 'return', select: 'backspace'
+    }
+  })
+  const gbcDescriptor = systemDescriptor({
+    profile: gbc,
+    model: 'gbc',
+    factory: 'mgba-gbc',
+    bridge: 'gb-bridge.dylib',
+    builds: [expectedBuild],
+    clockFormat: 'cartridge-v1',
+    memorySizes: {none: [0], mbc1: [8192, 32768], mbc3: [32768], mbc5: [8192, 32768, 131072]}
+  })
+  return createRegistry([gbaDescriptor, gbcDescriptor])
+}
+
+function gbaRom(variant = 0) {
+  const rom = testRom()
+  rom[30000] = variant
+  return rom
+}
+
+function gbaIdentity(rom) {
+  return {system: 'gba', digest: checksum(rom)}
+}
+
+test('v2 catalog envelope round-trips all fields across revisions and keeps v1 format unchanged', async t => {
+  const f = storageFixture(t)
+  const registry = multiConsoleRegistry()
+  assert.deepEqual(peekCatalogV2(f.dir, {registry}), emptyCatalogV2())
+  assert.deepEqual(fs.readdirSync(f.dir), [])
+  assert.deepEqual(await readCatalogV2(f.dir, {registry}), emptyCatalogV2())
+
+  const romA = gbaRom(1)
+  const gameA = gbaIdentity(romA)
+  const managedPath = copyManagedRom(f.dir, gameA, romA)
+  const proofA = captureManagedProof(f.dir, gameA, managedPath, {registry})
+  const gameB = {system: 'gbc', digest: 'b'.repeat(64)}
+  const keyA = gameKey(gameA)
+  const keyB = gameKey(gameB)
+  const importOpA = randomUUID()
+  const importOpB = '0123456789abcdef0123456789abcdef'
+
+  const rev1 = await updateCatalogV2(f.dir, data => {
+    data.nextOrder = 5
+    data.cleared = 1
+    data.lastPlayableSystem = 'gbc'
+    data.entries.push(
+      libraryEntryV2(gameA, managedPath, data.revision + 1, {
+        ordinal: nextOrdinal(data),
+        title: 'Moss Harbor',
+        favorite: true,
+        addedAt: 1700000001000,
+        importId: importOpA,
+        managedCopy: proofA,
+        activity: {order: 2, playedAt: 1700000002000}
+      })
+    )
+    data.entries.push(
+      libraryEntryV2(gameB, '/external/Night.gbc', data.revision + 1, {
+        ordinal: nextOrdinal(data),
+        title: 'Night Freight',
+        addedAt: null,
+        importId: importOpB,
+        managedCopy: null,
+        activity: {order: 4, playedAt: 1700000004000}
+      })
+    )
+    data.target = {key: keyA, order: 2}
+    data.views = {
+      gba: {sort: 'recently-added', selectedKey: keyA, scroll: 3},
+      gbc: {sort: 'alphabetical', selectedKey: keyB, scroll: 0}
+    }
+  }, {registry})
+
+  assert.equal(rev1.version, 2)
+  assert.equal(rev1.revision, 1)
+  assert.equal(rev1.parent, null)
+  assert.equal(rev1.nextOrder, 5)
+  assert.equal(rev1.cleared, 1)
+  assert.deepEqual(rev1.target, {key: keyA, order: 2})
+  assert.equal(rev1.lastPlayableSystem, 'gbc')
+  assert.equal(rev1.entries[0].importId, importOpA)
+  assert.equal(rev1.entries[0].ordinal, 1)
+  assert.equal(rev1.entries[0].addedAt, 1700000001000)
+  assert.deepEqual(rev1.entries[0].managedCopy, proofA)
+  assert.equal(rev1.entries[1].importId, importOpB)
+  assert.equal(rev1.entries[1].ordinal, 2)
+  assert.equal(rev1.entries[1].addedAt, null)
+  assert.deepEqual(rev1.views, {
+    gba: {sort: 'recently-added', selectedKey: keyA, scroll: 3},
+    gbc: {sort: 'alphabetical', selectedKey: keyB, scroll: 0}
+  })
+  paired(f.dir)
+  const rev1Bytes = fs.readFileSync(join(f.dir, 'library.json'))
+  assert.deepEqual(decodeCatalogV2(rev1Bytes, {registry}), rev1)
+  assert.deepEqual(peekCatalogV2(f.dir, {registry}), rev1)
+  assert.deepEqual(await readCatalogV2(f.dir, {registry}), rev1)
+
+  // No-op update leaves revision unchanged.
+  assert.deepEqual(await updateCatalogV2(f.dir, () => false, {registry}), rev1)
+
+  // Retire the import operation ID in revision 2 while retaining persistent ownership proof.
+  const gameC = {system: 'gba', digest: 'c'.repeat(64)}
+  const rev2 = await updateCatalogV2(f.dir, data => {
+    data.entries[0].importId = null
+    data.entries[1].importId = null
+    data.cleared = 2
+    data.target = {key: keyB, order: 4}
+    data.entries.push(libraryEntryV2(gameC, '/external/Third.gba', data.revision + 1, {
+      ordinal: nextOrdinal(data),
+      title: 'Third Light',
+      addedAt: 1700000005000
+    }))
+  }, {expectedRevision: 1, registry})
+
+  assert.equal(rev2.revision, 2)
+  assert.equal(rev2.parent, checksum(rev1Bytes))
+  assert.equal(rev2.entries[0].importId, null)
+  assert.deepEqual(rev2.entries[0].managedCopy, proofA)
+  assert.equal(rev2.entries[2].visibility, 2)
+  assert.equal(rev2.entries[2].ordinal, 3)
+  assert.deepEqual(peekCatalogV2(f.dir, {registry}), rev2)
+  assert.deepEqual(await readCatalogV2(f.dir, {registry}), rev2)
+  paired(f.dir)
+
+  await assert.rejects(
+    updateCatalogV2(f.dir, () => {}, {expectedRevision: 1, registry}),
+    {code: 'ESTALE'}
+  )
+
+  // Installed v1 readers/writers must reject v2 envelopes without touching the copy.
+  const v2Snapshot = f.snapshot()
+  assert.throws(() => peekCatalog(f.dir), {code: 'ECATALOG'})
+  await assert.rejects(readCatalog(f.dir), {code: 'ECATALOG'})
+  await assert.rejects(updateCatalog(f.dir, () => {}), {code: 'ECATALOG'})
+  await assert.rejects(repairCatalog(f.dir), {code: 'ECATALOG'})
+  assert.deepEqual(f.snapshot(), v2Snapshot)
+
+  // Installed v1 format remains version 1 and v2 readers reject v1 copies unchanged.
+  const v1Dir = await catalogFixture(t)
+  const v1Record = peekCatalog(v1Dir.dir)
+  assert.equal(v1Record.version, 1)
+  const v1Snapshot = v1Dir.snapshot()
+  assert.throws(() => peekCatalogV2(v1Dir.dir), {code: 'ECATALOG'})
+  await assert.rejects(readCatalogV2(v1Dir.dir), {code: 'ECATALOG'})
+  await assert.rejects(updateCatalogV2(v1Dir.dir, () => {}), {code: 'ECATALOG'})
+  await assert.rejects(repairCatalogV2(v1Dir.dir), {code: 'ECATALOG'})
+  assert.deepEqual(v1Dir.snapshot(), v1Snapshot)
+})
+
+test('v1 to v2 conversion preserves metadata, compatible views and never fabricates ownership proof', async t => {
+  const f = storageFixture(t)
+  const romA = gbaRom(2)
+  const gameA = gbaIdentity(romA)
+  const managedPath = copyManagedRom(f.dir, gameA, romA)
+  const gameB = game('b')
+  const gameC = game('c')
+  const keyA = gameKey(gameA)
+  const keyB = gameKey(gameB)
+
+  await updateCatalog(f.dir, data => {
+    const a = libraryEntry(gameA, managedPath, data.revision + 1)
+    a.title = 'Moss Harbor'
+    a.favorite = true
+    a.activity = {order: 8, playedAt: 1700000000000}
+    a.legacy = {checkpoint: '3'.repeat(64), battery: '4'.repeat(64), status: 'registered', revision: 5}
+    const b = libraryEntry(gameB, '/external/Hidden.gba', data.revision + 1)
+    b.title = 'Hidden Tide'
+    b.activity = {order: 4, playedAt: 1699999000000}
+    data.entries.push(a, b)
+    data.nextOrder = 9
+    data.cleared = 2
+    data.target = {key: keyA, order: 8}
+    data.legacyPointer = {hash: '1'.repeat(64), disposition: 'demo', demoDigest: '2'.repeat(64)}
+    data.views = {
+      library: {selected: keyA, scroll: 7},
+      favorites: {selected: keyA, scroll: 1},
+      alphabetical: {selected: keyB, scroll: 2}
+    }
+  })
+  const v1 = await updateCatalog(f.dir, data => {
+    data.entries[1].hidden = true
+    data.entries[1].visibility = data.revision + 1
+    const c = libraryEntry(gameC, null, data.revision + 1)
+    c.legacy = {checkpoint: null, battery: '5'.repeat(64), status: 'locate', revision: 0}
+    data.entries.push(c)
+  })
+
+  const v1Bytes = encodeCatalogV1(v1)
+  assert.deepEqual(decodeCatalogV1(v1Bytes), v1)
+  const v2 = convertCatalogV1ToV2(v1)
+
+  assert.equal(v2.version, 2)
+  assert.equal(v2.revision, v1.revision + 1)
+  assert.equal(v2.parent, checksum(v1Bytes))
+  assert.equal(v2.nextOrder, 9)
+  assert.equal(v2.cleared, 2)
+  assert.deepEqual(v2.target, {key: keyA, order: 8})
+  assert.equal(v2.lastPlayableSystem, 'gba')
+  assert.deepEqual(v2.legacyPointer, v1.legacyPointer)
+  assert.deepEqual(v2.views, {gba: {sort: 'last-played', selectedKey: keyA, scroll: 7}})
+
+  assert.equal(v2.entries.length, 3)
+  assert.deepEqual(v2.entries.map(row => row.ordinal), [1, 2, 3])
+  assert.deepEqual(v2.entries.map(row => row.addedAt), [null, null, null])
+  assert.deepEqual(v2.entries.map(row => row.importId), [null, null, null])
+  assert.deepEqual(v2.entries.map(row => row.managedCopy), [null, null, null])
+  assert.equal(v2.entries[0].favorite, true)
+  assert.deepEqual(v2.entries[0].legacy, v1.entries[0].legacy)
+  assert.equal(v2.entries[0].visibility, 1)
+  assert.equal(v2.entries[1].hidden, true)
+  assert.equal(v2.entries[1].visibility, 2)
+  assert.equal(v2.entries[2].path, null)
+  assert.deepEqual(v2.entries[2].legacy, v1.entries[2].legacy)
+
+  assert.deepEqual(decodeCatalogV2(encodeCatalogV2(v2)), v2)
+
+  // Legacy materialized copy in roms/gba lacks persistent ownership proof.
+  assert.deepEqual(verifyManagedOwnership(f.dir, v2.entries[0]), {
+    kind: 'legacy',
+    verified: false,
+    reason: 'unproven'
+  })
+
+  // Compatible alphabetical-only v1 view preserves alphabetical sort.
+  const alphaV1 = structuredClone(v1)
+  alphaV1.views = {alphabetical: {selected: keyA, scroll: 4}}
+  const alphaV2 = convertCatalogV1ToV2(alphaV1)
+  assert.deepEqual(alphaV2.views, {gba: {sort: 'alphabetical', selectedKey: keyA, scroll: 4}})
+
+  // Empty v1 record converts cleanly to empty v2 record.
+  assert.deepEqual(convertCatalogV1ToV2(peekCatalog(join(f.root, 'missing-empty'))), emptyCatalogV2())
+})
+
+test('v2 catalog rejects unknown formats, corrupt envelopes and conflicting mirrors', async t => {
+  const f = storageFixture(t)
+  const gameA = game('a')
+  const gameB = game('b')
+  const rev1 = await updateCatalogV2(f.dir, data => {
+    data.entries.push(libraryEntryV2(gameA, '/external/a.gba', data.revision + 1, {ordinal: 1}))
+  })
+  const rev1Bytes = fs.readFileSync(join(f.dir, 'library.json'))
+  const rev2 = await updateCatalogV2(f.dir, data => {
+    data.entries.push(libraryEntryV2(gameB, '/external/b.gba', data.revision + 1, {ordinal: 2}))
+  })
+  const rev2Bytes = fs.readFileSync(join(f.dir, 'library.json'))
+  assert.equal(rev1.revision, 1)
+  assert.equal(rev2.revision, 2)
+
+  // Unknown versions and malformed envelopes are rejected by decodeCatalogV2.
+  for (const badVersion of [0, 1, 3, 99, '2', null]) {
+    const mutated = {...rev1, version: badVersion}
+    const raw = Buffer.from(JSON.stringify({record: mutated, checksum: checksum(JSON.stringify(mutated))}))
+    assert.throws(() => decodeCatalogV2(raw), {code: 'ECATALOG'})
+  }
+  assert.throws(() => decodeCatalogV2('not-a-buffer'), {code: 'ECATALOG'})
+  assert.throws(() => decodeCatalogV2(Buffer.alloc((16 << 20) + 1)), {code: 'ECATALOG'})
+  assert.throws(() => decodeCatalogV2(Buffer.from(JSON.stringify({record: rev1, checksum: checksum(JSON.stringify(rev1)), extra: 1}))), {code: 'ECATALOG'})
+  assert.throws(() => decodeCatalogV2(Buffer.from(JSON.stringify({record: rev1, checksum: checksum(JSON.stringify(rev1))}, null, 2))), {code: 'ECATALOG'})
+  const dupKeyRaw = rev1Bytes.toString('utf8').replace('"version":2', '"version":2,"version":2')
+  assert.throws(() => decodeCatalogV2(Buffer.from(dupKeyRaw)), {code: 'ECATALOG'})
+  const flipped = Buffer.from(rev1Bytes)
+  flipped[flipped.length - 5] ^= 1
+  assert.throws(() => decodeCatalogV2(flipped), {code: 'ECATALOG'})
+
+  // Build diverged rev2, v1 and unknown v3 payloads for mirror-conflict tests.
+  const otherDir = storageFixture(t)
+  await updateCatalogV2(otherDir.dir, data => {
+    data.entries.push(libraryEntryV2(game('c'), '/external/c.gba', data.revision + 1, {ordinal: 1}))
+  })
+  await updateCatalogV2(otherDir.dir, data => {
+    data.entries.push(libraryEntryV2(game('d'), '/external/d.gba', data.revision + 1, {ordinal: 2}))
+  })
+  const divergedRev2Bytes = fs.readFileSync(join(otherDir.dir, 'library.json'))
+
+  const v1Source = await catalogFixture(t)
+  const v1Bytes = fs.readFileSync(join(v1Source.dir, 'library.json'))
+  const unknownV3 = {...rev2, version: 3}
+  const v3Bytes = Buffer.from(JSON.stringify({record: unknownV3, checksum: checksum(JSON.stringify(unknownV3))}))
+
+  const conflicts = [
+    ['rev2-vs-rev1', rev2Bytes, rev1Bytes],
+    ['diverged-same-rev', rev2Bytes, divergedRev2Bytes],
+    ['v1-primary-v2-mirror', v1Bytes, rev2Bytes],
+    ['v2-primary-v1-mirror', rev2Bytes, v1Bytes],
+    ['v3-primary-v2-mirror', v3Bytes, rev2Bytes],
+    ['foreign-header', JSON.stringify({version:3, games:[]}), rev2Bytes],
+    ['lone-primary-corrupt-mirror', rev2Bytes, 'corrupt-mirror']
+  ]
+
+  for (const [label, primary, mirror] of conflicts) {
+    fs.writeFileSync(join(f.dir, 'library.json'), primary)
+    fs.writeFileSync(join(f.dir, 'library.backup.json'), mirror)
+    const before = f.snapshot()
+    await assert.rejects(repairCatalog(f.dir), {code:'ECATALOG'}, label + ' v1 repair')
+    assert.throws(() => peekCatalogV2(f.dir), {code: 'ECATALOG'}, label + ' peek')
+    await assert.rejects(readCatalogV2(f.dir), {code: 'ECATALOG'}, label + ' read')
+    await assert.rejects(updateCatalogV2(f.dir, () => {}), {code: 'ECATALOG'}, label + ' update')
+    await assert.rejects(repairCatalogV2(f.dir), {code: 'ECATALOG'}, label + ' repair')
+    assert.deepEqual(f.snapshot(), before, label + ' preserved')
+  }
+
+  for (const foreign of [v1Bytes,v3Bytes]) {
+    fs.writeFileSync(join(f.dir,'library.json'),rev1Bytes)
+    fs.writeFileSync(join(f.dir,'library.backup.json'),rev1Bytes)
+    fs.writeFileSync(join(f.dir,'catalog.pending.json'),foreign,{mode:0o600})
+    const before = f.snapshot()
+    await assert.rejects(readCatalogV2(f.dir),{code:'ECATALOG'})
+    await assert.rejects(repairCatalogV2(f.dir),{code:'ECATALOG'})
+    assert.deepEqual(f.snapshot(),before)
+  }
+
+  // Valid pending with diverged mirror must be rejected without mutating files.
+  fs.writeFileSync(join(f.dir, 'library.json'), rev1Bytes, {mode: 0o600})
+  fs.writeFileSync(join(f.dir, 'library.backup.json'), divergedRev2Bytes, {mode: 0o600})
+  fs.writeFileSync(join(f.dir, 'catalog.pending.json'), rev2Bytes, {mode: 0o600})
+  const pendingConflict = f.snapshot()
+  assert.throws(() => peekCatalogV2(f.dir), {code: 'ECATALOG'})
+  await assert.rejects(readCatalogV2(f.dir), {code: 'ECATALOG'})
+  assert.deepEqual(f.snapshot(), pendingConflict)
+
+  // Valid pending over matching parent mirrors replays on readCatalogV2, never on peekCatalogV2.
+  fs.writeFileSync(join(f.dir, 'library.backup.json'), rev1Bytes, {mode: 0o600})
+  assert.throws(() => peekCatalogV2(f.dir), {code: 'ECATALOG'})
+  assert.ok(fs.existsSync(join(f.dir, 'catalog.pending.json')))
+  const replayed = await readCatalogV2(f.dir)
+  assert.deepEqual(replayed, rev2)
+  paired(f.dir)
+
+  // Bit-rot in primary with intact v2 mirror is rejected by read/peek and fixed by repairCatalogV2.
+  fs.writeFileSync(join(f.dir, 'library.json'), 'broken-primary', {mode: 0o600})
+  assert.throws(() => peekCatalogV2(f.dir), {code: 'ECATALOG'})
+  await assert.rejects(readCatalogV2(f.dir), {code: 'ECATALOG'})
+  const repaired = await repairCatalogV2(f.dir)
+  assert.deepEqual(repaired, rev2)
+  paired(f.dir)
+  const savedDamage = fs.readdirSync(f.dir).find(name => name.startsWith('library.json.damaged-'))
+  assert.equal(fs.readFileSync(join(f.dir, savedDamage), 'utf8'), 'broken-primary')
+
+  // Changing just one byte of the version leaves the original v2 checksum.
+  const flippedVersion = Buffer.from(rev2Bytes.toString().replace('"version":2','"version":3'))
+  fs.writeFileSync(join(f.dir,'library.json'),flippedVersion)
+  await assert.rejects(readCatalogV2(f.dir),{code:'ECATALOG'})
+  assert.deepEqual(await repairCatalogV2(f.dir),rev2)
+  const damaged = fs.readdirSync(f.dir).filter(name => name.startsWith('library.json.damaged-'))
+  assert.ok(damaged.some(name => fs.readFileSync(join(f.dir,name)).equals(flippedVersion)))
+
+  // Read-only 0400 catalog.lock stays peekable; 0644, missing lock and lost copies fail closed.
+  const lockPath = join(f.dir, 'catalog.lock')
+  const marker = fs.readFileSync(lockPath)
+  fs.truncateSync(lockPath)
+  const incomplete = f.snapshot()
+  assert.throws(() => peekCatalogV2(f.dir), {code:'ECATALOG'})
+  await assert.rejects(readCatalogV2(f.dir), {code:'ECATALOG'})
+  await assert.rejects(updateCatalogV2(f.dir,() => {}), {code:'ECATALOG'})
+  await assert.rejects(repairCatalogV2(f.dir), {code:'ECATALOG'})
+  assert.deepEqual(f.snapshot(),incomplete)
+  fs.writeFileSync(join(f.dir,'library.json'),rev1Bytes)
+  fs.writeFileSync(join(f.dir,'library.backup.json'),rev1Bytes)
+  fs.writeFileSync(join(f.dir,'catalog.pending.json'),rev2Bytes,{mode:0o600})
+  const late = f.snapshot()
+  await assert.rejects(readCatalogV2(f.dir),{code:'ECATALOG'})
+  await assert.rejects(repairCatalogV2(f.dir),{code:'ECATALOG'})
+  assert.deepEqual(f.snapshot(),late)
+  fs.writeFileSync(lockPath,marker)
+  assert.deepEqual(await readCatalogV2(f.dir),rev2)
+  fs.chmodSync(lockPath, 0o400)
+  assert.deepEqual(peekCatalogV2(f.dir), rev2)
+  fs.chmodSync(lockPath, 0o644)
+  assert.throws(() => peekCatalogV2(f.dir), {code: 'ECATALOG'})
+  fs.chmodSync(lockPath, 0o600)
+  const savedLock = join(f.root, 'saved-catalog.lock')
+  fs.renameSync(lockPath, savedLock)
+  assert.throws(() => peekCatalogV2(f.dir), {code: 'ECATALOG'})
+  await assert.rejects(readCatalogV2(f.dir), {code: 'ECATALOG'})
+  fs.renameSync(savedLock, lockPath)
+  fs.unlinkSync(join(f.dir, 'library.json'))
+  fs.unlinkSync(join(f.dir, 'library.backup.json'))
+  assert.throws(() => peekCatalogV2(f.dir), {code: 'ECATALOG'})
+  await assert.rejects(readCatalogV2(f.dir), {code: 'ECATALOG'})
+})
+
+test('v2 catalog rejects malformed values across every envelope, entry, proof and view field', async t => {
+  const f = storageFixture(t)
+  const registry = multiConsoleRegistry()
+  const romA = gbaRom(3)
+  const gameA = gbaIdentity(romA)
+  const managedPath = copyManagedRom(f.dir, gameA, romA)
+  const proofA = captureManagedProof(f.dir, gameA, managedPath, {registry})
+  const gameB = {system: 'gbc', digest: 'b'.repeat(64)}
+  const keyA = gameKey(gameA)
+  const keyB = gameKey(gameB)
+
+  const base = await updateCatalogV2(f.dir, data => {
+    data.nextOrder = 4
+    data.cleared = 1
+    data.lastPlayableSystem = 'gba'
+    data.entries.push(
+      libraryEntryV2(gameA, managedPath, data.revision + 1, {
+        ordinal: 1,
+        title: 'Valid One',
+        addedAt: 1700000000000,
+        importId: randomUUID(),
+        managedCopy: proofA,
+        activity: {order: 2, playedAt: 1700000001000}
+      }),
+      libraryEntryV2(gameB, '/external/b.gbc', data.revision + 1, {
+        ordinal: 2,
+        title: 'Valid Two',
+        activity: {order: 3, playedAt: 1700000002000}
+      })
+    )
+    data.target = {key: keyA, order: 2}
+    data.views = {gba: {sort: 'last-played', selectedKey: keyA, scroll: 0}}
+  }, {registry})
+
+  const before = f.snapshot()
+  const badEdits = [
+    data => { data.version = 1 },
+    data => { data.version = 3 },
+    data => { data.extra = true },
+    data => { data.nextOrder = 0 },
+    data => { data.cleared = 4 },
+    data => { data.cleared = -1 },
+    data => { data.lastPlayableSystem = '' },
+    data => { data.lastPlayableSystem = 'GBA' },
+    data => { data.lastPlayableSystem = '../gba' },
+    data => { data.lastPlayableSystem = 'library' },
+    data => { data.target = {key: 'gba/' + 'f'.repeat(64), order: 2} },
+    data => { data.entries[0].hidden = true },
+    data => { data.target = {key: keyA, order: 1} },
+    data => { data.target = {key: keyA, order: 3} },
+    data => { data.entries.push(structuredClone(data.entries[0])) },
+    data => { data.entries[0].game.digest = 'bad' },
+    data => { data.entries[1].path = null },
+    data => { data.entries[1].path = '../relative.gbc' },
+    data => { data.entries[0].title = '' },
+    data => { data.entries[0].title = 'bad\0title' },
+    data => { data.entries[0].favorite = 1 },
+    data => { data.entries[0].hidden = 'no' },
+    data => { data.entries[0].visibility = 0 },
+    data => { data.entries[0].visibility = 99 },
+    data => { data.entries[0].ordinal = 0 },
+    data => { data.entries[0].ordinal = 1.5 },
+    data => { data.entries[1].ordinal = 1 },
+    data => { data.entries[0].addedAt = -1 },
+    data => { data.entries[0].addedAt = 8640000000000001 },
+    data => { data.entries[0].addedAt = '2026-01-01' },
+    data => { data.entries[1].importId = data.entries[0].importId },
+    data => { data.entries[0].importId = '' },
+    data => { data.entries[0].importId = 'not-a-valid-op-id' },
+    data => { data.entries[0].importId = '0123456789ABCDEF0123456789ABCDEF' },
+    data => { data.entries[1].activity = {order: 2, playedAt: 100} },
+    data => { data.entries[1].activity = {order: 4, playedAt: 100} },
+    data => { data.entries[0].managedCopy.extra = 1 },
+    data => { data.entries[0].managedCopy.path = '/external/a.gba' },
+    data => { data.entries[0].path = '/external/a.gba' },
+    data => {
+      data.entries[0].path = '/external/a.gba'
+      data.entries[0].managedCopy.path = '/external/a.gba'
+    },
+    data => {
+      const bad = '/private/var/root/roms/gba/../gba/' + gameA.digest + '.gba'
+      data.entries[0].path = bad
+      data.entries[0].managedCopy.path = bad
+    },
+    data => {
+      const wrongExt = managedPath.slice(0, -4) + '.gbc'
+      data.entries[0].path = wrongExt
+      data.entries[0].managedCopy.path = wrongExt
+    },
+    data => { data.entries[0].managedCopy.owner = -1 },
+    data => { data.entries[0].managedCopy.owner = '501' },
+    data => { data.entries[0].managedCopy.owner = 0x100000000 },
+    data => { data.entries[0].managedCopy.device = 16777233 },
+    data => { data.entries[0].managedCopy.device = '01' },
+    data => { data.entries[0].managedCopy.device = '18446744073709551616' },
+    data => { data.entries[0].managedCopy.inode = '0' },
+    data => { data.entries[0].managedCopy.inode = 12345 },
+    data => { data.entries[0].managedCopy.inode = '0123' },
+    data => { data.entries[0].managedCopy.digest = 'f'.repeat(64) },
+    data => {
+      const gbcManaged = join(fs.realpathSync(f.dir), 'roms', 'gbc', gameB.digest + '.gbc')
+      data.entries[1].path = gbcManaged
+      data.entries[1].managedCopy = {...proofA, path: gbcManaged, digest: gameB.digest}
+    },
+    data => { data.views = {library: {sort: 'last-played', selectedKey: null, scroll: 0}} },
+    data => { data.views = {gba: {selected: keyA, scroll: 0}} },
+    data => { data.views = {gba: {sort: 'recent', selectedKey: keyA, scroll: 0}} },
+    data => { data.views = {gba: {sort: 'last-played', selectedKey: keyB, scroll: 0}} },
+    data => { data.views = {gba: {sort: 'last-played', selectedKey: 'gba/' + 'f'.repeat(64), scroll: 0}} },
+    data => { data.views = {gba: {sort: 'last-played', selectedKey: keyA, scroll: -1}} },
+    data => { data.views = {gba: {sort: 'last-played', selectedKey: keyA, scroll: 50001}} },
+    data => { data.entries[1].legacy = {checkpoint: '1'.repeat(64), battery: null, status: 'registered', revision: 1} },
+    data => { data.legacyPointer = {hash: '1'.repeat(64), disposition: 'resumed', demoDigest: '2'.repeat(64)} },
+    async () => {}
+  ]
+
+  for (const edit of badEdits) {
+    await assert.rejects(updateCatalogV2(f.dir, edit, {registry}))
+  }
+  assert.deepEqual(f.snapshot(), before)
+
+  // Direct pure validator checks on revision and parent constraints.
+  assert.throws(() => validateCatalogV2({...base, revision: 0}), {code: 'ECATALOG'})
+  assert.throws(() => validateCatalogV2({...base, revision: 1, parent: 'a'.repeat(64)}), {code: 'ECATALOG'})
+  assert.throws(() => validateCatalogV2({...base, revision: 2, parent: null}), {code: 'ECATALOG'})
+  assert.throws(() => validateCatalogV2({...base, revision: 2, parent: 'A'.repeat(64)}), {code: 'ECATALOG'})
+})
+
+test('persistent managed copy ownership proof distinguishes path, owner, device, inode, digest, legacy and external files', async t => {
+  const f = storageFixture(t)
+  const rom = gbaRom(7)
+  const romGame = gbaIdentity(rom)
+  const managedPath = copyManagedRom(f.dir, romGame, rom)
+  const proof = captureManagedProof(f.dir, romGame, managedPath)
+
+  // Commit with importId, then retire importId in a second revision.
+  await updateCatalogV2(f.dir, data => {
+    data.entries.push(libraryEntryV2(romGame, managedPath, data.revision + 1, {
+      ordinal: 1,
+      title: 'Owned Copy',
+      addedAt: 1700000000000,
+      importId: randomUUID(),
+      managedCopy: proof
+    }))
+  })
+  const retired = await updateCatalogV2(f.dir, data => {
+    data.entries[0].importId = null
+  })
+  const committed = retired.entries[0]
+  assert.equal(committed.importId, null)
+  assert.deepEqual(committed.managedCopy, proof)
+
+  // Neither a directory alias nor a second path to the same inode proves ownership.
+  const alias = join(f.root,'alias')
+  fs.symlinkSync(f.dir,alias)
+  assert.throws(() => captureManagedProof(alias,romGame,managedPath),{code:'EIDENTITY'})
+  assert.equal(verifyManagedOwnership(alias,committed).verified,false)
+  const oldEntry = {...committed, path:join(alias,'roms','gba',romGame.digest+'.gba'), managedCopy:null}
+  assert.deepEqual(verifyManagedOwnership(f.dir,oldEntry),{kind:'legacy',verified:false,reason:'unproven'})
+
+  // 1. Verified managed copy survives journal retirement.
+  assert.deepEqual(verifyManagedOwnership(f.dir, committed), {
+    kind: 'managed',
+    verified: true,
+    reason: 'verified',
+    proof
+  })
+
+  // 2. Path mismatch (same relative ROM copied under a different root).
+  const other = storageFixture(t)
+  copyManagedRom(other.dir, romGame, rom)
+  assert.deepEqual(verifyManagedOwnership(other.dir, committed), {
+    kind: 'managed-mismatch',
+    verified: false,
+    reason: 'path'
+  })
+
+  // 3. Owner mismatch (recorded UID differs from current owner).
+  const wrongOwner = {...committed, managedCopy: {...proof, owner: process.getuid() + 1}}
+  assert.deepEqual(verifyManagedOwnership(f.dir, wrongOwner), {
+    kind: 'managed-mismatch',
+    verified: false,
+    reason: 'owner'
+  })
+
+  // 4. Device mismatch (recorded device ID differs from filesystem device).
+  const wrongDevice = {...committed, managedCopy: {...proof, device: (BigInt(proof.device) + 1n).toString()}}
+  assert.deepEqual(verifyManagedOwnership(f.dir, wrongDevice), {
+    kind: 'managed-mismatch',
+    verified: false,
+    reason: 'device'
+  })
+
+  // 5. Inode mismatch (byte-identical replacement on a new inode).
+  const beforeStat = fs.lstatSync(managedPath, {bigint: true})
+  const replacementTemp = join(fs.realpathSync(f.dir), 'roms', 'gba', '.replace-' + randomUUID() + '.gba')
+  fs.writeFileSync(replacementTemp, rom, {mode: 0o600})
+  fs.renameSync(replacementTemp, managedPath)
+  const replacedStat = fs.lstatSync(managedPath, {bigint: true})
+  assert.notEqual(replacedStat.ino, beforeStat.ino)
+  assert.deepEqual(verifyManagedOwnership(f.dir, committed), {
+    kind: 'managed-mismatch',
+    verified: false,
+    reason: 'inode'
+  })
+
+  // 6. Digest mismatch on the exact same inode (in-place byte change and in-place truncation).
+  const freshProof = captureManagedProof(f.dir, romGame, managedPath)
+  const freshEntry = {...committed, managedCopy: freshProof}
+  assert.equal(verifyManagedOwnership(f.dir, freshEntry).verified, true)
+  const modifiedRom = Buffer.from(rom)
+  modifiedRom[30000] ^= 1
+  const fd = fs.openSync(managedPath, 'r+')
+  try {
+    fs.writeSync(fd, modifiedRom, 0, modifiedRom.length, 0)
+    fs.ftruncateSync(fd, modifiedRom.length)
+  } finally { fs.closeSync(fd) }
+  const afterModifyStat = fs.lstatSync(managedPath, {bigint: true})
+  assert.equal(afterModifyStat.dev, replacedStat.dev)
+  assert.equal(afterModifyStat.ino, replacedStat.ino)
+  assert.deepEqual(verifyManagedOwnership(f.dir, freshEntry), {
+    kind: 'managed-mismatch',
+    verified: false,
+    reason: 'digest'
+  })
+  assert.equal(verifyManagedOwnership(f.dir,freshEntry,{verifyDigest:false}).verified,false)
+  assert.equal(verifyManagedOwnership(f.dir,{...freshEntry,managedCopy:false}).verified,false)
+  const truncFd = fs.openSync(managedPath, 'r+')
+  try { fs.ftruncateSync(truncFd, 16) }
+  finally { fs.closeSync(truncFd) }
+  assert.deepEqual(verifyManagedOwnership(f.dir, freshEntry), {
+    kind: 'managed-mismatch',
+    verified: false,
+    reason: 'digest'
+  })
+
+  // Restore original bytes in place so freshProof matches again, then check unsafe and missing states.
+  const restoreFd = fs.openSync(managedPath, 'r+')
+  try {
+    fs.writeSync(restoreFd, rom, 0, rom.length, 0)
+    fs.ftruncateSync(restoreFd, rom.length)
+  } finally { fs.closeSync(restoreFd) }
+  assert.equal(verifyManagedOwnership(f.dir, freshEntry).verified, true)
+
+  fs.chmodSync(managedPath, 0o644)
+  assert.deepEqual(verifyManagedOwnership(f.dir, freshEntry), {
+    kind: 'managed-mismatch',
+    verified: false,
+    reason: 'unsafe'
+  })
+  fs.chmodSync(managedPath, 0o600)
+
+  const hardlink = join(f.root, 'linked.gba')
+  fs.linkSync(managedPath, hardlink)
+  assert.deepEqual(verifyManagedOwnership(f.dir,{...freshEntry,path:hardlink,managedCopy:null}),
+    {kind:'legacy',verified:false,reason:'unproven'})
+  assert.deepEqual(verifyManagedOwnership(f.dir, freshEntry), {
+    kind: 'managed-mismatch',
+    verified: false,
+    reason: 'unsafe'
+  })
+  fs.unlinkSync(hardlink)
+
+  // 7. Legacy unproven copy at the managed path (identical bytes, private perms, no committed proof).
+  const legacyNoProof = {...committed, managedCopy: null}
+  assert.deepEqual(verifyManagedOwnership(f.dir, legacyNoProof), {
+    kind: 'legacy',
+    verified: false,
+    reason: 'unproven'
+  })
+
+  // 8. External file (identical bytes outside roms/, no committed proof).
+  const externalPath = join(f.root, 'External.gba')
+  fs.writeFileSync(externalPath, rom, {mode: 0o600})
+  const externalEntry = {...committed, path: externalPath, managedCopy: null}
+  assert.deepEqual(verifyManagedOwnership(f.dir, externalEntry), {
+    kind: 'external',
+    verified: false,
+    reason: 'external'
+  })
+  assert.throws(() => captureManagedProof(f.dir, romGame, externalPath), {code: 'EIDENTITY'})
+
+  // 9. Missing file, symlink replacement and locate-only entry (path === null).
+  fs.unlinkSync(managedPath)
+  assert.deepEqual(verifyManagedOwnership(f.dir, freshEntry), {
+    kind: 'managed-mismatch',
+    verified: false,
+    reason: 'missing'
+  })
+  fs.symlinkSync(externalPath, managedPath)
+  assert.deepEqual(verifyManagedOwnership(f.dir, freshEntry), {
+    kind: 'managed-mismatch',
+    verified: false,
+    reason: 'unsafe'
+  })
+  const missingPathEntry = libraryEntryV2(romGame, null, 1, {
+    ordinal: 2,
+    legacy: {checkpoint: null, battery: '9'.repeat(64), status: 'locate', revision: 0}
+  })
+  assert.deepEqual(verifyManagedOwnership(f.dir, missingPathEntry), {
+    kind: 'missing',
+    verified: false,
+    reason: 'missing-path'
+  })
+})
+
+test('per-console views persist independently without changing activity', async t => {
+  const f = storageFixture(t)
+  const registry = multiConsoleRegistry()
+  const gbaExternal1 = game('a'), gbcGame = {system:'gbc',digest:'a'.repeat(64)}
+  const initial = await updateCatalogV2(f.dir, data => {
+    data.entries.push(libraryEntryV2(gbaExternal1,'/example/A.gba',1,{ordinal:1}),
+      libraryEntryV2(gbcGame,'/example/A.gbc',1,{ordinal:2}))
+  },{registry})
+  assert.deepEqual(consoleSorts,['last-played','recently-added','alphabetical'])
+  assert.equal(resolveLastPlayableSystem(initial,{registry}),'gba')
+  const beforeActivity = initial.entries.map(row => row.activity)
+  const afterGbaView = await rememberConsoleView(f.dir, 'gba', {
+    sort: 'recently-added',
+    selectedKey: gameKey(gbaExternal1),
+    scroll: 1
+  }, {registry})
+  // Repeating identical view update is a no-op.
+  const sameGbaView = await rememberConsoleView(f.dir, 'gba', {
+    sort: 'recently-added',
+    selectedKey: gameKey(gbaExternal1),
+    scroll: 1
+  }, {registry})
+  assert.equal(sameGbaView.revision, afterGbaView.revision)
+
+  await rememberConsoleView(f.dir, 'gbc', {
+    sort: 'alphabetical',
+    selectedKey: gameKey(gbcGame),
+    scroll: 0
+  }, {registry})
+  const afterSystem = await rememberLastPlayableSystem(f.dir, 'gbc', {registry})
+  const sameSystem = await rememberLastPlayableSystem(f.dir, 'gbc', {registry})
+  assert.equal(sameSystem.revision, afterSystem.revision)
+
+  const after = peekCatalogV2(f.dir, {registry})
+  assert.deepEqual(after.entries.map(row => row.activity), beforeActivity)
+  assert.equal(after.lastPlayableSystem, 'gbc')
+  assert.equal(resolveLastPlayableSystem(after, {registry}), 'gbc')
+  // Under the default Phase 0 registry (GBA only), unavailable gbc falls back to gba.
+  assert.equal(resolveLastPlayableSystem(after), 'gba')
+
+  assert.deepEqual(after.views.gba,{sort:'recently-added',selectedKey:gameKey(gbaExternal1),scroll:1})
+  assert.deepEqual(after.views.gbc,{sort:'alphabetical',selectedKey:gameKey(gbcGame),scroll:0})
+  // Reject disabled consoles and cross-console selections.
+  await assert.rejects(rememberLastPlayableSystem(f.dir, 'snes', {registry}), {code: 'EUNSUPPORTED'})
+  await assert.rejects(rememberLastPlayableSystem(f.dir, 'gbc'), {code: 'EUNSUPPORTED'})
+  await assert.rejects(rememberConsoleView(f.dir, 'snes', {
+    sort: 'last-played', selectedKey: null, scroll: 0
+  }, {registry}), {code: 'EUNSUPPORTED'})
+  await assert.rejects(rememberConsoleView(f.dir, 'gba', {
+    sort: 'last-played', selectedKey: gameKey(gbcGame), scroll: 0
+  }, {registry}), {code: 'ESTALE'})
+  assert.deepEqual(peekCatalogV2(f.dir,{registry}),after)
 })

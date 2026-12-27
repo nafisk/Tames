@@ -1,8 +1,9 @@
 import {basename, extname} from 'node:path'
-import {hasSystem, profileFor} from '../../systems/registry.mjs'
+import {consoleSorts} from './catalog-records.mjs'
+import {hasSystem, profileFor, registry as defaultRegistry} from '../../systems/registry.mjs'
 import {starterForGame, starters} from '../../../starters/registry.mjs'
 import {checkGame} from '../../contracts/records.mjs'
-import {gameKey, peekCatalog, updateCatalog} from './catalog.mjs'
+import {gameKey, peekCatalog, updateCatalog, updateCatalogV2} from './catalog.mjs'
 import {isManagedCopy} from './managed.mjs'
 
 const collate = new Intl.Collator('en', {numeric: true, sensitivity: 'base'})
@@ -110,6 +111,41 @@ export function rememberView(root, view, selected, scroll) {
     if (data.views[view]?.selected === selected && data.views[view].scroll === scroll) return false
     data.views[view] = {selected, scroll}
   })
+}
+
+export function resolveLastPlayableSystem(catalog, {registry = defaultRegistry} = {}) {
+  const remembered = catalog?.lastPlayableSystem
+  if (remembered && registry.has(remembered)) return remembered
+  return registry.has('gba') ? 'gba' : registry.ids[0]
+}
+
+export async function rememberConsoleView(root, system, {sort, selectedKey, scroll} = {},
+    {registry = defaultRegistry} = {}) {
+  if (!registry.has(system))
+    throw Object.assign(Error('Console unavailable.'), {code: 'EUNSUPPORTED', system})
+  if (!consoleSorts.includes(sort) || (selectedKey !== null && typeof selectedKey !== 'string') ||
+      !Number.isSafeInteger(scroll) || scroll < 0 || scroll > 50000)
+    throw Error('Invalid view position.')
+  return updateCatalogV2(root, data => {
+    if (selectedKey !== null) {
+      const row = visibleEntry(data, selectedKey)
+      if (row.game.system !== system)
+        throw Object.assign(Error('This game belongs to another console.'), {code: 'ESTALE'})
+    }
+    const existing = data.views[system]
+    if (existing && existing.sort === sort && existing.selectedKey === selectedKey &&
+        existing.scroll === scroll) return false
+    data.views[system] = {sort, selectedKey, scroll}
+  }, {registry})
+}
+
+export async function rememberLastPlayableSystem(root, system, {registry = defaultRegistry} = {}) {
+  if (!registry.has(system))
+    throw Object.assign(Error('Console unavailable.'), {code: 'EUNSUPPORTED', system})
+  return updateCatalogV2(root, data => {
+    if (data.lastPlayableSystem === system) return false
+    data.lastPlayableSystem = system
+  }, {registry})
 }
 
 // Used on deliberate selection, never from the browse loop.

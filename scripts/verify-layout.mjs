@@ -5,8 +5,8 @@ import {lstatSync} from 'node:fs'
 import {basename, join} from 'node:path'
 import {writerHistory} from './history.mjs'
 
-export const recordedStep = 26
-const steps = [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 101]
+export const recordedStep = 28
+const steps = [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, 101]
 
 // Step, destination directory, original paths. Zero keeps the entire path.
 const originals = [
@@ -138,7 +138,8 @@ const additions = [
   [0, '', `
     scripts/verify-boundaries.mjs
     tests/build/boundaries.test.mjs
-    tests/fixtures/mgba.mjs`, 26]
+    tests/fixtures/mgba.mjs`, 26],
+  [0, '', 'src/data/library/catalog-records.mjs', 28]
 ]
 
 export function sourcePath(file) {
