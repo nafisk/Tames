@@ -1,5 +1,5 @@
 import {PassThrough} from 'node:stream'
-import {createCliRenderer, FrameBufferRenderable, NativeSession, TextRenderable, resolveImageRenderProtocol} from '@opentui/core'
+import {BoxRenderable, createCliRenderer, FrameBufferRenderable, NativeSession, TextRenderable, resolveImageRenderProtocol} from '@opentui/core'
 import {videoCounters} from '../../contracts/metrics.mjs'
 import {measureWriter} from './writer.mjs'
 import {pictures} from './picture.mjs'
@@ -56,6 +56,41 @@ export function cellPicture(renderer) {
   return {draw, clear}
 }
 
+// One node per occupied row, behind the artwork. OpenTUI clears the old
+// bounds of a shortened or removed node in the same retained scene.
+export function screenRows(renderer) {
+  const layer = new BoxRenderable(renderer, {position:'absolute', top:0, left:0, width:'100%', height:'100%'})
+  renderer.root.add(layer)
+  const rows = new Map()
+
+  function draw(page, color) {
+    for (const [top, row] of rows) {
+      if (page.lines[top]?.length) continue
+      row.node.destroy()
+      rows.delete(top)
+    }
+    for (const [top, runs] of page.lines.entries()) {
+      if (!runs.length) continue
+      const old = rows.get(top)
+      if (old && old.columns === page.columns && old.color === color &&
+          old.runs.length === runs.length && runs.every(({text,tone}, i) =>
+            old.runs[i].text === text && (!color || old.runs[i].tone === tone))) continue
+      const node = old?.node ?? new TextRenderable(renderer, {
+        position:'absolute', top, left:0, width:'100%', height:1, wrapMode:'none'
+      })
+      node.content = color ? screenText({lines:[runs]}) : page.plain[top]
+      if (!old) layer.add(node)
+      rows.set(top, {node, runs, color, columns:page.columns})
+    }
+  }
+
+  function clear() {
+    for (const {node} of rows.values()) node.destroy()
+    rows.clear()
+  }
+  return {draw, clear}
+}
+
 export async function createView({width, height, measure}) {
   const replies = new PassThrough()
   const writer = new NativeSession(process.stdout, {closeTimeoutMs: 400})
@@ -72,6 +107,13 @@ export async function createView({width, height, measure}) {
   const body = new TextRenderable(renderer, {wrapMode: 'none'})
   let keyboard = false
   renderer.root.add(body)
+  const menu = screenRows(renderer)
+  let showingMenu = false
+  function leaveMenu() {
+    if (!showingMenu) return
+    menu.clear()
+    showingMenu = false
+  }
   const picture = pictures(renderer, state, metrics)
   const art = illustrations(renderer)
   const cells = cellPicture(renderer)
@@ -87,6 +129,7 @@ export async function createView({width, height, measure}) {
     switch (type) {
       case 'cells':
         if (data.width !== renderer.width || data.height !== renderer.height) return info()
+        leaveMenu()
         art.clear()
         picture.clear()
         body.content = ''
@@ -99,14 +142,18 @@ export async function createView({width, height, measure}) {
         const {columns,rows} = pane
         const color = model.color !== false && !process.env.NO_COLOR
         const dimensions = {columns,rows,widthMethod:renderer.widthMethod}
-        picture.clear()
+        if (!showingMenu) {
+          picture.clear()
+          body.content = ''
+          showingMenu = true
+        }
         const plain = model.aside?.art ? {...model,aside:undefined} : model
         const graphics = color && pane.pixels && ['kitty','sixel'].includes(pane.protocol)
         let page = layout(graphics?model:plain,dimensions)
         async function draw() {
           const start = state()
           if (!await art.place(page,pane,model.aside?.frame)) return false
-          body.content = screenText(page,color)
+          menu.draw(page,color)
           return submitPicture({renderer,state,before:start,
             failed:() => art.failed || renderer.width !== columns || renderer.height !== rows})
         }
@@ -123,6 +170,7 @@ export async function createView({width, height, measure}) {
           actual:{columns,rows,pixels:pane.pixels},top,count,selectedRow,wide,art:!!page.art}
       }
       case 'clear':
+        leaveMenu()
         art.clear()
         picture.clear()
         body.content = ''
@@ -132,6 +180,7 @@ export async function createView({width, height, measure}) {
         const {width: columns, height: rows} = renderer
         const tiny = columns < 12 || rows < 5
         if (tiny) return {action:type, submitted:false, tiny, accepts:false, columns, rows}
+        leaveMenu()
         art.clear()
         body.content = ''
         const output = await picture.show(data)
@@ -146,8 +195,9 @@ export async function createView({width, height, measure}) {
         replies.write(data)
         return info()
       case 'text':
-        art.clear()
         if (typeof data !== 'string' || data.length > 65536) throw Error('Invalid view text.')
+        leaveMenu()
+        art.clear()
         picture.clear()
         body.content = data.replace(/[\p{Cc}\p{Bidi_Control}]/gu, char => char === '\n' ? char : '')
         break
@@ -182,6 +232,7 @@ export async function createView({width, height, measure}) {
       art.clear()
       picture.clear()
       cells.clear()
+      menu.clear()
       renderer.destroy()
       try { await renderer.closed }
       finally { replies.destroy(); if (restore) restore() }
