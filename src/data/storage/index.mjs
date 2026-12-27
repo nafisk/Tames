@@ -400,6 +400,8 @@ export function publishIndex(lock, base, candidate) {
 export function publishIndexV2(lock, base, candidate) {
   if (base.automatic === 'unresolved' || candidate.migration?.phase === 'staged')
     throw Error('Resolve the pending save before publication.')
+  if (base.migration && !isDeepStrictEqual(base.migration, candidate.migration))
+    throw Error('Preserve the migration evidence.')
   const changed = JSON.stringify(base.automatic) !== JSON.stringify(candidate.automatic)
   if (changed) {
     const {ref} = candidate.automatic
@@ -412,6 +414,24 @@ export function publishIndexV2(lock, base, candidate) {
       JSON.stringify(base.fallback) !== JSON.stringify(candidate.fallback))
     throw Error('Metadata edits must preserve the automatic save.')
   return publish(lock, base, candidate, indexV2Codec)
+}
+
+// Only an empty store may take its automatic position from the flat save.
+// Later verification changes the evidence phase, never a position or pin.
+export function publishMigrationV2(lock, base, source, ref) {
+  if (!base.revision && !base.migration && ref) {
+    const {manifest} = readGeneration(lock, ref)
+    if (manifest.parent !== null) throw Error('Expected an original checkpoint.')
+    const next = checkpointIndex(base,manifest.build,ref)
+    next.migration = {...source,ref,phase:'converted',revision:next.revision}
+    return publish(lock,base,next,indexV2Codec)
+  }
+  if (source || ref || base.migration?.phase !== 'converted' || !base.automatic?.ref)
+    throw Error('Expected a converted save.')
+  const next = structuredClone(base)
+  next.migration.phase = 'verified'
+  next.migration.revision = ++next.revision
+  return publish(lock,base,next,indexV2Codec)
 }
 
 // The recovery path can change only the lock or the one archived slot.

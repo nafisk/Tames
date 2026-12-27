@@ -124,18 +124,25 @@ function installBarrier(lock, game, recheck) {
 
 export function beginMigration(root = home,{inspect=false}={}) {
   const lock = lockMigration(root,inspect)
+  try {
+    const source = guardedSource(lock)
+    return {...source, fence:inspect ? undefined : source.fence, close:lock.close}
+  } catch (error) {
+    lock.close()
+    throw error
+  }
+}
+
+// A prepared home already holds its permanent migration guard. Opening a
+// second descriptor would contend with it and could rewrite its PID bytes.
+export function guardedSource(lock) {
   function recheck() {
     lock.assertHeld()
     requireStopped()
     lock.assertHeld()
   }
-  try {
-    recheck()
-    return {dir: lock.dir, recheck, fence: inspect?undefined:game => installBarrier(lock, game, recheck), close: lock.close}
-  } catch (error) {
-    lock.close()
-    throw error
-  }
+  recheck()
+  return {dir:lock.dir, recheck, fence:game => installBarrier(lock, game, recheck)}
 }
 
 // A read-only library cannot create a missing migration lock. This path

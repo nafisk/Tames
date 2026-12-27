@@ -6,7 +6,7 @@ import {isDeepStrictEqual} from 'node:util'
 import {dirname, join, relative, resolve} from 'node:path'
 import {home} from './root.mjs'
 import {sessionParts} from './session.mjs'
-import {initializeIndex} from './storage/index.mjs'
+import {initializeIndex, initializeIndexV2} from './storage/index.mjs'
 import {lockSettings, ownedGame} from './lock.mjs'
 import {checkGame} from '../contracts/records.mjs'
 import {backupPreferences, decodePreferences, preferenceFiles, storePreferences} from './preferences.mjs'
@@ -194,12 +194,14 @@ export function openSettings({root, lock, game, flags = {}, capabilities = {}, p
     accepted = true
     return describe()
   }
-  function write(scope, overrides, reset) {
+  function write(scope, overrides, reset, guard) {
     if (scope === 'game') {
       if (!lock) throw Error('Game ownership required for settings.')
-      initializeIndex(lock)
+      if (guard) {
+        if (guard.dir !== root || initializeIndexV2(lock).revision) throw Error('Expected a first import.')
+      } else initializeIndex(lock)
     }
-    const owner = lockSettings(root)
+    const owner = guard ?? lockSettings(root)
     try {
       for (const key of scopes) {
         const current = scopeFiles(key)
@@ -211,7 +213,7 @@ export function openSettings({root, lock, game, flags = {}, capabilities = {}, p
       owner.assertHeld()
       storePreferences(files, overrides)
       return backup
-    } finally { owner.close() }
+    } finally { if (!guard) owner.close() }
   }
   function edit(scope, field, value) {
     return change(scope, [[field, value]])
@@ -255,8 +257,8 @@ export function openSettings({root, lock, game, flags = {}, capabilities = {}, p
     temporary = preview
     return describe()
   }
-  function importLegacy(values) {
-    if (!lock || initializeIndex(lock).migration?.phase !== 'staged')
+  function importLegacy(values, guard) {
+    if (!lock || (!guard && initializeIndex(lock).migration?.phase !== 'staged'))
       throw Error('No staged migration.')
     const state = loaded.game
     const defaults = validateSettings(values, profile, 'game')
@@ -267,7 +269,7 @@ export function openSettings({root, lock, game, flags = {}, capabilities = {}, p
       throw Error('Resolve settings recovery before migration.')
     const merged = {...defaults, ...state.main}
     resolveSettings({...layers, game: merged}, {}, profile)
-    if (Object.keys(merged).length) write('game', merged, false)
+    if (Object.keys(merged).length) write('game', merged, false, guard)
     return load()
   }
   function reset(scope, {confirmed = false} = {}) {
