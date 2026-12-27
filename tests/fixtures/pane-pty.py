@@ -123,9 +123,23 @@ if "--home" in sys.argv or "--library" in sys.argv:
                               env=env, stdin=slave, stdout=slave, stderr=subprocess.PIPE) as child:
             try:
                 first = report(child, "home")
+                while select.select([master], [], [], .02)[0]:
+                    read_terminal("home")
+                mark = len(captured)
                 os.write(master, b"\x1b[B")
                 second = report(child, "home")
                 assert second["selectedRow"] > first["selectedRow"]
+                if not library:
+                    while select.select([master], [], [], .02)[0]:
+                        read_terminal("home")
+                    # Moving the traveler only changes its placement. Neither
+                    # static image should be deleted or uploaded again.
+                    headers = re.findall(rb"\x1b_G([^;\x1b]*)", captured[mark:])
+                    commands = [dict(pair.split(b"=", 1) for pair in h.split(b",")) for h in headers]
+                    assert [c.get(b"a") for c in commands] == [b"d", b"p"], commands
+                    removed, placed = commands
+                    assert removed[b"d"] == b"i" and removed[b"i"] == placed[b"i"]
+                    assert b"\x1b[2J" not in captured[mark:]
                 if library:
                     os.write(master, b"\x1b[B")
                     third = report(child, "home")

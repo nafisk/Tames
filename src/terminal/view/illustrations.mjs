@@ -1,6 +1,6 @@
 import {ImageRenderable, NativeImagePool} from '@opentui/core'
 import {rasterPlan} from '../raster.mjs'
-import {imageBytes,rendererLimit} from '../video.mjs'
+import {imageBudget, imageBytes} from '../video.mjs'
 
 // Preserve the bitmap's physical aspect, including at fractional zoom.
 // Supports optional horizontal/vertical alignment so brand lockups stay flush.
@@ -18,54 +18,117 @@ export function imageBox(image,area,pane) {
   return {left,top,width,height,size:{width:Math.round(width*cw),height:Math.round(height*ch)}}
 }
 
-export function illustrations(renderer) {
-  let current = new Map(), failed = false
-  function clear() {
-    for (const {surface,pool} of current.values()) {
-      surface.destroy()
-      pool.dispose()
-    }
-    current.clear()
-    failed = false
+function createImage(renderer, image, bounds, size, smooth, protocol) {
+  const pool = new NativeImagePool({...size, capacity:2, owner:renderer.nativeScene.resourceContext})
+  let surface
+  try {
+    const pixels = rasterPlan(image.width, image.height, size, smooth).render(image.pixels)
+    const published = pool.publishPixels(pixels, {format:'bgra8', alpha:'opaque'})
+    if (!published) throw Error('Could not publish menu image.')
+    try {
+      surface = new ImageRenderable(renderer, {position:'absolute', ...bounds, fit:'fill', protocol})
+      surface.source = published
+    } finally { published.dispose() }
+    renderer.root.add(surface)
+    return {surface, pool}
+  } catch (error) {
+    surface?.destroy()
+    pool.dispose()
+    throw error
   }
-  async function place(page,pane,frame) {
-    if (!page.art) { clear(); return true }
-    const artEntries = Object.entries(page.art)
-    const needsArt = artEntries.some(([id,area]) => (area.image ?? id) !== 'frame')
+}
+
+function retire({surface, pool}) {
+  surface.destroy()
+  pool.dispose()
+}
+
+function sameBounds(a, b) {
+  return a.left === b.left && a.top === b.top && a.width === b.width && a.height === b.height
+}
+
+// Keep the submitted group until its replacement reaches the writer.
+// Slot names can change while scrolling, so match content separately.
+export function illustrations(renderer) {
+  let current = [], pending
+  function finish(submitted) {
+    if (!pending) return
+    if (submitted) {
+      pending.departing.forEach(retire)
+      current = pending.next
+    } else {
+      pending.added.forEach(retire)
+      for (const {surface, bounds} of pending.moved) Object.assign(surface, bounds)
+      for (const {surface} of pending.departing) surface.visible = true
+    }
+    pending = undefined
+  }
+  function clear() {
+    finish(false)
+    current.forEach(retire)
+    current = []
+  }
+  async function place(page, pane, frame) {
+    const art = Object.entries(page.art ?? {})
+    const budget = imageBudget(pane)
+    if (art.length && (!budget || budget.available <= 0)) return false
+    const needsArt = art.some(([id, area]) => (area.image ?? id) !== 'frame')
     const catalog = needsArt ? (await import('../../ui/home-art.mjs')).homeArt : null
-    for (const id of current.keys()) if (!Object.hasOwn(page.art,id)) { clear(); break }
-    let bytes = 65536+64*page.columns*page.rows
-    const entries = artEntries.map(([id,area]) => {
+    if (pending) throw Error('Finish the previous image submission first.')
+    const {protocol} = pane
+    const entries = []
+    let bytes = 0
+    for (const [id, area] of art) {
       const key = area.image ?? id
       const image = key === 'frame' ? frame : catalog[key]
-      if (!image) return null
-      const box = imageBox(image,area,pane)
-      bytes += imageBytes(pane.protocol,box.size.width,box.size.height)
-      return {id,box,image}
-    }).filter(Boolean)
-    if (!entries.length) { clear(); return true }
-    if (failed || bytes > Math.min(pane.capacity,rendererLimit)) return false
-    for (const {id,box,image} of entries) {
-      const {size,...bounds} = box
-      const old = current.get(id)
-      if (image.id != null && old?.size.width === size.width && old.size.height === size.height && old.key === image.id) {
-        Object.assign(old.surface,bounds)
-        continue
-      }
-      old?.surface.destroy()
-      old?.pool.dispose()
-      current.delete(id)
-      const surface = new ImageRenderable(renderer,{position:'absolute',...bounds,fit:'fill',
-        onError() { failed=true }})
-      const pool = new NativeImagePool({...size,capacity:2,owner:renderer.nativeScene.resourceContext})
-      current.set(id,{pool,surface,size,key:image.id})
-      const pixels = rasterPlan(image.width,image.height,size,false).render(image.pixels)
-      const published = pool.publishPixels(pixels,{format:'bgra8',alpha:'opaque'})
-      if (!published) return false
-      try { surface.source = published } finally { published.dispose() }
-      renderer.root.add(surface)
+      if (!image) return false
+      const {size, ...bounds} = imageBox(image, area, pane)
+      bytes += imageBytes(protocol, size.width, size.height)
+      if (bytes > budget.available) return false
+      const smooth = !!(area.smooth ?? image.smooth) && size.width > image.width && size.height > image.height
+      const content = image.id == null ? null : JSON.stringify([key === 'frame', image.id,
+        image.width, image.height, size.width, size.height, smooth, protocol])
+      entries.push({image, size, bounds, smooth, content})
     }
-    return true
+
+    const departing = new Set(current), added = [], moved = [], next = []
+    // Reserve unchanged placements first when two cards share artwork.
+    for (const entry of entries) {
+      const same = entry.content && current.find(item => departing.has(item) &&
+        item.content === entry.content && sameBounds(item.bounds, entry.bounds))
+      if (same) {
+        entry.fixed = same
+        departing.delete(same)
+      }
+    }
+    pending = {departing, added, moved, next}
+    try {
+      for (const {image, size, bounds, smooth, content, fixed} of entries) {
+        if (fixed) {
+          next.push(fixed)
+          continue
+        }
+        const prior = content && current.find(item => departing.has(item) && item.content === content)
+        let resource
+        if (prior) {
+          departing.delete(prior)
+          resource = prior
+          moved.push(prior)
+          Object.assign(resource.surface, bounds)
+        } else {
+          resource = createImage(renderer, image, bounds, size, smooth, protocol)
+          added.push(resource)
+        }
+        next.push({content, bounds, surface:resource.surface, pool:resource.pool})
+      }
+      for (const {surface} of departing) surface.visible = false
+      return true
+    } catch (error) {
+      finish(false)
+      throw error
+    }
   }
-  return {place,clear,get failed(){return failed}}
+  return {place, finish, clear, get failed() {
+    return (pending?.next ?? current).some(({surface}) => !!surface.loadError)
+  }}
 }

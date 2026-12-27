@@ -284,6 +284,7 @@ test('two previews without IDs can share bounds but never stale colors', async t
     const pixels = new Uint32Array(160*144).fill(color)
     assert.ok(await art.place(page,pane,{width:160,height:144,pixels}))
     await view.renderOnce()
+    art.finish(true)
     verifyNearest(image().raw(),pixels,160,144)
   }
   art.clear()
