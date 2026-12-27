@@ -7,7 +7,7 @@ import {syncDirectory} from '../files.mjs'
 import {checkpointIndex, classifyIndexes, classifyIndexesV2, initializeIndex, initializeIndexV2,
   publishIndex, publishIndexV2, retryPublication} from './index.mjs'
 import {fingerprintId, saveProfile} from '../../contracts/records.mjs'
-import {pruneGenerations, retainGeneration} from './retention.mjs'
+import {pruneGenerations, pruneGenerationsV2, retainGeneration} from './retention.mjs'
 
 const kinds = ['autosave', 'manual', 'detach', 'switch', 'barrier']
 
@@ -29,8 +29,7 @@ function queueWriter(lock, {schedule = yieldTurn, session = randomUUID(), compre
   const initialize = positions ? initializeIndexV2 : initializeIndex
   const prepare = positions ? prepareGenerationV2 : prepareGeneration
   const publish = positions ? publishIndexV2 : publishIndex
-  // A v1 sweep cannot account for v2 pins.
-  const prune = positions ? () => ({status:'paused'}) : pruneGenerations
+  const prune = positions ? pruneGenerationsV2 : pruneGenerations
   function validate(index) {
     if (positions && index.revision && !positions.read(lock.dir, index))
       throw Error('Select an existing position before saving.')

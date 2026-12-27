@@ -6,7 +6,7 @@ import {checkPrivateDirectory, readPrivate} from '../files.mjs'
 import {checkGame, checkRef, checksum, filenames, fingerprintId, limits, manifestPart} from '../../contracts/records.mjs'
 import {compatibleSources} from '../../systems/mgba/compat.mjs'
 import {validateState} from '../../systems/mgba/state.mjs'
-import {decodeRecord, indexV2Codec} from './schema.mjs'
+import {decodeRecord, indexV2Codec, requireHistoryRoom} from './schema.mjs'
 
 export function decodePart(bytes, manifest, part) {
   const meta = manifestPart(manifest, part)
@@ -79,6 +79,7 @@ export function positionReader(build, sources = compatibleSources) {
 
   function tag(index) {
     const active = selection(index, 'automatic')
+    requireHistoryRoom(index, destination)
     return [index.game.system, index.game.digest, index.revision, active?.ref.id,
       active?.ref.hash, active?.fingerprint, destination].join(':')
   }
@@ -91,6 +92,7 @@ export function positionReader(build, sources = compatibleSources) {
 
   function read(dir, index, target = 'automatic') {
     const item = selection(index, target)
+    if (target === 'automatic') requireHistoryRoom(index, destination)
     if (!item) return null
     const {ref, fingerprint} = item
     const folder = join(dir, 'generations')

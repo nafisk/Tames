@@ -1,8 +1,8 @@
 import fs from 'node:fs'
-import {join} from 'node:path'
+import {dirname, join} from 'node:path'
 import {ownedGame} from '../lock.mjs'
 import {checkPrivateDirectory, readPrivate, renameExclusive, syncDirectory} from '../files.mjs'
-import {classifyIndexes, verifyReferences} from './index.mjs'
+import {classifyIndexes, classifyIndexesV2, verifyReferences} from './index.mjs'
 import {decodePart, verifyGeneration} from './read.mjs'
 import {checkRef, checksum, filenames, limits} from '../../contracts/records.mjs'
 import {decodeRecord} from './schema.mjs'
@@ -26,6 +26,9 @@ function protectedIds(lock, state) {
   const ids = new Set()
   for (const {index} of [state.current, state.previous]) {
     if (!index) continue
+    if (index.automatic?.ref) ids.add(index.automatic.ref.id)
+    if (index.fallback) ids.add(index.fallback.ref.id)
+    if (index.preReset) ids.add(index.preReset.id)
     for (const history of index.histories) {
       ids.add(history.current.id)
       if (history.previous) ids.add(history.previous.id)
@@ -41,11 +44,16 @@ function protectedIds(lock, state) {
 
 // A retirement rename records the ID and the exact manifest digest.
 // Delete that manifest last so a restart can check the surviving subset.
-function inspectCandidate(dir, name, game) {
+function inspectCandidate(dir, name, game, v2) {
   checkPrivateDirectory(dir)
   const retired = /^\.retired-([a-f0-9]{32})-([a-f0-9]{64})$/.exec(name)
   const stage = /^\.stage-[A-Za-z0-9]{6}$/.test(name)
   if (!retired && !stage && !/^[a-f0-9]{32}$/.test(name)) throw Error('Unknown generation name.')
+  // A crash after the final unlink leaves no manifest. The only safe
+  // operation here is rmdir, which refuses any new or surviving file.
+  const files = retired && fs.readdirSync(dir)
+  if (v2 && retired && !files.length)
+    return {name, id:retired[1], hash:retired[2], retired:true, files}
   const bytes = readPrivate(join(dir, 'manifest.json'), limits.manifest)
   const id = stage ? JSON.parse(bytes).record.id : retired?.[1] ?? name
   const hash = checksum(bytes)
@@ -53,7 +61,7 @@ function inspectCandidate(dir, name, game) {
   else {
     if (hash !== retired[2]) throw Error('Changed retirement record.')
     const manifest = decodeRecord(bytes, 'manifest', game, id)
-    for (const file of fs.readdirSync(dir)) {
+    for (const file of files) {
       if (file === 'manifest.json') continue
       const key = Object.keys(manifest.payloads).find(part => filenames[part] === file)
       const meta = manifest.payloads[key]
@@ -61,11 +69,11 @@ function inspectCandidate(dir, name, game) {
       decodePart(readPrivate(join(dir, file), meta.stored), manifest, key)
     }
   }
-  return {name, id, hash, retired: !!retired}
+  return {name, id, hash, retired: !!retired, files}
 }
 
-function unchanged(lock, state) {
-  const now = classifyIndexes(lock)
+function unchanged(lock, state, classify) {
+  const now = classify(lock)
   return now.cleanable && now.current.bytes.equals(state.current.bytes) &&
     (state.previous.bytes ? now.previous.bytes?.equals(state.previous.bytes) : !now.previous.bytes)
 }
@@ -74,9 +82,20 @@ function unchanged(lock, state) {
 // manifest parent chain. A journal or uncertain publication protects the
 // entire directory. Unknown, damaged and foreign copies stay for inspection.
 export function pruneGenerations(lock) {
+  return prune(lock, classifyIndexes)
+}
+
+export function pruneGenerationsV2(lock) {
+  return prune(lock, classifyIndexesV2)
+}
+
+function prune(lock, classify) {
   const game = ownedGame(lock)
-  const state = classifyIndexes(lock)
   const result = {status: 'paused', removed: 0, retained: 0, unknown: 0}
+  const v2 = classify === classifyIndexesV2
+  // Never sweep the archived tree, even if a caller supplies its root directly.
+  if (dirname(dirname(dirname(lock.dir))).toLowerCase().endsWith('/rollback/v1')) return result
+  const state = classify(lock)
   if (!state.cleanable || !state.current.index.revision || state.current.index.migration?.phase === 'staged')
     return result
   const root = join(lock.dir, 'generations')
@@ -88,17 +107,20 @@ export function pruneGenerations(lock) {
     if (keep.has(name)) { ++result.retained; continue }
     const dir = join(root, name)
     try {
-      const candidate = inspectCandidate(dir, name, game)
+      const candidate = inspectCandidate(dir, name, game, v2)
       if (keep.has(candidate.id)) ++result.retained
       else candidates.push(candidate)
     } catch { ++result.unknown }
   }
+  if (v2 && result.unknown) return result
   if (candidates.length) {
     verifyReferences(lock, state.current.index)
     if (state.previous.index) verifyReferences(lock, state.previous.index)
   }
+  // Finish interrupted retirements before reusing their exclusive names.
+  if (v2) candidates.sort((a,b) => Number(b.retired) - Number(a.retired))
   for (const {name, id, hash, retired} of candidates) {
-    if (!unchanged(lock, state)) return result
+    if (!unchanged(lock, state, classify) || protectedIds(lock, state).has(id)) return result
     let dir = join(root, name)
     const proof = '.retired-' + id + '-' + hash
     if (!retired) {
@@ -107,16 +129,15 @@ export function pruneGenerations(lock) {
       dir = destination
     }
     syncDirectory(root)
-    inspectCandidate(dir, proof, game)
-    if (!unchanged(lock, state) || protectedIds(lock, state).has(id)) return result
-    for (const file of Object.values(filenames)) {
-      const path = join(dir, file)
-      if (fs.lstatSync(path, {throwIfNoEntry: false})) fs.unlinkSync(path)
+    const {files} = inspectCandidate(dir, proof, game, v2)
+    if (!unchanged(lock, state, classify) || protectedIds(lock, state).has(id)) return result
+    if (files.length) {
+      for (const file of files) if (file !== 'manifest.json') fs.unlinkSync(join(dir, file))
+      fs.unlinkSync(join(dir, 'manifest.json'))
     }
-    fs.unlinkSync(join(dir, 'manifest.json'))
     fs.rmdirSync(dir)
+    syncDirectory(root)
     ++result.removed
   }
-  if (result.removed) syncDirectory(root)
   return {...result, status: 'complete'}
 }

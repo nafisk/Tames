@@ -16,6 +16,15 @@ export function emptyIndexV2(game) {
 const indexFields = ['kind', 'version', 'game', 'revision', 'activity', 'histories', 'slots',
   'undo', 'pins', 'migration']
 const activityFields = ['order', 'path', 'playedAt']
+const historyLimit = 64
+
+// Refuse an unsupported destination before opening or staging. Never
+// discard another build's history to make room for a new writer.
+export function requireHistoryRoom(index, destination) {
+  if (index.histories.length >= historyLimit &&
+      !index.histories.some(row => row.fingerprint === destination))
+    throw Object.assign(Error('No space for another build history.'), {code:'EHISTORY'})
+}
 
 function validateAutomatic(index) {
   const {automatic, histories} = index
@@ -62,7 +71,7 @@ function validateIndex(index) {
     expect(!seen.has(ref.id) || seen.get(ref.id) === ref.hash, 'conflicting references')
     seen.set(ref.id, ref.hash)
   }
-  expect(Array.isArray(index.histories) && index.histories.length <= 64, 'histories')
+  expect(Array.isArray(index.histories) && index.histories.length <= historyLimit, 'histories')
   const builds = new Set()
   for (const entry of index.histories) {
     fields(entry, ['fingerprint', 'current', 'previous'])
