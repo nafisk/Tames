@@ -11,6 +11,12 @@ import {editCatalogV2, guardedCatalogV2, peekCatalogV2, repairGuardedCatalogV2,
 import {managedRomPath, stageManagedImport, verifyManagedOwnership} from '../../src/data/library/managed.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
+import {readImportIntent} from '../../src/data/library/import-intent.mjs'
+import {savedMoment} from '../fixtures/records.mjs'
+import {expectedBuild} from '../../src/systems/mgba/compat.mjs'
+import {recordOpenV2} from '../../src/data/storage/activity.mjs'
+import {ownedIndexesV2} from '../../src/data/storage/index.mjs'
+import {positionReader} from '../../src/data/storage/read.mjs'
 
 const rom = testRom()
 const game = {system:'gba', digest:checksum(rom)}
@@ -418,4 +424,80 @@ test('a later ordinary pending edit can replay with an older import ID', async t
     assert.equal(entry.importId, staged.operation)
     assert.equal(info(f.pending), undefined)
   } finally { guard.close() }
+})
+
+test('interrupted copy recovery keeps the managed ROM and exact position referenced by a game save', async t => {
+  const f = await fixture(t)
+  const initial = {...savedMoment(expectedBuild,7),game}
+  const positions = positionReader(expectedBuild)
+  recordOpenV2(f.lock,{key,order:1,visibility:0},{path:f.path,playedAt:10,initial},positions)
+  const before = ownedIndexesV2(f.lock)
+  f.stage()
+  fs.renameSync(read(f.journal).record.stage,f.path)
+  const inode = info(f.path).ino
+  f.lease.close()
+  for (let attempt=0;attempt<2;attempt++) {
+    const writer = await openWriter(f.root)
+    try {
+      const lock = writer.claim({games:[game]}).sessions.get(key)
+      assert.deepEqual(ownedIndexesV2(lock),before)
+      assert.deepEqual(positions.read(lock.dir,before.current).payloads,initial.payloads)
+      assert.equal(info(f.path).ino,inode)
+      assert.deepEqual(bytes(f.path),rom)
+      assert.equal(info(f.journal),undefined)
+      assert.equal(peekCatalogV2(f.root).target,null)
+    } finally { writer.close() }
+  }
+})
+
+test('a sealed journal cannot redirect deletion or invent a private stage', async t => {
+  const f = await fixture(t)
+  f.stage()
+  const original = read(f.journal).record
+  const outside = join(f.root,'elsewhere.gba')
+  fs.renameSync(original.stage,outside)
+  f.lease.close()
+  for (const change of [{path:outside},{stage:outside,identity:{...original.identity,path:outside}},
+    {key:'gba/'+'0'.repeat(64)},{phase:'unknown'},{existed:'false'}]) {
+    const record = {...original,...change}
+    const sealed = JSON.stringify({record,checksum:checksum(JSON.stringify(record))})
+    fs.writeFileSync(f.journal,sealed)
+    const writer = await openWriter(f.root)
+    try { assert.throws(() => writer.claim({games:[game]}),{code:'ERECOVERY'}) }
+    finally { writer.close() }
+    assert.deepEqual(bytes(outside),rom)
+    assert.equal(bytes(f.journal).toString(),sealed)
+  }
+})
+
+test('recovery needs both matching operations before installing either catalog copy', async t => {
+  const f = await fixture(t)
+  const staged = f.stage()
+  during('renameSync',rename => (from,to) => {
+    if (to === f.primary) fail()
+    rename(from,to)
+  }, () => assert.throws(() => staged.publish(add),{code:'EIO'}))
+  f.lease.close()
+  const {checksum:seal,...body} = read(f.pending)
+  assert.equal(checksum(JSON.stringify(body)),seal)
+  const other = {...body,operation:'a'.repeat(32)}
+  fs.writeFileSync(f.pending,JSON.stringify({...other,checksum:checksum(JSON.stringify(other))}))
+  const before = f.snapshot()
+  for (let attempt=0;attempt<2;attempt++) {
+    const lease = await openWriter(f.root)
+    try { assert.throws(() => lease.claim({games:[game]}),{code:'ERECOVERY'}) }
+    finally { lease.close() }
+    assert.deepEqual(f.snapshot(),before)
+  }
+})
+
+test('replacing a journal with identical bytes invalidates the original recovery owner', async t => {
+  const f = await fixture(t)
+  f.stage()
+  const intent = readImportIntent(f.lease,f.lock)
+  const before = bytes(f.journal)
+  replace(f.journal,before)
+  assert.throws(intent.current,{code:'ERECOVERY'})
+  assert.throws(intent.retire,{code:'ERECOVERY'})
+  assert.deepEqual(bytes(f.journal),before)
 })

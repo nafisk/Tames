@@ -43,6 +43,13 @@ function same(copy, bytes) {
   return copy.status === 'valid' && copy.bytes.equals(bytes)
 }
 
+function importDecision(operation, key, record) {
+  const body = {kind:'managed-import', version:1, operation, key, record}
+  const decision = Buffer.from(JSON.stringify({...body, checksum:checksum(JSON.stringify(body))}))
+  requireValid(decision.length <= limit)
+  return decision
+}
+
 function catalogStore({emptyRecord, encode, decode, strictMarker = false}) {
   function inspectCopy(dir, name, options) {
     let bytes
@@ -56,8 +63,8 @@ function catalogStore({emptyRecord, encode, decode, strictMarker = false}) {
     }
   }
 
-  function install(lock, name, bytes, old, options) {
-    const temp = join(lock.dir, '.catalog-' + randomUUID())
+  function install(lock, name, bytes, old, options, operation) {
+    const temp = join(lock.dir, '.catalog-' + (operation ?? randomUUID()))
     const dest = join(lock.dir, name)
     let moved = false
     try {
@@ -70,7 +77,7 @@ function catalogStore({emptyRecord, encode, decode, strictMarker = false}) {
       } else renameExclusive(temp, dest)
       moved = true
     } finally {
-      if (!moved) {
+      if (!moved && !operation) {
         try { fs.unlinkSync(temp) }
         catch (error) { if (error.code !== 'ENOENT') throw error }
       }
@@ -101,7 +108,7 @@ function catalogStore({emptyRecord, encode, decode, strictMarker = false}) {
     lock.confirmMarker()
     if (record.revision === 1) syncDirectory(dirname(dir))
     for (const copy of copies) {
-      if (!same(copy, bytes)) install(lock, copy.name, bytes, copy.bytes, options)
+      if (!same(copy, bytes)) install(lock, copy.name, bytes, copy.bytes, options, candidate.operation)
       // A visible rename from a killed writer still needs this barrier.
       syncDirectory(dir)
     }
@@ -179,13 +186,12 @@ function catalogStore({emptyRecord, encode, decode, strictMarker = false}) {
       // Only the active owner may finish this decision. The top-level version
       // makes both ordinary decoders refuse replay, including explicit repair.
       // A later sort can retain an old entry importId without owning an import.
-      const body = {kind:'managed-import', version:1, operation, key, record:next}
-      decision = Buffer.from(JSON.stringify({...body, checksum:checksum(JSON.stringify(body))}))
-      requireValid(decision.length <= limit)
+      decision = importDecision(operation, key, next)
       copying.publish()
     }
-    install(lock, pending, decision, null, options)
-    return complete(lock, {bytes, record:next, decision, verifyImport:copying?.verify}, options).record
+    const operation = copying?.operation
+    install(lock, pending, decision, null, options, operation)
+    return complete(lock, {bytes, record:next, decision, operation, verifyImport:copying?.verify}, options).record
   }
 
   // Explicit repair only. Never promote a lone primary or guess between
@@ -223,7 +229,7 @@ function catalogStore({emptyRecord, encode, decode, strictMarker = false}) {
     }, acquire)
   }
 
-  return {current, read, peek, update, updateHeld, repair}
+  return {current, complete, read, peek, update, updateHeld, repair}
 }
 
 const v1Store = catalogStore({emptyRecord: emptyCatalogV1, encode: encodeCatalogV1, decode: decodeCatalogV1})
@@ -251,6 +257,41 @@ export function publishImportV2(lock, edit, copying) {
     Number.isSafeInteger(copying.revision) && copying.revision > 0 &&
     typeof copying.publish === 'function' && typeof copying.verify === 'function')
   return v2Store.updateHeld(lock, edit, {expectedRevision:copying.revision}, copying)
+}
+
+// Only the matching game owner can finish an import. The ordinary decoder
+// rejects this envelope even if the nested catalog is itself valid.
+export function recoverImportCatalog(lock, intent, verify) {
+  lock.assertHeld()
+  const path = join(lock.dir,pending)
+  const {operation,key,revision} = intent
+  const stage = join(lock.dir,'.catalog-' + operation)
+  const staged = fs.lstatSync(stage,{bigint:true,throwIfNoEntry:false})
+  const published = fs.lstatSync(path,{throwIfNoEntry:false})
+  if (!published && !staged) return v2Store.current(lock).record
+  const decision = readPrivate(published ? path : stage,limit)
+  let parsed
+  try { parsed = JSON.parse(decision) } catch { requireValid(false) }
+  if (published && !staged && parsed?.kind !== 'managed-import') return v2Store.current(lock).record
+  const {record} = parsed
+  requireValid(record?.revision === revision + 1 && decision.equals(importDecision(operation,key,record)))
+  const bytes = encodeCatalogV2(record)
+  const verifyImport = () => verify(record)
+  // Only the exclusive rename to pending commits the decision. An earlier
+  // stage contains the envelope. Later stages hold a plain catalog mirror.
+  if (staged) {
+    verifyImport()
+    const current = published ? null : v2Store.current(lock)
+    if (current) requireValid(current.record.revision === revision && checksum(current.bytes) === record.parent)
+    lock.assertHeld()
+    requireValid(readPrivate(stage,limit).equals(published ? bytes : decision))
+    const now = fs.lstatSync(stage,{bigint:true})
+    requireValid(now.ino === staged.ino && now.dev === staged.dev && now.ctimeNs === staged.ctimeNs)
+    fs.unlinkSync(stage)
+    syncDirectory(lock.dir)
+    if (current) return current.record
+  }
+  return v2Store.complete(lock,{bytes,record,decision,operation,verifyImport}).record
 }
 export const editCatalogV2 = (lease, edit, options) =>
   locked(lease, guard => guardedCatalogV2(guard, edit, options), owner => lockGuard(owner, 'catalog'))
