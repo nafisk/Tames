@@ -1,0 +1,65 @@
+import {dlopen} from 'node:ffi'
+import {lstatSync, realpathSync} from 'node:fs'
+import {join} from 'node:path'
+import {fileURLToPath} from 'node:url'
+import {expectedAudioBuild} from './audio-compat.mjs'
+
+const native = fileURLToPath(new URL('../../.native', import.meta.url))
+const candidate = join(native, 'candidate')
+const size = {arguments: [], return: 'uint32'}
+const symbols = {
+  sound_build: {arguments: ['buffer', 'uint32'], return: 'int32'},
+  sound_start: {arguments: ['uint32', 'double', 'uint32', 'uint32'], return: 'int32'},
+  sound_configure: {arguments: ['uint32', 'double', 'uint32'], return: 'int32'},
+  sound_close: {arguments: [], return: 'void'},
+  sound_submit: {arguments: ['buffer', 'uint32'], return: 'int32'},
+  sound_read: {arguments: ['buffer', 'uint32'], return: 'uint32'},
+  sound_depth: size, sound_room: size, sound_first: size, sound_underruns: size,
+  sound_drops: size, sound_played: size, sound_saturation: size, sound_device_changed: size,
+  sound_largest_pull: size, sound_minimum_depth: size,
+  sound_shortage_request: size, sound_shortage_available: size,
+  sound_correction: {arguments: [], return: 'int32'}
+}
+
+function checkDirectory(path, mask) {
+  const dir = lstatSync(path)
+  if (!dir.isDirectory() || dir.uid !== process.getuid() || (dir.mode & mask))
+    throw Error('Invalid audio directory.')
+}
+
+function bindAudio(dir) {
+  checkDirectory(native, 0o022)
+  checkDirectory(candidate, 0o077)
+  if (dir !== candidate) checkDirectory(dir, 0o077)
+  const file = join(dir, 'audio.dylib')
+  const stat = lstatSync(file)
+  if (!stat.isFile() || stat.uid !== process.getuid() || stat.nlink !== 1 ||
+      (stat.mode & 0o022) || realpathSync(file) !== file)
+    throw Error('Invalid audio library.')
+
+  const handle = dlopen(file, symbols)
+  try {
+    const expected = Buffer.from(expectedAudioBuild.inputs + '\0')
+    const actual = Buffer.alloc(expected.length, 0xff)
+    const abi = handle.functions.sound_build(actual, actual.length)
+    if (abi !== expectedAudioBuild.abi || !actual.equals(expected))
+      throw Error('Incompatible audio library.')
+    return handle
+  } catch (error) {
+    handle.lib.close()
+    throw error
+  }
+}
+
+export function loadCandidateAudio() {
+  return bindAudio(candidate)
+}
+
+// A build can inspect an unpublished stage, but cannot choose a library path.
+export function probeStagedAudio(name) {
+  if (typeof name !== 'string' || !/^build\.[A-Za-z0-9]{8}$/.test(name))
+    throw Error('Invalid audio stage.')
+  const {lib} = bindAudio(join(candidate, name))
+  lib.close()
+  return expectedAudioBuild
+}

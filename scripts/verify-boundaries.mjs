@@ -7,6 +7,7 @@ import {isBuiltin} from 'node:module'
 import {recordedStep} from './verify-layout.mjs'
 
 const root = resolve(import.meta.dirname,'..')
+const audioLoader = 'src/systems/audio.mjs'
 const loader = 'src/systems/mgba/load.mjs'
 const callers = new Set(['src/runtime/runner-entry.mjs','src/runtime/trial.mjs','src/app/probe.mjs'])
 const runnerCallers = new Set(['src/app/v1-entry.mjs','tools/checks/audio-check.mjs','tools/checks/measure.mjs'])
@@ -55,13 +56,15 @@ function dependencies(file, code, step) {
     if (isBuiltin(spec) || spec.startsWith('node:')) {
       if (owner(file) === 'contracts' && builtin(spec) !== 'crypto') fail('Impure contract')
       if (owner(file) === 'ui') fail('UI uses a process or file service')
-      if (builtin(spec) === 'ffi' && file !== loader) fail('Native binding outside loader')
+      if (builtin(spec) === 'ffi' && file !== loader && file !== audioLoader) fail('Native binding outside loader')
       return
     }
     if (['@opentui/core','@opentui/core/testing'].includes(spec)) return
     if (!/^\.{1,2}\//.test(spec) || !/\.m?js$/.test(spec)) fail('Unresolved module ' + spec)
     const to = join(dirname(file),spec)
     if (to.startsWith('../')) fail('Module outside source')
+    if (to === audioLoader && (file !== 'src/app/probe.mjs' || kind !== 'dynamic'))
+      fail('Unauthorized sound loader caller')
     if (to === loader && (!callers.has(file) || kind !== 'dynamic')) fail('Unauthorized loader caller')
     if (to === 'src/runtime/runner-entry.mjs' && !runnerCallers.has(file))
       fail('Unauthorized runner entry caller')
@@ -108,7 +111,7 @@ function dependencies(file, code, step) {
       if (name === 'getBuiltinModule' && (!literal(arg) || builtin(literal(arg)) === 'ffi'))
         fail('Unapproved native lookup')
     }
-    if (file !== loader && (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) &&
+    if (file !== loader && file !== audioLoader && (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) &&
         (node.text === 'dlopen' || node.text === 'node:ffi')) fail('Raw native load')
     ts.forEachChild(node,visit)
   }
@@ -162,7 +165,7 @@ export function checkProject() {
   const graph = verifyBoundaries(new Map(paths.map(file => [file,readFileSync(join(root,file),'utf8')])))
   const shell = readFileSync(join(root,'build-core.sh'),'utf8')
   if (!shell.includes('import {inspectStage} from "./src/app/probe.mjs"') ||
-      /node:ffi|dlopen|mgba\/(?:load|mgba)\.mjs/.test(shell)) throw Error('Build must use the staged probe')
+      /node:ffi|dlopen|mgba\/(?:load|mgba)\.mjs|systems\/audio\.mjs/.test(shell)) throw Error('Build must use the staged probe')
   return graph
 }
 

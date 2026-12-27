@@ -67,6 +67,11 @@ export async function inspectAudio({audio = local('../../.native/audio-probe'), 
   return {status: ['available', 'no-output'].includes(word) ? word : 'failed'}
 }
 
+export async function inspectAudioStage(name) {
+  const {probeStagedAudio} = await import('../systems/audio.mjs')
+  return probeStagedAudio(name)
+}
+
 if (import.meta.main) {
   const {existsSync} = await import('node:fs')
   try {

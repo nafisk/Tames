@@ -1,6 +1,7 @@
 import {test} from 'node:test'
 import {strict as assert} from 'node:assert'
 import {join} from 'node:path'
+import {loadCandidateAudio} from '../../src/systems/audio.mjs'
 import {loadSound, mgba} from '../fixtures/mgba.mjs'
 import {tmpdir} from 'node:os'
 import {mkdtempSync,rmSync} from 'node:fs'
@@ -188,8 +189,9 @@ import {readFileSync, writeFileSync} from 'node:fs'
 
 const audioPlayer = {describe: () => simulated, resetAudio() {}}
 
-test('offline host applies volume and 4× to both channels and forgets stale groups', () => {
-  const output = stereoOutput('offline', loadSound)
+for (const bind of [loadSound, loadCandidateAudio]) test(
+  bind.name + ' applies volume and 4× to both channels and forgets stale groups', () => {
+  const output = stereoOutput('offline', bind)
   const audio = gameAudio(audioPlayer, {output})
   const pairs = new Int16Array(3000)
   for (let i = 0; i < pairs.length; i += 2) { pairs[i] = 1000; pairs[i + 1] = -500 }
