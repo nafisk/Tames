@@ -10,10 +10,10 @@ const exists = path => fs.lstatSync(path,{throwIfNoEntry:false}) !== undefined
 
 // This reader never initializes storage or takes the player's lock.
 // A missing save for a known player is evidence of damage, not a new game.
-function pointer(inspectIndexes,root,row,build) {
+function locate(root,row) {
   const {game} = row
   const parts = sessionParts(game)
-  if (!exists(root)) return {reason:'new'}
+  if (!exists(root)) return {fresh: () => ({reason:'new'})}
   root = fs.realpathSync(root)
   const unknown = {reason:'damaged-checkpoint'}
   const fresh = () => row.activity || row.legacy ||
@@ -21,9 +21,17 @@ function pointer(inspectIndexes,root,row,build) {
   let dir = root
   for (const name of parts) {
     dir = join(dir,name)
-    if (!exists(dir)) return fresh()
+    if (!exists(dir)) return {fresh}
     checkPrivateDirectory(dir)
   }
+  return {dir, fresh}
+}
+
+function pointer(inspectIndexes,root,row,build) {
+  const {dir,fresh} = locate(root,row)
+  if (!dir) return fresh()
+  const {game} = row
+  const unknown = {reason:'damaged-checkpoint'}
   const state = inspectIndexes(dir,game)
   if (state.empty) return fresh()
   const index = state.current.index
@@ -39,6 +47,44 @@ function pointer(inspectIndexes,root,row,build) {
   const ref = index.histories.find(entry=>entry.fingerprint===fingerprintId(build))?.current
   if (!ref) return unknown
   return {reason:'ready',dir,revision:index.revision,ref}
+}
+
+function picture({manifest,payloads}, ref) {
+  const {width,height,capturedAt,activeMs} = manifest
+  return {width,height,capturedAt,activeMs,id:ref.hash,pixels:new Uint32Array(payloads.frame.buffer,
+    payloads.frame.byteOffset,payloads.frame.length/4)}
+}
+
+// Inject passive storage readers at composition. Never carry a decoded
+// index from the library into a new session or trust a cached picture.
+export function libraryPreviewV2(inspectIndexes, positions) {
+  function inspect(root, row) {
+    const {dir, fresh} = locate(root, row)
+    const index = dir && inspectIndexes(dir, row.game)?.current
+    if (!index || !index.revision) {
+      const reason = row.activity || row.legacy ? 'damaged-checkpoint' : fresh().reason
+      return {reason, tag: [row.key, reason, positions.destination].join(':')}
+    }
+    return {dir, index, tag: positions.tag(index)}
+  }
+  function tagFor(root, row) {
+    try { return inspect(root, row).tag }
+    catch { return row.key + ':unreadable' }
+  }
+  function read({root, row, available, tag}) {
+    try {
+      const current = inspect(root, row)
+      if (tag !== undefined && tag !== current.tag) throw Error('Preview changed.')
+      const data = current.index && positions.read(current.dir, current.index)
+      if (data && tagFor(root, row) !== current.tag) throw Error('Preview changed.')
+      const reason = data ? 'ready' : current.reason ?? 'damaged-checkpoint'
+      const action = rowAction(row, {available, recovery: {reason}})
+      return {action, frame: action === 'Resume' ? picture(data, data.ref) : undefined}
+    } catch {
+      return {action: rowAction(row, {available, recovery: {reason: 'damaged-checkpoint'}})}
+    }
+  }
+  return Object.freeze({tagFor, read})
 }
 
 export function previewTag({inspectIndexes},root,row,build=expectedBuild) {
@@ -57,9 +103,7 @@ export function readPreview({inspectIndexes,verifyGeneration},{root,row,availabl
       checkPrivateDirectory(join(dir,'generations'))
       const {manifest,payloads} = verifyGeneration(join(dir,'generations',ref.id),row.game,ref)
       if (fingerprintId(manifest.build)!==fingerprintId(build)) throw Error('Build mismatch')
-      const {width,height,capturedAt,activeMs} = manifest
-      frame = {width,height,capturedAt,activeMs,id:ref.hash,pixels:new Uint32Array(payloads.frame.buffer,
-        payloads.frame.byteOffset,payloads.frame.length/4)}
+      frame = picture({manifest,payloads}, ref)
     }
   } catch { recovery={reason:'damaged-checkpoint'} }
   return {action:rowAction(row,{available,recovery}),frame}

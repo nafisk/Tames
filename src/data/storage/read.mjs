@@ -3,8 +3,10 @@ import {inflateRawSync} from 'node:zlib'
 import {join} from 'node:path'
 import {ownedGame} from '../lock.mjs'
 import {checkPrivateDirectory, readPrivate} from '../files.mjs'
-import {checkRef, checksum, filenames, limits, manifestPart} from '../../contracts/records.mjs'
-import {decodeRecord} from './schema.mjs'
+import {checkGame, checkRef, checksum, filenames, fingerprintId, limits, manifestPart} from '../../contracts/records.mjs'
+import {compatibleSources} from '../../systems/mgba/compat.mjs'
+import {validateState} from '../../systems/mgba/state.mjs'
+import {decodeRecord, indexV2Codec} from './schema.mjs'
 
 export function decodePart(bytes, manifest, part) {
   const meta = manifestPart(manifest, part)
@@ -41,4 +43,58 @@ export function readGeneration(lock, ref) {
   const result = verifyGeneration(join(dir, ref.id), game, ref)
   lock.assertHeld()
   return result
+}
+
+// Every selection is made against a checked index. A request from a menu
+// names a slot or an action. It cannot supply a generation path.
+function selection(index, target) {
+  indexV2Codec.encode(index)
+  if (target === 'automatic') {
+    if (index.automatic === 'unresolved')
+      throw Object.assign(Error('Choose a verified save first.'), {code: 'ECONFLICT'})
+    return index.automatic === 'empty' ? null : index.automatic
+  }
+  if (target === 'undo' || target === 'preReset') return index[target] && {ref: index[target]}
+  if (Number.isInteger(target) && target >= 1 && target <= index.slots.length) {
+    const slot = index.slots[target - 1]
+    return slot && {ref: slot.ref}
+  }
+  throw RangeError('Unknown save position.')
+}
+
+// The source table is a composition dependency. Neither the index nor a
+// launch request can register a loader. Opening a core is a later step.
+export function positionReader(build, sources = compatibleSources) {
+  const destination = fingerprintId(build)
+
+  function route(index, manifest, fingerprint) {
+    checkGame(manifest.game, index.game)
+    const source = fingerprintId(manifest.build)
+    const matches = sources(index.game.system, destination).filter(item => item.fingerprint === source)
+    if ((fingerprint && source !== fingerprint) || matches.length !== 1 ||
+        matches[0].loader !== 'gba-v11' || index.game.system !== 'gba' || manifest.build.serialization !== 11)
+      throw Object.assign(Error('Unsupported save build.'), {code: 'EINCOMPATIBLE'})
+    return {source, destination, loader: matches[0].loader}
+  }
+
+  function tag(index) {
+    const active = selection(index, 'automatic')
+    return [index.game.system, index.game.digest, index.revision, active?.ref.id,
+      active?.ref.hash, active?.fingerprint, destination].join(':')
+  }
+
+  function read(dir, index, target = 'automatic') {
+    const item = selection(index, target)
+    if (!item) return null
+    const {ref, fingerprint} = item
+    const folder = join(dir, 'generations')
+    checkPrivateDirectory(folder)
+    const data = verifyGeneration(join(folder, ref.id), index.game, ref)
+    const {manifest, payloads} = data
+    const path = route(index, manifest, fingerprint)
+    validateState(payloads.state, payloads.battery ?? Buffer.alloc(0), payloads.clock, manifest.cartridge)
+    return {...data, ...path, ref: {...ref}, revision: index.revision}
+  }
+
+  return Object.freeze({destination, tag, read, route})
 }

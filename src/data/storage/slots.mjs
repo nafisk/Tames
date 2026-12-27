@@ -1,5 +1,5 @@
 import {randomBytes} from 'node:crypto'
-import {checkpointIndex, classifyIndexes, initializeIndex, publishIndex, retryPublication, verifyReferences} from './index.mjs'
+import {checkpointIndex, classifyIndexes, initializeIndex, ownedIndexesV2, publishIndex, retryPublication, verifyReferences} from './index.mjs'
 import {encodeRecord} from './schema.mjs'
 import {readGeneration, stageGeneration} from './generation.mjs'
 import {fingerprintId} from '../../contracts/records.mjs'
@@ -15,9 +15,32 @@ function slotAt(index, number, revision) {
 }
 
 function preview(lock, ref) {
-  const {manifest, payloads} = readGeneration(lock, ref)
+  return thumbnail(readGeneration(lock, ref), ref)
+}
+
+function thumbnail({manifest, payloads}, ref) {
   const {width, height, capturedAt, frameNumber, build} = manifest
   return {ref: {...ref}, capturedAt, frameNumber, width, height, build, frame: payloads.frame}
+}
+
+export function readSlotsV2(lock, positions) {
+  const index = ownedIndexesV2(lock)?.current
+  if (!index) throw Error('No save index.')
+  const tag = positions.tag(index)
+  function view(target) {
+    const data = positions.read(lock.dir, index, target)
+    return data && {...thumbnail(data, data.ref), tag, target}
+  }
+  const slots = index.slots.map((slot, i) => {
+    const info = {number: i + 1, name: slot?.name ?? '', locked: slot?.locked ?? false}
+    if (!slot) return {...info, ref: null}
+    try { return {...info, ...view(i + 1)} }
+    catch { return {...info, ref: {...slot.ref}, damaged: true} }
+  })
+  const list = {revision: index.revision, automatic: view('automatic'), slots,
+    undo: view('undo'), preReset: view('preReset')}
+  lock.assertHeld()
+  return list
 }
 
 // Return owned bytes from the referenced generation. A preview cannot

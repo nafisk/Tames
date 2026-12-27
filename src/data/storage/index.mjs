@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import {randomUUID} from 'node:crypto'
 import {dirname, join} from 'node:path'
 import {ownedGame, protectPublication, publicationPending} from '../lock.mjs'
-import {readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
+import {checkPrivateDirectory, readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
 import {checkGame, expect, fingerprintId, limits, number} from '../../contracts/records.mjs'
 import {decodeRecord, emptyIndex, encodeRecord, indexV1Codec, indexV2Codec} from './schema.mjs'
 import {readGeneration} from './read.mjs'
@@ -27,6 +27,37 @@ function decodePair(codec, game, {current, previous = null}) {
 
 export function decodeIndexesV2(game, copies) {
   return decodePair(indexV2Codec, game, copies)
+}
+
+// Read both copies together. An absent, unpaired or mixed store cannot
+// grant permission to launch. The owner handles first use separately.
+export function inspectIndexesV2(dir, game) {
+  checkPrivateDirectory(dir)
+  const names = fs.readdirSync(dir)
+  if (names.includes('transition.json'))
+    throw Object.assign(Error('Pending save transition.'), {code: 'EUNCERTAIN'})
+  if (names.every(name => name === 'session.lock')) return null
+  if (!names.includes('session.lock')) throw Error('Missing session lock.')
+  const copies = decodeIndexesV2(game, {
+    current: readPrivate(join(dir, primary), limits.index),
+    previous: names.includes(fallback) ? readPrivate(join(dir, fallback), limits.index) : null
+  })
+  if (copies.current.migration?.phase === 'staged')
+    throw Object.assign(Error('Unfinished conversion.'), {code: 'EUNCERTAIN'})
+  if (copies.current.revision === 0 && names.includes('generations')) {
+    const folder = join(dir, 'generations')
+    checkPrivateDirectory(folder)
+    if (fs.readdirSync(folder).length) throw Error('Unexpected saved generations.')
+  }
+  return copies
+}
+
+export function ownedIndexesV2(lock) {
+  const game = ownedGame(lock)
+  if (publicationPending(lock)) throw Object.assign(Error('Save in progress.'), {code: 'EUNCERTAIN'})
+  const copies = inspectIndexesV2(lock.dir, game)
+  lock.assertHeld()
+  return copies
 }
 
 // Convert verified v1 copies independently. Never infer the active build
