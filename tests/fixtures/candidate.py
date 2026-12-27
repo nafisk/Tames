@@ -1,5 +1,6 @@
 """A private terminal for testing the installed commands. No personal HOME."""
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ import struct
 import subprocess
 import termios
 import time
+import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
 QUERY = re.compile(rb"\x1b_G(?=[^\x1b]*a=q)[^\x1b]*?i=(\d+)[^\x1b]*\x1b\\|\x1b\[(14t|\?u|\?1004\$p|\?1004h|c)")
@@ -26,13 +28,69 @@ def text(data):
 def command(name):
     return str(ROOT/".native"/"bin"/name)
 
+def _digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def _json(value):
+    return json.dumps(value, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode()
+
+
+def _record(path, kind, expected=None):
+    data = path.read_bytes()
+    if expected is not None:
+        assert _digest(data) == expected, 'Wrong generation hash'
+    value = json.loads(data)['record']
+    assert value['kind'] == kind
+    assert data == _json({'record': value, 'checksum': _digest(_json(value))}), 'Bad record checksum'
+    return value
+
+
+def _v1(index):
+    # Legacy fixture homes have a single known writer.
+    only, = index['histories']
+    return only['fingerprint'], only['current']
+
+
+def _v2(index):
+    active = index['automatic']
+    assert isinstance(active, dict), 'No resolved automatic position'
+    ref = active['ref']
+    matches = [entry for entry in index['histories'] if entry['current']['id'] == ref['id']]
+    assert len(matches) == 1, 'Expected one active generation'
+    assert matches[0]['fingerprint'] == active['fingerprint'] and matches[0]['current'] == ref
+    assert sum(row['fingerprint'] == active['fingerprint'] for row in index['histories']) == 1
+    return active['fingerprint'], ref
+
+
+def _payload(path, meta, maximum):
+    assert 0 < meta['stored'] <= meta['decoded'] <= maximum
+    assert path.stat().st_size == meta['stored']
+    data = path.read_bytes()
+    if meta['encoding'] == 'deflate':
+        assert _digest(data) == meta['storedHash']
+        decoder = zlib.decompressobj(-15)
+        data = decoder.decompress(data, meta['decoded'] + 1)
+        assert decoder.eof and not decoder.unused_data and not decoder.unconsumed_tail
+    else:
+        assert meta['encoding'] == 'raw'
+    assert len(data) == meta['decoded'] and _digest(data) == meta['hash'], 'Changed saved bytes'
+    return data
+
+
 def record(folder):
-    index = json.loads((folder/"game.json").read_bytes())["record"]
-    ref = index["histories"][0]["current"]
-    generation = folder/"generations"/ref["id"]
-    manifest = json.loads((generation/"manifest.json").read_bytes())["record"]
-    assert (generation/"state.bin").stat().st_size == manifest["payloads"]["state"]["stored"]
-    assert (generation/"frame.bin").stat().st_size == manifest["payloads"]["frame"]["stored"]
+    index = _record(folder/'game.json', 'index')
+    assert index['game'] == {'system': folder.parent.name, 'digest': folder.name}
+    fingerprint, ref = {1: _v1, 2: _v2}[index['version']](index)
+    assert re.fullmatch('[0-9a-f]{32}', ref['id'])
+    generation = folder/'generations'/ref['id']
+    manifest = _record(generation/'manifest.json', 'manifest', ref['hash'])
+    assert manifest['game'] == index['game'] and manifest['id'] == ref['id']
+    fields = ('adapter', 'revision', 'patch', 'abi', 'serialization', 'options')
+    assert _digest(_json([manifest['build'][field] for field in fields])) == fingerprint
+    _payload(generation/'state.bin', manifest['payloads']['state'], 16 << 20)
+    frame = _payload(generation/'frame.bin', manifest['payloads']['frame'], 16 << 20)
+    assert len(frame) == manifest['width'] * manifest['height'] * 4
     return manifest
 
 class Terminal:
