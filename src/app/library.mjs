@@ -215,7 +215,7 @@ export function candidatePages({settingsMenu:openSettings, positions, systems = 
 export function launchPagesV2({systems = registry, inspectCore = inspectCandidateBuild, ...services}) {
   const resolve = (request,options) => resolveLaunchV2(request,{systems,inspect:inspectCore,...options})
   const pages = candidatePages({...services,systems,resolve,inspectCore,peekCatalog:root => peekCatalogV2(root,{registry:systems})})
-  async function openMenu(request,{root = home,pane} = {}) {
+  async function openMenu(request,{root = home,pane,rememberConsole = true} = {}) {
     const result = await resolve(request,{root})
     if (result.screen === 'home') return homeMenu({damaged:result.damaged,
       warning:result.damaged ? pages.guidance.catalog : undefined,
@@ -223,7 +223,7 @@ export function launchPagesV2({systems = registry, inspectCore = inspectCandidat
     if (result.screen === 'setup') return pages.guidance.launch(result.report)
     if (result.screen !== 'library' || result.error) return result
     const {system,catalog} = result
-    if (request.kind === 'library' && request.system && catalog.lastPlayableSystem !== system) {
+    if (rememberConsole && request.kind === 'library' && request.system && catalog.lastPlayableSystem !== system) {
       try {
         result.catalog = await withCatalogWriter(root,lease => editCatalogV2(lease,data => {
           if (data.lastPlayableSystem === system) return false

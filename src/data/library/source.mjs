@@ -37,6 +37,15 @@ function initialStat(path) {
   return before
 }
 
+// Confirmation verifies the selected bytes. Recheck the path once more
+// after staging, just before the irreversible publication decision.
+export function sourceGuard(path) {
+  const stamp = initialStat(path)
+  return () => {
+    if (!matches(lookup(path, true), stamp)) throw changed()
+  }
+}
+
 async function inspectFile(path, expected, limit, visit, signal) {
   signal?.throwIfAborted()
   if (typeof visit !== 'function') throw TypeError('Expected a source visitor.')

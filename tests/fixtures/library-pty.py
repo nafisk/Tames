@@ -258,6 +258,43 @@ def picker(home):
     unchanged()
     print('Candidate · Browsing, completion, ZIP selection and redirected CLI left data untouched',flush=True)
 
+    # Use the complete v2 library for the write and the next process.
+    data=Path(env['TAMES_HOME'])
+    digest=hashlib.sha256(original).hexdigest()
+    target=data/'roms'/'gba'/(digest+'.gba')
+    for first in (True,False):
+        with Terminal(env,args[:-1]+['import'],checkout=caller,executable='node',graphics=False,size=(100,30)) as p:
+            screen=replay['Screen'](p.cols,p.rows)
+            screen.touched=set()
+            screen.clears=screen.switches=0
+            if first:
+                expect('+ Add game')
+                press('enter','Incoming/')
+                press('esc','+ Add game')
+                unchanged()
+                press('enter','Incoming/')
+                p.send(b'\x1b[200~~/Games/Bundle.zip\x1b[201~')
+                expect('Bundle.zip|')
+                press('enter','First.gba')
+                press('down','▸ sub/Second.gba')
+                press('enter','Add 1 game')
+                unchanged()
+                press('end','▸ Add 1 game')
+                press('enter','Game added')
+            expect('Second',gone='Bundle.zip')
+            assert target.read_bytes()==original and rom.read_bytes()==original
+            record=(data/'library.json').read_bytes()
+            assert record==(data/'library.backup.json').read_bytes()
+            catalog=json.loads(record)['record']
+            assert catalog['views']['gba']['selectedKey']=='gba/'+digest
+            assert catalog['target'] is None and len(catalog['entries'])==1
+            assert catalog['entries'][0]['activity'] is None
+            press('esc','Select console')
+            press('esc','Settings')
+            p.key('q')
+            p.exit()
+    print('Candidate · Confirmed ZIP selection survived restart without launching',flush=True)
+
 if sys.argv[1:]==['--picker']:
     with tempfile.TemporaryDirectory() as tmp:
         picker(Path(tmp).resolve())

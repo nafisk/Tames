@@ -1,7 +1,9 @@
 import {realpathSync} from 'node:fs'
 import {basename, dirname, join} from 'node:path'
 import {setImmediate} from 'node:timers/promises'
+import {previewImports} from './reconcile.mjs'
 import {cancelSelection, chooseSelection, confirmSelection, inspectSelection} from '../data/library/selection.mjs'
+import {home} from '../data/root.mjs'
 import {chooseMember, reviewSelections} from '../ui/screens/import.mjs'
 
 function guidance(error) {
@@ -9,6 +11,12 @@ function guidance(error) {
   if (error.code === 'ENOENT') return 'Path not found.'
   if (error.code === 'ELOOP') return 'Choose the original file instead of a link.'
   return 'Choose a readable game with a valid header and size.'
+}
+
+function previewProblem(error) {
+  if (error?.code === 'ECATALOG') return 'Cannot read the library. Repair the library before adding games.'
+  if (error?.code === 'EBUSY') return 'The library is busy in another terminal. Try again in a moment.'
+  return 'Could not prepare this import. Check your library folder and try again.'
 }
 
 function pick(token, {accept, reject, back, skip, changed, signal}) {
@@ -25,35 +33,49 @@ function pick(token, {accept, reject, back, skip, changed, signal}) {
   })
 }
 
-export async function previewFiles({path, directory, system, input, entries, folder, signal, registry, changed}) {
+export async function previewFiles({root = home, path, directory, system, input, entries, folder, signal, registry, changed,
+  preview:createPreview = previewImports}) {
   const rows = []
-  const files = folder ? entries.filter(item => !item.directory).map(item => join(path, item.name)) : [path]
-  function back() {
+  const files = folder ? (entries ?? []).filter(item => !item.directory).map(item => join(path, item.name)) : [path]
+  function release() {
     for (const row of rows) if (row.token) cancelSelection(row.token)
-    return {kind:'edit', system, cwd:directory, value:input}
+  }
+  function back(warning) {
+    release()
+    return {kind:'edit', system, cwd:directory, value:input, ...(warning && {warning})}
   }
   async function next(signal) {
-    while (rows.length < files.length) {
-      signal?.throwIfAborted()
-      const file = files[rows.length]
-      const label = basename(file)
-      let token
-      try { token = await inspectSelection(file, {system, registry, interactive:true, signal}) }
-      catch (error) {
+    try {
+      while (rows.length < files.length) {
         signal?.throwIfAborted()
-        rows.push({label, reason:guidance(error)})
+        const file = files[rows.length]
+        const label = basename(file)
+        let token
+        try { token = await inspectSelection(file, {system, registry, interactive:true, signal}) }
+        catch (error) {
+          signal?.throwIfAborted()
+          rows.push({label, status:error?.code === 'EUNSUPPORTED' ? 'unsupported' : 'skipped',
+            ...(error?.code && {code:error.code}), reason:guidance(error)})
+        }
+        if (token?.kind === 'choose') {
+          return pick(token, {back, changed,
+            accept(selected, active) { rows.push({label, token:selected}); return next(active) },
+            reject(reason, active) { rows.push({label, status:'skipped', reason}); return next(active) },
+            skip:folder && (active => { rows.push({label, status:'skipped', reason:'Skipped by choice.'}); return next(active) })
+          })
+        }
+        if (token) rows.push({label, token})
+        if (folder) await setImmediate()
       }
-      if (token?.kind === 'choose') {
-        return pick(token, {back, changed,
-          accept(selected, active) { rows.push({label, token:selected}); return next(active) },
-          reject(reason, active) { rows.push({label, reason}); return next(active) },
-          skip:folder && (active => { rows.push({label, reason:'Skipped by choice.'}); return next(active) })
-        })
-      }
-      if (token) rows.push({label, token})
-      if (folder) await setImmediate()
+      signal?.throwIfAborted()
+    } catch (error) {
+      release()
+      throw error
     }
-    return reviewSelections({rows, folder, directory, back})
+    let preview
+    try { preview = createPreview(root, rows) }
+    catch (error) { return back(previewProblem(error)) }
+    return reviewSelections({preview, folder, directory, system, back, changed})
   }
   return next(signal)
 }

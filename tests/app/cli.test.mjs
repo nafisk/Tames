@@ -455,6 +455,11 @@ test('candidate Home search uses the launch resolver and repair stays passive un
   assert.equal(field.owner,'field')
   assert.equal((await field.handle({type:'cancel'})).kind,'paint')
   assert.equal(field.model.items[0].label,'+ Add game')
+  const picker = await nav.route(await press(field,'return'),field)
+  await picker.ready
+  const back = await nav.route(picker.handle({type:'cancel'}),picker)
+  assert.equal(back.screen,'library')
+  back.close()
   assert.equal((await nav.route({kind:'search',system:'gbc'},home)).screen,'console')
   assert.deepEqual(f.snapshot(),before)
   field.close()

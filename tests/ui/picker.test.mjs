@@ -1,6 +1,9 @@
 import test from 'node:test'
 import {directoryPicker} from '../../src/ui/screens/picker.mjs'
-import {chooseMember} from '../../src/ui/screens/import.mjs'
+import {chooseMember,reviewSelections} from '../../src/ui/screens/import.mjs'
+import {previewFiles} from '../../src/app/selection.mjs'
+import {cancelSelection} from '../../src/data/library/selection.mjs'
+import {menuShortcuts} from '../../src/ui/menu.mjs'
 import {candidatePages,libraryPages} from '../../src/app/library.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -402,17 +405,243 @@ test('choose or explicitly skip an ambiguous archive in a folder without importi
   assert.deepEqual(choose.model.items.map(row => row.label),['one.gba','two.gba','Skip this archive'])
   hit(choose,'down')
   const review = await hit(choose,'return')
-  assert.equal(review.model.items[2].reason,'two.gba')
+  assert.match(review.model.items[2].reason,/two\.gba/)
   assert.equal(review.model.items[2].action,'Ready')
+  assert.equal(review.model.items.at(-1).id,'confirm')
+  assert.equal(review.model.items.at(-1).label,'Add 2 games')
   assert.equal(esc(review).cwd,cwd)
   const skip = await hit(page,'i')
   hit(skip,'end')
   const skipped = await hit(skip,'return')
-  assert.deepEqual(skipped.model.items.slice(1).map(row => row.action),['Ready','Skipped'])
+  assert.deepEqual(skipped.model.items.filter(row => row.id === 'file').map(row => row.action),['Ready','Skipped'])
+  assert.equal(skipped.model.items.at(-1).label,'Add 1 game')
   assert.equal(esc(skipped).kind,'edit')
   hit(page,'end')
   const single = await hit(page,'return')
   assert.equal(single.model.items.length,2)
   assert.equal(esc(single).kind,'edit')
   unchanged()
+})
+
+test('previewFiles connects previewImports with explicit confirm, cancel, counts and library focus', async t => {
+  const calls = []
+  let cancelCount = 0
+  let confirmCalls = 0
+  let confirmResult
+  const fakePreview = (root, rows) => {
+    calls.push({root, rows})
+    const items = rows.map(row => {
+      if (!row.token) {
+        return {...row, status:row.status ?? 'skipped', reason:row.reason ?? 'Skipped'}
+      }
+      if (row.label === 'Next.ZIP') {
+        return {...row, status:'duplicate', reason:'Already in your library', title:'Two'}
+      }
+      return {...row, status:'new', reason:'Copy into Tames library', title:'Game'}
+    })
+    const counts = {new:0, duplicate:0, unsupported:0, skipped:0}
+    for (const item of items) counts[item.status]++
+    return {
+      items,
+      counts,
+      cancel() { cancelCount++ },
+      async confirm({signal} = {}) {
+        confirmCalls++
+        assert.ok(signal instanceof AbortSignal)
+        assert.equal(signal.aborted,false)
+        return confirmResult
+      }
+    }
+  }
+  const {page,cwd,unchanged} = await candidate(t,{
+    previewAdd:selection => previewFiles({...selection, preview:fakePreview})
+  },{
+    'Game.gba':testRom(),
+    'Next.ZIP':archive([{name:'two.gba', data:keypadRom()}]).bytes
+  })
+  hit(page,'down')
+  const first = await hit(page,'i')
+  assert.equal(calls.length,1)
+  assert.ok(calls[0].root.endsWith('/data'))
+  assert.deepEqual(first.counts,{new:1, duplicate:1, unsupported:0, skipped:0})
+  assert.deepEqual(first.model.items.map(item => [item.id, item.label, item.action]),[
+    ['edit','Back to files',undefined],
+    ['file','Game.gba','Ready'],
+    ['file','Next.ZIP','Duplicate'],
+    ['confirm','Add 1 game',undefined]
+  ])
+  assert.equal(first.model.items[2].reason,'two.gba · Already in your library')
+  assert.equal(first.model.selected,0)
+  assert.equal(menuShortcuts('import',first.model).full.some(p => p.key === 'Enter' && p.label === 'Back to files'),true)
+  hit(first,'down')
+  assert.equal(hit(first,'return'),undefined)
+  assert.equal(menuShortcuts('import',first.model).full.some(p => p.key === 'Enter'),false)
+  assert.equal(confirmCalls,0)
+  assert.match(layout(first.model,{columns:64,rows:20}).plain.join(' '),/1 new · 1 duplicate · 0 unsupported · 0 skipped/)
+  assert.equal(layout(first.model,{columns:12,rows:5}).accepts,false)
+  assert.deepEqual(esc(first),{kind:'edit',system:'gba',cwd,value:''})
+  assert.equal(cancelCount,1)
+  assert.equal(confirmCalls,0)
+  first.close()
+  assert.equal(cancelCount,1)
+
+  const backByEnter = await hit(page,'i')
+  assert.deepEqual(hit(backByEnter,'return'),{kind:'edit',system:'gba',cwd,value:''})
+  assert.equal(cancelCount,2)
+  assert.equal(confirmCalls,0)
+
+  const second = await hit(page,'i')
+  hit(second,'end')
+  assert.equal(menuShortcuts('import',second.model).full.some(p => p.key === 'Enter' && p.label === 'Add 1 game'),true)
+  confirmResult = {status:'added', count:1, selected:'gba/abc123', failures:[]}
+  const confirmed = hit(second,'return')
+  assert.equal(hit(second,'return'),confirmed)
+  assert.deepEqual(await confirmed,{
+    kind:'library', system:'gba', added:1, selected:'gba/abc123', notice:'Game added'
+  })
+  assert.equal(confirmCalls,1)
+  unchanged()
+})
+
+test('reviewSelections handles partial success, failures, abort during confirm and preview errors', async t => {
+  const back = warning => ({kind:'edit', system:'gba', cwd:'/games', value:'dir', ...(warning && {warning})})
+  const makePreview = (confirm, counts = {new:2, duplicate:0, unsupported:0, skipped:0}) => {
+    let cancelled = 0
+    return {
+      get cancelled() { return cancelled },
+      items:[
+        {label:'A.gba', status:'new', reason:'Copy into Tames library', title:'A'},
+        {label:'B.gba', status:'new', reason:'Copy into Tames library', title:'B'}
+      ],
+      counts,
+      cancel() { cancelled++ },
+      confirm
+    }
+  }
+
+  const partial = reviewSelections({
+    preview:makePreview(async () => ({
+      status:'added', count:1, selected:'gba/first',
+      failures:[{label:'B.gba', reason:'Game is in use.'}]
+    })),
+    folder:true, directory:'/games', system:'gba', back
+  })
+  hit(partial,'end')
+  assert.deepEqual(await hit(partial,'return'),{
+    kind:'library', system:'gba', added:1, selected:'gba/first',
+    notice:'Game added · B.gba · Game is in use.'
+  })
+
+  const batch = reviewSelections({
+    preview:makePreview(async () => ({
+      status:'failed',count:0,selected:null,
+      failures:[{label:'One',reason:'Busy.'},{label:'Two',reason:'File changed.'}]
+    })), folder:true, system:'gba', back
+  })
+  hit(batch,'end')
+  const reasons = await hit(batch,'return')
+  assert.equal(reasons.model.description,'Busy.')
+  hit(reasons,'end')
+  assert.equal(reasons.model.description,'File changed.')
+  assert.equal(esc(reasons).kind,'edit')
+
+  const failed = reviewSelections({
+    preview:makePreview(async () => ({
+      status:'failed', count:0, selected:null,
+      failures:[{label:'A.gba', reason:'Library is busy.'}]
+    }), {new:1, duplicate:0, unsupported:0, skipped:0}),
+    folder:false, directory:'/games', system:'gba', back
+  })
+  hit(failed,'end')
+  assert.deepEqual(await hit(failed,'return'),{
+    kind:'edit', system:'gba', cwd:'/games', value:'dir', warning:'A.gba · Library is busy.'
+  })
+
+  const thrown = reviewSelections({
+    preview:makePreview(async () => { throw Error('/private/secret') }),
+    folder:true, directory:'/games', system:'gba', back
+  })
+  hit(thrown,'end')
+  const thrownResult = await hit(thrown,'return')
+  assert.equal(thrownResult.kind,'edit')
+  assert.doesNotMatch(thrownResult.warning,/private|secret/)
+
+  let finish, activeSignal
+  const updates = []
+  const livePreview = makePreview(({signal}) => {
+    activeSignal = signal
+    return new Promise(resolve => { finish = resolve })
+  })
+  const live = reviewSelections({
+    preview:livePreview, folder:true, directory:'/games', system:'gba', back,
+    changed:(_, next) => updates.push(next)
+  })
+  hit(live,'end')
+  assert.deepEqual(hit(live,'return'),{kind:'paint'})
+  assert.match(live.model.description,/Adding games/)
+  assert.equal(activeSignal.aborted,false)
+  assert.deepEqual(esc(live),{kind:'paint'})
+  assert.equal(activeSignal.aborted,true)
+  assert.match(live.model.description,/Cancelling/)
+  assert.equal(livePreview.cancelled,0)
+  finish({status:'cancelled', count:0, selected:null, failures:[]})
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(updates,[{kind:'edit', system:'gba', cwd:'/games', value:'dir'}])
+
+  let finishClosed, closedSignal
+  const closedUpdates = []
+  const closingLive = reviewSelections({
+    preview:makePreview(({signal}) => {
+      closedSignal = signal
+      return new Promise(resolve => { finishClosed = resolve })
+    }),
+    folder:true, directory:'/games', system:'gba', back,
+    changed:(_, next) => closedUpdates.push(next)
+  })
+  hit(closingLive,'end')
+  assert.deepEqual(hit(closingLive,'return'),{kind:'paint'})
+  closingLive.close()
+  assert.equal(closedSignal.aborted,true)
+  finishClosed({status:'added', count:1, selected:'gba/late', failures:[]})
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(closedUpdates,[])
+
+  const duplicateOnly = makePreview(async () => assert.fail('never confirm'), {new:0, duplicate:1, unsupported:0, skipped:0})
+  duplicateOnly.items = [{label:'Dup.gba', status:'duplicate', reason:'Already in your library', title:'Dup'}]
+  const noAdd = reviewSelections({preview:duplicateOnly, folder:false, directory:'/games', system:'gba', back})
+  assert.equal(noAdd.model.items.some(item => item.id === 'confirm'),false)
+  noAdd.close()
+  assert.equal(duplicateOnly.cancelled,1)
+
+  const f = folder(t)
+  const validPath = f.write('Valid.gba', testRom())
+  const unsupportedPath = f.write('Old.gb', testRom())
+  let unsupportedRows
+  const unsupportedPage = await previewFiles({
+    root:f.dir, path:unsupportedPath, directory:f.cwd, system:'gba', input:'Old.gb', folder:false,
+    preview(_, rows) {
+      unsupportedRows = rows
+      return {
+        items:rows.map(row => ({...row, status:row.status ?? 'skipped'})),
+        counts:{new:0, duplicate:0, unsupported:1, skipped:0},
+        cancel() {},
+        confirm:async () => assert.fail('never confirm')
+      }
+    }
+  })
+  assert.equal(unsupportedRows[0].status,'unsupported')
+  assert.equal(unsupportedPage.model.items[1].action,'Unsupported')
+  assert.equal(unsupportedPage.model.items.some(item => item.id === 'confirm'),false)
+
+  let captured
+  const errorResult = await previewFiles({
+    root:f.dir, path:validPath, directory:f.cwd, system:'gba', input:'Valid.gba', folder:false,
+    preview(_, rows) {
+      captured = rows[0].token
+      throw Object.assign(Error('damaged'), {code:'ECATALOG'})
+    }
+  })
+  assert.equal(errorResult.kind,'edit')
+  assert.match(errorResult.warning,/Repair/)
+  assert.equal(cancelSelection(captured),false)
 })

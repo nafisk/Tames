@@ -1,13 +1,28 @@
 import assert from 'node:assert/strict'
+import {spawnSync} from 'node:child_process'
 import fs from 'node:fs'
-import {join} from 'node:path'
+import {basename, dirname, join} from 'node:path'
 import test from 'node:test'
+import {previewFiles} from '../../src/app/selection.mjs'
+import {lockGame, lockGuard} from '../../src/data/lock.mjs'
+import {gameKey, libraryEntryV2} from '../../src/data/library/catalog-records.mjs'
+import {editCatalogV2, peekCatalogV2} from '../../src/data/library/catalog.mjs'
+import {previewImports} from '../../src/app/reconcile.mjs'
+import {managedRomPath, verifyManagedOwnership} from '../../src/data/library/managed.mjs'
 import {cancelSelection, chooseSelection, confirmSelection,
   inspectSelection} from '../../src/data/library/selection.mjs'
+import {prepareGenerationV2} from '../../src/data/storage/generation.mjs'
+import {initializeIndexV2, publishIndexV2} from '../../src/data/storage/index.mjs'
+import {positionReader} from '../../src/data/storage/read.mjs'
+import {inventoryTree} from '../../src/data/upgrade/inventory.mjs'
+import {openWriter} from '../../src/data/upgrade/replay.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
+import {candidateBuild} from '../../src/systems/mgba/compat.mjs'
 import {gba} from '../../src/systems/profile.mjs'
 import {archive} from '../fixtures/archive.mjs'
 import {simulated, testRegistry} from '../fixtures/console.mjs'
+import {keypadRom} from '../fixtures/keypad.mjs'
+import {savedMoment} from '../fixtures/records.mjs'
 import {snapshot, storageFixture} from '../fixtures/storage.mjs'
 
 const rom = testRom()
@@ -18,13 +33,14 @@ const interactive = {interactive: true}
 const stale = {code: 'ESTALE'}
 
 function fixture(t) {
-  const {root} = storageFixture(t)
+  const {root, dir, env} = storageFixture(t)
   function put(name, bytes) {
     const path = join(root, name)
     fs.writeFileSync(path, bytes)
     return path
   }
-  return {put, zip: entries => put('games.ZiP', archive(entries).bytes), snapshot: () => snapshot(root)}
+  return {dir: fs.realpathSync(dir), env, put,
+    zip: entries => put('games.ZiP', archive(entries).bytes), snapshot: () => snapshot(root)}
 }
 
 test('plain and single ZIP selections expose only immutable descriptions until confirmation', async t => {
@@ -191,4 +207,321 @@ test('invalid games and arbitrary read errors cannot inject paths or terminal te
     })
   }
   assert.deepEqual(snapshot(), before)
+})
+
+async function prepared(t) {
+  const f = fixture(t)
+  fs.chmodSync(f.dir, 0o700)
+  const lease = await openWriter(f.dir)
+  t.after(() => lease.close())
+  return {...f, lease}
+}
+
+async function candidate(path) {
+  return {label: basename(path), token: await inspectSelection(path)}
+}
+
+test('folder inspection closes each source before opening the next and stops at a choice', async t => {
+  const {put, zip, snapshot} = fixture(t)
+  const first = put('first.gba', rom)
+  const choose = zip([game, {...game, name: 'another.gba'}])
+  const later = put('later.gba', rom)
+  const before = snapshot()
+  const open = t.mock.method(fs, 'openSync')
+  const {closeSync} = fs
+  const closedAt = []
+  t.mock.method(fs, 'closeSync', fd => {
+    closedAt.push(open.mock.callCount())
+    closeSync(fd)
+  })
+  const entries = [first, choose, later].map(path => ({name: basename(path)}))
+  const page = await previewFiles({path: dirname(first), entries, folder: true, system: 'gba'})
+  assert.deepEqual(open.mock.calls.map(call => call.arguments[0]), [first, choose])
+  assert.deepEqual(closedAt, [1, 2])
+  assert.equal(page.handle({type: 'cancel'}).kind, 'edit')
+  assert.deepEqual(snapshot(), before)
+})
+
+test('preview explains every outcome, deduplicates extracted bytes and cancels without writes', async t => {
+  const {dir, put, zip, snapshot} = fixture(t)
+  const plain = put('Original.gba', rom)
+  const packed = zip([game])
+  const before = snapshot()
+  const rows = [await candidate(plain), await candidate(packed),
+    {label: 'multiple.zip', reason: 'Skipped by choice.'},
+    {label: 'empty.zip', code: 'EUNSUPPORTED', reason: 'No supported game found. Choose a .gba file or a .zip containing one.'}]
+  const preview = previewImports(dir, rows)
+  assert.deepEqual(preview.counts, {new: 1, duplicate: 1, skipped: 1, unsupported: 1})
+  assert.deepEqual(preview.items.map(item => item.status), ['new', 'duplicate', 'skipped', 'unsupported'])
+  assert.deepEqual(preview.items.map(item => item.label), rows.map(row => row.label))
+  assert.ok(preview.items.every(item => item.reason && !('rom' in item)))
+  assert.deepEqual(preview.items.slice(2).map(item => item.reason), rows.slice(2).map(row => row.reason))
+  assert.deepEqual(snapshot(), before)
+  await preview.cancel()
+  assert.equal((await preview.confirm()).status, 'cancelled')
+  for (const {token} of rows.slice(0, 2)) await assert.rejects(confirmSelection(token), stale)
+  const aborted = previewImports(dir, [await candidate(plain)])
+  assert.equal((await aborted.confirm({signal: AbortSignal.abort()})).status, 'cancelled')
+  assert.deepEqual(snapshot(), before)
+})
+
+test('partial confirmation skips a replaced source and selects the first successful game', async t => {
+  const {dir, put, zip} = await prepared(t)
+  const changed = testRom(), last = testRom()
+  changed[changed.length - 1] = 1
+  last[last.length - 1] = 2
+  const path = put('Changed.gba', changed)
+  const packed = zip([game])
+  const archiveBytes = fs.readFileSync(packed)
+  const plain = put('Last.gba', last)
+  const duplicate = put('Copy.gba', rom)
+  const rows = [await candidate(path), await candidate(packed), await candidate(duplicate), await candidate(plain)]
+  const preview = previewImports(dir, rows)
+  assert.equal(preview.counts.new, 3)
+  assert.equal(preview.counts.duplicate, 1)
+  assert.equal(preview.items[1].title, 'demo')
+  fs.renameSync(put('replacement.gba', changed), path)
+  const {status, count, selected, failures} = await preview.confirm()
+  assert.equal(status, 'added')
+  assert.equal(count, 2)
+  assert.equal(selected, gameKey(gba.identify(rom)))
+  assert.deepEqual(failures.map(failure => failure.label), ['Changed.gba'])
+  assert.ok(failures[0].reason)
+  const catalog = peekCatalogV2(dir)
+  assert.equal(catalog.entries.length, 2)
+  assert.equal(catalog.target, null)
+  assert.equal(catalog.nextOrder, 1)
+  assert.equal(fs.existsSync(managedRomPath(dir, gba.identify(changed))), false)
+  for (const [bytes, title] of [[rom, 'demo'], [last, 'Last']]) {
+    const identity = gba.identify(bytes)
+    const row = catalog.entries.find(entry => gameKey(entry.game) === gameKey(identity))
+    assert.equal(row.title, title)
+    assert.equal(row.activity, null)
+    assert.ok(row.addedAt && row.importId && verifyManagedOwnership(dir, row).verified)
+    assert.deepEqual(fs.readFileSync(row.path), bytes)
+  }
+  for (const [file, bytes] of [[path, changed], [packed, archiveBytes], [duplicate, rom], [plain, last]])
+    assert.deepEqual(fs.readFileSync(file), bytes)
+})
+
+test('busy game and catalog leave the link and save intact until explicit promotion', async t => {
+  const {dir, put, lease, snapshot: all} = await prepared(t)
+  const path = put('Linked.gba', rom)
+  const identity = gba.identify(rom)
+  const key = gameKey(identity)
+  const activity = {order: 1, playedAt: 123}
+  const target = {key, order: 1}
+  await editCatalogV2(lease, data => {
+    data.entries.push(libraryEntryV2(identity, path, data.revision + 1,
+      {ordinal: 1, favorite: true, title: 'My game', addedAt: 42, activity}))
+    data.target = target
+    data.nextOrder = 2
+  })
+  const session = lockGame(identity, dir, lease)
+  try {
+    const base = initializeIndexV2(session)
+    const stage = prepareGenerationV2(savedMoment(candidateBuild, 1), true, identity, positionReader(candidateBuild))
+    const ref = stage(session)
+    const slot = {name: 'Keep', locked: true, ref}
+    publishIndexV2(session, base, {...base, revision: 1, slots: [null, null, null, slot]})
+  } finally { session.close() }
+  const before = all()
+  for (const name of ['game', 'catalog']) {
+    const preview = previewImports(dir, [await candidate(path)])
+    assert.equal(preview.counts.new, 1)
+    const busy = name === 'game' ? lockGame(identity, dir, lease) : lockGuard(lease, 'catalog')
+    try {
+      const result = await preview.confirm()
+      assert.equal(result.status, 'failed', name)
+      assert.equal(result.count, 0)
+      assert.equal(result.selected, null)
+      assert.deepEqual(result.failures.map(failure => failure.label), ['Linked.gba'])
+      assert.ok(result.failures[0].reason)
+    } finally { busy.close() }
+    assert.deepEqual(all(), before)
+  }
+  const saves = snapshot(session.dir)
+  const result = await previewImports(dir, [await candidate(path)]).confirm()
+  assert.deepEqual(result, {status: 'added', count: 1, selected: key, failures: []})
+  const catalog = peekCatalogV2(dir)
+  assert.equal(catalog.entries.length, 1)
+  const [row] = catalog.entries
+  assert.ok(verifyManagedOwnership(dir, row).verified)
+  assert.deepEqual([row.title, row.favorite, row.ordinal, row.addedAt], ['My game', true, 1, 42])
+  assert.deepEqual(row.activity, activity)
+  assert.deepEqual(catalog.target, target)
+  assert.equal(catalog.nextOrder, 2)
+  assert.deepEqual(fs.readFileSync(path), rom)
+  assert.deepEqual(snapshot(session.dir), saves)
+})
+
+// Only the child intercepts native publication. Kill at the journal unlink
+// or after its directory barrier so no JS cleanup can repair either image.
+const interruptImport = String.raw`
+  import assert from 'node:assert/strict'
+  import fs from 'node:fs'
+  import {dirname, join} from 'node:path'
+  import {lockGame, lockGuard} from './src/data/lock.mjs'
+  import {peekCatalogV2} from './src/data/library/catalog.mjs'
+  import {previewImports} from './src/app/reconcile.mjs'
+  import {inspectSelection} from './src/data/library/selection.mjs'
+  import {openWriter} from './src/data/upgrade/replay.mjs'
+
+  const [side, root, source, copy, journal] = process.argv.slice(1)
+  const token = await inspectSelection(source)
+  const lease = await openWriter(root)
+  const get = process.getBuiltinModule
+  let renamed = false, synced = false, committed, removed = false
+  process.getBuiltinModule = name => {
+    const mod = get(name)
+    if (name !== 'node:ffi') return mod
+    return {dlopen(...args) {
+      const lib = mod.dlopen(...args)
+      return {functions: {renamex_np(from, to, flags) {
+        if (to.equals(Buffer.from(copy + '\0'))) {
+          assert.equal(flags, 4)
+          assert.throws(() => lockGame(token.game, root, lease), {code: 'EBUSY'})
+          assert.throws(() => lockGuard(lease, 'catalog'), {code: 'EBUSY'})
+          renamed = true
+        }
+        return lib.functions.renamex_np(from, to, flags)
+      }}}
+    }}
+  }
+  const kill = () => process.kill(process.pid, 'SIGKILL')
+  const {fsyncSync, unlinkSync} = fs
+  fs.fsyncSync = fd => {
+    fsyncSync(fd)
+    const stat = fs.fstatSync(fd, {bigint: true})
+    if (!stat.isDirectory()) return
+    const at = dir => fs.statSync(dir, {bigint: true}).ino === stat.ino
+    if (removed && at(dirname(journal))) kill()
+    if (renamed && at(dirname(copy)) && fs.existsSync(copy)) synced = true
+    if (synced && at(root) && !fs.existsSync(join(root, 'catalog.pending.json')))
+      committed = peekCatalogV2(root).entries[0]?.importId
+  }
+  fs.unlinkSync = path => {
+    if (path !== journal) return unlinkSync(path)
+    const {record} = JSON.parse(fs.readFileSync(path))
+    fs.writeSync(1, JSON.stringify({record, committed}))
+    if (side === 'before') kill()
+    unlinkSync(path)
+    removed = true
+  }
+  const result = await previewImports(root, [{label: token.name, token}]).confirm()
+  throw Error('Missed retirement boundary for ' + JSON.stringify(result))
+`
+
+for (const side of ['before', 'after']) test('SIGKILL ' + side + ' retirement leaves one durable import', async t => {
+  const {dir, env, put} = await prepared(t)
+  const source = put('Original.gba', rom)
+  const identity = gba.identify(rom)
+  const copy = managedRomPath(dir, identity)
+  const journal = join(dir, 'games', gameKey(identity), 'import.json')
+  const args = ['--experimental-ffi', '--input-type=module', '-e', interruptImport, side, dir, source, copy, journal]
+  const child = spawnSync(process.execPath, args, {
+    cwd: join(import.meta.dirname, '../..'), env, encoding: 'utf8', timeout: 15000
+  })
+  assert.equal(child.signal, 'SIGKILL', child.stderr)
+  const {record, committed} = JSON.parse(child.stdout)
+  assert.equal(record.phase, 'ready')
+  assert.equal(record.key, gameKey(identity))
+  assert.equal(record.path, copy)
+  assert.ok(record.operation)
+  assert.equal(committed, record.operation)
+  assert.equal(fs.existsSync(journal), side === 'before')
+  if (side === 'before') assert.deepEqual(JSON.parse(fs.readFileSync(journal)).record, record)
+  assert.equal(fs.existsSync(record.stage), false)
+  assert.deepEqual(fs.readFileSync(copy), rom)
+  assert.deepEqual(fs.readFileSync(source), rom)
+  const catalog = peekCatalogV2(dir)
+  assert.equal(catalog.revision, record.revision + 1)
+  assert.equal(catalog.entries.length, 1)
+  for (const name of ['library.json', 'library.backup.json']) {
+    const {record: saved} = JSON.parse(fs.readFileSync(join(dir, name)))
+    const [entry] = saved.entries
+    assert.equal(entry.hidden, false)
+    assert.equal(entry.importId, record.operation)
+    assert.deepEqual(entry.managedCopy, {...record.identity, path: copy})
+    assert.ok(verifyManagedOwnership(dir, entry).verified)
+  }
+
+  // A duplicate retry must leave an unresolved journal for recovery.
+  const before = inventoryTree(dir)
+  const writes = t.mock.method(fs, 'writeFileSync')
+  const retry = previewImports(dir, [await candidate(source)])
+  assert.equal(retry.counts.duplicate, 1)
+  assert.deepEqual(await retry.confirm(), {status: 'duplicate', count: 0, selected: null, failures: []})
+  assert.equal(writes.mock.callCount(), 0)
+  assert.deepEqual(inventoryTree(dir), before)
+})
+
+test('a source replaced after staging cannot be published even with identical bytes', async t => {
+  const {dir,root} = storageFixture(t)
+  const path = join(root,'Late.gba')
+  fs.writeFileSync(path,rom)
+  const token = await inspectSelection(path)
+  const preview = previewImports(dir,[{label:'Late.gba',token}])
+  const write = fs.writeFileSync
+  let replaced = false
+  t.mock.method(fs,'writeFileSync',function (file,bytes,...rest) {
+    const result = write(file,bytes,...rest)
+    if (!replaced && typeof file === 'number' && Buffer.isBuffer(bytes) && bytes.equals(rom)) {
+      replaced = true
+      write(path + '.new',rom)
+      fs.renameSync(path + '.new',path)
+    }
+    return result
+  })
+  const result = await preview.confirm()
+  assert.equal(replaced,true)
+  assert.equal(result.status,'failed')
+  assert.equal(result.count,0)
+  assert.deepEqual(fs.readFileSync(path),rom)
+  assert.deepEqual(fs.readdirSync(join(dir,'roms','gba')),[])
+  assert.deepEqual(peekCatalogV2(dir).entries,[])
+})
+
+test('cancelling a folder after its first commit skips the rest and keeps the actual selection', async t => {
+  const {root,dir} = storageFixture(t)
+  const files = []
+  for (const [label,bytes] of [['One.gba',rom],['Two.gba',keypadRom()]]) {
+    fs.writeFileSync(join(root,label),bytes)
+    files.push({label,token:await inspectSelection(join(root,label))})
+  }
+  const controller = new AbortController()
+  const unlink = fs.unlinkSync
+  t.mock.method(fs,'unlinkSync',file => {
+    unlink(file)
+    if (file.endsWith('/import.json')) controller.abort()
+  })
+  const preview = previewImports(dir,files)
+  const result = await preview.confirm({signal:controller.signal})
+  assert.equal(result.status,'added')
+  assert.equal(result.count,1)
+  assert.deepEqual(result.failures,[{label:'Two.gba',reason:'Cancelled.'}])
+  assert.equal(peekCatalogV2(dir).views.gba.selectedKey,result.selected)
+  assert.equal(peekCatalogV2(dir).entries.length,1)
+  assert.equal(cancelSelection(files[1].token),false)
+})
+
+test('a newer hide wins over an earlier import preview without stranding a copy', async t => {
+  const {dir,lease,put} = await prepared(t)
+  const path = put('External.gba',rom)
+  const game = gba.identify(rom)
+  await editCatalogV2(lease,data => {
+    data.entries.push(libraryEntryV2(game,path,data.revision + 1,{ordinal:1}))
+  })
+  const preview = previewImports(dir,[await candidate(path)])
+  assert.equal(preview.counts.new,1)
+  await editCatalogV2(lease,data => {
+    Object.assign(data.entries[0],{hidden:true,visibility:data.revision + 1})
+  })
+  const before = peekCatalogV2(dir)
+  const result = await preview.confirm()
+  assert.equal(result.status,'failed')
+  assert.equal(result.count,0)
+  assert.deepEqual(peekCatalogV2(dir),before)
+  assert.deepEqual(fs.readdirSync(join(dir,'roms','gba')),[])
+  assert.deepEqual(fs.readFileSync(path),rom)
 })

@@ -210,7 +210,7 @@ const sameFile = (stat, id) => stat?.isFile() && stat.uid === BigInt(process.get
 
 // Keep the shared writer lease and game session through publish or cancel.
 // Only publish takes the catalog guard. The caller supplies the row policy.
-export function stageManagedImport(lease, lock, {game, rom}, {expectedRevision, signal} = {}) {
+export function stageManagedImport(lease, lock, {game, rom}, {expectedRevision, signal, checkSource} = {}) {
   signal?.throwIfAborted()
   const owner = ownedGame(lock)
   checkGame(game, owner)
@@ -314,6 +314,7 @@ export function stageManagedImport(lease, lock, {game, rom}, {expectedRevision, 
       if (!isDeepStrictEqual(proof, identity)) changed()
       signal?.throwIfAborted()
       held()
+      checkSource?.()
       if (!reused) {
         if (lookup(path) || !sameFile(lookup(stage), identity)) changed()
         renameExclusive(stage, path)
