@@ -67,6 +67,25 @@ export function trialOwner() {
   return {run,close}
 }
 
+// The disposable owner supplies its own adapter. Importing the trial API
+// in a controller must not grant access to a native loader.
+export function openSeededTrial(open, identity, rom, snapshot, options) {
+  checkBoundary(boundaryIdentity(snapshot.game, snapshot.build), identity)
+  const player = open(identity, rom, options)
+  try {
+    const readback = player.seedCartridge(snapshot)
+    for (const part of ['battery', 'clock']) {
+      const actual = readback[part]
+      if (snapshot.payloads[part] ? !actual || checksum(actual) !== snapshot.hashes[part] : actual)
+        throw Error('Cold cartridge readback differs.')
+    }
+    return {player, readback}
+  } catch (error) {
+    player.close()
+    throw error
+  }
+}
+
 async function check(request) {
   fields(request,['ticket','rom','input'])
   const {ticket,rom,input} = request

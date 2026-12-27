@@ -139,6 +139,20 @@ export function adapterFor(profile, driver) {
           return frame
         },
         readMemory() { return perform('read-memory', () => core.readMemory()) },
+        ...(typeof core.seedCartridge === 'function' && {
+          seedCartridge(snapshot) {
+            live()
+            try {
+              const readback = core.seedCartridge(snapshot)
+              info = describe(profile, core)
+              return readback
+            } catch (error) {
+              // Refusing to seed an already running game leaves it intact.
+              if (error.code !== 'EBUSY') close()
+              throw error
+            }
+          }
+        }),
         seedMemory(bytes) { return perform('seed-memory', () => core.seedMemory(bytes)) }
       })
     } catch (error) {

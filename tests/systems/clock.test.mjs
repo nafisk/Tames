@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {deflateRawSync, inflateRawSync} from 'node:zlib'
-import {clockRom, cartridgeRom} from '../fixtures/cartridges.mjs'
+import {crc32, deflateRawSync, inflateRawSync} from 'node:zlib'
+import {clockRom, cartridgeRom, cartridges} from '../fixtures/cartridges.mjs'
+import {assembleRom} from '../fixtures/arm.mjs'
 import {mgba, openGame, restoreCheckpoint} from '../fixtures/mgba.mjs'
 import {randomUUID} from 'node:crypto'
 import {storageFixture} from '../fixtures/storage.mjs'
@@ -10,6 +11,12 @@ import {inputTimeline} from '../../src/runtime/playback.mjs'
 import {checkpointService} from '../../src/runtime/checkpoints.mjs'
 import {sealSnapshot} from '../../src/contracts/snapshot.mjs'
 import {captureMoment} from '../../src/runtime/snapshot.mjs'
+import {boundaryIdentity, checksum} from '../../src/contracts/records.mjs'
+import {openSeededTrial as seedTrial} from '../../src/runtime/trial.mjs'
+import {gba} from '../../src/systems/profile.mjs'
+import {candidateBuild, expectedBuild} from '../../src/systems/mgba/compat.mjs'
+import {openCandidateGba} from '../../src/systems/mgba/candidate.mjs'
+import {openCandidateAdapter} from '../../src/systems/mgba/load.mjs'
 
 const unpack = value => inflateRawSync(Buffer.from(value, 'base64'))
 const pack = bytes => deflateRawSync(bytes).toString('base64')
@@ -229,4 +236,246 @@ test('4× and sleep advance only civil RTC time through worker Load, detach and 
   await play(90)
   check()
   assert.deepEqual(player.readMemory(),large.payloads.battery)
+})
+
+const candidateIdentity = bytes => boundaryIdentity(gba.identify(bytes), candidateBuild)
+const openSeededTrial = async (...args) => seedTrial(openCandidateAdapter, ...args)
+function candidateSave(bytes, buttons = ['a']) {
+  const player = openCandidateAdapter(candidateIdentity(bytes), bytes, {civilTime: () => start})
+  try {
+    for (let i = 0; i < 14; i++) player.step()
+    for (let i = 0; i < 3; i++) player.step(buttons)
+    return player.capture()
+  } finally { player.close() }
+}
+
+for (const {id, type, size} of cartridges) test(id + ' cold seed verifies before one new boot', async () => {
+  const bytes = cartridgeRom(id)
+  const source = candidateSave(bytes)
+  const {player, readback} = await openSeededTrial(candidateIdentity(bytes), bytes, structuredClone(source))
+  try {
+    assert.equal(source.payloads.state.readInt8(0x2e0), type)
+    assert.deepEqual(readback, size ? {battery: source.payloads.battery} : {})
+    assert.equal(player.describe().memory, source.cartridge)
+    assert.throws(() => player.capture(), {code: 'ENOFRAME'})
+    assert.throws(() => player.seedCartridge(source), {code: 'EBUSY'})
+    if (size) {
+      assert.equal(readback.battery.length, size)
+      readback.battery.fill(0)
+      assert.deepEqual(player.readMemory(), source.payloads.battery)
+    }
+    for (let i = 0; i < 14; i++) player.step()
+    const fresh = player.capture()
+    assert.equal(fresh.cartridge, source.cartridge)
+    if (size) {
+      const expected = Buffer.from(source.payloads.battery)
+      assert.equal(expected[1], 0x3c)
+      expected[0] = id.startsWith('flash') ? 0xfc : 2
+      assert.deepEqual(fresh.payloads.battery, expected)
+      player.step(['start'])
+      player.step(['start'])
+      assert.equal(player.readMemory()[1], 0x18)
+    } else assert.equal(fresh.payloads.battery, undefined)
+  } finally { player.close() }
+})
+
+test('cold RTC1 and both flash banks survive the first picture, sleep and 4×', async () => {
+  const source = candidateSave(rom, ['a', 'b', 'select'])
+  const {battery, clock} = source.payloads
+  assert.equal(battery.length, 131072)
+  assert.deepEqual([battery[1], battery[65535], battery[65536], battery[131071]], [0x3c, 0x6d, 0xa5, 0x93])
+  const offset = 3797
+  clock.writeBigInt64LE(BigInt(offset), 4)
+  const seed = sealSnapshot(source)
+  let now = start + 13000, at = 0
+  const {player, readback} = await openSeededTrial(candidateIdentity(rom), rom, seed, {civilTime: () => now})
+  try {
+    assert.deepEqual(readback, {battery, clock})
+    assert.deepEqual(player.readMemory(), battery)
+    assert.throws(() => player.capture(), {code: 'ENOFRAME'})
+    const runner = gameRunner(player, {now: () => at, paused: true})
+    await runner.boot()
+    assert.deepEqual(player.capture().payloads.battery.subarray(65536), battery.subarray(65536))
+    runner.resume()
+    const check = () => {
+      const actual = player.capture().payloads
+      registers({state: pack(actual.state), clock: pack(actual.clock)}, now, offset)
+      assert.equal(actual.battery[0], 0xfc)
+      assert.deepEqual(actual.battery.subarray(1), battery.subarray(1))
+    }
+    await runner.advance(at += 100)
+    check()
+    runner.setSpeed(4)
+    now += 1000
+    const fast = await runner.advance(at += 1000)
+    assert.equal(fast.speed, 4)
+    assert.ok(fast.frameNumber > 230)
+    check()
+    now += 13 * 3600000
+    const slept = await runner.advance(at += 13 * 3600000)
+    assert.equal(slept.sleeps, 1)
+    assert.equal(slept.frameNumber, fast.frameNumber)
+    await runner.advance(at += 100)
+    check()
+    assert.equal(checksum(clock), seed.hashes.clock)
+    assert.equal(checksum(battery), seed.hashes.battery)
+  } finally { player.close() }
+})
+
+test('cold boot rejects a state relabeled for a different non-clock game', async () => {
+  const source = candidateSave(cartridgeRom('sram'))
+  const other = cartridgeRom('flash64')
+  const relabeled = {...source, game: gba.identify(other)}
+  await assert.rejects(openSeededTrial(candidateIdentity(other), other, relabeled)
+    .then(({player}) => player.close()), {code:'EIDENTITY'})
+})
+
+test('an untouched autodetect buffer stays undetected across cold boot', async () => {
+  const bytes = assembleRom('b .')
+  const identity = candidateIdentity(bytes)
+  const source = candidateSave(bytes)
+  assert.equal(source.cartridge, 'undetected')
+  const {battery, state} = source.payloads
+  assert.ok(battery.every(byte => byte === 255))
+  const {player, readback} = await openSeededTrial(identity, bytes, source)
+  try {
+    assert.deepEqual(readback, {battery})
+    assert.throws(() => player.capture(), {code:'ENOFRAME'})
+    player.step()
+    assert.equal(player.describe().memory, 'undetected')
+  } finally { player.close() }
+  // Matching embedded and external bytes still do not prove a controller.
+  battery[battery.length - 1] = 1
+  state[state.length - 17] = 1
+  await assert.rejects(openSeededTrial(identity, bytes, sealSnapshot(source))
+    .then(({player}) => player.close()), {code:'EMEMORY'})
+})
+
+test('a cold hardware rule cannot be replaced by a mismatched checkpoint', async () => {
+  for (const [from, to] of [['none', 'sram'], ['sram', 'none']]) {
+    const bytes = cartridgeRom(to)
+    const source = candidateSave(cartridgeRom(from))
+    // Reach the memory check with consistent hashes and ROM metadata.
+    source.payloads.state.writeUInt32LE(crc32(bytes), 8)
+    const wrong = sealSnapshot({...source, game: gba.identify(bytes)})
+    await assert.rejects(openSeededTrial(candidateIdentity(bytes), bytes, wrong)
+      .then(({player}) => player.close()), {code:'EMEMORY'})
+  }
+})
+
+test('only a fresh candidate can seed a complete matching checkpoint', async () => {
+  const source = candidateSave(rom)
+  const identity = candidateIdentity(rom)
+  const reject = input => assert.rejects(openSeededTrial(identity, rom, input))
+  await reject({...source, build: expectedBuild})
+  await reject({...source, hashes: Object.create(source.hashes)})
+  await reject({...source, hashes: {...source.hashes, extra: source.hashes.state}})
+  const broken = structuredClone(source)
+  broken.payloads.frame[3] = 0
+  await reject(sealSnapshot(broken))
+  await reject({...source, game: gba.identify(cartridgeRom('flash64'))})
+  await reject({...source, cartridge: 'sram'})
+  await reject({...source, hashes: {...source.hashes, battery: '0'.repeat(64)}})
+  await reject({...source, hashes: {...source.hashes, clock: '0'.repeat(64)}})
+  await reject({...source, payloads: {...source.payloads, battery: source.payloads.battery.subarray(1)}})
+  await reject({...source, payloads: {...source.payloads, clock: undefined}})
+  const {clock, ...withoutClock} = source.payloads
+  await reject(sealSnapshot({...source, clock: 'none', payloads: withoutClock}))
+  for (const corrupt of [
+    data => { data.clock[0] = 0 },
+    data => { data.clock.writeBigInt64LE(8640000000001n, 12) },
+    data => { data.state[0x2b7] &= ~1 },
+    data => { data.state[0x2e0] = 3 },
+    data => { data.state[data.state.length - 1] = 1 },
+    data => { data.battery[20] ^= 1 }
+  ]) {
+    const payloads = {...source.payloads, clock: Buffer.from(clock),
+      state: Buffer.from(source.payloads.state), battery: Buffer.from(source.payloads.battery)}
+    corrupt(payloads)
+    await reject(sealSnapshot({...source, payloads}))
+  }
+  const fake = candidateSave(rom, ['b', 'select'])
+  fake.cartridge = 'undetected'
+  fake.payloads.state.writeInt8(-1, 0x2e0)
+  await reject(sealSnapshot(fake))
+  const plain = cartridgeRom('flash64')
+  await assert.rejects(openSeededTrial(candidateIdentity(plain), plain, {...source, game: gba.identify(plain)}))
+  for (const method of ['step', 'reset', 'restore']) {
+    const player = openCandidateAdapter(identity, rom)
+    try {
+      if (method === 'restore') player.restore(source)
+      else player[method]()
+      assert.throws(() => player.seedCartridge(source), {code: 'EBUSY'})
+    } finally { player.close() }
+  }
+  const raw = openCandidateAdapter(identity, rom)
+  try { assert.throws(() => raw.seedMemory(source.payloads.battery), /initialize/) }
+  finally { raw.close() }
+})
+
+test('invalid cold memory closes the adapter, while a busy seed leaves the owner intact', () => {
+  const bytes = cartridgeRom('sram')
+  const identity = candidateIdentity(bytes)
+  const source = candidateSave(bytes)
+  const damaged = structuredClone(source)
+  damaged.payloads.battery[0] ^= 1
+  const rejected = openCandidateAdapter(identity, bytes)
+  try {
+    assert.throws(() => rejected.seedCartridge(damaged), {code:'ECHECKPOINT'})
+    assert.throws(() => rejected.capability('capture'), {code:'ECLOSED'})
+  } finally { rejected.close() }
+  const running = openCandidateAdapter(identity, bytes)
+  try {
+    running.seedMemory(source.payloads.battery)
+    assert.throws(() => running.seedCartridge(source), {code:'EBUSY'})
+    assert.ok(running.capability('capture').enabled)
+    assert.ok(running.step().pixels)
+  } finally { running.close() }
+})
+
+test('false native seed success closes the disposable machine before any step or save', () => {
+  const source = candidateSave(rom, ['a', 'b', 'select'])
+  const {battery, clock} = source.payloads
+  for (const fault of ['first bank', 'second bank', 'short read', 'read error', 'type', 'length',
+    'clock', 'short clock', 'missing clock', 'native error']) {
+    const calls = []
+    let written = false
+    const core = {
+      gba_build: dst => dst.write(JSON.stringify(candidateBuild)),
+      gba_open: () => 1, gba_close: () => calls.push('close'),
+      gba_width: () => gba.width, gba_height: () => gba.height, gba_aspect: () => gba.aspect,
+      gba_fps: () => gba.fps, gba_sample_rate: () => gba.sampleRate,
+      gba_ram_type: () => written ? (fault === 'type' ? -1 : 3) : 2,
+      gba_ram_size: () => written && fault !== 'length' ? 131072 : 65536,
+      gba_get_clock(dst) {
+        if (written && fault === 'missing clock') return 0
+        clock.copy(dst, 0, 0, written && fault === 'short clock' ? 19 : 20)
+        if (written && fault === 'clock') dst[12] ^= 1
+        return 1
+      },
+      gba_seed_cartridge(type, bytes, size, rtc, length) {
+        calls.push('seed')
+        written = true
+        assert.deepEqual([type, size, length], [3, battery.length, clock.length])
+        bytes.fill(0)
+        rtc.fill(0)
+        return fault === 'native error' ? -13 : 1
+      },
+      gba_read_ram(dst) {
+        battery.copy(dst, 0, 0, battery.length - Number(fault === 'short read'))
+        if (fault === 'first bank') dst[65535] ^= 1
+        if (fault === 'second bank') dst[65536] ^= 1
+        return fault === 'read error' ? -1 : 1
+      },
+      gba_step: () => calls.push('step'), gba_save: () => calls.push('save'),
+      gba_restore: () => calls.push('restore')
+    }
+    const player = openCandidateGba(() => ({functions: core, lib: {close: () => calls.push('unload')}}), rom)
+    assert.throws(() => player.seedCartridge(source),
+      {code: fault.includes('clock') || fault === 'native error' ? 'ECLOCK' : 'EMEMORY'}, fault)
+    assert.throws(() => player.step([]), {code: 'ECLOSED'})
+    assert.deepEqual(calls, ['seed', 'close', 'unload'])
+    assert.equal(checksum(clock), source.hashes.clock)
+    assert.equal(checksum(battery), source.hashes.battery)
+  }
 })

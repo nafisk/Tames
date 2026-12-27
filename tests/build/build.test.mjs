@@ -70,6 +70,8 @@ test('apply the approved patch exactly once to the pinned source, including a ca
     env: {...process.env, GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1'}})
   const patched = patchRestore(code)
   assert.equal(checksum(patched), expectedBuild.patch)
+  assert.equal(checksum(patchCandidateRestore(code)), candidateBuild.patch)
+  assert.throws(() => patchCandidateRestore(patched), /restore source/)
   assert.throws(() => patchRestore(patched), /restore source/)
   assert.throws(() => patchRestore(code + '\n'), /patch fingerprint/)
   const battery = execFileSync('git', ['-C', src, 'show', expectedBuild.revision +
@@ -154,7 +156,7 @@ test('source and installed OpenTUI inputs agree, including the native platform p
 })
 import {spawnSync} from 'node:child_process'
 import {fileURLToPath} from 'node:url'
-import {abi4Inputs, candidateBuild, verifyCandidateBuild} from '../../src/systems/mgba/compat.mjs'
+import {abi4Inputs, candidateBuild, patchCandidateRestore, verifyCandidateBuild} from '../../src/systems/mgba/compat.mjs'
 import {abi4Files, stageCandidateInputs, verifyCandidateInputs,
   verifyStagedCandidateInputs} from '../../scripts/inputs.mjs'
 import {verifyCandidateCache} from '../../scripts/build.mjs'
@@ -167,7 +169,7 @@ test('the ABI 4 candidate pin is independent of source paths and rejects tamperi
   assert.equal(candidateBuild.abi, 4)
   assert.equal(candidateBuild.serialization, expectedBuild.serialization)
   assert.equal(candidateBuild.revision, expectedBuild.revision)
-  assert.equal(candidateBuild.patch, expectedBuild.patch)
+  assert.notEqual(candidateBuild.patch, expectedBuild.patch)
   assert.notEqual(fingerprintId(candidateBuild), fingerprintId(expectedBuild))
   assert.match(abi4Inputs, /^[a-f0-9]{64}$/)
   assert.deepEqual(verifyCandidateBuild(candidateBuild), candidateBuild)

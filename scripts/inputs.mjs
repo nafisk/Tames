@@ -4,7 +4,7 @@ import {lstatSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {abi3Inputs, abi4Inputs, bridgeFlags, bridgeFrameworks, candidateBuild, candidateFrameworks,
-  coreSettings, expectedBuild, patchBattery, patchRestore} from '../src/systems/mgba/compat.mjs'
+  coreSettings, expectedBuild, patchBattery, patchCandidateRestore, patchRestore} from '../src/systems/mgba/compat.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 
@@ -40,7 +40,8 @@ function checked(files, expectedPin = abi3Inputs, frameworks = bridgeFrameworks,
   const actual = inputDigest({...files,
     'core.options': JSON.stringify(coreSettings),
     'bridge.options': JSON.stringify({bridgeFlags, bridgeFrameworks: frameworks}),
-    'battery.patch': patchBattery.toString(), 'restore.patch': patchRestore.toString()
+    'battery.patch': patchBattery.toString(), 'restore.patch': patchRestore.toString(),
+    ...(expectedPin === abi4Inputs && {'candidate.patch': patchCandidateRestore.toString()})
   })
   if (actual !== expectedPin) throw Error('Unexpected ' + label + ' source or patch fingerprint')
   return files

@@ -17,6 +17,10 @@ extern double gba_sample_rate(void);
 extern int gba_last_error(void);
 extern int gba_frame_status(void);
 extern int gba_seed_frame(const uint8_t *src, unsigned length);
+extern int gba_seed_cartridge(int type, const uint8_t *ram, unsigned len,
+                              const uint8_t *clock, unsigned clock_len);
+extern int gba_read_ram(uint8_t *dst, unsigned len);
+extern int gba_get_clock(uint8_t *dst, unsigned len);
 extern void gba_reset(void);
 extern void gba_reset_audio(void);
 extern int gba_step(unsigned buttons, uint32_t *out, unsigned out_bytes,
@@ -34,8 +38,23 @@ static const double REF_FPS = 16777216.0 / 280896.0;
 static const double REF_ASPECT = 1.5;
 
 const uint32_t GBASavestateVersion = 11u;
-int tames_ram_type(void) { return 1; }
-int tames_clock(int64_t pair[2], int restore) { (void)pair; (void)restore; return 0; }
+static uint8_t memory[131072];
+static int64_t rtc[2];
+static bool has_clock;
+static int memory_type;
+static unsigned memory_size;
+int tames_prepare_seed(int type, unsigned length) {
+    memory_type = type;
+    memory_size = length;
+    return 1;
+}
+int tames_ram_type(void) { return memory_type; }
+int tames_clock(int64_t pair[2], int restore) {
+    if (!has_clock) return 0;
+    if (restore) memcpy(rtc, pair, sizeof rtc);
+    else memcpy(pair, rtc, sizeof rtc);
+    return 1;
+}
 void tames_civil_time(int64_t milliseconds) { (void)milliseconds; }
 void tames_reset_audio(int hardware_reset) { (void)hardware_reset; }
 
@@ -183,8 +202,8 @@ void retro_reset(void) {}
 size_t retro_serialize_size(void) { return 0; }
 bool retro_serialize(void *data, size_t size) { (void)data; (void)size; return false; }
 bool retro_unserialize(const void *data, size_t size) { (void)data; (void)size; return false; }
-size_t retro_get_memory_size(unsigned id) { (void)id; return 0; }
-void *retro_get_memory_data(unsigned id) { (void)id; return NULL; }
+size_t retro_get_memory_size(unsigned id) { (void)id; return memory_size; }
+void *retro_get_memory_data(unsigned id) { (void)id; return memory; }
 
 static void fill_solid_565(uint16_t pixel, size_t pitch) {
     memset(raw_video, 0xaa, sizeof raw_video);
@@ -389,6 +408,32 @@ int main(void) {
     CHECK(gba_build(build_buf, 4) == 0);
     int build_len = gba_build(build_buf, sizeof build_buf);
     CHECK(build_len > 20 && strstr((const char *)build_buf, "\"abi\":4") != NULL);
+
+    static uint8_t seed[131072], got[131072];
+    uint8_t clock[20] = "RTC1", result[20];
+    clock[4] = 17;
+    clock[12] = 37;
+    seed[65535] = 1;
+    seed[65536] = 2;
+    seed[131071] = 3;
+    reset_mock();
+    has_clock = true;
+    CHECK(gba_open(dummy_rom, sizeof dummy_rom) == 1);
+    CHECK(gba_seed_cartridge(3, seed, sizeof seed, NULL, 0) == -13);
+    CHECK(memory_size == 0 && run_calls == 0);
+    gba_close();
+    CHECK(gba_open(dummy_rom, sizeof dummy_rom) == 1);
+    CHECK(gba_seed_cartridge(2, seed, sizeof seed, clock, sizeof clock) == -12);
+    CHECK(memory_size == 0 && run_calls == 0);
+    gba_close();
+    CHECK(gba_open(dummy_rom, sizeof dummy_rom) == 1);
+    CHECK(gba_seed_cartridge(3, seed, sizeof seed, clock, sizeof clock) == 1);
+    CHECK(gba_read_ram(got, sizeof got) == 1 && !memcmp(got, seed, sizeof seed));
+    CHECK(gba_get_clock(result, sizeof result) == 1 && !memcmp(result, clock, sizeof clock));
+    CHECK(gba_seed_cartridge(3, seed, sizeof seed, clock, sizeof clock) == 0);
+    CHECK(run_calls == 0 && gba_frame_status() == 0);
+    gba_close();
+    has_clock = false;
 
     /* 1. Exact dimensions, sample rate, and 0.01% aspect/fps failures during open. */
     const double bad_fps[] = {50.0, 60.0, REF_FPS * 1.00011, REF_FPS * 0.99989, 0.0, -REF_FPS, NAN, INFINITY, -INFINITY};

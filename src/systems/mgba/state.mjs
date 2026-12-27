@@ -1,4 +1,4 @@
-import {inflateRawSync} from 'node:zlib'
+import {crc32, inflateRawSync} from 'node:zlib'
 import {expectedBuild} from './compat.mjs'
 import {fingerprintId, gbaSave, limits} from '../../contracts/records.mjs'
 
@@ -81,6 +81,24 @@ export function validateState(state, ram, clock, expectedKind) {
     throw Error('Missing or incompatible cartridge clock. Keep a backup for the original build.')
   if (clock) checkClock(clock)
   return type
+}
+
+// Only after verifySnapshot has checked owner, build, limits and hashes.
+// An undetected 128 KiB backing is not evidence of a flash controller.
+export function cartridgeSeed({cartridge, payloads}, memory, rom) {
+  const {state, battery, clock} = payloads
+  const ram = battery ? Buffer.from(battery) : Buffer.alloc(0)
+  const rtc = clock ? Buffer.from(clock) : null
+  const bytes = Buffer.from(state.buffer, state.byteOffset, state.length)
+  const type = validateState(bytes, ram, rtc, cartridge)
+  // A cold boot skips native deserialization. Cross-check v11's own ROM
+  // identifier as well as the full identity in the checkpoint envelope.
+  if (bytes.readUInt32LE(8) !== crc32(rom))
+    throw Object.assign(Error('Cartridge state belongs to another game.'), {code: 'EIDENTITY'})
+  const canDetect = memory === 'undetected' && type > 0
+  if ((!canDetect && memory !== cartridge) || (type <= 0 && rtc))
+    throw Object.assign(Error('Unverified cartridge memory.'), {code: 'EMEMORY'})
+  return {type, ram, rtc}
 }
 
 export function decodeCheckpoint(saved, build) {
