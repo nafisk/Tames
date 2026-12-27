@@ -4,7 +4,7 @@ import {inspectAudio} from './probe.mjs'
 import {openMeasuredTerminal} from '../terminal/session.mjs'
 import {shortcutWarning} from './supervisor.mjs'
 import {openRunner as productionRunner,openVerified} from './controller.mjs'
-import {resolveLaunch,launchResolved} from './launch.mjs'
+import {resolveLaunch,launchResolved,videoOptions} from './launch.mjs'
 import {switchGame} from './switch.mjs'
 import {inputFocus} from '../ui/controls/focus.mjs'
 import {paintScreen} from '../ui/screen.mjs'
@@ -21,7 +21,9 @@ function usage(publicMessage) {
 export async function runApplicationV2(request, options) {
   if (!options?.pages?.resolve || !options.openRunner) throw Error('Missing player services.')
   const root = options.root ?? home
-  if (['home','auto','library','search'].includes(request.kind) && freshRoot(root)) {
+  // On a first run the demo creates its own protected store below this
+  // directory. Initialize the empty parent before that nested store exists.
+  if (['home','auto','library','search','demo'].includes(request.kind) && freshRoot(root)) {
     const writer = await openWriter(root)
     writer.close()
   }
@@ -31,9 +33,10 @@ export async function runApplicationV2(request, options) {
 // Only the controller reads the terminal. Game edges go straight to the
 // runner, independent of the view. Menus serialize their own decisions.
 export async function runApplication(request,{root=home,measure=false,audioSink,observe,openSession=openMeasuredTerminal,
-  scripted=false,pages=libraryPages,resolve=pages.resolve ?? resolveLaunch,openRunner=productionRunner,openFeedback,
+  scripted=false,pages=libraryPages,resolve=pages.resolve ?? resolveLaunch,openRunner:createRunner=productionRunner,openFeedback,
   audioProbe=inspectAudio}={}) {
   const {openMenu} = pages
+  const openRunner = options => createRunner({...options, presentPosition})
   const explicit=['resume','open','demo'].includes(request.kind)
   const initial=await resolve(request,{root,changed})
   if (explicit && initial.error && ['open','library','home','setup'].includes(initial.screen))
@@ -45,8 +48,9 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
   let pictureSequence = 0
   async function presentPosition({session, branch, frame, frameNumber}) {
     if (!usablePane() || closing) throw Error('No active terminal.')
-    const epoch = focus.status().epoch, sequence = ++pictureSequence
+    const epoch = focus.interrupt(), sequence = ++pictureSequence
     const pending = {action:'frame', kind:'first', force:true, session, branch, frame, frameNumber,
+      ...(play && videoOptions(play.settings,pane)),
       pane, paneRevision:pane.epoch, geometry:pane.epoch, epoch, sequence, ticket:sequence}
     const receipt = await owner.view.request('frame', pending)
     if (!usablePane() || closing || pane !== pending.pane || epoch !== focus.status().epoch)

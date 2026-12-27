@@ -1,8 +1,7 @@
 import {spawn} from 'node:child_process'
 import {fileURLToPath} from 'node:url'
-import {verifyCandidateBuild} from '../systems/mgba/compat.mjs'
 import {expectedAudioBuild} from '../systems/audio-compat.mjs'
-import {verifyBuildFor, verifyProbeRequest} from '../systems/registry.mjs'
+import {v2Registry} from '../systems/registry.mjs'
 
 const local = path => fileURLToPath(new URL(path, import.meta.url))
 
@@ -33,63 +32,55 @@ export function capture(command, args, timeout = 2000) {
 
 // Invoked by build-core.sh before promotion. Normal preflight has no
 // staging argument and never accepts a file path from its caller.
-export async function inspectStage(name) {
+export async function inspectLegacyStage(name) {
   const {probeStagedBuild} = await import('../systems/mgba/load.mjs')
   return probeStagedBuild(name)
 }
 
-export async function inspectCandidateStage(name) {
+export async function inspectStage(name) {
   const {probeStagedCandidateBuild} = await import('../systems/mgba/load.mjs')
   return probeStagedCandidateBuild(name)
 }
 
-async function inspectCore({system = 'gba', run = capture, ...extra} = {}, candidate) {
-  try { verifyProbeRequest({system,...extra}) }
+export const inspectCandidateStage = inspectStage
+
+export async function inspectBuild({system = 'gba', run = capture, ...extra} = {}) {
+  try { v2Registry.verifyProbeRequest({system,...extra}) }
   catch { return {status:'incompatible'} }
-  const args = ['--experimental-ffi', local('./probe.mjs')]
-  if (candidate) args.push('--candidate')
-  const result = await run(process.execPath, [...args, system])
+  const result = await run(process.execPath, ['--experimental-ffi', local('./probe.mjs'), system])
   if (result.status !== 'ok') return {status: result.status}
   try {
-    const build = JSON.parse(result.output)
-    const {adapter, revision, abi, serialization} = candidate
-      ? verifyCandidateBuild(build) : verifyBuildFor(system, build).build
+    const {adapter, revision, abi, serialization} = v2Registry.verifyBuild(system, JSON.parse(result.output)).build
     return {status: 'ready', adapter, revision: revision.slice(0, 12), abi, serialization}
   } catch { return {status: 'incompatible'} }
 }
 
-export const inspectBuild = options => inspectCore(options, false)
-export const inspectCandidateBuild = options => inspectCore(options, true)
+export const inspectCandidateBuild = inspectBuild
 
 export async function inspectAudio({audio = local('../../.native/audio-probe'), run = capture} = {}) {
+  const library = await run(process.execPath, ['--experimental-ffi', local('../systems/audio.mjs')])
+  if (library.status !== 'ok') return {status: library.status}
+  if (library.output !== JSON.stringify(expectedAudioBuild)) return {status:'incompatible'}
   const result = await run(audio, [])
   if (result.status !== 'ok') return {status: result.status}
   const word = result.output.trim()
   return {status: ['available', 'no-output'].includes(word) ? word : 'failed'}
 }
 
+export const inspectCandidateAudio = inspectAudio
+
 export async function inspectAudioStage(name) {
   const {probeStagedAudio} = await import('../systems/audio.mjs')
   return probeStagedAudio(name)
 }
 
-export async function inspectCandidateAudio({run = capture} = {}) {
-  const result = await run(process.execPath, ['--experimental-ffi', local('../systems/audio.mjs')])
-  if (result.status !== 'ok') return {status: result.status}
-  if (result.output !== JSON.stringify(expectedAudioBuild)) return {status:'incompatible'}
-  return inspectAudio({audio:local('../../.native/candidate/audio-probe'),run})
-}
-
 if (import.meta.main) {
   const {existsSync} = await import('node:fs')
   try {
-    const candidate = process.argv.length === 4 && process.argv[2] === '--candidate'
-    if (!candidate && process.argv.length !== 3) throw Error('Expected one system ID.')
-    const {system} = verifyProbeRequest(process.argv[candidate ? 3 : 2])
-    const {bridgePathFor, candidateBridgePath, probeBuild, probeCandidateBuild} =
-      await import('../systems/mgba/load.mjs')
-    const path = candidate ? candidateBridgePath(system) : bridgePathFor(system)
-    if (!existsSync(path)) process.exitCode = 2
-    else process.stdout.write(JSON.stringify((candidate ? probeCandidateBuild(system) : probeBuild(system)).build))
+    if (process.argv.length !== 3) throw Error('Expected one system ID.')
+    const {system} = v2Registry.verifyProbeRequest(process.argv[2])
+    const {candidateBridgePath, probeCandidateBuild} = await import('../systems/mgba/load.mjs')
+    if (!existsSync(candidateBridgePath(system))) process.exitCode = 2
+    else process.stdout.write(JSON.stringify(probeCandidateBuild(system).build))
   } catch { process.exitCode = 1 }
 }

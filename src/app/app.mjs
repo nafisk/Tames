@@ -1,17 +1,51 @@
+import {resolve} from 'node:path'
 import {parseCommand} from './cli.mjs'
+import {v2Registry as systems} from '../systems/registry.mjs'
+
+async function recover({path,destination}) {
+  const {readGba} = await import('../systems/identity.mjs')
+  const {home} = await import('../data/root.mjs')
+  const {trialService} = await import('../data/storage/trial.mjs')
+  const {runPlayerTrial} = await import('../runtime/trial.mjs')
+  const {offlineChoice} = await import('./reconcile.mjs')
+  const source = resolve(path)
+  const {identity:game} = readGba(source,{noFollow:true})
+  const verify = trialService(runPlayerTrial,undefined,undefined,systems)
+  const menu = offlineChoice({root:home,game,path:source},verify,systems.resolve(game.system).defaultBuild)
+  if (!menu) throw Error('No stale session.')
+  console.log(menu.message)
+  const copy = await menu.choose('copy',resolve(destination))
+  if (copy.status !== 'copied') throw Error('Copy incomplete.')
+  console.log('Recovery copy verified.')
+}
 
 async function main([launcher,...args]) {
   const request=parseCommand(args,launcher)
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw Error('Start Tames in an interactive terminal.')
+  if (request.kind === 'recover') {
+    try { return await recover(request) }
+    catch { throw Object.assign(Error(),{publicMessage:'Could not verify an older save. Close older players, check the game and use a separate save folder.'}) }
+  }
   if (request.kind==='demo' && request.demo==='preview') {
     const {attachPreview}=await import('../diagnostics/player.mjs')
     const {launchPreview}=await import('../diagnostics/preview.mjs')
     return launchPreview(attachPreview())
   }
-  const {runApplication}=await import('./application.mjs')
-  const result=await runApplication(request)
+  const {runApplicationV2}=await import('./application.mjs')
+  const result=await runApplicationV2(request,await playerServices())
   if (result.warning) console.error(result.warning)
   if (!result.clean || result.failed) process.exitCode=1
+}
+
+export async function playerServices() {
+  const {runPlayerTrial}=await import('../runtime/trial.mjs')
+  const {launchPagesV2}=await import('./library.mjs')
+  const {candidateSettings}=await import('./graphics-settings.mjs')
+  const {openCandidateTerminal}=await import('../terminal/session.mjs')
+  const {openPlayerRunner}=await import('./controller.mjs')
+  const {menuFeedback}=await import('./menu-audio.mjs')
+  const pages=launchPagesV2({systems,settingsMenu:candidateSettings,positions:{systems,run:runPlayerTrial}})
+  return {pages,openSession:openCandidateTerminal,openRunner:openPlayerRunner,openFeedback:menuFeedback}
 }
 
 export function runController(argv) {
@@ -20,4 +54,16 @@ export function runController(argv) {
       .replace(/[\p{Cc}\p{Bidi_Control}]/gu,' '))
     process.exitCode=1
   })
+}
+
+if (import.meta.main) {
+  const [role,...args]=process.argv.slice(2)
+  if (role==='controller' && !process.send) await runController(args)
+  else if (process.send && !args.length && role==='recovery') {
+    const {startRecovery}=await import('./recovery.mjs')
+    startRecovery()
+  } else if (process.send && !args.length && role==='reconcile') {
+    const {startReconciliation}=await import('./reconcile.mjs')
+    startReconciliation()
+  } else throw Error('Private player channel required.')
 }

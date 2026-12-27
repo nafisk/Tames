@@ -4,7 +4,8 @@ import assert from 'node:assert/strict'
 import {fork, spawnSync} from 'node:child_process'
 import {once} from 'node:events'
 import {setTimeout as delay} from 'node:timers/promises'
-import {openRunner, matchesReply, openView, claimKeyboard} from '../../src/app/controller.mjs'
+import {openRunner} from '../fixtures/legacy-runner.mjs'
+import {matchesReply, openView, claimKeyboard} from '../../src/app/controller.mjs'
 import {closeSync, openSync, readFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
@@ -30,7 +31,7 @@ test('the controller loads without FFI and never imports the native adapter', ()
 
 test('a writer cannot be started as a public command or selected by file path', t => {
   const {root, env, snapshot} = storageFixture(t)
-  const entry = fileURLToPath(new URL('../../src/app/v1-entry.mjs', import.meta.url))
+  const entry = fileURLToPath(new URL('../../src/app/app.mjs', import.meta.url))
   const child = fileURLToPath(new URL('../../src/runtime/child.mjs', import.meta.url))
   const runner = fileURLToPath(new URL('../../src/runtime/runner-entry.mjs', import.meta.url))
   for (const args of [[entry, 'runner', 'id', 'branch'], [entry, 'reconcile'], [entry, 'recovery'],
@@ -76,7 +77,7 @@ test('private game process owns the lock and samples real game inputs while runn
 
 test('a duplicate operation and stale session or branch never mutate game state', async t => {
   const {dir} = storageFixture(t)
-  const child = fork(new URL('../../src/app/v1-entry.mjs', import.meta.url), ['runner', 'session', 'branch'],
+  const child = fork(new URL('../fixtures/legacy-runner.mjs', import.meta.url), ['runner', 'session', 'branch'],
     {serialization: 'advanced', stdio: ['ignore', 'ignore', 'ignore', 'ipc']})
   const watchdog = setTimeout(() => child.kill('SIGKILL'), 5000).unref()
   child.once('exit', () => clearTimeout(watchdog))
@@ -287,7 +288,7 @@ test('a runner refuses changed ROM and build identities and injected paths befor
     {route:{bridge:'../untrusted.dylib'}}
   ]) {
     await assert.rejects(openRunner({...options, ...change}))
-    const child = fork(new URL('../../src/app/v1-entry.mjs', import.meta.url), ['runner', 'session', 'branch'],
+    const child = fork(new URL('../fixtures/legacy-runner.mjs', import.meta.url), ['runner', 'session', 'branch'],
       {serialization:'advanced', stdio:['ignore', 'ignore', 'ignore', 'ipc'],
         env:{...env,TAMES_RUNNER:entry,TAMES_SYSTEM:simulated.id}})
     const exit = once(child, 'exit')
@@ -373,7 +374,7 @@ test('recovery refuses an unknown game or a changed identity before performing a
   const {identity,game} = prepareBoundary({system:'gba',rom:keypadRom()})
   const before = snapshot()
   assert.throws(()=>recoveryOwner(dir,{game:{...game,system:'other'}}),{code:'EUNSUPPORTED'})
-  const child = fork(new URL('../../src/app/v1-entry.mjs',import.meta.url),['recovery'],
+  const child = fork(new URL('../../src/app/app.mjs',import.meta.url),['recovery'],
     {serialization:'advanced',stdio:['ignore','ignore','ignore','ipc']})
   const exit = once(child,'exit')
   const timer = setTimeout(()=>child.kill('SIGKILL'),5000).unref()

@@ -1,84 +1,16 @@
 #!/usr/bin/env python3
-"""Drive the private v2 player from an empty HOME, then rehearse offline retry."""
+"""Drive both installed commands from a fresh HOME and verify saved positions."""
 import json
 from pathlib import Path
-from runpy import run_path
 import shutil
 import subprocess
-import sys
 import tempfile
-import time
 
-from candidate import ROOT, Terminal, environment, record, _digest, _json, _record
+from candidate import ROOT, Player, environment, generation, record, _digest, _json, _record
 
-FIXTURES = ROOT / 'tests/fixtures'
-REPLAY = run_path(str(FIXTURES / 'settings-pty.py'))
 NAMES = ('Dock', 'Lake', 'Tower', 'Pass')
 PAUSE = ('Resume Esc', 'Save & return home H', 'Save & detach Ctrl+D',
          'Save slots', 'Restart / Start fresh', 'Settings')
-
-
-class Player(Terminal):
-    def __init__(self, home, name, *args):
-        env = environment(home)
-        env['TERMGBA_HOME'] = env['TAMES_HOME']
-        argv = ['--experimental-ffi', FIXTURES / 'candidate-launch.mjs', home / name, *args]
-        # Use the vertical console list so each count shares its console's row.
-        super().__init__(env, argv, checkout=home, executable='node', size=(90, 36))
-        self.screen = REPLAY['Screen'](self.cols, self.rows)
-        self.screen.touched = set()
-        self.screen.clears = self.screen.switches = 0
-
-    def expect(self, *labels, gone=None):
-        # Replay complete tokens only. A previous repaint must not satisfy a new action.
-        end = time.monotonic() + 8
-        while time.monotonic() < end:
-            self.read()
-            offset = 0
-            while part := REPLAY['TTY_PART'].match(self.output, offset):
-                self.screen.apply(part[0])
-                offset = part.end()
-            del self.output[:offset]
-            lines = [' '.join(line.split()) for line in self.screen.lines()]
-            visible = ' '.join(filter(None, lines))
-            if not self.screen.synced and all(label in visible for label in labels) and (
-                    not gone or gone not in visible):
-                assert 'Check setup' not in visible and 'Reload settings' not in visible, lines
-                self.settle(.06)  # Let the controller receive the paint acknowledgement.
-                return lines
-            if self.child.poll() is not None:
-                raise AssertionError((labels, visible, self.child.stderr.read()[-400:]))
-        raise AssertionError((labels, gone, visible))
-
-    def step(self, key, *labels, gone=None):
-        self.key(key)
-        return self.expect(*labels, gone=gone)
-
-    def paste(self, value):
-        self.send(b'\x1b[200~' + value.encode() + b'\x1b[201~')
-        self.expect(value + '|')
-
-    def focus(self, label):
-        lines = self.expect('▸ ', label)
-        seen = set()
-        while True:
-            current, = (i for i, line in enumerate(lines) if line.startswith('▸ '))
-            selected = '▸ ' + label
-            if lines[current] == selected or lines[current].startswith(selected + ' '):
-                return
-            assert lines[current] not in seen and label in lines, (label, lines)
-            seen.add(lines[current])
-            direction = 'down' if lines.index(label) > current else 'up'
-            lines = self.step(direction, '▸ ', gone=lines[current])
-
-    def choose(self, label, *next_labels):
-        self.focus(label)
-        return self.step('enter', *next_labels)
-
-    def quit_home(self):
-        self.focus('Quit')
-        self.key('enter')
-        self.exit()
 
 
 def picker(p, directory, entry):
@@ -164,7 +96,7 @@ def stale_control(home, folder, saved):
     path = copy / 'game.json'
     index = _record(path, 'index')
     ref = index['slots'][3]['ref']
-    manifest = _record(copy / 'generations' / ref['id'] / 'manifest.json', 'manifest', ref['hash'])
+    manifest = generation(copy, ref)
     assert manifest['frameNumber'] < saved['frameNumber']
     index['automatic']['ref'] = ref
     path.write_bytes(_json({'record': index, 'checksum': _digest(_json(index))}))
@@ -176,7 +108,43 @@ def stale_control(home, folder, saved):
         raise AssertionError('Accepted a stale automatic position')
 
 
-def check(home):
+def restart_and_undo(p, folder, undo, slots):
+    def index():
+        current = _record(folder / 'game.json', 'index')
+        assert current['version'] == 2 and current['slots'] == slots
+        return current
+
+    p.expect('Resumed', 'Ctrl+D Detach')
+    p.settle(.2)
+    p.step('esc', *PAUSE)
+    p.choose('Restart / Start fresh', 'Start fresh?', '▸ Cancel', 'Before Start fresh')
+    p.choose('Start fresh', *PAUSE)
+    pins = index()
+    assert pins['undo'] == undo
+    paused = generation(folder, pins['preReset'])
+    boot = record(folder)
+    assert boot['activeMs'] == 0 and 0 < boot['frameNumber'] < paused['frameNumber']
+    assert paused['frameNumber'] > generation(folder, undo)['frameNumber']
+    p.choose('Restart / Start fresh', 'All four slots are full.', 'Replace backup only', '▸ Cancel')
+    p.step('enter', *PAUSE)
+    assert index() == pins
+
+    p.choose('Save slots', 'Automatic progress View', 'Before Start fresh', 'Undo Load')
+    p.choose('Before Start fresh', '▸ Restore', 'Dismiss')
+    p.choose('Restore', '▸ Cancel', 'This uses the backup.')
+    p.choose('Restore', *PAUSE)
+    assert record(folder) == paused
+    assert index()['preReset'] is None and index()['undo'] == undo
+    p.choose('Save slots', 'Automatic progress View', 'Dismiss undo')
+    p.choose('Undo Load', '▸ Cancel', 'clear Undo Load')
+    p.choose('Undo Load', 'Automatic progress View')
+    assert record(folder) == generation(folder, undo) and index()['undo'] is None
+    p.step('esc', *PAUSE)
+    p.step('h', '▸ Select console')
+    p.quit_home()
+
+
+def check(home, name, other):
     data = home / 'data'
 
     def catalog():
@@ -190,13 +158,19 @@ def check(home):
     source = incoming / 'South.gba'
     source.write_bytes(rom)
     # Change one unused padding byte for a second, distinct game.
-    (incoming / 'North.gba').write_bytes(rom[:-1] + b'\x01')
+    north = rom[:-1] + b'\x01'
+    (incoming / 'North.gba').write_bytes(north)
+    north_key = 'gba/' + _digest(north)
     digest = _digest(rom)
     key = 'gba/' + digest
     folder = data / 'games' / key
     managed = data / 'roms' / (key + '.gba')
 
-    with Player(home, 'tames') as p:
+    def launch(name, *args):
+        # Keep each console count on its own row in the vertical layout.
+        return Player(environment(home), args, name=name, size=(90, 36))
+
+    with launch(name) as p:
         add_folder(p)
     before = catalog()
     assert before['version'] == 2 and before['lastPlayableSystem'] == 'gba'
@@ -204,7 +178,7 @@ def check(home):
     assert len(before['entries']) == 2 and all(row['activity'] is None for row in before['entries'])
     assert before['target'] is None and managed.read_bytes() == rom
 
-    with Player(home, 'termgba', 'library') as p:
+    with launch(other, 'library') as p:
         p.expect('Game Boy Advance A to Z', '▸ South Play', 'Enter Play')
         save_slots(p)
         assert catalog()['target'] is None
@@ -215,11 +189,23 @@ def check(home):
         assert len({slot['ref']['id'] for slot in slots}) == 4
         for slot in slots:
             ref = slot['ref']
-            snapshot = _record(folder / 'generations' / ref['id'] / 'manifest.json', 'manifest', ref['hash'])
+            snapshot = generation(folder, ref)
             assert snapshot['frameNumber'] == first['frameNumber']
             assert snapshot['payloads']['frame']['hash'] == first['payloads']['frame']['hash']
         readd(p, source, managed)
-        assert record(folder) == first
+        # Switch via Home and leave independent automatic positions for both titles.
+        p.step('up', '▸ North Play', 'Enter Play')
+        p.step('enter', 'Ctrl+D Detach')
+        p.settle(.2)
+        p.step('esc', 'North', *PAUSE)
+        assert catalog()['target']['key'] == north_key
+        p.step('h', '▸ Select console')
+        north_saved = record(data / 'games' / north_key)
+        assert north_saved['frameNumber'] > 0 and record(folder) == first
+        assert catalog()['target'] is None
+        p.choose('Select console', '▸ Game Boy Advance 2 games')
+        p.choose('Game Boy Advance 2 games', '▸ North Resume')
+        p.step('down', '▸ South Resume', 'Enter Resume')
         p.step('right', 'Automatic Resume', 'Slot 1 · Dock Load')
         p.choose('Slot 1 · Dock Load', 'Load Slot 1?', 'Undo Load')
         p.choose('Load', 'Resumed', 'Ctrl+D Detach')
@@ -234,7 +220,7 @@ def check(home):
     assert catalog()['target']['key'] == key and source.read_bytes() == rom
     assert _record(folder / 'game.json', 'index')['slots'] == slots
     stale_control(home, folder, saved)
-    with Player(home, 'tames', '--resume-paused') as p:
+    with launch(name, '--resume-paused') as p:
         p.expect('Press a key to resume')
         p.key('ctrl+d')
         p.exit()
@@ -243,12 +229,17 @@ def check(home):
         assert resumed[field] == saved[field]
     for part in ('frame', 'battery'):
         assert resumed['payloads'][part]['hash'] == saved['payloads'][part]['hash']
-    print('Candidate · import, counts, console view, Pause, four slots, re-add, load, undo and stale save verified', flush=True)
+    with launch(name) as p:
+        restart_and_undo(p, folder, index['automatic']['ref'], slots)
+    assert catalog()['target'] is None and record(data / 'games' / north_key) == north_saved
+    restored = record(folder)
+    for part in ('frame', 'battery'):
+        assert restored['payloads'][part]['hash'] == first['payloads'][part]['hash']
+    assert restored['frameNumber'] == first['frameNumber']
+    print(name, other, '· import, switch, four slots, re-add, load, detach, resume, restart, restore and undo verified', flush=True)
 
 
 if __name__ == '__main__':
-    with tempfile.TemporaryDirectory(prefix='tames-import-') as tmp:
-        home = Path(tmp).resolve()
-        check(home)
-        subprocess.run([sys.executable, '-B', FIXTURES / 'upgrade-pty.py', '--candidate'],
-                       cwd=ROOT, check=True)
+    for pair in (('tames', 'termgba'), ('termgba', 'tames')):
+        with tempfile.TemporaryDirectory(prefix='tames import ') as tmp:
+            check(Path(tmp).resolve(), *pair)

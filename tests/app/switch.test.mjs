@@ -1,3 +1,4 @@
+import {openRunner} from '../fixtures/legacy-runner.mjs'
 import {memoryPaint} from '../fixtures/presentation.mjs'
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
@@ -29,7 +30,7 @@ function fixture(t) {
   const frame = async (_,message) => {
     return memoryPaint(message)
   }
-  const options = {root:f.dir,pane:{epoch:1},view:{request:frame},audioSink:'silent',scripted:true}
+  const options = {openRunner,root:f.dir,pane:{epoch:1},view:{request:frame},audioSink:'silent',scripted:true}
   function simulatedOptions(fail = false) {
     return {...options,openRunner:testRunner,resolve:async () => ({screen:'ready',root:f.dir,system:simulated.id,
       settings:resolveSettings({},{},simulated),rom:fail ? Buffer.from('wrong') : simulated.probe('fixture.sim').rom})}

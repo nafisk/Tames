@@ -11,7 +11,7 @@ import {join} from 'node:path'
 import {chmodSync, existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync} from 'node:fs'
 import {editCatalogV2,gameKey, libraryEntry, peekCatalogV2,updateCatalog, updateCatalogV2} from '../../src/data/library/catalog.mjs'
 import {inspectCandidateConfig, inspectCommand} from '../../src/app/inspection.mjs'
-import {openRunner} from '../../src/app/controller.mjs'
+import {openRunner} from '../fixtures/legacy-runner.mjs'
 import {keypadRom} from '../fixtures/keypad.mjs'
 import {parseCommand,parseCandidateCommand} from '../../src/app/cli.mjs'
 import {registry} from '../../src/systems/registry.mjs'
@@ -70,7 +70,7 @@ const invalid = [['--test-rom', '--resume'], ['--resume', '--resume-paused'], ['
   ['-game.gba'], ['--flag'], ['config'], ['config', 'show', '--json'], ['config', 'show', 'file'],
   ['list', '--json', '--json'], ['doctor', '--video', 'blocks'], ['resume'], ['--resume', 'gba:01234567'],
   ['resume', 'gba:123'], ['resume', 'gba:' + 'a'.repeat(65)], ['resume', 'gba:12345678', 'more'],
-  ['"unclosed.gba'], [''], ['archive.zip'], ['--preview', 'f.gba']]
+  ['"unclosed.gba'], [''], ['archive.7z'], ['--preview', 'f.gba']]
 
 test('surplus words, ambiguous modes and unknown options fail with usage guidance', () => {
   for (const args of invalid) assert.throws(() => parseCommand(args), {code: 'EUSAGE'})
@@ -358,8 +358,10 @@ test('piped commands never load the menu, sound stream, view or player', t => {
       '/runtime/audio.mjs','/runtime/child.mjs','/terminal/session.mjs','/terminal/view/view.mjs']
     registerHooks({resolve(specifier,context,next) {
       const result = next(specifier,context)
-      for (const name of blocked)
+      for (const name of blocked) {
+        if (name==='/systems/audio.mjs' && process.argv[1]?.endsWith(name)) continue
         if (result.url.endsWith(name)) appendFileSync(new URL('unexpected',import.meta.url),name)
+      }
       return result
     }})
   `)
@@ -629,7 +631,7 @@ test('candidate Library rechecks Play and the exact verified automatic reference
   assert.equal((await f.resolve(verified)).error,true)
 })
 
-test('candidate commands accept only enabled game suffixes and ZIP while installed aliases stay on v1', () => {
+test('both aliases accept only enabled game suffixes and ZIP', () => {
   for (const launcher of ['tames','termgba']) {
     const parse = (...args) => parseCandidateCommand(args, launcher, registry)
     assert.deepEqual(parse('--video','blocks','--','-A Game.ZIP'),
@@ -638,7 +640,11 @@ test('candidate commands accept only enabled game suffixes and ZIP while install
     assert.equal(parseCandidateCommand(['a.sim'],launcher,testRegistry).path,'a.sim')
     for (const ext of ['.nes','.7z','.gb','.gbc','.sim','.gba.txt',''])
       assert.throws(() => parse('game' + ext), {code:'EUSAGE'})
-    assert.throws(() => parseCommand(['file.zip'],launcher), {code:'EUSAGE'})
+    assert.deepEqual(parseCommand(['file.zip'],launcher),parse('file.zip'))
+    assert.deepEqual(parseCommand(['recover','A game.gba','Separate home'],launcher),
+      {kind:'recover',path:'A game.gba',destination:'Separate home'})
+    for (const args of [['recover','a.gba'],['recover','a.zip','dest'],['recover','a.gba','dest','extra']])
+      assert.throws(()=>parseCommand(args,launcher),{code:'EUSAGE'})
     assert.deepEqual(parse('library'),parseCommand(['library'],launcher))
   }
 })

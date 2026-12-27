@@ -111,50 +111,56 @@ export function prepareCandidateCore(source, stage, native) {
     throw Error('Unexpected candidate bridge exports.')
 }
 
-// Build and check sound independently of any emulator archive or output device.
+// Check sound without an emulator archive or a working output device.
+function stageAudio(stage) {
+  for (const [name, bytes] of Object.entries(audioInputs()))
+    fs.writeFileSync(join(stage, name), bytes, {flag: 'wx'})
+  const cc = args => execFileSync('cc', args, {cwd: stage, stdio: 'inherit'})
+  cc([...audioOptions.probe, 'audio-probe.c', '-o', 'audio-probe'])
+  cc([...audioOptions.library, '-DTAMES_AUDIO_INPUTS=' + JSON.stringify(expectedAudioBuild.inputs),
+    'audio-build.c', 'sound.c', '-o', 'audio.dylib'])
+}
+
+function verifyStagedAudio(stage) {
+  audioInputs(stage)
+  const probe = join(stage, 'audio-probe')
+  const stat = fs.lstatSync(probe)
+  if (!stat.isFile() || stat.uid !== process.getuid() || stat.nlink !== 1 ||
+      (stat.mode & 0o022) || !(stat.mode & 0o100) || fs.realpathSync(probe) !== probe)
+    throw Error('Invalid staged audio probe.')
+  // A Core Audio query can fail even for a good build. Inspect the binary offline.
+  const symbols = execFileSync('nm', ['-arch', 'arm64', '-g', probe], {encoding: 'utf8'})
+  if (!/ T _main$/m.test(symbols) || !/ U _AudioObjectGetPropertyData$/m.test(symbols))
+    throw Error('Invalid staged audio probe.')
+  const result = execFileSync(process.execPath, ['--experimental-ffi', '--input-type=module', '-e',
+    "import {inspectAudioStage} from './src/app/probe.mjs'; " +
+    "process.stdout.write(JSON.stringify(await inspectAudioStage(process.argv[1])))",
+    basename(stage)], {cwd: join(import.meta.dirname, '..'), timeout: 5000, encoding: 'utf8'})
+  if (result !== JSON.stringify(expectedAudioBuild)) throw Error('Invalid audio build report.')
+}
+
+// Standalone audio checks use an isolated installation with no emulator.
 export function prepareAudio() {
   const native = join(import.meta.dirname, '../.native')
   if (!fs.lstatSync(native, {throwIfNoEntry: false})) fs.mkdirSync(native, {mode: 0o700})
-  const parent = fs.lstatSync(native)
-  if (!parent.isDirectory() || parent.uid !== process.getuid() || (parent.mode & 0o022) ||
-      fs.realpathSync(native) !== native) throw Error('Unsafe native directory.')
-  const candidate = join(native, 'candidate')
-  if (!fs.lstatSync(candidate, {throwIfNoEntry: false})) fs.mkdirSync(candidate, {mode: 0o700})
-  const st = fs.lstatSync(candidate)
+  const st = fs.lstatSync(native)
   if (!st.isDirectory() || st.uid !== process.getuid() || (st.mode & 0o077) ||
-      fs.realpathSync(candidate) !== candidate) throw Error('Unsafe audio directory.')
-  const stage = fs.mkdtempSync(join(candidate, 'build.ab'))
+      fs.realpathSync(native) !== native) throw Error('Unsafe audio directory.')
+  if (fs.lstatSync(join(native, 'bridge.dylib'), {throwIfNoEntry: false}))
+    throw Error('Rebuild the installed pair with npm run core.')
+  const stage = fs.mkdtempSync(join(native, 'build.ab'))
   try {
-    for (const [name, bytes] of Object.entries(audioInputs()))
-      fs.writeFileSync(join(stage, name), bytes, {flag: 'wx'})
-    const cc = args => execFileSync('cc', args, {cwd: stage, stdio: 'inherit'})
-    cc([...audioOptions.probe, 'audio-probe.c', '-o', 'audio-probe'])
-    cc([...audioOptions.library, '-DTAMES_AUDIO_INPUTS=' + JSON.stringify(expectedAudioBuild.inputs),
-      'audio-build.c', 'sound.c', '-o', 'audio.dylib'])
-    audioInputs(stage)
+    stageAudio(stage)
+    verifyStagedAudio(stage)
     const probe = join(stage, 'audio-probe')
-    const stat = fs.lstatSync(probe)
-    if (!stat.isFile() || stat.uid !== process.getuid() || stat.nlink !== 1 ||
-        (stat.mode & 0o022) || !(stat.mode & 0o100) || fs.realpathSync(probe) !== probe)
-      throw Error('Invalid staged audio probe.')
-    // A Core Audio query can fail even for a good build. Inspect the binary offline.
-    const symbols = execFileSync('nm', ['-arch', 'arm64', '-g', probe], {encoding: 'utf8'})
-    if (!/ T _main$/m.test(symbols) || !/ U _AudioObjectGetPropertyData$/m.test(symbols))
-      throw Error('Invalid staged audio probe.')
-    const result = execFileSync(process.execPath, ['--experimental-ffi', '--input-type=module', '-e',
-      "import {inspectAudioStage} from './src/app/probe.mjs'; " +
-      "process.stdout.write(JSON.stringify(await inspectAudioStage(process.argv[1])))",
-      basename(stage)], {cwd: join(import.meta.dirname, '..'), timeout: 5000, encoding: 'utf8'})
-    if (result !== JSON.stringify(expectedAudioBuild)) throw Error('Invalid audio build report.')
-
     // On a failed library rename restore the old probe or undo its first install.
-    const target = join(candidate, 'audio-probe')
+    const target = join(native, 'audio-probe')
     const backup = join(stage, 'previous-probe')
     const previous = fs.lstatSync(target, {throwIfNoEntry: false})
     if (previous) fs.linkSync(target, backup)
     fs.renameSync(probe, target)
     try {
-      fs.renameSync(join(stage, 'audio.dylib'), join(candidate, 'audio.dylib'))
+      fs.renameSync(join(stage, 'audio.dylib'), join(native, 'audio.dylib'))
     } catch (error) {
       if (previous) fs.renameSync(backup, target)
       else fs.unlinkSync(target)
@@ -166,7 +172,12 @@ export function prepareAudio() {
 }
 
 if (import.meta.main) {
-  if (process.argv[2] === '--audio') prepareAudio()
-  else if (process.argv[2] === '--candidate') prepareCandidateCore(...process.argv.slice(3))
-  else prepareCore(...process.argv.slice(2))
+  const [source, stage, native] = process.argv.slice(2)
+  if (source === '--audio') prepareAudio()
+  else if (source === '--legacy') prepareCore(...process.argv.slice(3))
+  else {
+    stageAudio(stage)
+    prepareCandidateCore(source, stage, native)
+    verifyStagedAudio(stage)
+  }
 }

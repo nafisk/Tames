@@ -5,7 +5,6 @@ import {fileURLToPath} from 'node:url'
 import {audioOptions, expectedAudioBuild} from './audio-compat.mjs'
 
 const native = fileURLToPath(new URL('../../.native', import.meta.url))
-const candidate = join(native, 'candidate')
 const size = {arguments: [], return: 'uint32'}
 const symbols = {
   sound_build: {arguments: ['buffer', 'uint32'], return: 'int32'},
@@ -33,9 +32,8 @@ function checkDirectory(path, mask) {
 }
 
 function bindAudio(dir) {
-  checkDirectory(native, 0o022)
-  checkDirectory(candidate, 0o077)
-  if (dir !== candidate) checkDirectory(dir, 0o077)
+  checkDirectory(native, 0o077)
+  if (dir !== native) checkDirectory(dir, 0o077)
   const file = join(dir, 'audio.dylib')
   const stat = lstatSync(file)
   if (!stat.isFile() || stat.uid !== process.getuid() || stat.nlink !== 1 ||
@@ -59,7 +57,7 @@ function bindAudio(dir) {
 }
 
 export function loadCandidateAudio() {
-  return bindAudio(candidate)
+  return bindAudio(native)
 }
 
 // The preflight child checks the promoted library without opening a stream.
@@ -76,7 +74,7 @@ if (import.meta.main) {
 export function probeStagedAudio(name) {
   if (typeof name !== 'string' || !/^build\.[A-Za-z0-9]{8}$/.test(name))
     throw Error('Invalid audio stage.')
-  const {lib} = bindAudio(join(candidate, name))
+  const {lib} = bindAudio(join(native, name))
   lib.close()
   return expectedAudioBuild
 }

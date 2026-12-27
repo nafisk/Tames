@@ -1,4 +1,4 @@
-"""Settings baseline. Use --raw for replay bytes, --self-test to skip the PTY.
+"""Installed Settings and writer timing. Use --raw for replay bytes, --self-test to skip the PTY.
 
 Writes and reads are [byte count, monotonic ms] pairs. Only the controller
 and native writer clocks are compared. Rows in the trace are one-based.
@@ -648,7 +648,7 @@ def baseline(home, graphics):
                               p95Ms=p95(edits), observedViolations=violations(edits), stalledMs=stalled["latencyMs"])))
 
 
-def candidate(home, graphics):
+def measured_settings(home, graphics):
     from candidate import Terminal, environment
     from pathlib import Path
     env = environment(home)
@@ -729,22 +729,41 @@ def candidate(home, graphics):
         tty.key("q")
         tty.exit()
         saved = json.loads((Path(env["TAMES_HOME"]) / "config.json").read_text())
-        assert saved["overrides"].get("video", "sharp") == "sharp"
+        assert saved["version"] == 2 and saved["overrides"].get("video", "sharp") == "sharp"
         assert "menuAudio" not in saved["overrides"]
         assert len(edits) == 90
         failures = violations(edits)
-        print(json.dumps(dict(candidate=mode, samples=len(edits), p95Ms=p95(edits),
+        print(json.dumps(dict(settings=mode, samples=len(edits), p95Ms=p95(edits),
                               observedViolations=failures)))
         assert not failures, (mode, failures)
         assert not violations(moves), (mode, "down", violations(moves))
+
+
+def installed(home, graphics):
+    from candidate import Player, environment
+    from pathlib import Path
+    env = environment(home)
+    data = Path(env["TAMES_HOME"])
+    for name, key, before, after in (("tames", "right", "Fit", "Fill"),
+                                     ("termgba", "left", "Fill", "Fit")):
+        with Player(env, ["--menu"], name=name, graphics=graphics, size=(120, 36)) as p:
+            p.choose("Settings", "Screen size", f"< {before} >", "Menu audio", "Controls")
+            p.step(key, f"< {after} >", gone=f"< {before} >")
+            p.step("esc", "Select console")
+            p.quit_home()
+        saved = json.loads((data / "config.json").read_bytes())
+        assert saved["version"] == 2
+        assert saved["overrides"].get("layout", "fit") == after.lower()
+        backup = json.loads((data / "config.last-good.json").read_bytes())
+        assert backup["version"] == 2 and backup["overrides"] == saved["overrides"]
+    print(json.dumps(dict(installed="kitty" if graphics else "blocks", field="layout")))
 
 
 if __name__ == "__main__":
     self_test()
     if "--self-test" not in sys.argv:
         for graphics in (True, False):
-            with tempfile.TemporaryDirectory(prefix="tames-settings-") as home:
-                if "--candidate" in sys.argv:
-                    candidate(home, graphics)
-                    continue
-                baseline(home, graphics)
+            # Only the timing probes need the instrumented view and injected stalls.
+            for check in (installed, baseline, measured_settings):
+                with tempfile.TemporaryDirectory(prefix="tames settings ") as home:
+                    check(home, graphics)

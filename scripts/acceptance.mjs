@@ -1,5 +1,4 @@
-// One release run covers both players while the installed launcher stays
-// on ABI 3. Keep the hardware commands visible and out of unattended runs.
+// Exercise the installed player. Keep physical device checks out of unattended runs.
 import {createHash} from 'node:crypto'
 import {lstatSync, readFileSync} from 'node:fs'
 import {join} from 'node:path'
@@ -16,13 +15,8 @@ export const installed = [
   ['python3','-B','tools/checks/kitty-pty.py'],
   pty('host'), pty('pane'), pty('pane','--home'), pty('pane','--library'),
   pty('matrix'), pty('library'), pty('candidate'), pty('upgrade'),
-  pty('settings'), measure('--stall'), measure('--play')
-]
-export const staged = [
-  pty('pane','--candidate-focus'), pty('matrix','--candidate-focus'),
-  pty('candidate','--menus'), pty('library','--picker'),
-  pty('settings','--candidate'), pty('import'), node('tests/fixtures/phase-0.mjs'),
-  measure('--play','--candidate')
+  pty('settings'), pty('import'), pty('pane','--candidate-focus'), pty('matrix','--candidate-focus'),
+  node('tests/fixtures/phase-0.mjs'), measure('--stall'), measure('--play')
 ]
 export const hardware = [
   pty('matrix','--live'), measure('--stall','--device'),
@@ -65,10 +59,10 @@ export function inventory(source = root) {
   })
   // These three PTYs run under the CLI, lifecycle and stall drivers.
   const covered = new Set(['tests/fixtures/inspection-pty.py','tests/fixtures/shutdown-pty.py',
-    'tests/fixtures/stall-pty.py', ...installed.flat(), ...staged.flat()])
+    'tests/fixtures/stall-pty.py', ...installed.flat()])
   if (files.some(file => file.endsWith('-pty.py') && !covered.has(file)))
     throw Error('Missing terminal check')
-  const plan = {suites,installed,staged,hardware,inputs}
+  const plan = {suites,installed,hardware,inputs}
   return {...plan,sha256:digest(JSON.stringify(plan))}
 }
 

@@ -16,13 +16,13 @@ function fixture(t) {
   const {root, env, snapshot} = storageFixture(t)
   const install = join(fs.realpathSync(root), 'Audio only')
   const systems = join(install, 'src/systems')
-  const candidate = join(install, '.native/candidate')
+  const native = join(install, '.native')
   fs.mkdirSync(systems, {recursive: true})
-  fs.mkdirSync(candidate, {recursive: true, mode: 0o700})
+  fs.mkdirSync(native, {recursive: true, mode: 0o700})
   for (const file of ['audio.mjs', 'audio-compat.mjs'])
     fs.copyFileSync(join(source, 'src/systems', file), join(systems, file))
   const url = pathToFileURL(join(systems, 'audio.mjs')).href
-  const stage = () => fs.mkdtempSync(join(candidate, 'build.ab'))
+  const stage = () => fs.mkdtempSync(join(native, 'build.ab'))
 
   // Rebuild from the pinned bytes. Only the negative cases deliberately
   // compile an inconsistent identity, outside the production build path.
@@ -40,7 +40,7 @@ function fixture(t) {
     execFileSync('cc', [...audioOptions.library, '-DTAMES_AUDIO_INPUTS=' + JSON.stringify(inputs),
       'audio-build.c', 'sound.c', '-o', 'audio.dylib'], {cwd: dir, env})
   }
-  return {root, env, snapshot, candidate, url, stage, compile}
+  return {root, env, snapshot, native, url, stage, compile}
 }
 
 test('staged and promoted audio load without an emulator and accept offline stereo', async t => {
@@ -49,7 +49,7 @@ test('staged and promoted audio load without an emulator and accept offline ster
   f.compile(stage)
   const {probeStagedAudio} = await import(f.url)
   assert.deepEqual(probeStagedAudio(basename(stage)), expectedAudioBuild)
-  const file = join(f.candidate, 'audio.dylib')
+  const file = join(f.native, 'audio.dylib')
   fs.renameSync(join(stage, 'audio.dylib'), file)
   execFileSync(process.execPath, ['--experimental-ffi', '--input-type=module', '-e', `
     import assert from 'node:assert/strict'
@@ -121,10 +121,10 @@ test('audio rejects arbitrary stage names, shared directories and redirected lib
   assert.throws(inspect, /Invalid audio library/)
   fs.chmodSync(stage, 0o755)
   assert.throws(inspect, /Invalid audio directory/)
-  fs.symlinkSync(stage, join(f.candidate, 'build.12345678'))
+  fs.symlinkSync(stage, join(f.native, 'build.12345678'))
   assert.throws(() => probeStagedAudio('build.12345678'), /Invalid audio directory/)
-  fs.renameSync(f.candidate, f.candidate + '-moved')
-  fs.symlinkSync(f.candidate + '-moved', f.candidate)
+  fs.renameSync(f.native, f.native + '-moved')
+  fs.symlinkSync(f.native + '-moved', f.native)
   assert.throws(loadCandidateAudio, /Invalid audio directory/)
 })
 
@@ -134,7 +134,6 @@ test('audio builds offline and a failed stage preserves both previous outputs', 
   for (const path of ['src', 'scripts', 'native/audio'])
     fs.cpSync(join(source, path), join(cwd, path), {recursive: true})
   const native = join(cwd, '.native')
-  const candidate = join(native, 'candidate')
   // Only the build child sees these faults. Never depend on a working device.
   fs.writeFileSync(join(cwd, 'guard.mjs'), `
     import fs from 'node:fs'
@@ -166,8 +165,8 @@ test('audio builds offline and a failed stage preserves both previous outputs', 
   const build = (fault = '') => execFileSync(process.execPath,
     ['--import', './guard.mjs', 'scripts/build.mjs', '--audio'],
     {cwd, env: {...env, BUILD_FAULT: fault}, stdio: 'pipe'})
-  const files = () => fs.readdirSync(candidate).sort().map(file =>
-    [file, fs.lstatSync(join(candidate, file)).ino, fs.readFileSync(join(candidate, file))])
+  const files = () => fs.readdirSync(native).sort().map(file =>
+    [file, fs.lstatSync(join(native, file)).ino, fs.readFileSync(join(native, file))])
   assert.throws(() => build('rename'), /Blocked promotion/)
   assert.deepEqual(files(), [])
   build()
@@ -188,16 +187,16 @@ test('audio builds offline and a failed stage preserves both previous outputs', 
   assert.deepEqual(snapshot(), [])
 })
 
-test('the installed probe build needs neither candidate sources nor a usable candidate directory', t => {
+test('the device probes build without versioned audio sources or a legacy directory', t => {
   const {root, env} = storageFixture(t)
   for (const name of ['build-core.sh', 'native/audio/audio-probe.c', 'native/macos/tty-probe.c']) {
     fs.mkdirSync(join(root, name, '..'), {recursive: true})
     fs.copyFileSync(join(source, name), join(root, name))
   }
   fs.mkdirSync(join(root, '.native'), {mode: 0o700})
-  fs.writeFileSync(join(root, '.native/candidate'), 'blocked')
+  fs.writeFileSync(join(root, '.native/legacy'), 'blocked')
   execFileSync('sh', ['build-core.sh', '--audio-probe'], {cwd: root, env})
-  assert.equal(fs.readFileSync(join(root, '.native/candidate'), 'utf8'), 'blocked')
+  assert.equal(fs.readFileSync(join(root, '.native/legacy'), 'utf8'), 'blocked')
   for (const name of ['audio-probe', 'tty-probe'])
     fs.accessSync(join(root, '.native', name), fs.constants.X_OK)
 })

@@ -1,18 +1,16 @@
 import {basename, dirname, join, resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
-import {checkBoundary, fingerprintId, gbaSave} from '../../contracts/records.mjs'
-import {checkBridgeName, createRegistry, systemDescriptor, verifyBoundary, verifyBuildFor,
-  verifyProbeRequest} from '../registry.mjs'
+import {checkBoundary, fingerprintId} from '../../contracts/records.mjs'
+import {checkBridgeName, v2Registry, verifyBoundary, verifyBuildFor, verifyProbeRequest} from '../registry.mjs'
 import {lstatSync, realpathSync} from 'node:fs'
 import {dlopen} from 'node:ffi'
 import {adapterFor} from '../adapter.mjs'
 import {gba} from '../profile.mjs'
-import {candidateBuild} from './compat.mjs'
 import {loadedBuild, openGba} from './mgba.mjs'
 import {loadedCandidateBuild, openCandidateGba} from './candidate.mjs'
 
 const nativeDir = resolve(fileURLToPath(new URL('../../../.native', import.meta.url)))
-const candidateDir = resolve(join(nativeDir, 'candidate'))
+const legacyDir = join(nativeDir, 'legacy')
 
 const bufferLen = {arguments:['buffer','uint32'],return:'int32'}
 const size = {arguments:[],return:'uint32'}
@@ -45,17 +43,6 @@ const candidateSymbols = {
   gba_step:{arguments:['uint32','buffer','uint32','buffer','uint32'],return:'int32'}
 }
 
-const candidateDescriptor = systemDescriptor({
-  profile: gba,
-  model: 'gba',
-  factory: 'mgba-gba-candidate',
-  bridge: 'bridge.dylib',
-  builds: [candidateBuild],
-  clockFormat: gbaSave.clockFormat,
-  memorySizes: gbaSave.memorySizes
-})
-const candidateRegistry = createRegistry([candidateDescriptor])
-
 function nativeBuild(path) {
   const {functions, lib} = dlopen(path, {gba_build:bufferLen, sound_device_changed:size})
   try { return loadedBuild(functions) }
@@ -70,7 +57,7 @@ function nativeCandidateBuild(path) {
     handle = dlopen(path, candidateSymbols)
     return loadedCandidateBuild(handle.functions)
   } catch (cause) {
-    throw Error('The candidate GBA bridge is incompatible.', {cause})
+    throw Error('The GBA bridge is incompatible.', {cause})
   } finally { handle?.lib.close() }
 }
 
@@ -80,7 +67,6 @@ function checkPrivateDir(path, expectedParent) {
     throw Error('Invalid staged bridge.')
   if (expectedParent !== undefined && realpathSync(path) !== join(realpathSync(expectedParent), basename(path)))
     throw Error('Invalid staged bridge.')
-  return stat
 }
 
 function checkPrivateFile(dirPath, filename) {
@@ -95,40 +81,41 @@ function checkPrivateFile(dirPath, filename) {
 
 // Only the build probe sees a staging directory. Resolve the bridge name
 // locally and refuse path components, links and shared staging directories.
-export function probeStagedBuild(name) {
+function stagedBridge(name, descriptor) {
   if (typeof name !== 'string' || !/^build\.[A-Za-z0-9]{8}$/.test(name))
     throw Error('Invalid build stage.')
-  const stage = join(nativeDir,name)
-  const file = join(stage,basename(bridgePathFor(gba.id)))
-  const dir = lstatSync(stage), bridge = lstatSync(file)
-  if (!dir.isDirectory() || dir.uid !== process.getuid() || (dir.mode & 0o077) ||
-      !bridge.isFile() || bridge.uid !== dir.uid || bridge.nlink !== 1 ||
-      realpathSync(file) !== join(realpathSync(nativeDir),name,basename(file))) throw Error('Invalid staged bridge.')
-  return verifyBuildFor(gba.id,nativeBuild(file)).build
+  checkPrivateDir(nativeDir)
+  const stage = join(nativeDir, name)
+  checkPrivateDir(stage, nativeDir)
+  return checkPrivateFile(stage, checkBridgeName(descriptor.bridge))
+}
+
+export function probeStagedBuild(name) {
+  const file = stagedBridge(name, verifyProbeRequest(gba.id))
+  return verifyBuildFor(gba.id, nativeBuild(file)).build
 }
 
 export function probeStagedCandidateBuild(name) {
-  if (typeof name !== 'string' || !/^build\.[A-Za-z0-9]{8}$/.test(name))
-    throw Error('Invalid build stage.')
-  if (!lstatSync(nativeDir).isDirectory()) throw Error('Invalid staged bridge.')
-  checkPrivateDir(candidateDir, nativeDir)
-  const stage = join(candidateDir, name)
-  checkPrivateDir(stage, candidateDir)
-  const file = checkPrivateFile(stage, candidateDescriptor.bridge)
-  return candidateRegistry.verifyBuild(gba.id, nativeCandidateBuild(file)).build
+  const file = stagedBridge(name, v2Registry.verifyProbeRequest(gba.id))
+  return v2Registry.verifyBuild(gba.id, nativeCandidateBuild(file)).build
 }
 
-// The legacy game API is still used by the local measurement tools.
+// ABI 3 lives only in the explicitly built regression fixture.
+function verifiedLegacyBridge(path) {
+  checkPrivateDir(nativeDir)
+  checkPrivateDir(legacyDir, nativeDir)
+  return checkPrivateFile(legacyDir, basename(path))
+}
+
 export function openGame(rom, saved = null, options) {
-  return openGba(() => dlopen(bridgePathFor(gba.id),symbols),rom,saved,options)
+  return openGba(() => dlopen(verifiedLegacyBridge(bridgePathFor(gba.id)),symbols),rom,saved,options)
 }
 
 export const mgba = adapterFor(gba, {open: (rom,options) => openGame(rom,null,options)})
 
-// ABI 3 still ships the stereo sink in the GBA bridge. Only the runner
-// supplies this binding to audio, and only for a non-silent sink.
+// The ABI 3 fixture keeps its original stereo sink in the bridge.
 export function loadSound() {
-  const handle = dlopen(bridgePathFor(gba.id), {
+  const handle = dlopen(verifiedLegacyBridge(bridgePathFor(gba.id)), {
     gba_build: bufferLen,
     sound_start: {arguments: ['uint32', 'double', 'uint32', 'uint32'], return: 'int32'},
     sound_configure: {arguments: ['uint32', 'double', 'uint32'], return: 'int32'},
@@ -179,8 +166,8 @@ function resolveFactory(descriptor) {
   const factory = factories.get(descriptor.factory)
   if (!factory || factory.bridge !== name)
     throw Object.assign(Error('Unsupported native adapter factory.'), {code: 'EUNSUPPORTED', system: descriptor.system})
-  const bridgePath = resolve(join(nativeDir, name))
-  if (dirname(bridgePath) !== nativeDir || basename(bridgePath) !== name)
+  const bridgePath = resolve(join(legacyDir, name))
+  if (dirname(bridgePath) !== legacyDir || basename(bridgePath) !== name)
     throw Error('Invalid native bridge path.')
   return {factory, bridgePath}
 }
@@ -194,7 +181,7 @@ export function bridgePathFor(request) {
 export function probeBuild(request) {
   const descriptor = verifyProbeRequest(request)
   const {factory, bridgePath} = resolveFactory(descriptor)
-  const build = factory.probe(bridgePath)
+  const build = factory.probe(verifiedLegacyBridge(bridgePath))
   const verified = verifyBuildFor(descriptor.system, build)
   return Object.freeze({system: descriptor.system, build: verified.build, buildId: verified.buildId})
 }
@@ -255,20 +242,35 @@ function bindAdapter(descriptor, probe, open) {
 }
 
 export function candidateBridgePath(request = gba.id) {
-  const descriptor = candidateRegistry.verifyProbeRequest(request)
+  const descriptor = v2Registry.verifyProbeRequest(request)
   const name = checkBridgeName(descriptor.bridge)
-  const bridgePath = resolve(join(candidateDir, name))
-  if (dirname(bridgePath) !== candidateDir || basename(bridgePath) !== name)
+  const bridgePath = resolve(join(nativeDir, name))
+  if (dirname(bridgePath) !== nativeDir || basename(bridgePath) !== name)
     throw Error('Invalid native candidate bridge path.')
   return bridgePath
 }
 
 function verifiedCandidateBridge(request = gba.id) {
   const bridgePath = candidateBridgePath(request)
-  if (!lstatSync(nativeDir).isDirectory()) throw Error('Invalid staged bridge.')
-  checkPrivateDir(candidateDir, nativeDir)
-  checkPrivateFile(candidateDir, basename(bridgePath))
-  return bridgePath
+  checkPrivateDir(nativeDir)
+  return checkPrivateFile(nativeDir, basename(bridgePath))
+}
+
+// Derive the path independently and recheck the parent's inode before binding.
+export function openTrialAdapter(received,rom,options) {
+  const current = v2Registry.acceptsBuild(received.system,received.buildId)
+  const {descriptor,identity} = current ? v2Registry.verifyBoundary(received,{rom}) : verifyBoundary(received,{rom})
+  const path = current ? candidateBridgePath(identity.system) : bridgePathFor(identity.system)
+  const bind = () => {
+    const file = lstatSync(path,{bigint:true})
+    if (!process.send || !file.isFile() || file.nlink !== 1n || file.uid !== BigInt(process.getuid()) ||
+        (file.mode & 0o022n) || realpathSync(path) !== path || process.argv[2] !== file.dev + ':' + file.ino)
+      throw Error('The trial bridge changed.')
+    return dlopen(path,current ? candidateSymbols : symbols)
+  }
+  const adapter = adapterFor(gba,{open:(bytes,settings) => current ? openCandidateGba(bind,bytes,settings)
+    : openGba(bind,bytes,null,settings)})
+  return checkInstance(adapter.open(rom,checkOpenOptions(options)),descriptor,identity)
 }
 
 const candidateMgba = adapterFor(gba, {
@@ -276,20 +278,20 @@ const candidateMgba = adapterFor(gba, {
 })
 
 export function probeCandidateBuild(request = gba.id) {
-  const descriptor = candidateRegistry.verifyProbeRequest(request)
+  const descriptor = v2Registry.verifyProbeRequest(request)
   const build = nativeCandidateBuild(verifiedCandidateBridge(descriptor.system))
-  const verified = candidateRegistry.verifyBuild(descriptor.system, build)
+  const verified = v2Registry.verifyBuild(descriptor.system, build)
   return Object.freeze({system: descriptor.system, build: verified.build, buildId: verified.buildId})
 }
 
 export function openCandidateAdapter(received, rom, options) {
   const openOptions = checkOpenOptions(options)
   if (rom === undefined) throw TypeError('Missing cartridge.')
-  const {descriptor, identity} = candidateRegistry.verifyBoundary(received, {rom})
+  const {descriptor, identity} = v2Registry.verifyBoundary(received, {rom})
   return checkInstance(candidateMgba.open(rom, openOptions), descriptor, identity)
 }
 
 export function loadCandidateAdapter(request = gba.id) {
-  const descriptor = candidateRegistry.verifyProbeRequest(request)
+  const descriptor = v2Registry.verifyProbeRequest(request)
   return bindAdapter(descriptor, probeCandidateBuild, openCandidateAdapter)
 }

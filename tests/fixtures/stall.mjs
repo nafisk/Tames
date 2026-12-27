@@ -37,16 +37,17 @@ function observeIPC(view) {
 }
 
 async function run() {
-  const {runApplication}=await import('../../src/app/application.mjs')
+  const {runApplicationV2}=await import('../../src/app/application.mjs')
+  const {playerServices}=await import('../../src/app/app.mjs')
   const {fixturePosition}=await import('./records.mjs')
-  const {lockGame}=await import('../../src/data/lock.mjs')
+  const {openWriter}=await import('../../src/data/upgrade/replay.mjs')
   const path=join(dir,'Motion.gba')
   const reopen=process.argv.includes('--reopen')
   if (!reopen) fs.writeFileSync(path,keypadRom({animate:true}),{flag:'wx'})
   process.env.NODE_OPTIONS='--import='+import.meta.url
   let view,runner,delivery,timer,reading=false
-  const result=await runApplication({kind:'open',path,paused:reopen,flags:{video:'blocks',volume:1}},
-    {root,measure:true,audioSink:process.env.TAMES_DEVICE?'device':'silent',
+  const result=await runApplicationV2({kind:'open',path,paused:reopen,flags:{video:'blocks',volume:1}},
+    {...await playerServices(),root,measure:true,audioSink:process.env.TAMES_DEVICE?'device':'silent',
       observe({owner,game,play}) {
         view=owner.view
         runner=game.runner
@@ -76,15 +77,16 @@ async function run() {
       }})
   if (!result.saved || !runner.receipt) throw Error('Unconfirmed detach')
   if (!result.clean && !process.argv.includes('--no-reader')) throw Error('Unclean terminal shutdown')
-  const lock=lockGame(runner.ready.game,root)
+  const lease=await openWriter(root)
   try {
+    const [lock]=lease.claim({games:[runner.ready.game],existing:true}).sessions.values()
     const {manifest,payloads}=fixturePosition(lock)
     log('saved',{clean:result.clean,frame:manifest.frameNumber,hash:checksum(payloads.frame),
       keys:keypadLog(payloads.battery).samples,video:view.measurements,metrics:runner.measurements})
-  } finally { lock.close() }
+  } finally { lease.close() }
 }
 
 if (import.meta.main) await run()
 else if (process.send && process.argv[1]?.endsWith('/src/terminal/view/view.mjs')) observeIPC(true)
-else if (process.send && process.argv[1]?.endsWith('/src/app/v1-entry.mjs') && process.argv[2]==='runner')
+else if (process.send && process.argv[1]?.endsWith('/src/runtime/runner-entry.mjs') && process.argv[2]==='runner')
   observeIPC(false)

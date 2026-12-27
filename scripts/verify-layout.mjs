@@ -5,8 +5,8 @@ import {lstatSync} from 'node:fs'
 import {basename, join} from 'node:path'
 import {writerHistory} from './history.mjs'
 
-export const recordedStep = 105
-const steps = [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, 32, 37, 38, 39, 40, 41, 42, 43, 46, 47, 49, 50, 51, 55, 56, 57, 59, 61, 63, 65, 71, 75, 76, 80, 83, 86, 87, 89, 90, 91, 92, 93, 94, 97, 100, 101, 102, 103, 104, 105]
+export const recordedStep = 106
+const steps = [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, 32, 37, 38, 39, 40, 41, 42, 43, 46, 47, 49, 50, 51, 55, 56, 57, 59, 61, 63, 65, 71, 75, 76, 80, 83, 86, 87, 89, 90, 91, 92, 93, 94, 97, 100, 101, 102, 103, 104, 105, 106]
 
 // Step, destination directory, original paths. Zero keeps the entire path.
 const originals = [
@@ -101,7 +101,7 @@ const additions = [
     docs/verification/phase-0-baseline.md scripts/history.mjs scripts/suites.mjs
     scripts/verify-layout.mjs`],
   [8, 'tests/fixtures/', 'fixtures/archived-v1.mjs fixtures/v1-homes.mjs'],
-  [0, '', 'src/app/v1-entry.mjs', 12],
+  [106, 'retire', 'src/app/v1-entry.mjs', 12],
   [0, '', 'src/contracts/records.mjs src/contracts/snapshot.mjs', 14],
   [0, '', 'src/data/root.mjs src/diagnostics/session.mjs', 15],
   [0, '', `
@@ -180,7 +180,8 @@ const additions = [
   [0, '', 'tests/data/upgrade/first-write.test.mjs tests/fixtures/candidate-launch.mjs', 102],
   [0, '', 'tests/fixtures/candidate-runner.mjs', 103],
   [0, '', 'tests/fixtures/import-pty.py', 104],
-  [0, '', 'scripts/acceptance.mjs tests/fixtures/phase-0.mjs', 105]
+  [0, '', 'scripts/acceptance.mjs tests/fixtures/phase-0.mjs', 105],
+  [0, '', 'src/data/player-worker.mjs tests/fixtures/legacy-runner.mjs', 106]
 ]
 
 export function sourcePath(file) {
@@ -239,6 +240,14 @@ function exact(paths, expected) {
 
 export function verifyLayout(files, step = recordedStep) {
   const {retained, added} = layoutAt(step)
+  // The frozen release recipe must keep working as evidence lands in order.
+  if (step === 106) {
+    for (const name of ['source','storage','library','menus','import','play','sound','install','decision']) {
+      const report = 'docs/verification/phase-0/' + name + '.md'
+      if (!files.includes(report)) break
+      added.push(report)
+    }
+  }
   exact(files, [...retained, ...added])
   return {originals:retained.length, additions:added.length}
 }

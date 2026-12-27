@@ -222,7 +222,7 @@ export async function reconcileLegacy(lock, guards, rom, registered, verify, des
 // An offline destination belongs to one title. A retry may finish a pending
 // registration, but never redirect an existing row or change recents.
 export async function migrateOffline(game, root, destination, path, verify, build) {
-  const file = readGba(path)
+  const file = readGba(path,{noFollow:true})
   if (gameKey(file.identity) !== gameKey(game)) conflict()
   const copy = offlineSource(game,root,destination)
   let writer
@@ -263,10 +263,10 @@ export async function migrateOffline(game, root, destination, path, verify, buil
   }
 }
 
-function oldPointer(root) {
+export function oldPointer(root, {rollback = true} = {}) {
   const main = join(root, 'last.json')
   const offline = join(root, 'rollback')
-  const path = exists(main) ? main : exists(join(offline, 'original.pid')) ? join(offline, 'last.json') : null
+  const path = exists(main) ? main : rollback && exists(join(offline, 'original.pid')) ? join(offline, 'last.json') : null
   if (!path || !exists(path)) return null
   const bytes = readPrivate(path, 65536)
   const target = decodeLegacyPointer(bytes)

@@ -192,6 +192,6 @@ export const candidateBuild = Object.freeze({
 
 export function verifyCandidateBuild(build) {
   if (fingerprintId(build) !== fingerprintId(candidateBuild))
-    throw Error('The loaded candidate mGBA library is incompatible. Run npm run core -- --candidate.')
+    throw Error('The loaded mGBA library is incompatible. Run npm run core.')
   return Object.freeze({...build})
 }

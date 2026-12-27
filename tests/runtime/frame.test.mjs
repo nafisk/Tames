@@ -18,7 +18,7 @@ test('native frame converter checks pitch, format negotiation, channels, buffer 
 })
 
 test('the bridge waits for real pixels and a restored image is available before another step', () => {
-  const {lib, functions} = dlopen(join(import.meta.dirname, '../../.native/bridge.dylib'), {
+  const {lib, functions} = dlopen(join(import.meta.dirname, '../../.native/legacy/bridge.dylib'), {
     gba_frame_status: {arguments: [], return: 'int32'},
     gba_seed_frame: {arguments: ['buffer', 'uint32'], return: 'int32'}
   })

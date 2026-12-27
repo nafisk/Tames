@@ -1,17 +1,16 @@
-"""Exercise both installed launchers with local generated titles and no player."""
+"""Exercise both installed launchers with generated titles, folder imports and ZIP files."""
 import hashlib
 import json
 from pathlib import Path
-from runpy import run_path
 import subprocess
-import sys
 import tempfile
-import time
 import zipfile
-from candidate import command, environment, ROOT, Terminal
+from candidate import command, environment, record, ROOT, Player, Terminal
 
 SEED = """
-import {libraryEntry,updateCatalog} from './src/data/library/catalog.mjs'
+import {withCatalogWriter} from './src/app/reconcile.mjs'
+import {editCatalogV2} from './src/data/library/catalog.mjs'
+import {libraryEntryV2} from './src/data/library/catalog-records.mjs'
 import {testRom} from './src/diagnostics/test-rom.mjs'
 import {checksum} from './src/contracts/records.mjs'
 import {join} from 'node:path'
@@ -24,9 +23,9 @@ function write(folder,name,n) {
   rom.writeUInt16LE(n,30000)
   const path=join(folder,name+'.gba')
   fs.writeFileSync(path,rom)
-  return libraryEntry({system:'gba',digest:checksum(rom)},path,1)
+  return libraryEntryV2({system:'gba',digest:checksum(rom)},path,1,{ordinal:n+1})
 }
-await updateCatalog(TAMES_HOME, catalog=>{
+await withCatalogWriter(TAMES_HOME, lease=>editCatalogV2(lease, catalog=>{
   catalog.entries=Array.from({length:1000},(_,i)=>{
     const entry=write(HOME,'Title '+i,i)
     if (i===5) entry.hidden=true
@@ -34,10 +33,12 @@ await updateCatalog(TAMES_HOME, catalog=>{
     if (i===9) fs.unlinkSync(entry.path)
     return entry
   })
-})
+}))
 write(batch,'First arrival',1000)
 write(batch,'Next arrival',1001)
 write(batch,'Existing',2)
+write(batch,'Repeated',1000)
+fs.writeFileSync(join(batch,'Invalid.zip'),'invalid')
 fs.writeFileSync(join(batch,'Unsupported.gb'),'')
 fs.mkdirSync(join(batch,'Ignored folder'))
 """
@@ -57,12 +58,15 @@ def check(home,name):
         p.wait('Settings')
         p.key('q')
         p.exit()
-    result=subprocess.check_output([command(name),'list','--json'],env=env,cwd=ROOT)
+    result=subprocess.check_output([command(name),'list','--json'],env=env,cwd=home)
     assert json.loads(result)['games']==[]
-    assert not (data/'roms').exists() and not (data/'games').exists()
+    assert json.loads((data/'format.json').read_bytes())['version']==2
+    assert all(not any((data/part/'gba').iterdir()) for part in ('games','roms'))
     print(name,'· First launch has no games or saved sessions',flush=True)
-    subprocess.run(['node','--input-type=module','-e',SEED],cwd=ROOT,env=env,check=True)
+    subprocess.run(['node','--experimental-ffi','--input-type=module','-e',SEED],cwd=ROOT,env=env,check=True)
     batch=home/'Add here'
+    with zipfile.ZipFile(batch/'Unsupported.zip','w') as archive:
+        archive.writestr('Unsupported.gb',b'')
     def hashes():
         return {p:hashlib.sha256(p.read_bytes()).hexdigest()
                 for p in home.glob('**/*.gba') if not p.is_relative_to(data)}
@@ -72,74 +76,62 @@ def check(home,name):
         import fs from 'node:fs'
         import {join} from 'node:path'
         const entry=process.argv[1] ?? ''
-        const role=entry.endsWith('/src/app/v1-entry.mjs') ? process.argv[2] :
+        const role=entry.endsWith('/src/app/app.mjs') ? 'controller' :
+          entry.endsWith('/src/runtime/runner-entry.mjs') ? 'runner' :
           entry.endsWith('/src/app/probe.mjs') ? 'probe' :
           entry.endsWith('/src/terminal/view/view.mjs') ? 'view' : null
         if (role) fs.appendFileSync(join(process.env.HOME,'processes'),role+'\\n')
     """)
     env['NODE_OPTIONS']='--import='+guard.as_uri()
     def listing():
-        out=subprocess.check_output([command(name),'list','--json'],env=env,cwd=ROOT)
+        out=subprocess.check_output([command(name),'list','--json'],env=env,cwd=home)
         return json.loads(out)['games']
     def catalog():
         return json.loads((data/'library.json').read_bytes())['record']
-    def paste(p,value):
-        # Finish the field's first paint before sending the entire paste.
-        p.settle(.06)
-        p.output.clear()
-        p.send(b'\x1b[200~'+str(value).encode()+b'\x1b[201~')
-        p.settle(.28)
     before=listing()
     assert len(before)==999 and not any(g['played'] for g in before)
     assert all(g['id']!='gba:'+original[home/'Title 5.gba'][:8] for g in before)
-    with Terminal(env,['library'],name=name,size=(120,36)) as p:
-        p.wait('999 games')
-        p.settle(.65)
-        p.press('/',.4)
-        p.wait('Clear')
-        paste(p,'Same edition')
-        p.wait('Same edition')
-        p.press('esc',.5)
-        p.wait('Search')
-        p.press('a',.36)
-        p.wait('Add game')
-        paste(p,batch)
-        p.wait('Add here')
-        counts='3 new · 0 duplicate · 1 unsupported · 1 skipped'
-        p.press('enter',.36)
-        p.wait(counts)
-        p.press('esc',.32)
-        p.wait('Review path')
-        assert listing()==before and hashes()==original
-        p.press('enter',.36)
-        p.wait(counts)
-        p.press('down')
-        p.wait('▸ Add 3 games')
-        p.press('enter',.48)
-        p.wait('Game added')
+    with Player(env,['library'],name=name,size=(90,36)) as p:
+        p.expect('Game Boy Advance', 'Enter Play')
+        p.step('/', 'Clear search')
+        p.paste('Same edition')
+        p.expect(*('Same edition · gba:'+original[home/f'Title {i}.gba'][:8] for i in (7,8)))
+        p.step('esc','Search',gone='Clear search')
+        p.step('a','Tab Complete','Add here/')
+        p.paste('cd Add here')
+        p.step('enter','~/Add here','First arrival.gba',gone='Unsupported.gb')
+        counts='3 new · 1 duplicate · 1 unsupported · 1 skipped'
+        for attempt in range(2):
+            p.step('down','I Preview folder')
+            p.step('i','Preview folder',counts,'Existing.gba Ready','Repeated.gba Duplicate')
+            if not attempt:
+                p.step('esc','Tab Complete','First arrival.gba')
+                assert listing()==before and hashes()==original
+        p.step('end','▸ Add 3 games')
+        p.step('enter','3 games added','▸ Existing Play')
         upgraded=original[batch/'Existing.gba']
-        first=original[batch/'First arrival.gba']
-        assert catalog()['views']['library']['selected']=='gba/'+upgraded
-        assert (data/'roms'/'gba'/(upgraded+'.gba')).is_file()
-        assert (data/'roms'/'gba'/(first+'.gba')).is_file()
-        p.press('esc',.36)
-        p.wait('Select console')
-        p.press('esc',.36)
-        p.wait('Settings')
-        p.press('q')
-        p.exit()
+        assert catalog()['views']['gba']['selectedKey']=='gba/'+upgraded
+        for title in ('Existing','First arrival','Next arrival'):
+            source=batch/(title+'.gba')
+            digest=original[source]
+            managed=data/'roms'/'gba'/(digest+'.gba')
+            assert managed.read_bytes()==source.read_bytes()
+            entry,=(row for row in catalog()['entries'] if row['game']['digest']==digest)
+            assert entry['path']==entry['managedCopy']['path']==str(managed)
+        p.step('esc','▸ Game Boy Advance 1001 games')
+        p.step('esc','Select console')
+        p.quit_home()
     after=listing()
     assert len(after)==1001 and len({g['id'] for g in after})==1001
     assert catalog()['target'] is None and not any(g['played'] for g in after)
-    assert not (data/'games').exists() and hashes()==original
+    assert not list((data/'games').rglob('game.json')) and hashes()==original
+    assert catalog()['version']==2 and (data/'library.json').read_bytes()==(data/'library.backup.json').read_bytes()
     traces=(home/'processes').read_text().splitlines()
     assert {'controller','probe','view'}.issubset(traces) and 'runner' not in traces, traces
     print(name,'· 1000 titles, one hidden, two added, zero game workers',flush=True)
 
 def picker(home):
     env=environment(home)
-    env['TERMGBA_HOME']=env['TAMES_HOME']
-    env['NODE_NO_WARNINGS']='1'
     caller=home/'Caller'
     (caller/'Incoming').mkdir(parents=True)
     games=home/'Games'
@@ -155,99 +147,73 @@ def picker(home):
         archive.writestr('sub/Second.gba',original)
     stamp=rom.stat().st_ctime_ns
 
+    data=Path(env['TAMES_HOME'])
+    def snapshot():
+        return {f:f.read_bytes() for f in data.rglob('*') if f.is_file()}
     def unchanged():
         assert rom.read_bytes()==original and rom.stat().st_ctime_ns==stamp
-        assert not Path(env['TAMES_HOME']).exists(), 'Navigation created library data'
+        assert snapshot()==before, 'Navigation changed library data'
 
-    # Replay incremental cell updates so a stale row cannot satisfy a later check.
-    replay=run_path(str(ROOT/'tests/fixtures/settings-pty.py'))
-    args=['--experimental-ffi',ROOT/'tests/fixtures/menus.mjs','library']
-    with Terminal(env,args,checkout=caller,executable='node',graphics=False,size=(100,30)) as p:
-        screen=replay['Screen'](p.cols,p.rows)
-        screen.touched=set()
-        screen.clears=screen.switches=0
-        def expect(value,gone=None):
-            end=time.monotonic()+8
-            while time.monotonic()<end:
-                p.read()
-                pos=0
-                while token:=replay['TTY_PART'].match(p.output,pos):
-                    screen.apply(token[0])
-                    pos=token.end()
-                del p.output[:pos]
-                lines=[' '.join(line.split()) for line in screen.lines() if line.strip()]
-                visible='\n'.join(lines)
-                if not screen.synced and value in visible and (not gone or gone not in visible):
-                    p.settle(.08)
-                    return lines
-                if p.child.poll() is not None:
-                    raise AssertionError((value,lines,p.child.stderr.read()[-300:]))
-            raise AssertionError((value,gone,lines))
+    def launch(env,name,*args,size=(100,30)):
+        return Player(env,args,cwd=caller,name=name,graphics=False,size=size)
 
-        def press(key,value=None,gone=None):
-            p.key(key)
-            if value:
-                expect(value,gone)
-            else:
-                p.settle()
-
+    with launch(env,'tames','library') as p:
         def listing(folder,entry):
-            lines=expect(entry)
+            lines=[line for line in p.expect(entry) if line]
             header=next((i for i,line in enumerate(lines) if folder in line),None)
             assert header is not None and '.gba' in lines[header] and '.zip' in lines[header], lines
             assert '|' in lines[header+1] and any(entry in line for line in lines[header+2:]), lines
             assert not any('Unsupported.gb' in line for line in lines), lines
 
-        expect('+ Add game')
-        press('end','▸ + Add game')
+        p.expect('+ Add game')
+        before=snapshot()
+        assert json.loads(before[data/'library.json'])['record']['entries']==[]
+        p.step('end','▸ + Add game')
         unchanged()
         p.key('enter')
         listing('/Caller','Incoming/')
         p.send(b'I')
-        expect('I|')
-        press('esc','|',gone='I|')
+        p.expect('I|')
+        p.step('esc','|',gone='I|')
         p.send(b'\x1b[200~cd ~/Games\x1b[201~')
-        expect('cd ~/Games|')
+        p.expect('cd ~/Games|')
         p.key('enter')
         listing('/Games','Bundle.zip')
-        press('down','▸ ..')
-        press('down','▸ sub/')
-        press('up','▸ ..')
-        press('up')
+        p.step('down','▸ ..')
+        p.step('down','▸ sub/')
+        p.step('up','▸ ..')
+        p.step('up','|Path')
         p.send(b'\x1b[200~sub/PL\x1b[201~')
-        expect('sub/PL|')
+        p.expect('sub/PL|')
         p.send(b'\t')
-        expect('sub/plain.gba|')
+        p.expect('sub/plain.gba|')
         unchanged()
-        press('esc','|',gone='sub/plain.gba')
+        p.step('esc','|',gone='sub/plain.gba')
         p.send(b'\x1b[200~Bundle.zip\x1b[201~')
-        expect('Bundle.zip|')
-        press('enter','First.gba')
-        press('down','▸ sub/Second.gba')
-        press('enter','Ready')
-        expect('sub/Second.gba',gone='First.gba')
+        p.expect('Bundle.zip|')
+        p.step('enter','First.gba')
+        p.step('down','▸ sub/Second.gba')
+        p.step('enter','Ready')
+        p.expect('sub/Second.gba',gone='First.gba')
         unchanged()
-        press('esc','Bundle.zip|')
-        press('esc','|Path',gone='Bundle.zip|')
+        p.step('esc','Bundle.zip|')
+        p.step('esc','|Path',gone='Bundle.zip|')
         for back in ('/','esc'):
-            press('down','▸ ..')
-            press(back)
+            p.step('down','▸ ..')
+            p.step(back,'|Path')
             p.send(b'\x1b[200~ls\x1b[201~')
-            expect('ls|')
-            press('esc','|',gone='ls|')
-        press('esc','+ Add game')
-        press('esc','Select console')
-        press('esc','Settings')
+            p.expect('ls|')
+            p.step('esc','|',gone='ls|')
+        p.step('esc','+ Add game')
+        p.step('esc','Select console')
+        p.step('esc','Settings')
         p.key('q')
         p.exit()
     unchanged()
-    direct=args[:-1]+['archive',games/'Bundle.zip']
-    with Terminal(env,direct,checkout=caller,executable='node',graphics=False,size=(100,30)) as p:
-        screen=replay['Screen'](p.cols,p.rows)
-        screen.touched=set()
-        screen.clears=screen.switches=0
-        expect('First.gba')
-        press('down','▸ sub/Second.gba')
+    direct=games/'Bundle.zip'
+    with launch(env,'termgba',direct) as p:
+        p.expect('First.gba')
+        p.step('down','▸ sub/Second.gba')
         p.key('esc')
         p.exit()
     empty=games/'Empty.zip'
@@ -255,71 +221,60 @@ def picker(home):
     with zipfile.ZipFile(invalid,'w') as archive:
         archive.writestr('Broken.gba',b'invalid')
         archive.writestr('Valid.gba',original)
-    with Terminal(env,[*direct[:-1],invalid],checkout=caller,executable='node',graphics=False,size=(100,30)) as p:
-        screen=replay['Screen'](p.cols,p.rows)
-        screen.touched=set()
-        screen.clears=screen.switches=0
-        expect('Broken.gba')
-        press('enter','Skipped')
+    with launch(env,'tames',invalid) as p:
+        p.expect('Broken.gba')
+        p.step('enter','Skipped')
         p.key('esc')
         p.exit(1)
     with zipfile.ZipFile(empty,'w') as archive:
         archive.writestr('not-a-game.nes',original)
     for path,reason in [(empty,b'.gba'),(games/'Bundle.zip',b'interactive')]:
-        result=subprocess.run(['node',*direct[:-1],path],cwd=caller,env=env,
+        result=subprocess.run([command('termgba'),path],cwd=caller,env=env,
             input=b'',capture_output=True,timeout=10)
         assert result.returncode==1 and reason in result.stderr and not result.stdout, result
     unchanged()
-    print('Candidate · Browsing, completion, ZIP selection and redirected CLI left data untouched',flush=True)
+    print('Installed · Browsing, completion, ZIP selection and redirected CLI left data untouched',flush=True)
 
-    # Use the complete v2 library for the write and the next process.
-    data=Path(env['TAMES_HOME'])
     digest=hashlib.sha256(original).hexdigest()
     target=data/'roms'/'gba'/(digest+'.gba')
-    for first in (True,False):
-        with Terminal(env,args[:-1]+['import'],checkout=caller,executable='node',graphics=False,size=(100,30)) as p:
-            screen=replay['Screen'](p.cols,p.rows)
-            screen.touched=set()
-            screen.clears=screen.switches=0
-            if first:
-                expect('+ Add game')
-                press('enter','Incoming/')
-                press('esc','+ Add game')
+    for name in ('tames','termgba'):
+        with launch(env,name,'library') as p:
+            if name=='tames':
+                p.expect('+ Add game')
+                p.step('enter','Incoming/')
+                p.step('esc','+ Add game')
                 unchanged()
-                press('enter','Incoming/')
+                p.step('enter','Incoming/')
                 p.send(b'\x1b[200~~/Games/Bundle.zip\x1b[201~')
-                expect('Bundle.zip|')
-                press('enter','First.gba')
-                press('down','▸ sub/Second.gba')
-                press('enter','Add 1 game')
+                p.expect('Bundle.zip|')
+                p.step('enter','First.gba')
+                p.step('down','▸ sub/Second.gba')
+                p.step('enter','Add 1 game')
                 unchanged()
-                press('end','▸ Add 1 game')
-                press('enter','Game added')
-            expect('Second',gone='Bundle.zip')
-            expect('Enter Play · R Remove')
+                p.step('end','▸ Add 1 game')
+                p.step('enter','Game added')
+            p.expect('Second',gone='Bundle.zip')
+            p.expect('Enter Play · R Remove')
             assert target.read_bytes()==original and rom.read_bytes()==original
-            record=(data/'library.json').read_bytes()
-            assert record==(data/'library.backup.json').read_bytes()
-            catalog=json.loads(record)['record']
+            primary=(data/'library.json').read_bytes()
+            assert primary==(data/'library.backup.json').read_bytes()
+            catalog=json.loads(primary)['record']
+            assert catalog['version']==2
             assert catalog['views']['gba']['selectedKey']=='gba/'+digest
             assert catalog['target'] is None and len(catalog['entries'])==1
             assert catalog['entries'][0]['activity'] is None
-            press('esc','Select console')
-            press('esc','Settings')
+            p.step('esc','Select console')
+            p.step('esc','Settings')
             p.key('q')
             p.exit()
-    print('Candidate · Confirmed ZIP selection survived restart without launching',flush=True)
+    print('Installed · Confirmed ZIP selection survived restart without launching',flush=True)
 
-    launch=home/'Direct'
-    launch.mkdir()
-    directEnv=environment(launch)
-    directEnv.update(TERMGBA_HOME=directEnv['TAMES_HOME'],NODE_NO_WARNINGS='1')
-    with Terminal(directEnv,direct,checkout=caller,executable='node',graphics=False,size=(120,36)) as p:
-        screen=replay['Screen'](p.cols,p.rows)
-        screen.touched=set()
-        screen.clears=screen.switches=0
-        expect('First.gba')
-        press('down','▸ sub/Second.gba')
+    direct_home=home/'Direct'
+    direct_home.mkdir()
+    directEnv=environment(direct_home)
+    with launch(directEnv,'termgba',direct,size=(120,36)) as p:
+        p.expect('First.gba')
+        p.step('down','▸ sub/Second.gba')
         p.key('enter')
         p.wait('Detach')
         p.press('ctrl+d')
@@ -331,68 +286,65 @@ def picker(home):
     assert row['title']=='Second' and row['managedCopy']['path']==row['path']
     assert Path(row['path']).read_bytes()==original
     (games/'Bundle.zip').unlink()
-    with Terminal(directEnv,[*direct[:-1],'--resume-paused'],checkout=caller,
-                  executable='node',graphics=False,size=(120,36)) as p:
+    folder=base/'games'/'gba'/digest
+    detached=record(folder)
+    with launch(directEnv,'tames','--resume-paused',size=(120,36)) as p:
         p.wait('Press a key')
         p.press('ctrl+d')
         p.exit()
-    print('Candidate · Picked a ZIP member, detached, removed the ZIP and resumed',flush=True)
+    resumed=record(folder)
+    assert resumed['frameNumber']==detached['frameNumber'] and resumed['build']['abi']==4
+    assert resumed['payloads']['frame']['hash']==detached['payloads']['frame']['hash']
+    print('Installed · Picked a ZIP member, detached, removed the ZIP and resumed',flush=True)
 
     saved=base/'games'/'gba'/digest/'game.json'
     before=saved.read_bytes()
     copy=Path(row['path'])
-    with Terminal(directEnv,args[:-1]+['import'],checkout=caller,executable='node',graphics=False,size=(120,36)) as p:
-        screen=replay['Screen'](p.cols,p.rows)
-        screen.touched=set()
-        screen.clears=screen.switches=0
-        expect('R Remove')
-        press('r','Remove Second?')
-        press('enter','R Remove')
+    with launch(directEnv,'termgba','library',size=(120,36)) as p:
+        p.expect('R Remove')
+        p.step('r','Remove Second?')
+        p.step('enter','R Remove')
         assert copy.read_bytes()==original and saved.read_bytes()==before
-        press('r','Remove Second?')
-        press('down','Enter Remove copy')
-        press('enter','+ Add game')
+        p.step('r','Remove Second?')
+        p.step('down','Enter Remove copy')
+        p.step('enter','+ Add game')
         assert not copy.exists() and saved.read_bytes()==before
         assert json.loads((base/'library.json').read_bytes())['record']['target'] is None
-        press('enter','Incoming/')
+        p.step('enter','Incoming/')
         p.send(b'\x1b[200~~/../Games/sub/plain.gba\x1b[201~')
-        expect('plain.gba|')
-        press('enter','Add 1 game')
-        press('end','▸ Add 1 game')
-        press('enter','Save restored')
-        expect('Resume')
+        p.expect('plain.gba|')
+        p.step('enter','Add 1 game')
+        p.step('end','▸ Add 1 game')
+        p.step('enter','Save restored')
+        p.expect('Resume')
         assert copy.read_bytes()==rom.read_bytes()==original and saved.read_bytes()==before
         assert json.loads((base/'library.json').read_bytes())['record']['target'] is None
-        press('esc','Select console')
-        press('esc','Settings')
+        p.step('esc','Select console')
+        p.step('esc','Settings')
         p.key('q')
         p.exit()
-    print('Candidate · Cancelled removal, removed the private copy and re-added the saved game',flush=True)
+    print('Installed · Cancelled removal, removed the private copy and re-added the saved game',flush=True)
 
     copy.write_bytes(b'changed')
-    with Terminal(directEnv,args[:-1]+['import'],checkout=caller,executable='node',graphics=False,size=(100,30)) as p:
-        screen=replay['Screen'](p.cols,p.rows)
-        screen.touched=set()
-        screen.clears=screen.switches=0
-        expect('Enter Locate')
-        press('enter','Choose the original .gba file for Second.')
+    with launch(directEnv,'tames','library') as p:
+        p.expect('Enter Locate')
+        p.step('enter','Choose the original .gba file for Second.')
         p.send(b'\x1b[200~~/../Games/sub/plain.gba\x1b[201~')
-        expect('plain.gba|')
-        press('enter','Game located')
-        expect('Resume')
+        p.expect('plain.gba|')
+        p.step('enter','Game located')
+        p.expect('Resume')
         entry,=json.loads((base/'library.json').read_bytes())['record']['entries']
         assert Path(entry['path']).samefile(rom) and entry['managedCopy'] is None
         assert saved.read_bytes()==before and copy.read_bytes()==b'changed' and rom.stat().st_ctime_ns==stamp
-        press('esc','Select console')
-        press('esc','Settings')
+        p.step('esc','Select console')
+        p.step('esc','Settings')
         p.key('q')
         p.exit()
-    print('Candidate · Located the original game without replacing a damaged copy or losing the save',flush=True)
+    print('Installed · Located the original game without replacing a damaged copy or losing the save',flush=True)
 
-if sys.argv[1:]==['--picker']:
-    with tempfile.TemporaryDirectory() as tmp:
-        picker(Path(tmp).resolve())
-else:
+if __name__=='__main__':
     for name in ('tames','termgba'):
-        with tempfile.TemporaryDirectory() as tmp:
-            check(Path(tmp),name)
+        with tempfile.TemporaryDirectory(prefix='tames library ') as tmp:
+            check(Path(tmp).resolve(),name)
+    with tempfile.TemporaryDirectory(prefix='tames picker ') as tmp:
+        picker(Path(tmp).resolve())

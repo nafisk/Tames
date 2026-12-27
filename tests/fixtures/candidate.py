@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import pty
 import re
+from runpy import run_path
 import select
 import signal
 import struct
@@ -82,29 +83,41 @@ def record(folder):
     index = _record(folder/'game.json', 'index')
     assert index['game'] == {'system': folder.parent.name, 'digest': folder.name}
     fingerprint, ref = {1: _v1, 2: _v2}[index['version']](index)
-    assert re.fullmatch('[0-9a-f]{32}', ref['id'])
-    generation = folder/'generations'/ref['id']
-    manifest = _record(generation/'manifest.json', 'manifest', ref['hash'])
-    assert manifest['game'] == index['game'] and manifest['id'] == ref['id']
+    manifest = generation(folder, ref)
     fields = ('adapter', 'revision', 'patch', 'abi', 'serialization', 'options')
     assert _digest(_json([manifest['build'][field] for field in fields])) == fingerprint
-    _payload(generation/'state.bin', manifest['payloads']['state'], 16 << 20)
-    frame = _payload(generation/'frame.bin', manifest['payloads']['frame'], 16 << 20)
+    return manifest
+
+
+def generation(folder, ref):
+    assert re.fullmatch('[0-9a-f]{32}', ref['id'])
+    path = folder/'generations'/ref['id']
+    manifest = _record(path/'manifest.json', 'manifest', ref['hash'])
+    assert manifest['game'] == {'system': folder.parent.name, 'digest': folder.name}
+    assert manifest['id'] == ref['id']
+    payloads = manifest['payloads']
+    _payload(path/'state.bin', payloads['state'], 16 << 20)
+    frame = _payload(path/'frame.bin', payloads['frame'], 16 << 20)
     assert len(frame) == manifest['width'] * manifest['height'] * 4
+    for key, filename, maximum in [('battery', 'battery.srm', 1 << 20), ('clock', 'clock.bin', 65536)]:
+        if key in payloads:
+            _payload(path/filename, payloads[key], maximum)
     return manifest
 
 class Terminal:
     echo_focus = False
 
     def __init__(self, env, args=(), name="tames", size=(80,24), graphics=True, releases=True, checkout=ROOT,
-                 executable=None,cell=(8,16)):
+                 executable=None,cell=(8,16),cwd=None):
         self.master,self.slave = pty.openpty()
         self.original = termios.tcgetattr(self.slave)
         self.pending,self.output = bytearray(),bytearray()
         self.graphics,self.releases = graphics,releases
         self.cw,self.ch=cell
         self.resize(*size, notify=False)
-        self.child = subprocess.Popen([executable or checkout/".native"/"bin"/name, *args], cwd=checkout, env=env, stdin=self.slave,
+        if cwd is None:
+            cwd = checkout if executable else env["HOME"]
+        self.child = subprocess.Popen([executable or checkout/".native"/"bin"/name, *args], cwd=cwd, env=env, stdin=self.slave,
             stdout=self.slave, stderr=subprocess.PIPE, start_new_session=True)
 
     def resize(self, cols, rows, notify=True):
@@ -206,3 +219,65 @@ class Terminal:
         self.child.stderr.close()
         os.close(self.master)
         os.close(self.slave)
+
+
+class Player(Terminal):
+    """Read the current screen, including incremental menu paints."""
+    def __init__(self, env, args=(), **options):
+        replay = run_path(str(ROOT / 'tests/fixtures/settings-pty.py'))
+        self.token = replay['TTY_PART']
+        super().__init__(env, args, **options)
+        self.screen = replay['Screen'](self.cols, self.rows)
+        self.screen.touched = set()
+        self.screen.clears = self.screen.switches = 0
+
+    def expect(self, *labels, gone=None):
+        # Replay complete tokens only. A previous repaint must not satisfy a new action.
+        end = time.monotonic() + 8
+        while time.monotonic() < end:
+            self.read()
+            offset = 0
+            while part := self.token.match(self.output, offset):
+                self.screen.apply(part[0])
+                offset = part.end()
+            del self.output[:offset]
+            lines = [' '.join(line.split()) for line in self.screen.lines()]
+            visible = ' '.join(filter(None, lines))
+            if not self.screen.synced and all(label in visible for label in labels) and (
+                    not gone or gone not in visible):
+                assert 'Check setup' not in visible and 'Reload settings' not in visible, lines
+                self.settle(.06)  # Let the controller receive the paint acknowledgement.
+                return lines
+            if self.child.poll() is not None:
+                raise AssertionError((labels, visible, self.child.stderr.read()[-400:]))
+        raise AssertionError((labels, gone, visible))
+
+    def step(self, key, *labels, gone=None):
+        self.key(key)
+        return self.expect(*labels, gone=gone)
+
+    def paste(self, value):
+        self.send(b'\x1b[200~' + value.encode() + b'\x1b[201~')
+        self.expect(value + '|')
+
+    def focus(self, label):
+        lines = self.expect('▸ ', label)
+        seen = set()
+        while True:
+            current, = (i for i, line in enumerate(lines) if line.startswith('▸ '))
+            selected = '▸ ' + label
+            if lines[current] == selected or lines[current].startswith(selected + ' '):
+                return
+            assert lines[current] not in seen and label in lines, (label, lines)
+            seen.add(lines[current])
+            direction = 'down' if label in lines[current + 1:] else 'up'
+            lines = self.step(direction, '▸ ', gone=lines[current])
+
+    def choose(self, label, *next_labels):
+        self.focus(label)
+        return self.step('enter', *next_labels)
+
+    def quit_home(self):
+        self.focus('Quit')
+        self.key('enter')
+        self.exit()

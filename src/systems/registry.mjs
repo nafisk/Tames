@@ -1,7 +1,7 @@
 import {extname} from 'node:path'
 import {boundaryIdentity, checkBoundary, checkBuildId, checkSystem, fields,
   fingerprintId, gbaSave, hash} from '../contracts/records.mjs'
-import {expectedBuild} from './mgba/compat.mjs'
+import {candidateBuild, expectedBuild} from './mgba/compat.mjs'
 import {gba, timing} from './profile.mjs'
 
 const bridgeBasename = /^[a-z0-9][a-z0-9-]{0,63}\.dylib$/
@@ -226,7 +226,9 @@ export const gbaDescriptor = systemDescriptor({
   memorySizes: gbaSave.memorySizes
 })
 
-// Closed Phase 0 registry: GBA only. Unknown IDs never select a default adapter.
+// Keep launch identities distinct from the earlier save and regression reader.
+export const v2Registry = createRegistry([{profile:gba,model:'gba',factory:'mgba-gba-candidate',
+  bridge:'bridge.dylib',builds:[candidateBuild],clockFormat:gbaSave.clockFormat,memorySizes:gbaSave.memorySizes}])
 export const registry = createRegistry([gbaDescriptor])
 export const systems = registry.systems
 export const descriptors = registry.descriptors

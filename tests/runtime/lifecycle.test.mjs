@@ -168,7 +168,7 @@ import {existsSync} from 'node:fs'
 import {join} from 'node:path'
 import {storageFixture} from '../fixtures/storage.mjs'
 import {keypadRom} from '../fixtures/keypad.mjs'
-import {openRunner} from '../../src/app/controller.mjs'
+import {openRunner} from '../fixtures/legacy-runner.mjs'
 import {supervise} from '../../src/app/supervisor.mjs'
 
 import {Worker} from 'node:worker_threads'

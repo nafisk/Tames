@@ -153,7 +153,8 @@ def check_forced_text(env):
 def main():
     check_rasters()
     with tempfile.TemporaryDirectory(prefix="termgba-pty-") as home:
-        env = dict(PATH=os.environ["PATH"], HOME=home, TERMGBA_HOME=home,
+        root = Path(home) / "data"
+        env = dict(PATH=os.environ["PATH"], HOME=home, TERMGBA_HOME=str(root),
                    TERM="xterm-256color", TERM_PROGRAM="rex", COLORTERM="truecolor")
         master, slave = pty.openpty()
         try:
@@ -173,14 +174,16 @@ def main():
         finally:
             os.close(master)
             os.close(slave)
-        assert not (Path(home) / "last.json").exists()
-        save, = (Path(home)/"demos"/"stripe-v1"/"games"/"gba").iterdir()
+        assert not (root / "last.json").exists()
+        assert json.loads((root / "format.json").read_bytes())["version"] == 2
+        assert json.loads((root / "library.json").read_bytes())["record"]["entries"] == []
+        save, = (root/"demos"/"stripe-v2"/"games"/"gba").iterdir()
         data = record(save)
         assert data["frameNumber"] > 0
         prefs = json.loads((save/"settings.json").read_bytes())["overrides"]
         assert prefs["layout"] == "fill" and prefs["statusRow"] is False
         check_no_personal_history(env)
-        assert not (Path(home) / "last.json").exists()
+        assert not (root / "last.json").exists()
         assert record(save) == data
         print("Verified detach, checkpoint, lock cleanup and clean exit.")
         check_forced_text(env)

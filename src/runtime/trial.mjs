@@ -1,7 +1,8 @@
 import {fork} from 'node:child_process'
+import {lstatSync,realpathSync} from 'node:fs'
 import {fileURLToPath} from 'node:url'
 import {boundaryIdentity, checkBoundary, checksum, fields, number, text} from '../contracts/records.mjs'
-import {resolveSystem, verifyBoundary} from '../systems/registry.mjs'
+import {registry, v2Registry} from '../systems/registry.mjs'
 import {inspectCartridge} from '../systems/cartridge.mjs'
 
 const local = path => fileURLToPath(new URL(path,import.meta.url))
@@ -9,13 +10,37 @@ const local = path => fileURLToPath(new URL(path,import.meta.url))
 // A single request per child. The caller must not resume on receipt of a
 // message alone. Both successful exit and a single complete reply are required.
 export function runTrial(request, signal) {
+  return startTrial(request,signal,registry)
+}
+
+export function runPlayerTrial(request,signal) {
+  return startTrial(request,signal,v2Registry)
+}
+
+function startTrial(request,signal,systems) {
   signal?.throwIfAborted()
-  const {bridge} = resolveSystem(request?.ticket?.identity?.system)
-  const child = fork(fileURLToPath(import.meta.url), [], {
+  const {descriptor} = systems.verifyBoundary(request?.ticket?.identity)
+  // Check ownership here so only the child imports the native loader. Give
+  // that child read access to the selected file alone and pin its inode.
+  const dirs = ['../../.native']
+  if (systems === registry) dirs.push('../../.native/legacy')
+  for (const name of dirs) {
+    const dir = lstatSync(local(name))
+    if (!dir.isDirectory() || dir.uid !== process.getuid() || (dir.mode & 0o077))
+      throw Error('Invalid trial directory.')
+  }
+  const path = local(dirs.at(-1) + '/' + descriptor.bridge)
+  const file = lstatSync(path,{bigint:true})
+  if (!file.isFile() || file.nlink !== 1n || file.uid !== BigInt(process.getuid()) ||
+      (file.mode & 0o022n) || realpathSync(path) !== path) throw Error('Invalid trial bridge.')
+  const stamp = file.dev + ':' + file.ino
+  const files = [path]
+  if (systems === v2Registry && request.ticket.kind === 'reset') files.push(local('./frame.mjs'))
+  const child = fork(fileURLToPath(import.meta.url), [stamp], {
     env:{}, cwd:local('../systems/'), serialization:'advanced', stdio:['ignore','ignore','ignore','ipc'],
     execArgv:['--permission','--experimental-ffi','--allow-ffi',
       '--allow-fs-read='+local('./trial.mjs'), '--allow-fs-read='+local('../contracts/'),
-      '--allow-fs-read='+local('../systems/'), '--allow-fs-read='+local('../../.native/'+bridge)]
+      '--allow-fs-read='+local('../systems/'), ...files.map(path=>'--allow-fs-read='+path)]
   })
   return receiveTrial(child, request, signal)
 }
@@ -90,8 +115,7 @@ export function openSeededTrial(open, identity, rom, snapshot, options) {
   }
 }
 
-// Only the private candidate supplies a cold adapter. Keep the installed
-// trial entry and its read permissions unchanged.
+// A reset trial is the only operation allowed to boot a cold core.
 export async function resetTrial(open, {ticket, rom, input}, options) {
   if (ticket.kind !== 'reset') throw Error('Expected a restart trial.')
   const {coldPicture} = await import('./frame.mjs')
@@ -120,14 +144,16 @@ async function check(request) {
   number(ticket.branch)
   number(ticket.revision)
   const {kind,identity} = ticket
-  const {profile} = verifyBoundary(identity,{rom})
-  if (!['migrate','recover','source','load','undo','adopt'].includes(kind))
-    throw Error('Unknown trial operation.')
-  const {loadAdapter} = await import('../systems/mgba/load.mjs')
-  const adapter = loadAdapter(identity.system)
-  const open = () => adapter.open(rom,{boundary:identity})
+  const current = v2Registry.acceptsBuild(identity.system,identity.buildId)
+  const {profile} = (current ? v2Registry : registry).verifyBoundary(identity,{rom})
+  const {openTrialAdapter} = await import('../systems/mgba/load.mjs')
+  const open = () => openTrialAdapter(identity,rom)
   if (kind === 'adopt') return {ticket,result:inspectCartridge({profile,open},rom,input)}
-  checkBoundary(boundaryIdentity(input.game,input.build),identity)
+  if (current && kind === 'reset') return resetTrial(openTrialAdapter,request)
+  if (!['migrate','recover','source','load','undo'].includes(kind) &&
+      !(current && ['upgrade','restore'].includes(kind)))
+    throw Error('Unknown trial operation.')
+  if (!current) checkBoundary(boundaryIdentity(input.game,input.build),identity)
   return restoreTrial(open(), ticket, input)
 }
 
@@ -143,7 +169,8 @@ export function restoreTrial(player, ticket, input) {
 }
 
 export function serveTrial(verify) {
-  if (!process.send || process.argv.length !== 2 || !process.permission ||
+  const validArgs = verify === check ? process.argv.length === 3 && /^\d+:\d+$/.test(process.argv[2]) : process.argv.length === 2
+  if (!process.send || !validArgs || !process.permission ||
       ['fs.read','fs.write','child','worker','net'].some(scope => process.permission.has(scope)))
     throw Error('Private read-only trial required.')
   process.once('message',async request => {

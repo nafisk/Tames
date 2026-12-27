@@ -20,7 +20,7 @@ import {checksum} from '../../../src/contracts/records.mjs'
 import {gameKey, readCatalog, updateCatalog} from '../../../src/data/library/catalog.mjs'
 import {hideGame} from '../../../src/data/library/activity.mjs'
 import {browse, locate, rowAction} from '../../../src/data/library/query.mjs'
-import {resolveLaunch} from '../../../src/app/launch.mjs'
+import {resolveLaunch, resolveLaunchV2} from '../../../src/app/launch.mjs'
 import {reconcileGame} from '../../../src/data/launch.mjs'
 import {openSettingsV2} from '../../../src/data/settings-writer.mjs'
 import {openWriter} from '../../../src/data/upgrade/replay.mjs'
@@ -374,6 +374,32 @@ test('private controller retries a stopped offline upgrade without rewinding lat
   fs.writeFileSync(replaced,inodes[2][1],{mode:0o400})
   await assert.rejects(menu.choose('copy',dest))
   assert.deepEqual(originals(),before)
+})
+
+test('an interrupted offline copy never promotes rollback evidence to a playable selection', async t => {
+  const f = await createV1(t,3)
+  const game = id(f)
+  fs.writeFileSync(join(f.dir,f.id+'.json.pid'),'2147483647',{mode:0o600})
+  const request = {kind:'open',path:f.path}
+  const inspect = async () => ({status:'ready'})
+  for (const action of [request,{kind:'auto'},{kind:'resume'}]) {
+    const result = await resolveLaunchV2(action,{root:f.dir,inspect})
+    assert.equal(result.report?.reason,'old-session')
+    assert.match(result.message,/tames recover/)
+  }
+  const root = stageOffline(game,f.dir,join(storageFixture(t).root,'copy'))
+  assert.ok(fs.existsSync(join(root,'rollback/last.json')))
+  for (const prepared of [false,true]) {
+    if (prepared) (await openWriter(root)).close()
+    const before = fs.readdirSync(root)
+    assert.equal((await resolveLaunchV2({kind:'auto'},{root,inspect})).screen,'home')
+    assert.equal((await resolveLaunchV2({kind:'resume'},{root,inspect})).report?.reason,'no-history')
+    assert.equal((await resolveLaunchV2(request,{root,inspect})).report?.reason,'unfinished-copy')
+    assert.deepEqual(fs.readdirSync(root),before)
+  }
+  const menu = offlineController({TAMES_HOME:f.dir},game,f.path)
+  assert.equal((await menu.choose('copy',root)).status,'copied')
+  assert.equal(peekCatalogV2(root).entries[0].legacy.status,'registered')
 })
 
 test('an offline home already played on v1 retains its nested sealed rollback', async t => {

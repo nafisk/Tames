@@ -1,3 +1,4 @@
+import {openRunner} from '../fixtures/legacy-runner.mjs'
 import {memoryPaint} from '../fixtures/presentation.mjs'
 import {test} from 'node:test'
 import {candidatePages, libraryActions, libraryPages} from '../../src/app/library.mjs'
@@ -550,7 +551,7 @@ test('Per-game sessions stay independent and Save & return home vs Save & detach
     assert.equal(type, 'frame')
     return memoryPaint(req)
   }}
-  const opts = {root: f.dir, pane: {epoch: 1}, view, audioSink: 'silent', scripted: true}
+  const opts = {openRunner,root: f.dir, pane: {epoch: 1}, view, audioSink: 'silent', scripted: true}
 
   // Save and return home before the game owner releases its lock.
   const firstRun = await openVerified({kind: 'play', id: 'gba:' + first.digest, flags: {}}, opts)

@@ -4,13 +4,13 @@
 
 Play Game Boy Advance games in a terminal on an Apple silicon Mac. Tames runs [mGBA](https://github.com/libretro/mgba) locally, draws through [OpenTUI](https://opentui.com/) and plays stereo audio through Core Audio. Your library starts empty. Choose **Select console**, **Game Boy Advance**, then **+ Add game** to import a local ROM. Detach with **Ctrl+D** and reopen the same game from another terminal.
 
-**Source preview.** The offline player passed the automated checks on Apple silicon. A first install on a clean Mac is still unverified. See the [release decision and test results](docs/verification/release.md).
+**Source preview.** This build supports Game Boy Advance only. A first install on a clean Mac and live device checks still need verification. The [previous release report](docs/verification/release.md) covers the older player.
 
 [Roadmap](ROADMAP.md) · [Research and benchmarks](docs/RESEARCH.md) · [Proposed terminal experience](docs/TERMINAL.md)
 
 ## Quick start
 
-Use an Apple silicon Mac with the Xcode command line tools, arm64 Node.js 26.13.0, npm 11.20.0, CMake and Git with support for `clone --revision`. The tested toolchain uses Apple Clang 21, CMake 4.4.5 and Git 2.56.1. Use a local, uncompressed game file you have permission to play. No commercial games, BIOS files or saves are included.
+Use an Apple silicon Mac with the Xcode command line tools, arm64 Node.js 26.13.0, npm 11.20.0, CMake and Git with support for `clone --revision`. The tested toolchain uses Apple Clang 21, CMake 4.4.5 and Git 2.56.1. Use a local `.gba` file or a `.zip` containing a game you have permission to play. No commercial games, BIOS files or saves are included.
 
 ```sh
 git clone https://github.com/nafisk/Tames.git
@@ -22,7 +22,7 @@ npm run core
 ./.native/bin/termgba --test-rom
 ```
 
-The original test program shows a moving stripe. Hold **X** to change its color or **Space** to accelerate. Press **D** to exit. Run `./terminal.mjs "/path/to/game.gba"` to play your own game.
+The original test program shows a moving stripe. Hold **X** to change its color or **Space** to accelerate. Press **Ctrl+D** to save and detach. Run `./terminal.mjs "/path/to/game.gba"` to play your own game.
 
 The build creates two commands in this checkout. After checking the demo, put this directory first in your current shell. Existing launchers stay in place.
 
@@ -35,11 +35,20 @@ Both commands use the same `terminal.mjs`, saves and session locks. Record the p
 
 ### Update or roll back
 
-1. Detach and stop all older players. Keep the previous checkout and make an offline copy of the complete save directory, including any legacy files.
+1. Stop older players first. Choose **Quit** at Home, press **Ctrl+D** in Tames or **D** in the original TermGBA. Keep the previous checkout and make an offline copy of the complete save directory, including any legacy files.
 2. Build the new revision in a separate directory. Check its local commands before changing your PATH. For a rehearsal, set `TAMES_HOME` to a disposable copy of the data first. Run `npm run test:install` to test a clean checkout of HEAD using your local npm cache and mGBA source.
 3. If the update fails, use the previous checkout's commands. Run older versions only on a separate, compatible copy of the saves. For v1, set `TERMGBA_HOME` to that same copy as well. Preserve the newer data and keep its directory out of reach of older players.
 
-The build applies the restore, cartridge clock and audio changes in a private source copy. It checks their hashes, the build options and the cached archive, then loads the staged bridge to verify its fingerprint before replacement. An incompatible state needs its matching build. If the core is unavailable, `npm run core -- --audio-probe` builds the independent audio and terminal checks.
+The first write upgrades the save folder to format 2. Keep the full backup if you need to go back. If an old session marker remains after all players have stopped, leave it in place. Run recovery in an interactive terminal with the original game and a new destination. Set `TAMES_HOME` to the old folder first if you use a custom location.
+
+```sh
+tames recover "/path/to/game.gba" "$HOME/Tames recovered"
+TAMES_HOME="$HOME/Tames recovered" termgba --resume-paused
+```
+
+Recovery verifies the copy and keeps the originals. If the copy stops early, repeat the same recovery command from the original folder before using the destination. Use the recovered folder for subsequent sessions once verification succeeds. Both launcher names work for both steps.
+
+The build verifies the pinned sources, build options and cached archive. It checks the GBA core (`.native/bridge.dylib`, ABI 4) and independent stereo output (`.native/audio.dylib`) before installing them together. A failed update leaves the previous pair in place. An incompatible state needs its matching build. If the core is unavailable, `npm run core -- --audio-probe` builds the independent audio and terminal checks.
 
 ## Play and resume
 
@@ -49,7 +58,7 @@ Run `tames doctor` for setup checks. On an idle foreground terminal it can measu
 tames "/path/to/game.gba"
 ```
 
-Press **Esc** to pause, save & return home to pick another game, or press **Ctrl+D** (**⌘D** where forwarded by the terminal) to save the exact game state and return to your shell. Run **tames** by itself to pick up a detached session, or `tames --menu` to open Home. Each game keeps its own independent checkpoint.
+Press **Esc** to pause, save & return home to pick another game, or press **Ctrl+D** (**⌘D** where forwarded by the terminal) to save the exact game state and return to your shell. Run `tames` to pick up a detached session, `tames --resume-paused` to open it paused or `tames --menu` to go Home. Each game keeps its own independent checkpoint.
 
 | Keys | Action |
 | --- | --- |
@@ -58,7 +67,7 @@ Press **Esc** to pause, save & return home to pick another game, or press **Ctrl
 | Z / X | GBA A / B |
 | A / S | Left / right shoulder |
 | Enter / Backspace | Start / Select |
-| Esc (or F1 / ?) | Pause, Save & return home, Save & detach, Save slots, or Settings |
+| Esc (or F1 / ?) | Pause to resume, manage saves, restart or change settings. Press H while paused to save and return home. |
 | Ctrl+D (or ⌘D) | Save and detach |
 | F | Cycle Fit, Fill and Integer |
 | H | Hide or restore the one-line status bar |
@@ -67,7 +76,9 @@ Press **Esc** to pause, save & return home to pick another game, or press **Ctrl
 | M | Mute or restore game audio, or retry if the output device failed |
 | − / + | Lower or raise game volume by 10 percentage points. The equals key works too. |
 
-Use `tames --menu` for Home (**Select console**, **Settings**, **Quit**) and `tames library` for the Game Boy Advance list. Add local `.gba` files with **A** (Tames copies them into its managed folder while leaving your original untouched), filter with **/** and remove user-added copies with **R** (preserving your original file and saved progress). Pause lets you customize controls or run the pad test.
+Use `tames --menu` for Home (**Select console**, **Settings**, **Quit**) and `tames library` for the Game Boy Advance list. Press **A** to add a game. Paste a path, browse with the arrows or enter `cd ~/Games`. **Tab** completes a path. Choose a game inside a ZIP if prompted. Tames keeps a local copy and leaves your original alone.
+
+Use **S** to sort, **/** to filter and **Right** to see a game's saves. **R** removes a managed copy after confirmation. Your original and saved progress stay available. Add the same game again to reconnect its saves.
 
 The player pauses on focus loss and in panes under 12 columns or 5 rows. It clears held buttons on blur, resize and detach. Rex and Ghostty support separate press and release events. Legacy terminal input uses a short timeout and depends on keyboard repeat. The player requires no external BIOS.
 
@@ -110,7 +121,7 @@ The session stops when detached. No background server is needed. The player save
 
 The default data directory is `~/Library/Application Support/termgba`. The ROM's SHA-256 digest identifies its files. Keep the ROM available. For a full backup, detach first and copy the entire directory. Set `TAMES_HOME` to use a different location. The older `TERMGBA_HOME` still works when `TAMES_HOME` is unset or empty.
 
-**Save slots** keeps three named positions apart from automatic progress. Load protects the position you leave. Undo Load survives detach. Use Portable saves for verified Tames folders. Clock games require complete checkpoints. Recovery can inspect surviving files and copy them to a new folder. A loose `.srm` cannot establish the game identity. Keep it with its original files.
+**Save slots** keeps four manual positions separate from automatic progress. Loading a slot protects the position you leave. **Undo Load** survives detach. **Restart / Start fresh** boots the game with its in-game saves intact. Use **Before Start fresh** to recover the prior position. Clock games require complete checkpoints. Recovery can inspect surviving files and copy them to a new folder. A loose `.srm` cannot establish the game identity. Keep it with its original files.
 
 ## Build and verify
 
@@ -118,7 +129,7 @@ Run `npm run verify:release` from a clean checkout to check the committed revisi
 
 The command creates a temporary local clone and home. It uses macOS `sandbox-exec` to deny network access for each command. It installs from the cache, rebuilds the core and runs the test files, installation checks, [upgrade and rollback](docs/verification/upgrade.md) and scripted terminal walkthroughs. It prints the tested commit and stops at the first failed stage. To investigate a failure, run the reported step in a disposable checkout. No release is published. The [live terminal matrix](docs/verification/terminals.md), [hardware audio](docs/verification/audio.md) and [extended storage tests](docs/verification/storage.md) need separate evidence.
 
-Run `node scripts/acceptance.mjs` to see the test files, terminal commands, input digests and separate hardware checks. Compare its final SHA-256 value with the one printed by `verify:release`. The automated run checks every test file for skipped or cancelled tests and measures normal and fast-forward play for at least a minute each on both the installed and staged players.
+Run `node scripts/acceptance.mjs` to see the test files, terminal commands, input digests and separate hardware checks. Compare its final SHA-256 value with the one printed by `verify:release`. The automated run checks every test file for skipped or cancelled tests and measures normal and fast-forward play for at least a minute each on the installed player. The automated checks build an isolated ABI 3 fixture for compatibility tests.
 
 For upgrade tests, use the [v1 baseline and reproduction steps](docs/verification/baseline.md) to generate historical saves without touching personal progress.
 

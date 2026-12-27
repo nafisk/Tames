@@ -8,7 +8,7 @@ const root = join(import.meta.dirname, '..')
 const smoke = 'tests/diagnostics/test.mjs'
 const install = 'tests/build/install.test.mjs'
 // Node sorts test paths even with concurrency one. Run the native build
-// test separately so its candidate bridge exists before any app tests.
+// test separately so the legacy regression bridge exists before any app tests.
 const build = 'tests/build/build.test.mjs'
 // The old player detects running copies across homes. Run this group alone.
 const serial = [

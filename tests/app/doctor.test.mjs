@@ -4,12 +4,14 @@ import {join} from 'node:path'
 import {chmodSync, symlinkSync} from 'node:fs'
 import {doctor} from '../../src/app/doctor.mjs'
 import {capture, inspectBuild} from '../../src/app/probe.mjs'
-import {expectedBuild} from '../../src/systems/mgba/compat.mjs'
+import {expectedAudioBuild} from '../../src/systems/audio-compat.mjs'
+import {candidateBuild as expectedBuild} from '../../src/systems/mgba/compat.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
 
 const ok = output => ({status: 'ok', output})
 const healthy = JSON.stringify(expectedBuild)
 const fake = (core, audio = 'available') => ({run: async (cmd, args) =>
+  args.at(-1)?.endsWith('/systems/audio.mjs') ? ok(JSON.stringify(expectedAudioBuild)) :
   args.length ? typeof core === 'function' ? core() : ok(core) : ok(audio)})
 
 test('the real build is measured in isolation without a game, storage writes or sound', async t => {

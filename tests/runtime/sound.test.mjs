@@ -4,7 +4,7 @@ import {join} from 'node:path'
 import {loadCandidateAudio} from '../../src/systems/audio.mjs'
 import {loadSound, mgba} from '../fixtures/mgba.mjs'
 import {openDiagnosticGame} from '../../src/runtime/runner-entry.mjs'
-import {openRunner} from '../fixtures/candidate-runner.mjs'
+import {openPlayerRunner as openRunner} from '../../src/app/controller.mjs'
 import {presentToMemory} from '../fixtures/presentation.mjs'
 import {capture, inspectCandidateAudio} from '../../src/app/probe.mjs'
 import {candidateBuild} from '../../src/systems/mgba/compat.mjs'
@@ -296,7 +296,7 @@ test('the separate audio preflight verifies its own library before querying the 
   }})
   assert.equal(result.status,'no-output')
   assert.equal(seen.length,1)
-  assert.match(seen[0],/\/\.native\/candidate\/audio-probe$/)
+  assert.match(seen[0],/\/\.native\/audio-probe$/)
   for (const [status,expected] of [['missing','missing'],['failed','failed'],['ok','incompatible']]) {
     const bad = await inspectCandidateAudio({run:async (_,args) => {
       assert.ok(args.length)

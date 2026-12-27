@@ -39,7 +39,7 @@ export function offlineChoice({game, root, path}, verify, build) {
 // Migration verification may temporarily open a core. Do it in a short-lived
 // process before the game runner starts, never in the keyboard controller.
 export async function reconcileLibrary(root, paths = []) {
-  const child = fork(new URL('./v1-entry.mjs', import.meta.url), ['reconcile'], {
+  const child = fork(new URL('./app.mjs', import.meta.url), ['reconcile'], {
     execArgv:['--experimental-ffi'], stdio:['ignore','ignore','ignore','ipc'], serialization:'advanced'
   })
   return new Promise((resolve, reject) => {

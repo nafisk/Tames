@@ -1,4 +1,4 @@
-import {existsSync} from 'node:fs'
+import {existsSync, realpathSync} from 'node:fs'
 import {extname, join} from 'node:path'
 import {isDeepStrictEqual} from 'node:util'
 import {candidateBuild} from '../systems/mgba/compat.mjs'
@@ -130,11 +130,18 @@ export async function resolveLaunchV2(request, {
 
   const peek = () => previewCatalogV2(root, {registry:systems})
   const changed = () => ({screen:'library', error:true, message:'Selection changed. Choose the game again.'})
-  let catalog, entry, file, descriptor
+  let catalog, entry, file, descriptor, flat
   try {
     if (!direct && !demo) {
       catalog = peek()
-      if (kind === 'home' || (kind === 'auto' && !catalog.target)) return {screen:'home', catalog}
+      // An offline copy keeps rollback/last.json as evidence. An interruption
+      // before registration must never turn that evidence into a launch.
+      if (!catalog.target && !catalog.legacyPointer && !catalog.entries.length &&
+          (kind === 'auto' || (kind === 'resume' && !request.id)) && existsSync(join(root,'last.json'))) {
+        const {oldPointer} = await import('../data/upgrade/migrate.mjs')
+        flat = oldPointer(realpathSync(root), {rollback:false})?.target
+      }
+      if (kind === 'home' || (kind === 'auto' && !catalog.target && !flat)) return {screen:'home', catalog}
       if (kind === 'library' || kind === 'search') {
         const system = request.system ?? resolveLastPlayableSystem(catalog, {registry:systems})
         if (!systems.has(system)) return {screen:'console', system, error:true,
@@ -147,12 +154,19 @@ export async function resolveLaunchV2(request, {
           return {screen:'library', error:true, message:error.code === 'EAMBIGUOUS'
             ? 'Ambiguous ID. Use more digits from tames list.' : 'Use one visible ID from tames list.'}
         }
+      } else if (flat) {
+        entry = flat
       } else if (catalog.target) {
         entry = catalog.entries.find(row => !row.hidden && gameKey(row.game) === catalog.target.key)
         if (!entry) return changed()
       } else {
         for (const row of catalog.entries)
           if (!row.hidden && row.activity?.order > (entry?.activity?.order ?? 0)) entry = row
+        // A verified offline copy has no activity until it is first played.
+        // Only an explicit resume can select that single registered game.
+        const [only] = catalog.entries
+        if (!entry && kind === 'resume' && catalog.entries.length === 1 &&
+            !only.hidden && only.legacy?.status === 'registered') entry = only
         if (!entry) return noHistory()
       }
       descriptor = systems.resolve(entry.game.system)
@@ -172,24 +186,31 @@ export async function resolveLaunchV2(request, {
       }
     }
     const {system} = descriptor
+    if (system === 'gba' && !demo && existsSync(join(root,file.identity.digest+'.json.pid'))) {
+      const {staleSession} = await import('../data/storage/offline.mjs')
+      if (staleSession(root,file.identity)) return recovery({report:recoveryFailure('old-session')})
+    }
     let report
     try { report = await inspect({system}) }
     catch { report = {status:'failed'} }
     if (report.status !== 'ready') return {...unavailable(request, report),
-      message:'Emulator unavailable. Run npm run core -- --candidate from the Tames checkout.'}
+      message:'Emulator unavailable. Run npm run core from the Tames checkout.'}
 
     if (direct) {
       // S7 permits an unlisted open with a damaged catalog, never a hidden game.
       try {
         const key = gameKey(file.identity)
-        if (peek().entries.some(row => row.hidden && gameKey(row.game) === key))
+        const rows = peek().entries
+        if (!rows.length && existsSync(join(root,'rollback','original.pid')))
+          return recovery({report:recoveryFailure('unfinished-copy')})
+        if (rows.some(row => row.hidden && gameKey(row.game) === key))
           return {screen:'open', error:true, message:'Add this game again before opening it.'}
       } catch (error) { if (file.archive || error.code !== 'ECATALOG') throw error }
     }
     if (catalog && peek().revision !== catalog.revision) return changed()
-    // The public registry supplies the GBA profile but pins the installed v1 build.
+    // The legacy test registry still pins ABI 3. A format 2 launch uses ABI 4.
     const build = systems === registry ? candidateBuild : descriptor.defaultBuild
-    if (kind === 'play' || (kind === 'resume' && !entry.activity)) {
+    if (kind === 'play' || (kind === 'resume' && !flat && !entry.activity)) {
       const reader = libraryPreviewV2(inspectIndexesV2, positionReader(build))
       const current = reader.read({root, row:entry})
       if (kind === 'resume') {
@@ -204,7 +225,7 @@ export async function resolveLaunchV2(request, {
     const identity = boundaryIdentity(demo ? descriptor.profile.identify(rom) : file.identity, build)
     return {screen:'ready', entry, system, identity, rom, resumePaused:!!request.paused,
       root:demo ? privateDirectory(root, 'demos', 'stripe-v2') : root,
-      route:{direct, demo, resume:kind === 'resume' || kind === 'auto' || (kind === 'play' && !!request.ref),
+      route:{direct:direct || !!flat, demo, resume:kind === 'resume' || kind === 'auto' || (kind === 'play' && !!request.ref),
         ...(file?.archive && {archive:file.archive}),
         ...(kind === 'play' && request.ref && {expectedPosition:{revision:request.revision,ref:request.ref}}),
         path:file?.location, choice, flags}}

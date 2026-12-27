@@ -26,7 +26,7 @@ async function play(root, path, game, rom) {
   const clock = {civilTime:() => now}
   const open = () => openCandidateAdapter(boundaryIdentity(game,build),rom,clock)
   const saves = await checkpointService(null,{root,game,build,session:'phase-0',route:{direct:true,path},
-    launch:workerData => new Worker(new URL('./slot-launch.mjs',import.meta.url),{workerData}),
+    launch:workerData => new Worker(new URL('../../src/data/player-worker.mjs',import.meta.url),{workerData}),
     trials:trialOwner(async request => request.ticket.kind === 'reset'
       ? resetTrial(openCandidateAdapter,request,clock)
       : restoreTrial(open(),request.ticket,request.input))})

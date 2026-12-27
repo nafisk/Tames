@@ -4,7 +4,7 @@ import {inputTimeline} from './playback.mjs'
 import {gameRunner} from './runner.mjs'
 import {lifecycle} from './lifecycle.mjs'
 import {gameAudio, stereoOutput} from './audio.mjs'
-import {checkpointService} from './checkpoints.mjs'
+import {checkpointService, slotCommandsV2} from './checkpoints.mjs'
 import {measurements} from './metrics.mjs'
 import {acceptsPresentation, isPackedPicture} from '../contracts/receipt.mjs'
 import {requireCapability} from '../systems/adapter.mjs'
@@ -21,7 +21,7 @@ let trials
 let player, lock, runner, life, timer, frame, audio, saves, input, memoryFlush
 let metrics, restored = false, pendingPicture, activity, finalReceipt
 let activate, reopen, parked, rollback = false
-let slotAction,slotPending
+let slotAction, slotPending, slotPicture
 let sequence = 0, last = 0, clock = 0, scripted = false, ended = false
 const origin = Number(process.hrtime.bigint()) / 1e6
 const now = () => scripted ? clock : Number(process.hrtime.bigint()) / 1e6 - origin
@@ -40,6 +40,7 @@ async function release(abandon = false) {
 async function stop(code = 0) {
   if (ended) return
   ended = true
+  slotPicture?.resolve()
   process.exitCode = code
   setTimeout(() => process.exit(1), 1500).unref()
   if (player) life?.event('detach')
@@ -63,6 +64,23 @@ async function tick() {
   } catch { stop(1) }
 }
 
+// A slot transition holds the ordered command queue until the controller
+// returns the view's receipt. The worker verifies the picture and ticket.
+async function presentSlot(picture) {
+  if (ended || !process.connected) throw Error('Controller disconnected.')
+  const proof = slotPicture = Promise.withResolvers()
+  try {
+    process.send({type:'slot-picture', session, branch, sequence, picture},
+      error => { if (error) proof.reject(error) })
+    return await proof.promise
+  } finally { slotPicture = undefined }
+}
+
+function parkCore() {
+  clearTimeout(timer)
+  try { audio?.close() } finally { player?.close(); player = undefined }
+}
+
 async function open(data) {
   if (sequence !== 1 || !['play', 'recovery'].includes(data.purpose) ||
       !Number.isFinite(data.origin) || !(data.rom instanceof Uint8Array) ||
@@ -79,7 +97,8 @@ async function open(data) {
   const openPlayer = () => adapter.open(data.rom, {boundary:data.identity})
   if (data.measure) metrics = measurements()
   const storage = {session, root: data.root, game, metrics, trials, onFailure() {
-    if (!life || ended) return
+    // Slot failures have their own retry and confirmed exit while parked.
+    if (!life || ended || slotPending?.v2) return
     life.event('saveFailed')
     if (process.connected) process.send({type:'save-failure', session, branch, status:life.status(),
       audio:audio.status(), saves:saves.status()}, error => { if (error) stop(1) })
@@ -110,58 +129,71 @@ async function open(data) {
   reopen = (resume,menuReasons) => {
     pendingPicture = undefined
     player = openPlayer()
-    saves.attach(player)
     rollback = !menuReasons
-    if (!menuReasons) return start(data, adapter, game, resume)
-    const ready=start({...data,resumePaused:menuReasons.includes('wake')},adapter,game,resume)
-    life.event('menu')
-    if (menuReasons.includes('blur')) life.event('blur')
-    if (menuReasons.includes('tiny')) life.event('resize',{columns:0,rows:0})
-    life.event('presented')
-    return ready
+    if (rollback) {
+      saves.attach(player)
+      return start(data, adapter, game, resume)
+    }
+    try {
+      start({...data,resumePaused:menuReasons.includes('wake')},adapter,game,resume)
+      life.event('menu')
+      if (menuReasons.includes('blur')) life.event('blur')
+      if (menuReasons.includes('tiny')) life.event('resize',{columns:0,rows:0})
+      life.event('presented')
+      return player
+    } catch (error) {
+      parkCore()
+      throw error
+    }
   }
+  let commands
   slotAction=async request=>{
     const {action}=request
     const timing=life.status()
     if (!timing.reasons.includes('menu') || timing.reasons.some(r=>['present','switch','shutdown'].includes(r)) ||
-        saves?.status().failed || finalReceipt) throw Error('Pause before using slots.')
-    const transfer=['load','undo','trial','adopt'].includes(action)
+        (saves?.status().failed && !slotPending?.v2) || finalReceipt) throw Error('Pause before using slots.')
     if (!slotPending) {
       const details=player.describe()
       requireCapability(details,'slots')
       if (['exit','copy','retry'].includes(action)) return {status:'unavailable'}
+      if (action==='read') {
+        const {payloads,clock,cartridge}=player.capture()
+        const result=await saves.slots({action})
+        return {...result,game,clock,cartridge,portable:details.portableMemory,
+          size:payloads.battery?.length ?? 0,bytes:Object.values(payloads).reduce((n,b)=>n+b.length,0)}
+      }
+    } else if (action==='copy' && !slotPending.v2) {
+      return saves.slots({action,destination:request.destination})
+    } else if (action!=='retry') return {status:'uncertain'}
+
+    if (saves.transition) {
+      commands ??= slotCommandsV2(saves, {rom:data.rom, present:presentSlot,
+        paused:() => ({player, timing:life.status()}), park:parkCore,
+        reopen:position => reopen(position, life.status().reasons)})
+      slotPending = {v2:true}
+      const result = await commands(request)
+      if (result.status !== 'uncertain') slotPending = undefined
+      return result
+    }
+    if (!slotPending) {
+      const details=player.describe()
+      const transfer=['load','undo','trial','adopt'].includes(action)
       if (['inspect','trial','adopt'].includes(action)) requireCapability(details,'import-memory')
       if (action==='export' && request.kind==='cartridge') requireCapability(details,'export-memory')
       await saves.drain()
       const at={frameNumber:timing.frameNumber,activeMs:timing.activeMs,capturedAt:Date.now()}
-      const capture=transfer || ['read','save','replace','export'].includes(action)?
+      const capture=transfer || ['save','replace','export'].includes(action)?
         captureMoment(player,at):undefined
-      // A v2 slot edit stages a timed capture. The worker computes and
-      // checks the stored hashes itself. Restore operations need a seal.
-      const edit=saves.transition && (action==='save' || action==='replace')
       request={...request,timing:at,rom:transfer?data.rom:undefined,
-        snapshot:edit ? capture : capture && sealSnapshot(capture)}
-      if (action==='read') request.snapshot=undefined
+        snapshot:capture && sealSnapshot(capture)}
       if (transfer) {
         // The worker keeps the lock during a read-only trial. Keep the
         // sealed source until the trial exits and publication is certain.
         slotPending={...at,snapshot:request.snapshot}
-        clearTimeout(timer)
-        audio.close()
-        player.close()
+        parkCore()
         saves.releaseCore()
-        player=undefined
       } else slotPending={}
-      if (action==='read') {
-        const {payloads,clock,cartridge}=capture
-        const result=await saves.slots(request)
-        slotPending=undefined
-        return {...result,game,clock,cartridge,portable:details.portableMemory,
-          size:payloads.battery?.length ?? 0,bytes:Object.values(payloads).reduce((n,b)=>n+b.length,0)}
-      }
-    } else if (action==='copy') {
-      return saves.slots({action,destination:request.destination})
-    } else if (action!=='retry') return {status:'uncertain'}
+    }
     const result=slotPending.decided ?? await saves.slots(request)
     if (result.status==='uncertain') return result
     if (!player) {
@@ -169,14 +201,11 @@ async function open(data) {
       for (const [part,bytes] of Object.entries(position.snapshot.payloads))
         if (!Buffer.isBuffer(bytes)) position.snapshot.payloads[part]=Buffer.from(bytes)
       // Never repeat a committed load when reopening the local core fails.
-      try { reopen(position,timing.reasons) }
+      try { saves.attach(reopen(position,timing.reasons)) }
       catch {
         slotPending.decided=result
-        clearTimeout(timer)
-        audio?.close()
-        player?.close()
+        parkCore()
         saves.releaseCore()
-        player=undefined
         return {status:'uncertain'}
       }
       delete result.position
@@ -261,7 +290,9 @@ async function dispatch(command) {
     }
     if (slotPending && action==='event' && ['blur','focus','resize'].includes(data.type)) {
       life.event(data.type,{...data,at})
-      return reply(command,'result',{pending:true})
+      // A pending slot action owns recovery. A focus event cannot start
+      // a competing live-save recovery while the core is parked.
+      return reply(command,'result',{pending:true, ...(slotPending.v2 && {saves:undefined})})
     }
     if (action==='slots' && slotPending && data.action==='exit' && data.confirmed==='exit') {
       await release(true)
@@ -282,10 +313,7 @@ async function dispatch(command) {
         if (!saves || !timing.reasons.includes('switch') || timing.reasons.includes('present') ||
             !frame?.pixels || saves.status().failed) throw Error('Switch is unavailable.')
         parked = await saves.park(timing)
-        clearTimeout(timer)
-        audio.close()
-        player.close()
-        player = undefined
+        parkCore()
         result = {parked:true}
         break
       }
@@ -470,6 +498,11 @@ export function runChild(registry, load, sound, stats, storageWorker, executeTri
   })
   let ordered = Promise.resolve()
   process.on('message', command => {
+    if (command?.type === 'slot-receipt') {
+      if (command.session === session && command.branch === branch && command.sequence === sequence)
+        slotPicture?.resolve(command.proof)
+      return
+    }
     ordered = ordered.then(() => dispatch(command)).catch(() => stop(1))
   })
   if (!process.connected) void stop()
