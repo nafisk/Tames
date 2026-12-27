@@ -181,7 +181,7 @@ test('a full hardware reset starts with the same stereo as cold boot', async () 
   } finally { game.close() }
 })
 
-import {gameAudio, stereoOutput} from '../../src/runtime/audio.mjs'
+import {gameAudio, stereoBudget, stereoOutput} from '../../src/runtime/audio.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
 import {openSettings} from '../../src/data/settings.mjs'
 import {simulated} from '../fixtures/console.mjs'
@@ -189,16 +189,81 @@ import {readFileSync, writeFileSync} from 'node:fs'
 
 const audioPlayer = {describe: () => simulated, resetAudio() {}}
 
+test('the loaded libraries, byte guards and offline recorders agree on stereo capacity', () => {
+  const {functions,lib} = loadCandidateAudio()
+  try {
+    assert.equal(functions.sound_capacity(),16384)
+    assert.equal(functions.sound_capacity_bytes(),65536)
+  } finally { lib.close() }
+  for (const [bind,capacity] of [[loadSound,8192],[loadCandidateAudio,16384]]) {
+    const output = stereoOutput('offline',bind)
+    try {
+      assert.equal(output.capacity,capacity)
+      assert.ok(output.start(65536,100,1))
+      const full = new Int16Array(2*capacity+4)
+      const slice = full.subarray(2,-2)
+      slice[0] = 32767
+      slice[slice.length-1] = -32768
+      assert.throws(()=>output.write(full), /stereo/)
+      assert.throws(()=>output.write(full.subarray(0,3)), /stereo/)
+      assert.throws(()=>output.write(new Int16Array(new SharedArrayBuffer(4))), /stereo/)
+      assert.throws(()=>output.read(capacity+1), /recorder/)
+      assert.equal(output.metrics().depth,0)
+      assert.ok(output.write(slice))
+      assert.equal(output.room(),0)
+      assert.deepEqual(output.read(capacity),{frames:capacity,pcm:slice})
+    } finally { output.close() }
+  }
+})
+
+test('two corrected bursts fit above target and a blocked output releases gameplay on time', () => {
+  const fps = 16777216 / 280896
+  for (const [sampleRate,fill,target,burst,room,stallMs] of [
+    [65536,3276,4914,1130,11467,250], [131072,6553,9829,2227,6553,150]
+  ]) {
+    const output = stereoOutput('offline',loadCandidateAudio)
+    let time = 0, available = burst
+    output.room = () => available
+    const player = {describe:()=>({sampleRate,fps}),resetAudio(){}}
+    const audio = gameAudio(player,{output,now:()=>time})
+    try {
+      assert.deepEqual(stereoBudget(sampleRate,fps,output.capacity),{fill,target,burst,room,stallMs})
+      assert.ok(room >= 2*burst)
+      audio.pause(false)
+      assert.ok(audio.canStep())
+      available--
+      assert.equal(audio.canStep(),false)
+      time = stallMs - 1
+      assert.equal(audio.canStep(),false)
+      time++
+      assert.ok(audio.canStep() && audio.status().failed)
+      assert.ok(audio.action('mute').running)
+      audio.write(new Int16Array(2*burst))
+      assert.equal(output.metrics().depth,burst)
+      audio.write(new Int16Array(2*burst+2))
+      assert.ok(audio.status().failed)
+      assert.equal(output.metrics().depth,0)
+    } finally { audio.close() }
+  }
+  assert.throws(()=>stereoBudget(131072,fps,8192), /two bursts/)
+  assert.throws(()=>gameAudio({describe:()=>({sampleRate:131072,fps:30})},
+    {output:{capacity:16384}}), /two bursts/)
+})
+
 for (const bind of [loadSound, loadCandidateAudio]) test(
   bind.name + ' applies volume and 4× to both channels and forgets stale groups', () => {
   const output = stereoOutput('offline', bind)
   const audio = gameAudio(audioPlayer, {output})
   const pairs = new Int16Array(3000)
   for (let i = 0; i < pairs.length; i += 2) { pairs[i] = 1000; pairs[i + 1] = -500 }
+  function prefill() {
+    // Three 500-frame submissions at 30 kHz and 60 fps.
+    for (let i=0; i<pairs.length; i+=1000) audio.write(pairs.subarray(i,i+1000))
+  }
   try {
     assert.equal(audio.status().volume, 60)
     audio.pause(false)
-    audio.write(pairs)
+    prefill()
     assert.deepEqual([...output.read(1).pcm], [600, -300])
     assert.equal(audio.action('mute').muted, true)
     assert.equal(audio.status().metrics.depth, 0)
@@ -209,20 +274,20 @@ for (const bind of [loadSound, loadCandidateAudio]) test(
     audio.speed(4)
     audio.write(Int16Array.of(4, -8, 12, -16))
     audio.write(Int16Array.of(20, -24, 28, -32))
-    for (let i = 0; i < 4; ++i) audio.write(pairs)
+    for (let i = 0; i < 4; ++i) prefill()
     assert.deepEqual([...output.read(1).pcm], [16, -20])
     audio.write(pairs.subarray(0, 6))
     audio.speed(1)
     audio.speed(4)
     audio.speed(1)
     assert.equal(audio.status().metrics.depth, 0)
-    audio.write(pairs)
+    prefill()
     assert.deepEqual([...output.read(1).pcm], [1000, -500])
     for (let i = 0; i < 11; ++i) audio.action('quieter')
     assert.equal(audio.status().volume, 0)
     assert.equal(audio.action('mute').effectiveVolume, 10)
     audio.pause(true)
-    audio.write(pairs)
+    prefill()
     assert.equal(audio.status().metrics.depth, 0)
     assert.equal(audio.status().metrics.underruns, 0)
   } finally { audio.close() }
@@ -231,7 +296,7 @@ for (const bind of [loadSound, loadCandidateAudio]) test(
 test('device failure and stalled callbacks fall back to silence until a deliberate M retry', () => {
   let time = 0, online = false, room = 1000, attempts = 0
   const levels = []
-  const output = {start(rate, level, speed) {
+  const output = {capacity:8192, start(rate, level, speed) {
     attempts++
     levels.push([rate, level, speed])
     return online
@@ -408,7 +473,7 @@ for (const change of ['speed', 'mute', 'pause', 'device', 'during step', 'retry'
       const marker = new Int16Array(2 * factor)
       for (let i = 0; i < marker.length; i += 2) marker.set([-1568, 3724], i)
       audio.write(marker)
-      for (let i = 0; i < factor; ++i) audio.write(new Int16Array(2 * 3276))
+      for (let i = 0; i < factor * 3; ++i) audio.write(new Int16Array(2 * 1092))
       const {frames, pcm} = output.read(3277)
       assert.equal(frames, 3277)
       assert.deepEqual([...pcm.subarray(0, 2)], [-1568, 3724])

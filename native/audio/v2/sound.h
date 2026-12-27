@@ -5,8 +5,10 @@
 #include <stdint.h>
 
 // Return the audio ABI and copy the pinned SHA-256 hex digest including its terminator.
-enum { SOUND_ABI = 1 };
+enum { SOUND_ABI = 2 };
 int sound_build(uint8_t *dst, unsigned capacity);
+unsigned sound_capacity(void);
+unsigned sound_capacity_bytes(void);
 
 // The thread that owns the output device is the only producer.
 enum sound_sink { SOUND_SILENT, SOUND_OFFLINE, SOUND_DEVICE };

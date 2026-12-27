@@ -277,5 +277,8 @@ test('only the live ABI 3 bridge keeps the original sound and volume API', () =>
   assert.doesNotMatch(live,/ _sound_build$/m)
   assert.doesNotMatch(inspect('candidate/bridge.dylib'),/ _(sound_|gba_volume)/)
   assert.match(sound,/ _sound_build$/m)
+  assert.match(sound,/ _sound_capacity$/m)
+  assert.match(sound,/ _sound_capacity_bytes$/m)
+  assert.doesNotMatch(live,/ _sound_capacity/m)
   assert.doesNotMatch(sound,/ _gba_/)
 })
