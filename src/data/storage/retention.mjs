@@ -2,28 +2,15 @@ import fs from 'node:fs'
 import {dirname, join} from 'node:path'
 import {ownedGame} from '../lock.mjs'
 import {checkPrivateDirectory, readPrivate, renameExclusive, syncDirectory} from '../files.mjs'
-import {classifyIndexes, classifyIndexesV2, verifyReferences} from './index.mjs'
-import {decodePart, verifyGeneration} from './read.mjs'
-import {checkRef, checksum, filenames, limits} from '../../contracts/records.mjs'
+import {classifyIndexes, classifyIndexesV2, verifyReferences, verifyPositionsV2} from './index.mjs'
+import {decodePart, readerIds, verifyGeneration} from './read.mjs'
+import {checksum, filenames, limits} from '../../contracts/records.mjs'
 import {decodeRecord} from './schema.mjs'
 
-// Pins outliving the owner are part of both durable indexes. A live
-// reader or exporter may additionally hold any number of short leases.
-const readers = new WeakMap()
-export function retainGeneration(lock, ref) {
-  // Taking a pin must not require working storage. In particular, retain
-  // a newly renamed generation even if its first directory sync fails.
-  ownedGame(lock)
-  checkRef(ref)
-  const pins = readers.get(lock) ?? new Set()
-  readers.set(lock, pins)
-  const pin = {id: ref.id}
-  pins.add(pin)
-  return () => pins.delete(pin)
-}
+export {retainGeneration} from './read.mjs'
 
 function protectedIds(lock, state) {
-  const ids = new Set()
+  const ids = readerIds(lock)
   for (const {index} of [state.current, state.previous]) {
     if (!index) continue
     if (index.automatic?.ref) ids.add(index.automatic.ref.id)
@@ -38,7 +25,6 @@ function protectedIds(lock, state) {
     if (index.migration) ids.add(index.migration.ref.id)
     for (const pin of index.pins) ids.add(pin.id)
   }
-  for (const pin of readers.get(lock) ?? []) ids.add(pin.id)
   return ids
 }
 
@@ -113,7 +99,8 @@ function prune(lock, classify) {
     } catch { ++result.unknown }
   }
   if (v2 && result.unknown) return result
-  if (candidates.length) {
+  if (candidates.length && v2) verifyPositionsV2(lock, state)
+  else if (candidates.length) {
     verifyReferences(lock, state.current.index)
     if (state.previous.index) verifyReferences(lock, state.previous.index)
   }

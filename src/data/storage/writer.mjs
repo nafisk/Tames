@@ -1,4 +1,5 @@
 import {randomUUID} from 'node:crypto'
+import {isDeepStrictEqual} from 'node:util'
 import {setImmediate as yieldTurn} from 'node:timers/promises'
 import {join} from 'node:path'
 import {prepareGeneration, prepareGenerationV2, readGeneration} from './generation.mjs'
@@ -66,7 +67,7 @@ function queueWriter(lock, {schedule = yieldTurn, session = randomUUID(), compre
           index = retryPublication(lock, job.candidate)
         } else {
           const base = initialize(lock, job.staged)
-          if (base.revision !== job.expected || (positions && positions.tag(base) !== positions.tag(head)))
+          if (base.revision !== job.expected || (positions && !isDeepStrictEqual(base, head)))
             throw Error('Save revision changed')
           validate(base)
           if (cleanupDue && !job.staged) {

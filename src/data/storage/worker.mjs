@@ -5,7 +5,7 @@ import {MessageChannel} from 'node:worker_threads'
 import {join} from 'node:path'
 import {home} from '../root.mjs'
 import {lockGame, publicationPending} from '../lock.mjs'
-import {classifyIndexes, classifyIndexesV2, verifyReferences} from './index.mjs'
+import {classifyIndexes, classifyIndexesV2, verifyPositionsV2, verifyReferences} from './index.mjs'
 import {exportFrozen} from './portable.mjs'
 import {inspectRecovery, inspectRecoveryV2, readRecoveryChoice, readResumeV2} from './recovery.mjs'
 import {positionReader} from './read.mjs'
@@ -125,7 +125,8 @@ async function serve(port, workerData, prepareLaunch, systems, v2) {
           const state = v2 ? classifyIndexesV2(lock) : classifyIndexes(lock)
           if (published || !state.writable || state.current.index.revision !== writer.status().revision)
             throw Error('Unconfirmed save.')
-          verifyReferences(lock, state.current.index)
+          if (v2) verifyPositionsV2(lock, state)
+          else verifyReferences(lock, state.current.index)
           if (writer.status().failed) writer.clearFailure()
           result = {outcome:'unsaved'}
         } else if (op === 'retry') result = await writer.retry()

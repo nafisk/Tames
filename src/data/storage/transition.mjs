@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import {isDeepStrictEqual} from 'node:util'
 import {decodePart} from './read.mjs'
 import {randomBytes, randomUUID} from 'node:crypto'
 import {join} from 'node:path'
@@ -6,7 +7,8 @@ import {ownedGame, protectPublication} from '../lock.mjs'
 import {readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
 import {checkId, checkRef, checksum, fingerprintId, limits} from '../../contracts/records.mjs'
 import {decodeRecord, encodeRecord, readGenerationPart} from './schema.mjs'
-import {classifyIndexes, decodeIndexesV2, replaceIndex, verifyReferences} from './index.mjs'
+import {classifyIndexes, classifyIndexesV2, decodeIndexesV2, replaceIndex, verifyPositionsV2,
+  verifyReferences} from './index.mjs'
 
 const journal = 'transition.json'
 const limit = 3 * limits.index
@@ -47,6 +49,47 @@ function unpack(bytes, game, version = 1) {
 // of the version claimed by a journal or its embedded indexes.
 export function decodeTransitionV2(bytes, game) {
   return unpack(bytes, game, 2)
+}
+
+// Replay follows the visible commit point only. An absent or unpaired
+// index cannot be reconstructed from the journal alone.
+export function resolveTransitionV2(lock) {
+  const game = ownedGame(lock)
+  const file = join(lock.dir, journal)
+  let entry = active.get(lock)
+  const state = classifyIndexesV2(lock)
+  if (!state.journal && !entry) return {outcome:'none'}
+  if (state.uncertain && !entry) throw Error('Another publication is pending.')
+  const bytes = entry?.bytes ?? readPrivate(file, limit)
+  const change = decodeTransitionV2(bytes, game)
+  const {before, after, prior, candidate, operation, id} = change
+  const committed = state.current.bytes?.equals(after)
+  const visible = committed ? after : before
+  if (change.orphan || !state.paired || !state.current.bytes.equals(visible) ||
+      (entry && (!entry.visible?.equals(visible) || !isDeepStrictEqual(entry.previous, state.previous.bytes))) ||
+      (!state.previous.bytes?.equals(before) && (committed ||
+        (state.previous.bytes ? checksum(state.previous.bytes) : null) !== change.previous)))
+    throw Error('Conflicting transition. Preserve both save copies.')
+  function verify(now) {
+    if (!now.current.bytes?.equals(visible) || !now.paired ||
+        !isDeepStrictEqual(now.previous.bytes, state.previous.bytes))
+      throw Error('Save indexes changed during recovery.')
+    if (now.journal) requireJournal(lock, bytes)
+    const checked = {...now, journal:false, sideFiles:now.sideFiles.filter(name => name !== journal)}
+    return verifyPositionsV2(lock, checked, prior, candidate, now.previous.index, entry?.damaged)
+  }
+  const damaged = verify(state)
+  if (!entry) entry = Object.assign(hold(lock, bytes), {damaged, visible, previous:state.previous.bytes})
+  syncDirectory(lock.dir)
+  verify(classifyIndexesV2(lock))
+  if (state.journal) fs.unlinkSync(file)
+  syncDirectory(lock.dir)
+  const final = classifyIndexesV2(lock)
+  if (final.journal) throw Error('Transition removal not confirmed.')
+  verify(final)
+  active.delete(lock)
+  entry.release()
+  return {outcome:committed ? 'completed' : 'rolled-back', operation, id, index:final.current.index}
 }
 
 // Restore may select only an existing reference in the authoritative

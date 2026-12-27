@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {storageFixture} from '../../fixtures/storage.mjs'
-import {game, capture, build} from '../../fixtures/records.mjs'
+import {snapshot, storageFixture} from '../../fixtures/storage.mjs'
+import {game, capture, build, savedMoment} from '../../fixtures/records.mjs'
+import {expectedBuild} from '../../../src/systems/mgba/compat.mjs'
+import {positionReader} from '../../../src/data/storage/read.mjs'
+import {prepareGenerationV2} from '../../../src/data/storage/generation.mjs'
+import {classifyIndexesV2, ownedIndexesV2, publishIndexV2, verifyReferences} from '../../../src/data/storage/index.mjs'
+import {readSlotsV2} from '../../../src/data/storage/slots.mjs'
+import {saveWriterV2} from '../../../src/data/storage/writer.mjs'
+import {retainGeneration} from '../../../src/data/storage/retention.mjs'
+import {indexV2Codec} from '../../../src/data/storage/schema.mjs'
+import {resolveTransitionV2} from '../../../src/data/storage/transition.mjs'
 import {lockGame} from '../../../src/data/lock.mjs'
 import {initializeIndex, publishIndex, checkpointIndex} from '../../../src/data/storage/index.mjs'
 import {stageGeneration} from '../../../src/data/storage/generation.mjs'
@@ -16,6 +25,161 @@ import {clockRom} from '../../fixtures/cartridges.mjs'
 import {mgba} from '../../fixtures/mgba.mjs'
 import {testRom} from '../../../src/diagnostics/test-rom.mjs'
 import {checksum} from '../../../src/contracts/records.mjs'
+
+const positions = positionReader(expectedBuild)
+const moment = n => savedMoment(expectedBuild, n, {clock:true})
+function commit(writer, n, kind = 'autosave') {
+  const state = writer.status()
+  return writer.submit({...state, kind, sequence:state.sequence + 1, snapshot:moment(n)})
+}
+
+async function isolatedSlot(t, patch = () => ({})) {
+  const {dir} = storageFixture(t)
+  const lock = lockGame(game, dir)
+  t.after(() => lock.close({abandon:true}))
+  await commit(saveWriterV2(lock, {positions}), 1)
+  const current = () => ownedIndexesV2(lock).current
+  const base = current()
+  const ref = prepareGenerationV2(moment(2), false, game, positions)(lock)
+  const slot = {name:'Harbor', locked:true, ref}
+  const edit = changes => {
+    const before = current()
+    return publishIndexV2(lock, before, {...before, revision:before.revision+1, ...changes})
+  }
+  edit({slots:[null,slot,null,null], ...patch(ref,base)})
+  const folder = join(lock.dir, 'generations', ref.id)
+  const path = join(folder, 'state.bin')
+  fs.writeFileSync(path, 'short')
+  return {lock, dir, slot, folder, path, current, edit}
+}
+
+test('v2 damaged locked Slot 2 survives autosave, interrupted detach, retry and a cold restart', async t => {
+  const {lock,dir,slot,folder,path,current} = await isolatedSlot(t)
+  const original = snapshot(folder)
+  assert.throws(() => verifyReferences(lock,current()))
+  const writer = saveWriterV2(lock, {positions})
+  for (let n=3;n<=6;n++) {
+    const reply = await commit(writer,n)
+    assert.equal(reply.cleanup,'complete')
+    assert.deepEqual(current().slots[1],slot)
+  }
+  const {fsyncSync} = fs
+  let count = 0
+  const fault = t.mock.method(fs, 'fsyncSync', fd => {
+    if (fs.fstatSync(fd).isDirectory() && classifyIndexesV2(lock).uncertain && ++count===2)
+      throw Error('flush failed')
+    fsyncSync(fd)
+  })
+  try { await assert.rejects(commit(writer,7,'detach'),/flush failed/) }
+  finally { fault.mock.restore() }
+  fs.writeFileSync(path,'other')
+  await assert.rejects(writer.retry())
+  fs.writeFileSync(path,'short')
+  assert.equal((await writer.retry()).outcome,'committed')
+  assert.equal(writer.status().closed,true)
+  lock.close()
+  const reopened = lockGame(game,dir)
+  try {
+    const index = ownedIndexesV2(reopened).current
+    assert.deepEqual(index.slots[1],slot)
+    assert.deepEqual(positions.read(reopened.dir,index).payloads,moment(7).payloads)
+    assert.deepEqual(readSlotsV2(reopened,positions).slots[1],{...slot,number:2,damaged:true})
+    assert.deepEqual(snapshot(folder),original)
+  } finally { reopened.close() }
+})
+
+test('v2 isolation cannot rename, unlock, add, drop or redirect a damaged slot',async t=>{
+  const {lock,slot,path,current,edit} = await isolatedSlot(t)
+  const before = snapshot(lock.dir)
+  for (const change of [null,{...slot,locked:false},{...slot,name:'Other'},
+    {...slot,ref:current().automatic.ref}])
+    assert.throws(()=>edit({slots:[null,change,null,null]}))
+  assert.throws(()=>edit({slots:[slot,slot,null,null]}))
+  assert.throws(()=>edit({pins:[slot.ref]}))
+  assert.deepEqual(snapshot(lock.dir),before)
+  const release = retainGeneration(lock,slot.ref)
+  assert.throws(()=>edit({}))
+  release()
+  fs.unlinkSync(path)
+  fs.symlinkSync(join(lock.dir,'game.json'),path)
+  assert.throws(()=>edit({}))
+  fs.unlinkSync(path)
+  assert.equal(edit({}).revision,3)
+})
+
+test('v2 isolation rejects a shared previous pin, conflicting identity, journal and invalid v1 data',async t=>{
+  const {lock,current,slot,edit} = await isolatedSlot(t)
+  const path = join(lock.dir,'game.previous.json')
+  const previous = ownedIndexesV2(lock).previous
+  const other = {...slot.ref,hash:checksum('other')}
+  for (const patch of [{undo:slot.ref},{preReset:slot.ref},{pins:[slot.ref]},
+    {slots:[null,{...slot,ref:other},null,null]}]) {
+    fs.writeFileSync(path,indexV2Codec.encode({...previous,...patch}))
+    assert.throws(()=>edit({}))
+  }
+  fs.writeFileSync(path,indexV2Codec.encode(previous))
+  fs.writeFileSync(join(lock.dir,'import.json'),'pending',{mode:0o600})
+  assert.throws(()=>edit({}))
+  fs.unlinkSync(join(lock.dir,'import.json'))
+  assert.deepEqual(current().slots[1],slot)
+  const {dir} = storageFixture(t)
+  const legacy = lockGame(game,dir)
+  try {
+    const base = initializeIndex(legacy)
+    const ref = stageGeneration(legacy,capture(1))
+    const next = {...base,revision:1,slots:[null,{...slot,ref},null]}
+    publishIndex(legacy,base,next)
+    fs.unlinkSync(join(legacy.dir,'generations',ref.id,'state.bin'))
+    assert.throws(()=>publishIndex(legacy,next,{...next,revision:2}))
+    assert.throws(()=>saveWriterV2(legacy,{positions}))
+  } finally { legacy.close() }
+})
+
+test('v2 replay compares both journal images and rechecks the isolated bytes on retry', async t => {
+  const {lock,slot,path,current} = await isolatedSlot(t)
+  const prior = current()
+  const bytes = indexV2Codec.encode(prior)
+  const file = join(lock.dir,'transition.json')
+  const previous = join(lock.dir,'game.previous.json')
+  const original = checksum(fs.readFileSync(previous))
+  const next = {...prior,revision:prior.revision+1,undo:prior.automatic.ref}
+  const stage = candidate => {
+    const record = {version:2,id:'b'.repeat(32),operation:'load',previous:original,
+      before:bytes.toString('base64'),after:indexV2Codec.encode(candidate).toString('base64')}
+    fs.writeFileSync(file,JSON.stringify({record,checksum:checksum(JSON.stringify(record))}),{mode:0o600})
+  }
+  stage({...next,undo:slot.ref})
+  assert.throws(()=>resolveTransitionV2(lock))
+  stage({...next,slots:[null,null,null,null]})
+  assert.throws(()=>resolveTransitionV2(lock))
+  assert.ok(fs.existsSync(file))
+  stage(next)
+  assert.equal(resolveTransitionV2(lock).outcome,'rolled-back')
+  assert.deepEqual(current(),prior)
+  stage(next)
+  fs.writeFileSync(previous,bytes)
+  fs.writeFileSync(join(lock.dir,'game.json'),indexV2Codec.encode(next))
+  const fault = t.mock.method(fs,'unlinkSync',()=>{throw Error('interrupted')})
+  try { assert.throws(()=>resolveTransitionV2(lock),/interrupted/) }
+  finally { fault.mock.restore() }
+  fs.writeFileSync(path,'changed')
+  assert.throws(()=>resolveTransitionV2(lock))
+  fs.writeFileSync(path,'short')
+  assert.equal(resolveTransitionV2(lock).outcome,'completed')
+  assert.deepEqual(current(),next)
+  assert.equal(resolveTransitionV2(lock).outcome,'none')
+})
+
+test('v2 never stages against changed slot metadata at the same revision', async t => {
+  const {lock,current} = await isolatedSlot(t)
+  const writer = saveWriterV2(lock,{positions})
+  const index = current()
+  index.slots[1].locked = false
+  fs.writeFileSync(join(lock.dir,'game.json'),indexV2Codec.encode(index))
+  const before = snapshot(lock.dir)
+  await assert.rejects(commit(writer,3),/revision changed/)
+  assert.deepEqual(snapshot(lock.dir),before)
+})
 
 function setup(t) {
   const {dir} = storageFixture(t)

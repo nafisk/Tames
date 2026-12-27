@@ -8,6 +8,48 @@ import {compatibleSources} from '../../systems/mgba/compat.mjs'
 import {validateState} from '../../systems/mgba/state.mjs'
 import {decodeRecord, indexV2Codec, requireHistoryRoom} from './schema.mjs'
 
+// Pins outliving the owner are part of both durable indexes. A live
+// reader or exporter may additionally hold any number of short leases.
+const readers = new WeakMap()
+export function retainGeneration(lock, ref) {
+  // Taking a pin must not require working storage. In particular, retain
+  // a newly renamed generation even if its first directory sync fails.
+  ownedGame(lock)
+  checkRef(ref)
+  const pins = readers.get(lock) ?? new Set()
+  readers.set(lock, pins)
+  const pin = {id: ref.id}
+  pins.add(pin)
+  return () => pins.delete(pin)
+}
+
+export function readerIds(lock) {
+  return new Set(Array.from(readers.get(lock) ?? [], pin => pin.id))
+}
+
+// Only bounded, privately owned pieces are recoverable. A changed manifest
+// can describe a different save, so its identity must still match if present.
+export function slotEvidence(lock, ref) {
+  ownedGame(lock)
+  checkRef(ref)
+  const root = join(lock.dir, 'generations')
+  checkPrivateDirectory(root)
+  const dir = join(root, ref.id)
+  const files = new Map()
+  if (!fs.lstatSync(dir, {throwIfNoEntry:false})) return files
+  checkPrivateDirectory(dir)
+  for (const name of fs.readdirSync(dir).sort()) {
+    const part = name === 'manifest.json' ? 'manifest' :
+      Object.keys(filenames).find(key => filenames[key] === name)
+    if (!part) throw Error('Unknown slot contents.')
+    const bytes = readPrivate(join(dir, name), limits[part])
+    if (part === 'manifest' && checksum(bytes) !== ref.hash) throw Error('Conflicting slot identity.')
+    files.set(name, bytes)
+  }
+  lock.assertHeld()
+  return files
+}
+
 export function decodePart(bytes, manifest, part) {
   const meta = manifestPart(manifest, part)
   if (bytes instanceof Uint8Array && !(bytes.buffer instanceof SharedArrayBuffer) &&
