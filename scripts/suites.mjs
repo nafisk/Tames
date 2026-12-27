@@ -12,6 +12,7 @@ const install = 'tests/build/install.test.mjs'
 const build = 'tests/build/build.test.mjs'
 // The old player detects running copies across homes. Run this group alone.
 const serial = [
+  'tests/data/managed.test.mjs',
   'tests/data/preferences.test.mjs',
   'tests/data/upgrade/compatibility.test.mjs',
   'tests/data/upgrade/rollback.test.mjs',

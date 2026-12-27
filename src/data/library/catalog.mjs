@@ -79,8 +79,13 @@ function catalogStore({emptyRecord, encode, decode, strictMarker = false}) {
 
   function complete(lock, candidate, options, repairing = false) {
     const {dir} = lock
-    const {bytes, record} = candidate
-    requireValid(same(inspectCopy(dir, pending, options), bytes))
+    const {bytes, record, decision = bytes, verifyImport} = candidate
+    function matchesDecision() {
+      if (decision === bytes) return same(inspectCopy(dir, pending, options), bytes)
+      try { return readPrivate(join(dir, pending), limit).equals(decision) }
+      catch { return false }
+    }
+    requireValid(matchesDecision())
     requireValid(!strictMarker || record.revision === 1 || lock.initialized())
     // A pending operation alone cannot authorize overwriting a conflicting
     // pair. Check both parents before even marking a new library initialized.
@@ -92,6 +97,7 @@ function catalogStore({emptyRecord, encode, decode, strictMarker = false}) {
         checksum(copy.bytes) === record.parent)
     }
     syncDirectory(dir)
+    verifyImport?.()
     lock.confirmMarker()
     if (record.revision === 1) syncDirectory(dirname(dir))
     for (const copy of copies) {
@@ -100,7 +106,9 @@ function catalogStore({emptyRecord, encode, decode, strictMarker = false}) {
       syncDirectory(dir)
     }
     lock.assertHeld()
-    requireValid([primary, mirror, pending].every(name => same(inspectCopy(dir, name, options), bytes)))
+    requireValid([primary, mirror].every(name => same(inspectCopy(dir, name, options), bytes)) &&
+      matchesDecision())
+    verifyImport?.()
     fs.unlinkSync(join(dir, pending))
     syncDirectory(dir)
     return candidate
@@ -150,7 +158,7 @@ function catalogStore({emptyRecord, encode, decode, strictMarker = false}) {
     return locked(root, lock => updateHeld(lock,edit,options))
   }
 
-  function updateHeld(lock, edit, {expectedRevision, ...options} = {}) {
+  function updateHeld(lock, edit, {expectedRevision, ...options} = {}, copying) {
     lock.assertHeld()
     const base = current(lock, options)
     const {revision} = base.record
@@ -158,13 +166,26 @@ function catalogStore({emptyRecord, encode, decode, strictMarker = false}) {
       throw Object.assign(Error('Library changed. Refresh the selection.'), {code: 'ESTALE'})
     const next = structuredClone(base.record)
     const result = edit(next)
-    if (result === false) return base.record
+    if (result === false && !copying) return base.record
     if (result !== undefined) throw TypeError('Expected a synchronous library edit.')
     next.revision = revision + 1
     next.parent = base.bytes ? checksum(base.bytes) : null
     const bytes = encode(next, options)
-    install(lock, pending, bytes, null, options)
-    return complete(lock, {bytes, record: next}, options).record
+    let decision = bytes
+    if (copying) {
+      const {operation, key, path} = copying
+      const row = next.entries.find(entry => entry.importId === operation)
+      requireValid(row && !row.hidden && gameKey(row.game) === key && row.path === path)
+      // Only the active owner may finish this decision. The top-level version
+      // makes both ordinary decoders refuse replay, including explicit repair.
+      // A later sort can retain an old entry importId without owning an import.
+      const body = {kind:'managed-import', version:1, operation, key, record:next}
+      decision = Buffer.from(JSON.stringify({...body, checksum:checksum(JSON.stringify(body))}))
+      requireValid(decision.length <= limit)
+      copying.publish()
+    }
+    install(lock, pending, decision, null, options)
+    return complete(lock, {bytes, record:next, decision, verifyImport:copying?.verify}, options).record
   }
 
   // Explicit repair only. Never promote a lone primary or guess between
@@ -225,6 +246,12 @@ export function additionTime(entry, now) {
 
 // A prepared home supplies its already-held, read-only catalog guard.
 export const guardedCatalogV2 = (lock, edit, options) => v2Store.updateHeld(lock, edit, options)
+export function publishImportV2(lock, edit, copying) {
+  requireValid(typeof copying?.operation === 'string' && copying.operation.length > 0 &&
+    Number.isSafeInteger(copying.revision) && copying.revision > 0 &&
+    typeof copying.publish === 'function' && typeof copying.verify === 'function')
+  return v2Store.updateHeld(lock, edit, {expectedRevision:copying.revision}, copying)
+}
 export const editCatalogV2 = (lease, edit, options) =>
   locked(lease, guard => guardedCatalogV2(guard, edit, options), owner => lockGuard(owner, 'catalog'))
 export const readCatalogV2 = (root, options) => v2Store.read(root, options)
