@@ -79,7 +79,7 @@ const runnerFields = new Set(['root', 'rom', 'route', 'resumePaused', 'standby',
   'preferences', 'measure', 'speedMode', 'system', 'identity', 'purpose', 'origin', 'scripted'])
 
 const routeFields = new Set(['direct', 'demo', 'resume', 'path', 'choice', 'flags'])
-const v2RouteFields = new Set([...routeFields, 'launchSlot', 'expectedPosition'])
+const v2RouteFields = new Set([...routeFields, 'launchSlot', 'expectedPosition', 'archive'])
 const workerFields = new Set(['root','game','identity','session','build','route','standby'])
 
 export function checkWorkerFields(input, v2 = false) {
@@ -103,6 +103,15 @@ function checkLaunchRoute(route, v2) {
       ['direct','demo','resume'].some(key => route[key] !== undefined && typeof route[key] !== 'boolean') ||
       (route.demo ? route.path !== undefined : typeof route.path !== 'string')))
     throw TypeError('Unexpected launch option.')
+  if (route && Object.hasOwn(route,'archive')) {
+    const source = route.archive
+    fields(source,['path','index','stamp'])
+    number(source.index,0,255)
+    hash(source.stamp)
+    if (!route.direct || route.demo || route.resume || typeof source.path !== 'string' ||
+        !source.path.startsWith('/') || !source.path.isWellFormed() || source.path.includes('\0') ||
+        !/\.zip$/i.test(source.path)) throw TypeError('Invalid archive launch.')
+  }
   if (route && Object.hasOwn(route,'expectedPosition')) {
     const selection = route.expectedPosition
     fields(selection,['revision','ref'])

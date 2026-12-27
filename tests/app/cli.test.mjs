@@ -16,6 +16,8 @@ import {keypadRom} from '../fixtures/keypad.mjs'
 import {parseCommand,parseCandidateCommand} from '../../src/app/cli.mjs'
 import {registry} from '../../src/systems/registry.mjs'
 import {archive} from '../fixtures/archive.mjs'
+import {managedRomPath} from '../../src/data/library/managed.mjs'
+import {checkRunnerFields,checkWorkerFields} from '../../src/contracts/records.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
 
 import {crc32} from 'node:zlib'
@@ -641,7 +643,7 @@ test('candidate commands accept only enabled game suffixes and ZIP while install
   }
 })
 
-test('direct ZIP selection never guesses or gives the archive path to a player', async t => {
+test('direct ZIP selection never guesses and binds the game path to the managed destination', async t => {
   const f = candidateLaunch(t)
   const path = join(f.root,'Two games.zip')
   const before = f.snapshot()
@@ -658,10 +660,19 @@ test('direct ZIP selection never guesses or gives the archive path to a player',
     assert.match(empty.message,/\.gba/)
     write([{name:'readme.txt'}, one])
     const single = await resolve(interactive)
-    assert.equal(single.screen,'import')
-    assert.equal(single.model.items[1].label,'a.gba')
-    assert.equal(single.model.items[1].action,'Ready')
-    assert.equal(single.handle({type:'cancel'}).kind,'quit')
+    assert.equal(single.screen,'ready')
+    assert.deepEqual(single.rom,one.data)
+    assert.equal(single.route.archive.index,1)
+    assert.equal(single.route.archive.path,path)
+    assert.equal(single.route.path,managedRomPath(f.dir,registry.profile('gba').identify(one.data)))
+    for (const validate of [checkRunnerFields,checkWorkerFields]) {
+      const {route} = single
+      assert.throws(() => validate({route}))
+      validate({route},true)
+      for (const change of [{index:-1},{index:256},{stamp:'invalid'},{path:'../a.zip'},{offset:42}])
+        assert.throws(() => validate({route:{...route,archive:{...route.archive,...change}}},true))
+      assert.throws(() => validate({route:{...route,direct:false}},true))
+    }
   }
   write([one,{name:'ignore'},two])
   const redirected = await resolve(false)
@@ -671,14 +682,21 @@ test('direct ZIP selection never guesses or gives the archive path to a player',
   assert.deepEqual(prompt.model.items.map(item => item.label),['a.gba','sub/b.gba'])
   prompt.handle({type:'ui', key:{name:'down'}})
   const picked = await enter(prompt)
-  assert.equal(picked.model.items[1].label,'sub/b.gba')
-  assert.equal(picked.model.items[1].action,'Ready')
+  assert.equal(picked.kind,'archive')
+  assert.equal(picked.archive.index,2)
+  const selected = await f.resolve({...request,archive:picked.archive})
+  assert.equal(selected.screen,'ready')
+  assert.deepEqual(selected.rom,two.data)
+  assert.equal(selected.route.path,managedRomPath(f.dir,f.game))
   const stale = await resolve(true)
   write([two,one])
   const conflict = await enter(stale)
   assert.equal(conflict.model.items[1].action,'Skipped')
   assert.equal(conflict.error,true)
-  assert.deepEqual(f.probes,[])
+  const replaced = await f.resolve({...request,archive:picked.archive})
+  assert.equal(replaced.error,true)
+  assert.match(replaced.message,/changed/)
+  assert.deepEqual(f.probes,[{system:'gba'},{system:'gba'},{system:'gba'}])
   assert.deepEqual(f.snapshot(),before)
 })
 

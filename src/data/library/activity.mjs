@@ -1,7 +1,7 @@
 import {dirname} from 'node:path'
 import {libraryEntryV2, nextOrdinal} from './catalog-records.mjs'
 import {editCatalogV2, gameKey, libraryEntry, peekCatalog, updateCatalog} from './catalog.mjs'
-import {isManagedCopy, removeManagedRom, verifyManagedCopy} from './managed.mjs'
+import {isManagedCopy, managedRomPath, removeManagedRom, verifyManagedCopy} from './managed.mjs'
 import {starterForGame} from '../../../starters/registry.mjs'
 import {lockGame, ownedGame} from '../lock.mjs'
 import {checkGame} from '../../contracts/records.mjs'
@@ -171,19 +171,29 @@ export async function removeGame(root, game) {
   }
 }
 
+export function reserveInCatalog(catalog, key, {path, direct, fresh}) {
+  const entry = lookup(catalog, key)
+  if (entry?.hidden || (!direct && entry?.path !== path))
+    throw Object.assign(Error('Select the game again.'), {code:'EHIDDEN'})
+  if (fresh && (entry?.activity || entry?.legacy))
+    throw Object.assign(Error('Played game has no checkpoint.'), {code:'EMISSINGCHECKPOINT'})
+  return Object.freeze({key, path:entry?.managedCopy?.path ?? path, direct,
+    visibility:entry?.visibility ?? 0, order:catalog.nextOrder++})
+}
+
 // The game lock outlives each short catalog edit. A reservation can leave a
 // gap in nextOrder, but never changes the visible library or resume target.
 export async function reserveOrderV2(lease, lock, {path, direct, fresh}) {
-  const key = gameKey(ownedGame(lock))
+  const game = ownedGame(lock)
+  const key = gameKey(game)
+  const managed = direct && managedRomPath(lease.dir,game)
   let ticket
   await editCatalogV2(lease, catalog => {
     lock.assertHeld()
-    const entry = lookup(catalog, key)
-    if (entry?.hidden || (!direct && entry?.path !== path))
-      throw Object.assign(Error('Select the game again.'), {code:'EHIDDEN'})
-    if (fresh && (entry?.activity || entry?.legacy))
-      throw Object.assign(Error('Played game has no checkpoint.'), {code:'EMISSINGCHECKPOINT'})
-    ticket = Object.freeze({key, path, direct, visibility:entry?.visibility ?? 0, order:catalog.nextOrder++})
+    // A reused copy has a canonical location even without deletion rights.
+    // Publication verifies its bytes before recording activity.
+    if (managed && lookup(catalog,key)?.path === managed) path = managed
+    ticket = reserveInCatalog(catalog,key,{path,direct,fresh})
   })
   return ticket
 }

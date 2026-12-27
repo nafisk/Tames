@@ -74,6 +74,8 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner, 
       const {testRom} = await import('../../diagnostics/test-rom.mjs')
       if (game.system !== 'gba') throw Error('Invalid diagnostic route.')
       checkGame(profile.identify(testRom()),game)
+    } else if (route?.archive) {
+      if (workerData.standby) checkGame((await launchOwner.readArchive(route.archive)).game,game)
     } else if (route) checkGame(profile.probe(route.path).identity,game)
     const expected = v2 && route?.expectedPosition
     if (v2 && route) {

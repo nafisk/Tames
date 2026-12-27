@@ -232,8 +232,6 @@ def picker(home):
         screen.clears=screen.switches=0
         expect('First.gba')
         press('down','▸ sub/Second.gba')
-        press('enter','Ready')
-        expect('sub/Second.gba',gone='First.gba')
         p.key('esc')
         p.exit()
     empty=games/'Empty.zip'
@@ -294,6 +292,34 @@ def picker(home):
             p.key('q')
             p.exit()
     print('Candidate · Confirmed ZIP selection survived restart without launching',flush=True)
+
+    launch=home/'Direct'
+    launch.mkdir()
+    directEnv=environment(launch)
+    directEnv.update(TERMGBA_HOME=directEnv['TAMES_HOME'],NODE_NO_WARNINGS='1')
+    with Terminal(directEnv,direct,checkout=caller,executable='node',graphics=False,size=(120,36)) as p:
+        screen=replay['Screen'](p.cols,p.rows)
+        screen.touched=set()
+        screen.clears=screen.switches=0
+        expect('First.gba')
+        press('down','▸ sub/Second.gba')
+        p.key('enter')
+        p.wait('Detach')
+        p.press('ctrl+d')
+        p.exit()
+    base=Path(directEnv['TAMES_HOME'])
+    catalog=json.loads((base/'library.json').read_bytes())['record']
+    assert catalog['target']['key']=='gba/'+digest
+    row,=catalog['entries']
+    assert row['title']=='Second' and row['managedCopy']['path']==row['path']
+    assert Path(row['path']).read_bytes()==original
+    (games/'Bundle.zip').unlink()
+    with Terminal(directEnv,[*direct[:-1],'--resume-paused'],checkout=caller,
+                  executable='node',graphics=False,size=(120,36)) as p:
+        p.wait('Press a key')
+        p.press('ctrl+d')
+        p.exit()
+    print('Candidate · Picked a ZIP member, detached, removed the ZIP and resumed',flush=True)
 
 if sys.argv[1:]==['--picker']:
     with tempfile.TemporaryDirectory() as tmp:

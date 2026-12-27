@@ -1122,6 +1122,168 @@ function launchHome(t) {
   return {...f,root,other,start,edit,catalog:() => peekCatalogV2(root)}
 }
 
+import {archive} from '../fixtures/archive.mjs'
+import {managedRomPath, verifyManagedOwnership} from '../../src/data/library/managed.mjs'
+
+async function zipLaunchHome(t) {
+  const {resolveLaunchV2} = await import('../../src/app/launch.mjs')
+  const {root,other:plain,catalog} = launchHome(t)
+  const {rom,identity:game} = readGba(plain)
+  const path = fs.realpathSync(plain) + '.zip'
+  fs.unlinkSync(plain)
+  const copy = managedRomPath(root,game)
+  const dir = join(root,'games',gameKey(game))
+  const index = () => inspectIndexesV2(dir,game).current
+  const {bytes} = archive([{name:'note.txt'},{name:'One.gba',data:rom,method:8}])
+  fs.writeFileSync(path,bytes)
+  const systems = createRegistry([loadCandidateAdapter().descriptor])
+  const open = runnerFactory(systems,(args,options) =>
+    fork(new URL('../fixtures/slot-launch.mjs',import.meta.url),args,options),{allowSlot:true})
+  const resolve = request => resolveLaunchV2(request,{root,systems,interactive:false,
+    inspect:async () => ({status:'ready'})})
+  const zip = await resolve({kind:'open',path})
+  assert.equal(zip.screen,'ready')
+  assert.equal(zip.route.direct,true)
+  assert.equal(zip.route.path,copy)
+  assert.equal(zip.route.archive.path,path)
+  assert.equal(zip.route.archive.index,1)
+  assert.ok(zip.route.archive.stamp)
+  assert.deepEqual(zip.rom,rom)
+
+  async function launch(destination,paint = memoryPaint) {
+    let owner
+    const result = await launchResolved(open,destination,{scripted:true,audioSink:'silent',
+      beforePresent(runner) { owner = runner; return {epoch:1} },
+      view:{request:(_,picture) => paint(picture,owner)}})
+    if (result.runner) t.after(() => result.runner.disconnect())
+    return result
+  }
+  function unpublished() {
+    const {entries,target} = catalog()
+    assert.deepEqual(entries,[])
+    assert.equal(target,null)
+    assert.equal(fs.existsSync(copy),false)
+    if (fs.existsSync(join(dir,'game.json'))) {
+      const current = index()
+      assert.equal(current.revision,0)
+      assert.equal(current.activity,null)
+    }
+  }
+  unpublished()
+  return {root,plain,game,rom,path,copy,dir,bytes,index,catalog,zip,launch,resolve,unpublished,open}
+}
+
+test('a changed ZIP cannot reserve a standby worker before switching games', async t => {
+  const f = await zipLaunchHome(t)
+  const {root,rom,route,system,identity} = f.zip
+  fs.unlinkSync(f.path)
+  await assert.rejects(f.open({root,rom,route,system,identity,standby:true,scripted:true,audioSink:'silent'}),
+    {code:'ENOENT'})
+  f.unpublished()
+})
+
+test('v2 direct ZIP publishes after paint and resumes the managed game without its archive', async t => {
+  const f = await zipLaunchHome(t)
+  const opened = await f.launch(f.zip,async (picture,runner) => {
+    const lease = await openWriter(f.root)
+    try { lockGuard(lease,'catalog').close() } finally { lease.close() }
+    const key = await runner.request('key',{action:'a',down:true,source:'kitty'})
+    assert.equal(key.result,'paused')
+    assert.equal(key.saves.revision,0)
+    f.unpublished()
+    return memoryPaint(picture)
+  })
+  check(opened)
+  assert.equal(opened.first.activity.status,'target')
+  const {entries:[entry],target} = f.catalog()
+  assert.deepEqual(target,{key:gameKey(f.game),order:entry.activity.order})
+  assert.equal(entry.path,f.copy)
+  assert.ok(entry.importId)
+  assert.ok(verifyManagedOwnership(f.root,entry).verified)
+  assert.deepEqual(fs.readFileSync(f.copy),f.rom)
+  const index = f.index()
+  assert.ok(index.automatic.ref)
+  assert.equal(index.activity.path,f.copy)
+  assert.equal(index.activity.order,target.order)
+  const saved = await opened.runner.request('advance',{},150)
+  assert.ok(saved.status.frameNumber > opened.first.status.frameNumber)
+  const memory = await opened.runner.request('memory')
+  await finish(opened)
+  assert.deepEqual(fs.readFileSync(f.path),f.bytes)
+  fs.unlinkSync(f.path)
+
+  const resume = await f.resolve({kind:'resume'})
+  assert.equal(resume.screen,'ready')
+  assert.equal(resume.route.path,f.copy)
+  let shown
+  const resumed = await f.launch(resume,picture => { shown = picture; return memoryPaint(picture) })
+  check(resumed)
+  assert.equal(resumed.runner.ready.resumed,true)
+  assert.equal(shown.frameNumber,saved.status.frameNumber)
+  assert.deepEqual(shown.frame.pixels,saved.result.frame.pixels)
+  assert.equal(resumed.first.status.activeMs,saved.status.activeMs)
+  assert.deepEqual((await resumed.runner.request('memory')).result,memory.result)
+  await finish(resumed)
+
+  fs.writeFileSync(f.plain,f.rom)
+  const direct = await f.resolve({kind:'open',path:f.plain})
+  assert.equal(direct.route.direct,true)
+  const plain = await f.launch(direct)
+  await finish(plain)
+  assert.equal(plain.first.activity.status,'target')
+  const [again] = f.catalog().entries
+  assert.equal(again.path,f.copy)
+  assert.deepEqual(again.managedCopy,entry.managedCopy)
+  assert.ok(verifyManagedOwnership(f.root,again).verified)
+})
+
+test('a plain launch keeps the verified reused ZIP copy without taking deletion rights', async t => {
+  const f = await zipLaunchHome(t)
+  const lease = await openWriter(f.root)
+  try { fs.writeFileSync(f.copy,f.rom,{mode:0o600,flag:'wx'}) } finally { lease.close() }
+  await finish(await f.launch(f.zip))
+  fs.writeFileSync(f.plain,f.rom)
+  await finish(await f.launch(await f.resolve({kind:'open',path:f.plain})))
+  const [row] = f.catalog().entries
+  assert.equal(row.managedCopy,null)
+  assert.equal(row.path,f.copy)
+  assert.equal(f.index().activity.path,f.copy)
+})
+
+for (const fault of ['bad receipt','replacement before launch','replacement during paint','catalog edit during paint','busy catalog'])
+  test('v2 direct ZIP leaves no activity or copy after ' + fault, async t => {
+    const f = await zipLaunchHome(t)
+    function replace() {
+      fs.writeFileSync(f.path + '.new',f.bytes)
+      fs.renameSync(f.path + '.new',f.path)
+    }
+    if (fault === 'replacement before launch') replace()
+    let paints = 0, contender, guard
+    t.after(() => { guard?.close(); contender?.close() })
+    const failed = await f.launch(f.zip,async picture => {
+      if (fault === 'busy catalog') {
+        contender = await openWriter(f.root)
+        guard = lockGuard(contender,'catalog')
+      }
+      if (fault === 'replacement during paint') replace()
+      if (fault === 'catalog edit during paint') {
+        const lease = await openWriter(f.root)
+        try { await editCatalogV2(lease,data => { data.nextOrder++ }) } finally { lease.close() }
+      }
+      paints++
+      return {...memoryPaint(picture),submitted:fault !== 'bad receipt'}
+    })
+    assert.equal(paints,fault === 'replacement before launch' ? 0 : 1)
+    assert.equal(failed.screen,fault === 'bad receipt' ? 'setup' : 'recovery')
+    assert.equal(failed.runner,undefined)
+    await failed.runner?.disconnect()
+    f.unpublished()
+    assert.deepEqual(fs.readFileSync(f.path),f.bytes)
+    assert.equal(fs.existsSync(join(f.dir,'import.json')),false)
+    const roms = join(f.root,'roms','gba')
+    if (fs.existsSync(roms)) assert.deepEqual(fs.readdirSync(roms),[])
+  })
+
 test('v2 checks the automatic revision and reference before reserving a launch', async t => {
   const f = await slotLaunchHome(t,{automatic:true})
   const {revision,automatic:{ref},slots} = f.before

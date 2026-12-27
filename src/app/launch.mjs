@@ -164,7 +164,7 @@ export async function resolveLaunchV2(request, {
       descriptor = systems.resolve(entry.game.system)
       if (!entry.path) return recovery({code:'ENOENT'}, entry, request)
     } else if (direct) {
-      file = await directSelection(request.path, {registry:systems, interactive, signal, changed:notify})
+      file = await directSelection(request.path, {root,registry:systems,interactive,signal,changed:notify,archive:request.archive})
       if (file.screen) return file
       descriptor = systems.resolve(file.identity.system)
     } else descriptor = systems.resolve('gba')
@@ -190,7 +190,7 @@ export async function resolveLaunchV2(request, {
         const key = gameKey(file.identity)
         if (peek().entries.some(row => row.hidden && gameKey(row.game) === key))
           return {screen:'open', error:true, message:'Add this game again before opening it.'}
-      } catch (error) { if (error.code !== 'ECATALOG') throw error }
+      } catch (error) { if (file.archive || error.code !== 'ECATALOG') throw error }
     }
     if (catalog && peek().revision !== catalog.revision) return changed()
     // The public registry supplies the GBA profile but pins the installed v1 build.
@@ -211,6 +211,7 @@ export async function resolveLaunchV2(request, {
     return {screen:'ready', entry, system, identity, rom, resumePaused:!!request.paused,
       root:demo ? privateDirectory(root, 'demos', 'stripe-v2') : root,
       route:{direct, demo, resume:kind === 'resume' || kind === 'auto' || (kind === 'play' && !!request.ref),
+        ...(file?.archive && {archive:file.archive}),
         ...(kind === 'play' && request.ref && {expectedPosition:{revision:request.revision,ref:request.ref}}),
         path:file?.location, choice, flags}}
   } catch (error) {
@@ -286,7 +287,7 @@ export async function launchResolved(openRunner, destination, options) {
     // launch still needs its identity to inspect or copy surviving files.
     const failure=recovery(error,entry)
     if (!entry && route?.path && failure.screen==='recovery') {
-      failure.entry={game:{system:system ?? 'gba',digest:checksum(rom)},path:route.path}
+      failure.entry={game:{system:system ?? 'gba',digest:checksum(rom)},path:route.archive?.path ?? route.path}
       if (failure.report.reason==='missing-game') {
         failure.report=recoveryFailure('conflict')
         failure.message=failure.report.explanation

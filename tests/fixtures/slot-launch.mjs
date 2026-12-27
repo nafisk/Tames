@@ -12,5 +12,6 @@ if (isMainThread) {
   const {runStorageWorkerV2} = await import('../../src/data/storage/worker.mjs')
   const {openWriter} = await import('../../src/data/upgrade/replay.mjs')
   const {prepareLaunchV2} = await import('../../src/data/launch.mjs')
-  await runStorageWorkerV2(parentPort,workerData,systems,{openWriter,prepareLaunchV2})
+  const {readArchive} = await import('../../src/data/library/selection.mjs')
+  await runStorageWorkerV2(parentPort,workerData,systems,{openWriter,prepareLaunchV2,readArchive})
 }
