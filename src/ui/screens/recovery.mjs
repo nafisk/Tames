@@ -2,6 +2,38 @@ import {menu} from '../menu.mjs'
 import {decision} from '../decision.mjs'
 
 const date=ms=>new Date(ms).toLocaleString()
+
+export function slotRecoveryMenu({slot, actions, pathField, refresh}) {
+  const title = 'Recover Slot ' + slot.number
+  const run = async action => {
+    try { await action() }
+    catch { return refresh('Could not confirm recovery. Keep all copies and inspect the slot again.') }
+    return refresh()
+  }
+  const page = () => menu('recovery', {title,
+    description:'Choose a full checkpoint matching this save. Your automatic position stays in place.',
+    items:[{id:'repair',label:'Repair from checkpoint'}, slot.locked ?
+      {id:'unlock',label:'Unlock slot'} : {id:'archive',label:'Back up and clear slot'},
+      {id:'back',label:'Back'}]}, {back:'slots', select({id}) {
+    if (id === 'back') return refresh()
+    if (id === 'unlock') return decision({title,label:'Unlock slot',cancel:page,
+      consequence:'Unlock Slot ' + slot.number + ' for recovery? This keeps the save in place.',
+      accept:() => run(actions.unlock)})
+    if (id === 'repair') return pathField({title,description:'Enter the full checkpoint folder.',
+      cancel:page,submit:source => run(() => actions.repair(source))})
+    return pathField({title:'Choose a new backup folder',cancel:page,
+      description:'Preserve the remaining files before deciding whether to clear the slot.',
+      submit:async destination => {
+        const copy = await actions.archive(destination)
+        return decision({title,label:'Clear Slot ' + slot.number,
+          consequence:'Remaining files verified at ' + copy.report.destination +
+            '. This archive preserves evidence only. Clear just Slot ' + slot.number + '?',
+          cancel:() => { copy.cancel(); return page() },accept:() => run(copy.clear)})
+      }})
+  }})
+  return page()
+}
+
 const labels={inspect:'Inspect saves',copy:'Save a copy',retry:'Retry',setup:'Check setup',
   'restore-earlier':'Restore earlier checkpoint',trial:'Check in-game save',cancel:'Cancel',
   'resume-1x':'Return to play at 1×','confirm-exit':'Exit without saving',repair:'Repair library',

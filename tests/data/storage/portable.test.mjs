@@ -6,6 +6,12 @@ import fs from 'node:fs'
 import {join} from 'node:path'
 import {cartridges, cartridgeRom, clockRom} from '../../fixtures/cartridges.mjs'
 import {storageFixture} from '../../fixtures/storage.mjs'
+import {convertIndexesV1,ownedIndexesV2} from '../../../src/data/storage/index.mjs'
+import {positionReader} from '../../../src/data/storage/read.mjs'
+import {recoverSlotV2} from '../../../src/data/storage/slot-service.mjs'
+import {readSlotsV2} from '../../../src/data/storage/slots.mjs'
+import {saveWriterV2} from '../../../src/data/storage/writer.mjs'
+import {slotRecoveryMenu} from '../../../src/ui/screens/recovery.mjs'
 import {generationSnapshot} from '../../../src/contracts/snapshot.mjs'
 import {captureMoment} from '../../../src/runtime/snapshot.mjs'
 import {mgba} from '../../fixtures/mgba.mjs'
@@ -37,6 +43,125 @@ function sample(t, type = 'sram', publish = true) {
     return {...io, lock, game, rom, moment, ref, save, dest: name => join(io.root, name)}
   } finally { player.close() }
 }
+
+function brokenSlot(t) {
+  const f = sample(t,'clock')
+  const {lock,game,moment,dest} = f
+  const positions = positionReader(moment.build)
+  const ref = stageGeneration(lock,moment)
+  const base = initializeIndex(lock)
+  const slot = {name:'Harbor',locked:true,ref}
+  publishIndex(lock,base,{...base,revision:base.revision+1,
+    slots:[{name:'Keep',locked:true,ref:f.ref},slot,null]})
+  for (const [id,name] of [[f.ref,'other'],[ref,'match']]) exportSave(lock,id,dest(name),'checkpoint')
+  const path = join(lock.dir,'game.json'), previous = join(lock.dir,'game.previous.json')
+  const converted = convertIndexesV1(game,{current:fs.readFileSync(path),previous:fs.readFileSync(previous)})
+  fs.writeFileSync(path,converted.current)
+  fs.writeFileSync(previous,converted.previous)
+  const dir = join(lock.dir,'generations',ref.id)
+  fs.unlinkSync(join(dir,'frame.bin'))
+  fs.writeFileSync(join(dir,'state.bin'),'partial')
+  const current = () => ownedIndexesV2(lock).current
+  const show = () => readSlotsV2(lock,positions).slots[1]
+  const open = () => recoverSlotV2(lock,positions,{...show(),revision:current().revision})
+  return {...f,positions,slot,current,show,open,folder:dir}
+}
+
+test('v2 repairs only a matching slot after verifying and rereading the complete replacement',t=>{
+  const f = brokenSlot(t)
+  const before = f.snapshot(), index = f.current()
+  const actions = f.open()
+  assert.throws(()=>actions.repair(f.dest('other')),/matching/)
+  assert.deepEqual(f.snapshot(),before)
+  const match = f.dest('match')
+  const file = join(match,'clock.bin')
+  const bytes = fs.readFileSync(file)
+  fs.writeFileSync(file,'damaged')
+  assert.throws(()=>actions.repair(match))
+  assert.deepEqual(f.snapshot(),before)
+  fs.writeFileSync(file,bytes)
+  assert.deepEqual(actions.repair(match),f.slot.ref)
+  assert.deepEqual(f.current(),index)
+  assert.equal(f.show().damaged,undefined)
+  assert.deepEqual(f.positions.read(f.lock.dir,index,2).payloads,readBackup(match).payloads)
+  assert.throws(f.open)
+})
+
+test('v2 requires separate unlock, successful backup and a fresh confirmation for only Slot 2',async t=>{
+  const f = brokenSlot(t)
+  const locked = f.open()
+  assert.throws(()=>locked.archive(f.dest('denied')),/Unlock/)
+  const revision = locked.unlock()
+  assert.equal(f.current().revision,revision)
+  assert.throws(()=>locked.archive(f.dest('stale')))
+  const actions = f.open()
+  const before = f.snapshot()
+  assert.throws(()=>actions.archive(f.dest('other')),/fresh/)
+  const cancel = actions.archive(f.dest('cancel'))
+  cancel.cancel()
+  assert.throws(cancel.clear)
+  const tampered = actions.archive(f.dest('edited'))
+  fs.writeFileSync(join(tampered.report.destination,'state.bin'),'changed')
+  assert.throws(tampered.clear)
+  assert.deepEqual(f.snapshot(),before)
+  const backup = f.dest('archive')
+  const copy = actions.archive(backup)
+  assert.equal(copy.report.verified,false)
+  assert.throws(()=>readBackup(backup),/Unverified/)
+  const metadata = JSON.parse(fs.readFileSync(join(backup,'slot.json')))
+  assert.equal(metadata.playable,false)
+  assert.deepEqual(metadata.slot,{...f.slot,locked:false})
+  assert.deepEqual(metadata.missing,['frame.bin'])
+  for (const name of fs.readdirSync(f.folder))
+    assert.deepEqual(fs.readFileSync(join(backup,name)),fs.readFileSync(join(f.folder,name)))
+  const expected = f.current()
+  expected.slots[1] = null
+  expected.revision++
+  assert.equal(copy.clear(),expected.revision)
+  assert.deepEqual(f.current(),expected)
+  assert.throws(copy.clear)
+  assert.equal(fs.readFileSync(join(backup,'state.bin'),'utf8'),'partial')
+  const writer = saveWriterV2(f.lock,{positions:f.positions})
+  const reply = await writer.submit({...writer.status(),kind:'autosave',sequence:1,snapshot:f.moment})
+  assert.equal(reply.cleanup,'complete')
+  assert.equal(f.show().ref,null)
+})
+
+test('v2 rejects changed evidence, interrupted archives and an unreadable repaired slot',t=>{
+  const f = brokenSlot(t)
+  const actions = f.open()
+  actions.unlock()
+  const open = f.open()
+  const before = f.snapshot()
+  const failure = t.mock.method(fs,'writeFileSync',()=>{throw Error('disk full')})
+  try { assert.throws(()=>open.archive(f.dest('failed')),/disk full/) }
+  finally { failure.mock.restore() }
+  assert.ok(!fs.existsSync(f.dest('failed')))
+  assert.deepEqual(f.snapshot(),before)
+  const copy = open.archive(f.dest('preserved'))
+  fs.writeFileSync(join(f.folder,'state.bin'),'changed')
+  assert.throws(copy.clear)
+  assert.ok(f.show().damaged)
+  const positions = {...f.positions,read(){throw Error('cannot reopen')}}
+  const recovery = recoverSlotV2(f.lock,positions,{...f.show(),revision:f.current().revision})
+  assert.throws(()=>recovery.repair(f.dest('match')),/cannot reopen/)
+  assert.deepEqual(f.show().ref,f.slot.ref)
+})
+
+test('v2 recovery starts on Cancel and never clears on path submission or Escape',async t=>{
+  const f = brokenSlot(t)
+  const menu = () => slotRecoveryMenu({slot:f.show(),actions:f.open(),pathField:form=>form,refresh:()=>null})
+  const key = (page,name) => page.handle({type:'ui',key:{name}})
+  const choose = page => { key(page,'down'); return key(page,'return') }
+  const unlock = choose(menu())
+  assert.equal(unlock.model.items[unlock.model.selected].id,'cancel')
+  await choose(unlock)
+  const before = f.snapshot()
+  const confirm = await choose(menu()).submit(f.dest('ui-copy'))
+  assert.equal(confirm.model.items[confirm.model.selected].id,'cancel')
+  await confirm.handle({type:'cancel'})
+  assert.deepEqual(f.snapshot(),before)
+})
 
 for (const type of ['sram', 'eeprom512', 'eeprom8k', 'flash64', 'flash128']) {
   test(type + ' export carries exact identity, size, clock policy, format and verified boot evidence', t => {
