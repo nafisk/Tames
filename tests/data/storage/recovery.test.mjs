@@ -16,6 +16,10 @@ import {build, game, capture, savedMoment} from '../../fixtures/records.mjs'
 import {memoryPaint} from '../../fixtures/presentation.mjs'
 import {cartridgeRom, clockRom} from '../../fixtures/cartridges.mjs'
 import {candidateRecovery} from '../../../src/app/recovery.mjs'
+import {candidateLibrary} from '../../../src/app/library.mjs'
+import {navigation} from '../../../src/app/routes.mjs'
+import {libraryEntryV2} from '../../../src/data/library/catalog-records.mjs'
+import {editCatalogV2} from '../../../src/data/library/catalog.mjs'
 import {captureMoment} from '../../../src/runtime/snapshot.mjs'
 import {generationSnapshot} from '../../../src/contracts/snapshot.mjs'
 import {openWriter} from '../../../src/data/upgrade/replay.mjs'
@@ -965,6 +969,50 @@ test('passive cartridge inspection rejects a required clock even if the clock fi
   fs.unlinkSync(f.file('state.bin'))
   fs.unlinkSync(f.file('clock.bin'))
   assert.equal(inspectOrphanV2({dir:f.lock.dir,index:f.index,previous,row:{game:f.game},positions:f.positions}),false)
+})
+
+test('a confirmed restart from the library routes back to the exact published game and releases its lock',async t => {
+  const f = await portableFixture(t)
+  const {root,game,path} = f
+  const catalog = await editCatalogV2(f.lease,data => {
+    data.entries.push(libraryEntryV2(game,path,1,{ordinal:1}))
+  })
+  f.lease.close()
+  const systems = createRegistry([loadCandidateAdapter().descriptor])
+  const page = candidateLibrary({root,catalog,system:'gba'})
+  t.after(() => page.close())
+  await page.ready
+  const key = name => page.handle({type:'ui',key:{name}})
+  assert.equal(page.model.items[0].action,'Resume')
+  await key('right')
+  const last = page.model.items.findIndex(item => item.target === 'reset')
+  assert.ok(last > 0)
+  for (let n=0;n<last;n++) await key('down')
+  await key('return')
+  await key('down')
+  await key('return')
+  await key('down')
+  const intent = await key('return')
+  assert.equal(intent.command.copyTo,1)
+  let opened, paints = 0
+  const nav = navigation({root,context:() => ({}),open:async request => {
+    opened = request
+    return {screen:'open'}
+  },pages:{positions:{systems,run:candidateTrial,present(picture) { paints++; return paintV2(picture) }}}})
+  t.after(() => nav.dispose())
+  await nav.route(intent,page)
+  assert.equal(paints,1)
+  assert.equal(opened.id,'gba:'+game.digest)
+  const check = await openWriter(root)
+  try {
+    const [lock] = check.claim({games:[game]}).sessions.values()
+    const index = classifyIndexesV2(lock).current.index
+    assert.equal(opened.revision,index.revision)
+    assert.deepEqual(opened.ref,index.automatic.ref)
+    assert.deepEqual(index.preReset,f.index.automatic.ref)
+    assert.deepEqual(index.slots[0].ref,f.index.preReset)
+    assert.deepEqual(index.undo,f.index.undo)
+  } finally { check.close() }
 })
 
 test('candidate adopts an orphan on a copy, saves in-game and reopens with the new bytes and all pins',async t => {

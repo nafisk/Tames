@@ -11,13 +11,14 @@ import {repairLibrary as repair, rebuildRecents as rebuild, repairPlayedGame} fr
 import {readActivity, recordOpen, recordOpenV2} from './storage/activity.mjs'
 import {activityForVisibility, classifyIndexes, ownedIndexesV2, retryPublication} from './storage/index.mjs'
 import {resetSlotsV2, resolveTransition, transitionServiceV2} from './storage/transition.mjs'
-import {prepareResetV2, prepareSlotOpenV2, slotPositionV2} from './storage/slot-service.mjs'
+import {preparePositionV2, prepareSlotOpenV2, slotPositionV2, slotServiceV2} from './storage/slot-service.mjs'
 import {saveWriterV2} from './storage/writer.mjs'
 import {trialService} from './storage/trial.mjs'
 import {inspectRecovery, recoveryFailure} from './storage/recovery.mjs'
 import {profileFor} from '../systems/registry.mjs'
 import {ownedGame, publicationPending} from './lock.mjs'
 import {checkGame, checksum} from '../contracts/records.mjs'
+import {generationSnapshot} from '../contracts/snapshot.mjs'
 
 export const rebuildRecents = root => rebuild(readActivity, root)
 export const repairLibrary = root => repair(readActivity, root)
@@ -207,33 +208,90 @@ export async function prepareLaunch(lock, build, route, verify) {
   return {details, preferences, publish, finish:destination => finishTargetV1(lock, ticket, destination)}
 }
 
-// The private Library owner holds the game lock from selection through
-// launch. There is no live core or manual save to insert before the barrier.
-export async function resetFromLibraryV2(lock, positions, {shown, confirmed, copyTo, replaceBackup,
-  systems, rom, run, present}) {
+// Older callers hold a tagged slot preview instead of the compact Library row.
+export async function resetFromLibraryV2(lock, positions, {shown, confirmed, copyTo, replaceBackup, ...options}) {
   if (confirmed !== 'reset') return {result:{outcome:'cancelled'}}
+  slotPositionV2(lock,positions,'automatic',shown.revision,shown.automatic)
+  const {slots,undo} = ownedIndexesV2(lock).current
+  return changeFromLibraryV2(lock,positions,{...options,command:{action:'reset',confirmed,copyTo,replaceBackup},
+    shown:{revision:shown.revision, automatic:shown.automatic.ref, preReset:shown.preReset ?? null,
+      slots:shown.slots?.map(slot => slot?.ref ? slot : null) ?? slots,
+      undo:shown.undo === undefined ? undo && {ref:undo} : shown.undo}})
+}
+
+// The Library owner already holds the exact source. Unlike Pause, there
+// is no live core or intervening manual save before the writer barrier.
+export async function changeFromLibraryV2(lock, positions, {shown, command, systems, rom, run, present}) {
+  const {action,confirmed,number,copyTo,replaceBackup} = command
+  if (!['load','undo','dismiss','reset','restore','dismiss-reset'].includes(action))
+    throw Error('Unknown Library action.')
+  if (confirmed !== action) return {result:{outcome:'cancelled'}}
   const {profile,identity} = systems.prepareBoundary({...ownedGame(lock),rom})
   const pair = ownedIndexesV2(lock)
-  const {snapshot} = slotPositionV2(lock,positions,'automatic',shown.revision,shown.automatic)
-  if (identity.buildId !== positions.destination ||
-      !isDeepStrictEqual(pair.current.preReset,shown.preReset?.ref ?? null))
-    throw Error('Review the restart position again.')
-  const selection = {rom,copyTo,replaceBackup}
-  resetSlotsV2(pair.current,selection)
+  const index = pair?.current
+  if (!index?.automatic.ref || identity.buildId !== positions.destination || index.revision !== shown.revision ||
+      !isDeepStrictEqual(index.automatic.ref,shown.automatic) ||
+      !isDeepStrictEqual(index.undo,shown.undo && shown.undo.ref) ||
+      !isDeepStrictEqual(index.preReset,shown.preReset && shown.preReset.ref) ||
+      !Array.isArray(shown.slots) || shown.slots.length !== index.slots.length ||
+      !isDeepStrictEqual(index.slots,shown.slots.map(slot =>
+        slot && {ref:slot.ref,name:slot.name,locked:slot.locked})))
+    throw Object.assign(Error('Review the saved positions again.'),{code:'ESTALE'})
+  if ((action === 'load' ? !Number.isInteger(number) : number !== undefined) ||
+      (action !== 'reset' && (copyTo !== undefined || replaceBackup !== undefined)))
+    throw Error('Invalid Library action.')
+  const pin = action === 'undo' || action === 'dismiss' ? 'undo' : 'preReset'
+  const selected = number === undefined ? shown[pin] : shown.slots[number - 1]
+  if (selected?.damaged || selected?.incompatible || (!selected && action !== 'reset'))
+    throw Error('Unavailable saved position.')
+  const capturedAt = selected?.capturedAt
+  if (action === 'reset') resetSlotsV2(index,{copyTo,replaceBackup})
   const writer = saveWriterV2(lock,{positions})
   const state = writer.status()
   const verify = trialService(run,state.session,() => writer.status().branch,systems)
+  const slots = slotServiceV2({lock,writer,positions,verify})
+  const list = await slots.run({action:'read'})
+  const checked = number === undefined ? list[pin] : list.slots?.[number - 1]
+  if (list.status !== 'ready' || !isDeepStrictEqual(ownedIndexesV2(lock),pair) ||
+      (capturedAt !== undefined && capturedAt !== checked?.capturedAt))
+    throw Object.assign(Error('Save slots changed.'),{code:'ESTALE'})
+  if (checked?.damaged || checked?.incompatible) throw Error('Unavailable saved position.')
+  const original = positions.read(lock.dir,index)
+  const request = {action,confirmed,number,copyTo,replaceBackup,rom,revision:index.revision,stamp:list.stamp}
+  const id = randomBytes(16).toString('hex')
+  let reply = await slots.run(request)
+  if (action === 'dismiss' || action === 'dismiss-reset') {
+    // Metadata edits own their barrier and retry only an outstanding publication.
+    function result() {
+      const {session,branch,revision,sequence} = writer.status()
+      const ticket = {session,branch,revision,sequence,operation:action,id}
+      if (reply.status === 'uncertain') return {...ticket,outcome:'uncertain'}
+      const committed = reply.status === 'committed'
+      const expected = committed ? {current:{...index,revision,[pin]:null},previous:index} : pair
+      if (!isDeepStrictEqual(ownedIndexesV2(lock),expected)) throw Error('Stale dismissal.')
+      const {ref,manifest} = original
+      const {frameNumber,activeMs} = manifest
+      return {...ticket,outcome:committed ? 'completed' : 'rolled-back',ref,manifest,
+        position:{frameNumber,activeMs,snapshot:generationSnapshot(original,ref)}}
+    }
+    return {result:result(),async retry() {
+      if (reply.status === 'uncertain') reply = await slots.run({action:'retry'})
+      return result()
+    }}
+  }
+  if (reply.status !== 'prepared') throw Error('Unavailable saved position.')
   const change = transitionServiceV2(lock,writer,positions,{
     aspect:profile.aspect, present,
-    prepare({base}) {
-      if (!isDeepStrictEqual(ownedIndexesV2(lock),pair)) throw Error('Restart position changed.')
-      return prepareResetV2(lock,positions,verify,base,snapshot,selection)
+    async prepare({base}) {
+      if (!isDeepStrictEqual(ownedIndexesV2(lock),pair)) throw Error('Saved positions changed.')
+      return preparePositionV2(lock,positions,verify,base,generationSnapshot(original,original.ref),
+        {...request,target:number ?? pin},'restore')
     }
   })
   change.checkBarrier()
   const barrier = await writer.submit({...state,kind:'barrier',sequence:state.sequence + 1})
   change.freeze()
-  const ticket = {...barrier,operation:'reset',id:randomBytes(16).toString('hex')}
+  const ticket = {...barrier,operation:action,id}
   return {result:await change.run(ticket), retry:() => change.run(ticket,true)}
 }
 

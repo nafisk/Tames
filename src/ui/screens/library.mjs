@@ -1,6 +1,7 @@
 import {textField} from '../field.mjs'
 import {menu} from '../menu.mjs'
 import {libraryDecision} from '../decision.mjs'
+import {libraryPositionMenu} from './slots.mjs'
 
 const consoleTitles = {gba:'Game Boy Advance', gbc:'Game Boy Color', gb:'Game Boy'}
 const paint = {kind:'paint'}
@@ -282,8 +283,28 @@ const sorts = [
 ]
 
 // The candidate controller supplies a snapshot query and a lease-backed writer.
+function positions(preview) {
+  const {kind,verb} = libraryDecision(preview)
+  if (verb !== 'Resume' && kind !== 'saves') return []
+  const list = []
+  if (preview.ref) list.push({target:'automatic',label:'Automatic',verb:'Resume'})
+  for (const [i,slot] of (preview.slots ?? []).slice(0,4).entries()) {
+    if (!slot) continue
+    const label = 'Slot '+(i+1)+(slot.locked ? ' (locked)' : '')+(slot.name ? ' · '+slot.name : '')
+    list.push({target:i+1,label,verb:slot.damaged ? 'Recover' : slot.incompatible ? 'Details' : 'Load'})
+  }
+  // These operations are separate from the five positions. A manual-only
+  // game must first load a slot to establish an automatic position.
+  if (preview.ref) {
+    if (preview.undo) list.push({target:'undo',label:'Undo Load',verb:preview.undo.incompatible ? 'Details' : 'Review'})
+    if (preview.preReset) list.push({target:'preReset',label:'Before Start fresh',verb:preview.preReset.incompatible ? 'Details' : 'Review'})
+    if (!preview.preReset?.incompatible) list.push({target:'reset',label:'Start fresh',verb:'Review'})
+  }
+  return list
+}
+
 export function libraryV2({system, query, rememberView, selected, search, back = 'console',
-  read, tagFor = row => row.key, changed = () => {}, locate, flags = {},
+  read, tagFor = row => row.key, changed = () => {}, locate, flags = {}, notice:initialNotice,
   unavailable = 'The emulator is unavailable. Run npm run core and try again.'}) {
   let {rows, sort, index, scroll} = query({selectedKey:selected})
   let field = search ? textField('', 256) : undefined
@@ -293,10 +314,28 @@ export function libraryV2({system, query, rememberView, selected, search, back =
   let saved = {sort, selectedKey:key(), scroll}
 
   let preview, request, notice, closed = false
+  let branch, prompt
+  function collapse() {
+    branch = prompt = undefined
+    notice = undefined
+    return paint
+  }
+  function expand(first = false) {
+    const children = positions(preview)
+    if (!children.length || (field && !first)) return
+    if (field) {
+      field = undefined
+      count = anchor.count
+      refresh(sort,anchor.scroll)
+    }
+    branch = {children,offset:first ? 1 : 0,top:scroll}
+    return paint
+  }
   function inspect(force = false, retry = true) {
     const row = rows[index]
     if (closed || !read || (!force && request && request.key === key())) return
     request?.controller.abort()
+    collapse()
     preview = notice = request = undefined
     if (!row) return
     const job = request = {key:row.key,controller:new AbortController()}
@@ -321,6 +360,7 @@ export function libraryV2({system, query, rememberView, selected, search, back =
     })()
   }
   inspect()
+  notice = initialNotice
 
   async function select() {
     const row = rows[index], job = request
@@ -328,9 +368,31 @@ export function libraryV2({system, query, rememberView, selected, search, back =
     if (!kind || !row || !job) return
     if (kind === 'retry') { inspect(true); return paint }
     if (kind === 'details') { notice = unavailable; return paint }
+    const child = branch?.children[branch.offset-1]
+    if (child?.verb === 'Details') {
+      notice = 'This position needs its original emulator build.'
+      return paint
+    }
     await remember()
     if (closed || request !== job || warning) return paint
     if (job.tag !== tagFor(row)) { inspect(true); return paint }
+    if (child && child.target !== 'automatic') {
+      const {revision,ref:automatic,slots,undo,preReset} = preview
+      const shown = {revision,automatic,slots,undo,preReset}
+      const send = command => {
+        prompt = undefined
+        if (closed || request !== job) return
+        if (job.tag !== tagFor(row)) { inspect(true); return paint }
+        return {kind:'position',entry:row,shown,command}
+      }
+      if (child.verb === 'Recover') return send({action:'recover',number:child.target})
+      prompt = libraryPositionMenu(shown,child.target,send,() => {
+        prompt = undefined
+        return paint
+      })
+      return paint
+    }
+    if (kind === 'saves') return expand(true)
     if (kind === 'locate' && locate) return locate(row)
     if (kind === 'play') return {kind, id:row.game.system + ':' + row.game.digest, flags,
       revision:preview.revision, ref:preview.ref}
@@ -376,12 +438,19 @@ export function libraryV2({system, query, rememberView, selected, search, back =
 
   async function handle(command) {
     if (closed || !command) return
+    if (prompt) {
+      const result = await prompt.handle(command)
+      if (!result?.handle) return result
+      prompt = result
+      return paint
+    }
     if (choices) {
       if (command.type !== 'cancel') return choices.handle(command)
       choices = undefined
       return paint
     }
     if (command.type === 'cancel') {
+      if (branch) return collapse()
       if (field) {
         field = undefined
         count = anchor.count
@@ -393,9 +462,21 @@ export function libraryV2({system, query, rememberView, selected, search, back =
     if (field && !['up','down','pageup','pagedown','return'].includes(name) &&
         field.handle(command) !== undefined) return refresh()
     if (command.type !== 'ui' || ctrl || meta) return
+    if (name === 'right' && !branch && !command.repeated) return expand()
+    if (branch) {
+      if (name === 'left') return collapse()
+      const offset = branch.offset + (name === 'down' ? 1 : name === 'up' ? -1 : 0)
+      if (offset !== branch.offset && offset >= 0 && offset <= branch.children.length) {
+        warning = notice = undefined
+        branch.offset = offset
+        return paint
+      }
+      if ((name === 'down' && index === rows.length-1) || (name === 'up' && index === 0)) return
+    }
     const move = {up:index-1, down:index+1, pageup:index-count, pagedown:index+count, home:0, end:rows.length-1}
     if (rows.length && Object.hasOwn(move, name)) {
       warning = undefined
+      collapse()
       index = Math.max(0, Math.min(rows.length - 1, move[name]))
       scroll = Math.min(index, Math.max(scroll, index - count + 1))
       inspect()
@@ -409,12 +490,14 @@ export function libraryV2({system, query, rememberView, selected, search, back =
     if (name === 'return' && rows.length) return select()
     if (field) return
     if (name === '/') {
+      collapse()
       warning = undefined
       anchor = {selectedKey:key(), scroll, count}
       field = textField('', 256)
       return paint
     }
     if (name === 's') {
+      collapse()
       choices = menu('sort', {
         title:'Sort games', items:sorts, selected:sorts.findIndex(item => item.id === sort),
         footer:[{key:'Enter', label:'Choose'}, {key:'Esc', label:'Cancel'}]
@@ -430,6 +513,7 @@ export function libraryV2({system, query, rememberView, selected, search, back =
   }
 
   function model() {
+    if (prompt) return prompt.model
     if (choices) return choices.model
     const radius = Math.max(64, count)
     const start = Math.max(0, index - radius)
@@ -440,22 +524,33 @@ export function libraryV2({system, query, rememberView, selected, search, back =
     const action = row ? libraryDecision(preview) : !field ? {verb:'Add'} : {}
     if (row) items[index-start].action = action.label
     else if (!field) items.push({label:'+ Add game', accent:true})
-    const frame = (action.verb === 'Resume' || action.kind === 'saves') && preview.frame
+    const child = branch?.children[branch.offset-1]
+    if (branch) {
+      const firstAction = branch.children.findIndex(({target}) => ['undo','preReset','reset'].includes(target))
+      const nested = branch.children.map(({target,label,verb},i) => ({
+        label:'  '+label,action:verb,target,groupBreak:i === firstAction
+      }))
+      items.splice(index-start+1,0,...nested)
+    }
+    const frame = (!child || child.target === 'automatic') &&
+      (action.verb === 'Resume' || action.kind === 'saves') && preview.frame
     const aside = frame ? {art:'frame',frame,
       label:'Saved '+new Date(frame.capturedAt).toISOString().slice(0,16).replace('T',' ')+' UTC',
       duration:'Played '+formatPlayTime(frame.activeMs)}
       : action.verb === 'Play' ? {art:'cartGBA'} : undefined
-    const enter = action.verb && {key:'Enter',label:action.verb}
-    const exit = {key:'Esc',label:field ? 'Clear search' : 'Back'}
+    const enter = action.verb && {key:'Enter',label:child?.verb ?? action.verb}
+    const exit = {key:'Esc',label:branch ? 'Close' : field ? 'Clear search' : 'Back'}
+    const toggle = branch ? {key:'←',label:'Close'} : !field && positions(preview).length ? {key:'→',label:'Saves'} : undefined
     const footer = warning ? [{key:'Enter', label:'Retry'}, {key:'Esc', label:'Leave anyway'}] :
-      [enter, ...(!field && row ? [{key:'A',label:'Add'},{key:'S',label:'Sort'},{key:'/',label:'Search'}] : []),exit].filter(Boolean)
+      [enter, toggle, ...(!field && row && !child ? [{key:'A',label:'Add'},{key:'S',label:'Sort'},{key:'/',label:'Search'}] : []),exit].filter(Boolean)
     return {
       title:consoleTitles[system] ?? system.toUpperCase(),
       kickerRight:sorts.find(item => item.id === sort).label, warning,
-      items, itemOffset:start, total:rows.length || items.length, selected:Math.max(0, index), top:scroll,
+      items, itemOffset:start, total:(rows.length || items.length) + (branch?.children.length ?? 0),
+      selected:Math.max(0, index) + (branch?.offset ?? 0), top:branch?.top ?? scroll,
       subtitle:!rows.length ? (field ? 'No matching games' : 'Choose a .'+system+' file.') : undefined,
       field:field?.cursor, placeholder:'Filter games…',
-      aside, notice, footer, shortcuts:{full:footer,short:warning ? footer : [enter,exit].filter(Boolean)}
+      aside, notice, footer, shortcuts:{full:footer,short:warning ? footer : [enter,toggle,exit].filter(Boolean)}
     }
   }
 
@@ -463,12 +558,14 @@ export function libraryV2({system, query, rememberView, selected, search, back =
     screen:'library', system, handle, remember,
     get ready() { return request?.ready },
     close() { closed = true; request?.controller.abort() },
-    get owner() { return field ? 'field' : 'menu' },
+    get owner() { return prompt?.owner ?? (field ? 'field' : 'menu') },
     get selected() { return key() },
     get model() { return model() },
     painted(result) {
+      if (prompt) return prompt.painted?.(result)
       if (choices) return choices.painted(result)
       if (result.visible && result.accepts) {
+        if (branch) { branch.top = result.top; return }
         // A layout clamp alone must not overwrite another terminal's view.
         if (!field && unchanged(key(), scroll)) saved = {...saved, scroll:result.top}
         scroll = result.top

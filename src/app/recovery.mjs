@@ -7,6 +7,9 @@ import {generationSnapshot} from '../contracts/snapshot.mjs'
 import {resolveSystem, verifyBoundary} from '../systems/registry.mjs'
 import {checkPrivateDirectory} from '../data/files.mjs'
 import {gameKey} from '../data/library/catalog-records.mjs'
+import {peekCatalogV2} from '../data/library/catalog.mjs'
+import {changeFromLibraryV2} from '../data/launch.mjs'
+import {recoverSlotV2} from '../data/storage/slot-service.mjs'
 import {pastedPath} from '../data/library/import.mjs'
 import {preparedRoot} from '../data/root.mjs'
 import {sessionParts} from '../data/session.mjs'
@@ -20,11 +23,12 @@ import {historyRecoveryV2, recoveryFailure, recoveryOptions, restoreEarlier} fro
 import {backupGame,prepareAdoption} from '../data/storage/portable.mjs'
 import {boundaryIdentity, checkBoundary, checkGame} from '../contracts/records.mjs'
 import {pathField} from '../ui/decision.mjs'
-import {candidateRecoveryMenu} from '../ui/screens/recovery.mjs'
+import {candidateRecoveryMenu,slotRecoveryMenu} from '../ui/screens/recovery.mjs'
+import {menu} from '../ui/menu.mjs'
 
 // Private candidate only. Inspection must never initialize a root, upgrade
 // an older game or create a missing session lock.
-export async function candidateRecovery({root, entry, systems, run, present, back, inspectOnly = false}) {
+async function existingSave(root, entry, systems) {
   const game = Object.freeze({...entry.game})
   const {path} = entry
   const {profile,defaultBuild} = systems.resolve(game.system)
@@ -42,6 +46,69 @@ export async function candidateRecovery({root, entry, systems, run, present, bac
       checkGame(file.identity, game)
       return file.rom
     }
+    return {lock,game,path,profile,defaultBuild,readRom,close}
+  } catch (error) {
+    close()
+    throw error
+  }
+}
+
+// Keep ownership across recovery prompts and uncertain retries. A launch
+// takes the game back only after the selected change has been resolved.
+export async function candidatePosition({entry,shown,command}, {root,systems,run,present,flags}) {
+  const key = gameKey(entry.game)
+  const library = notice => ({kind:'library',system:entry.game.system,selected:key,notice})
+  if (command.action === 'load' && !shown.automatic) {
+    if (command.confirmed !== 'load') return library()
+    return {kind:'slot',key,slot:command.number,expectedRevision:shown.revision,confirmed:'load',flags}
+  }
+  const {lock,defaultBuild,readRom,close} = await existingSave(root,entry,systems)
+  try {
+    const current = peekCatalogV2(root).entries.find(row => gameKey(row.game) === key)
+    if (!current || current.hidden || current.path !== entry.path || current.visibility !== entry.visibility)
+      throw Error('Review this game again.')
+    const positions = positionReader(defaultBuild)
+    const rom = readRom()
+    if (command.action === 'recover') {
+      const number = command.number
+      const slot = {...shown.slots[number-1],number}
+      const actions = recoverSlotV2(lock,positions,{number,revision:shown.revision,ref:slot.ref})
+      return Object.assign(slotRecoveryMenu({slot,actions,
+        pathField:options => pathField({...options,parse:pastedPath}),
+        refresh(message) { close(); return library(message) }, back:'library'
+      }),{close})
+    }
+    const change = await changeFromLibraryV2(lock,positions,{shown,command,systems,rom,run,
+      async present(picture) {
+        readRom()
+        const receipt = await present(picture)
+        readRom()
+        return receipt
+      }})
+    function finish(result) {
+      if (result.outcome === 'uncertain') {
+        const page = menu('slot-retry',{title:'Check save',failed:true,
+          warning:'Save unconfirmed. Retry before leaving.',items:[{id:'retry',label:'Retry'}]},
+          {select:async () => finish(await change.retry())})
+        const handle = page.handle
+        return Object.assign(page,{close,handle:cmd => cmd?.type === 'cancel' ? undefined : handle(cmd)})
+      }
+      close()
+      if (result.outcome !== 'completed') return library('Review the current saves before trying again.')
+      if (command.action.startsWith('dismiss')) return library()
+      return {kind:'play',id:entry.game.system+':'+entry.game.digest,
+        ref:result.ref,revision:result.revision,flags}
+    }
+    return finish(change.result)
+  } catch (error) {
+    close()
+    throw error
+  }
+}
+
+export async function candidateRecovery({root, entry, systems, run, present, back, inspectOnly = false}) {
+  const {lock,game,path,profile,defaultBuild,readRom,close} = await existingSave(root,entry,systems)
+  try {
     // A late v1 index or an unavailable trial can never authorize a write.
     let report
     if (classifyIndexes(lock).usable) report = {reason:'lost-indexes',

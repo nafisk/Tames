@@ -1,7 +1,7 @@
 import {basename, extname} from 'node:path'
 import {capability} from '../systems/adapter.mjs'
 import {openFailure, recoveryFailure} from '../data/storage/recovery.mjs'
-import {recoveryOwner} from './recovery.mjs'
+import {candidatePosition, recoveryOwner} from './recovery.mjs'
 import {videoOptions} from './launch.mjs'
 import {checkSetup, settingsMenu} from './preferences.mjs'
 import {playScreen} from '../ui/screens/play.mjs'
@@ -197,6 +197,7 @@ export function navigation({root = home, flags, context, open, changed, refresh,
       case 'repair-library': return destination(await repairFromMenu({...options(), back: repairBack}))
       case 'library':
       case 'search': {
+        if (owner?.close) await dispose()
         if (action.system) selection.choose(action.system)
         const result = await openMenu({kind:'library'}, options())
         selection.remember(action.selected)
@@ -218,6 +219,18 @@ export function navigation({root = home, flags, context, open, changed, refresh,
           back: 'library'
         })
       case 'open': return picker('open', {...options(), back: from?.screen === 'library' ? 'library' : parent(), launch: request => launch(request)})
+      case 'position': {
+        if (play || !pages.positions) return browse({}, {notice:'Return home before changing positions.'})
+        await dispose()
+        try {
+          const result = await candidatePosition(action,{root,flags,...pages.positions})
+          if (result.handle) return owner = result
+          return route(result)
+        } catch {
+          return route({kind:'library',selected:action.entry.key,notice:'Could not verify the position. Check the saves again.'})
+        }
+      }
+      case 'slot':
       case 'play':
       case 'demo': return launch({...action, flags})
       case 'recovery':

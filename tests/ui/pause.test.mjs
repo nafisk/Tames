@@ -4,7 +4,9 @@ import {parseKeypress} from '@opentui/core'
 import {bindings} from '../../src/ui/controls/bindings.mjs'
 import {inputFocus} from '../../src/ui/controls/focus.mjs'
 import {layout} from '../../src/ui/layouts/layout.mjs'
+import {menuShortcuts} from '../../src/ui/menu.mjs'
 import {candidatePauseMenu, pauseMenu} from '../../src/ui/screens/pause.mjs'
+import {candidateSlotsMenu, libraryPositionMenu} from '../../src/ui/screens/slots.mjs'
 
 const compact = {columns:64, rows:20}
 const keys = bindings({actual:{bindings:{statusRow:'h', detach:'ctrl+d'}}})
@@ -138,5 +140,119 @@ test('without checkpoints both destinations require a visible loss confirmation 
     confirmation.handle(tap({name:'down'}))
     paint(confirmation)
     assert.equal((await confirmation.handle(tap(key('\r')))).kind, kind)
+  }
+})
+
+function compactMenu(page) {
+  const {model, screen} = page
+  const result = layout({...model, shortcuts:menuShortcuts(screen, model)}, compact)
+  assert.ok(result.accepts)
+  assert.equal(result.count, model.items.length)
+  const text = result.plain.join(' ').replace(/\s+/g, ' ')
+  assert.doesNotMatch(text, /…|Invalid Date|Enlarge/)
+  if (page.owner === 'confirm') {
+    assert.match(result.plain[result.selectedRow], /Cancel/)
+    assert.match(text, /Enter Cancel · Esc Cancel/)
+  }
+  return text
+}
+
+const press = (page, name) => page.handle({type:'ui', key:{name}})
+const escape = page => page.handle({type:'cancel'})
+function accept(page) {
+  assert.equal(page.owner, 'confirm')
+  compactMenu(page)
+  press(page, 'end')
+  return press(page, 'return')
+}
+
+function positions() {
+  const prior = {ref:{id:'prior'}, capturedAt:Date.UTC(2026,6,9,15,20)}
+  const state = {revision:8, automatic:{id:'now'}, preReset:prior, undo:{...prior, ref:{id:'undo'}},
+    slots:[null, {...prior, name:'Pier', locked:true}, null, null]}
+  const calls = []
+  const back = {kind:'library'}
+  const open = target => libraryPositionMenu(state, target, command => {
+    calls.push(command)
+    return {kind:'done'}
+  }, () => back)
+  return {state, open, calls, back}
+}
+
+test('Library load confirms the numbered slot even when locked and distinguishes the first automatic save', async () => {
+  const {state, open, calls, back} = positions()
+  state.slots[1].name = 'x'.repeat(128)
+  assert.match(compactMenu(open(2)), /Load Slot 2\?.*replaces the previous undo/)
+  assert.equal(await escape(open(2)), back)
+  state.automatic = null
+  assert.equal(open('reset'), back)
+  delete state.slots[1].capturedAt
+  assert.match(compactMenu(open(2)), /automatic position.*Undo Load stay intact/)
+  assert.equal(await press(open(2), 'return'), back)
+  assert.deepEqual(calls, [])
+  assert.equal((await accept(open(2))).kind, 'done')
+  assert.deepEqual(calls, [{action:'load', confirmed:'load', number:2}])
+})
+
+test('empty, damaged and incompatible Library slots cannot request a load', () => {
+  const {state, open, calls, back} = positions()
+  state.slots[2] = {...state.slots[1], damaged:true}
+  state.slots[3] = {...state.slots[1], incompatible:true}
+  for (const number of [1,3,4]) assert.equal(open(number), back)
+  assert.deepEqual(calls, [])
+})
+
+test('Library undo and reset backups review both actions and cancel one level at a time', async () => {
+  for (const [target, action, move] of [['undo','undo','home'], ['undo','dismiss','end'],
+    ['preReset','restore','home'], ['preReset','dismiss-reset','end']]) {
+    const {open, calls, back} = positions()
+    const page = open(target)
+    assert.match(compactMenu(page), /Enter Review · Esc Back/)
+    press(page, move)
+    const decision = press(page, 'return')
+    compactMenu(decision)
+    const previous = await escape(decision)
+    assert.equal(escape(previous), back)
+    assert.deepEqual(calls, [])
+    await accept(press(page, 'return'))
+    assert.deepEqual(calls, [{action, confirmed:action}])
+  }
+})
+
+test('Library Start fresh offers only empty destinations and confirms the copy or replacement', async () => {
+  const {state, open, calls, back} = positions()
+  const page = open('reset')
+  assert.match(compactMenu(page), /keeps your in-game saves.*automatic position replaces the backup/)
+  assert.deepEqual(page.model.items.map(item => item.id), ['cancel',1,3,4,'replace'])
+  assert.equal(press(page, 'return'), back)
+  press(page, 'down')
+  const previous = await escape(press(page, 'return'))
+  assert.equal(escape(previous), back)
+  assert.deepEqual(calls, [])
+  await accept(press(page, 'return'))
+  press(page, 'end')
+  await accept(press(page, 'return'))
+  state.preReset = null
+  await accept(open('reset'))
+  assert.deepEqual(calls, [{action:'reset', confirmed:'reset', copyTo:1},
+    {action:'reset', confirmed:'reset', replaceBackup:true}, {action:'reset', confirmed:'reset'}])
+})
+
+test('full Pause and Library prompts explain how to make room without offering a slot overwrite', async () => {
+  for (const locked of [true, false]) {
+    const {state, open, calls, back} = positions()
+    state.slots = [1,2,3,4].map(number => ({...state.slots[1], number, locked}))
+    const play = {support:{enabled:true},
+      slots:() => ({...state, status:'ready', stamp:'shown', automatic:{ref:state.automatic}})}
+    const list = await candidateSlotsMenu(play)
+    assert.match(compactMenu(list), locked ? /locked.*Unlock/ : /full.*unlocked slot.*Replace/)
+    for (const page of [await candidateSlotsMenu(play, {restart:true}), open('reset')]) {
+      assert.match(compactMenu(page), locked ? /locked.*Save slots.*unlock/ : /full.*Save slots.*Delete/)
+      assert.deepEqual(page.model.items.map(item => item.label), ['Cancel','Replace backup only'])
+    }
+    assert.equal(await escape(open('reset')), back)
+    assert.deepEqual(calls, [])
+    await accept(open('reset'))
+    assert.deepEqual(calls, [{action:'reset', confirmed:'reset', replaceBackup:true}])
   }
 })

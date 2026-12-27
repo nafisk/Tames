@@ -4,7 +4,7 @@ import {decision} from '../decision.mjs'
 
 const date=ms=>new Date(ms).toLocaleString()
 
-export function slotRecoveryMenu({slot, actions, pathField, refresh}) {
+export function slotRecoveryMenu({slot, actions, pathField, refresh, back = 'slots'}) {
   const title = 'Recover Slot ' + slot.number
   const run = async action => {
     try { await action() }
@@ -15,7 +15,7 @@ export function slotRecoveryMenu({slot, actions, pathField, refresh}) {
     description:'Choose a full checkpoint matching this save. Your automatic position stays in place.',
     items:[{id:'repair',label:'Repair from checkpoint'}, slot.locked ?
       {id:'unlock',label:'Unlock slot'} : {id:'archive',label:'Back up and clear slot'},
-      {id:'back',label:'Back'}]}, {back:'slots', select({id}) {
+      {id:'back',label:'Back'}]}, {back, select({id}) {
     if (id === 'back') return refresh()
     if (id === 'unlock') return decision({title,label:'Unlock slot',cancel:page,
       consequence:'Unlock Slot ' + slot.number + ' for recovery? This keeps the save in place.',

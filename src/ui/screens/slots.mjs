@@ -38,53 +38,92 @@ export function candidateSlotsMenu(play, options) {
   return openSlots(play, options, true)
 }
 
-function startFresh({slots,preReset},run) {
+function choices(screen,model,cancel,select) {
+  const page=menu(screen,model,{select})
+  const handle=page.handle
+  page.handle=command=>command?.type==='cancel'?cancel():handle(command)
+  return page
+}
+
+function startFresh({slots,preReset},run,cancel,position) {
   const title='Start fresh?'
-  const cancel=()=>({kind:'pause'})
   const reset=options=>run({action:'reset',confirmed:'reset',...options})
-  const kept='Restarting keeps your in-game saves. '
+  const kept='Restarting keeps your in-game saves. Your '+position+' position '
   if (!preReset) return decision({title,label:'Start fresh',cancel,accept:()=>reset(),
-    consequence:kept+'Your paused position will be saved as Before Start fresh.'})
+    consequence:kept+'will be saved as Before Start fresh.'})
 
   const aside=picture(preReset)
-  const warning=kept+'Your paused position replaces the backup from '+time(preReset)+'. '
-  const free=slots.filter(slot=>slot.ref===null && !slot.locked)
+  const warning=kept+'replaces the backup from '+time(preReset)+'. '
+  const free=slots.flatMap((slot,i)=>slot===null || (slot.ref===null && !slot.locked) ? [i+1] : [])
   if (!free.length) {
     const manage=slots.every(slot=>slot.locked)
-      ? 'All four slots are locked. Cancel and choose Save slots to unlock one.'
-      : 'All four slots are full. Cancel and choose Save slots to free one.'
+      ? 'All four slots are locked. To make room, cancel and open Save slots in Pause. Pick a slot to unlock.'
+      : 'All four slots are full. To make room, cancel and open Save slots in Pause. Choose Delete on an unlocked slot.'
     return decision({title,aside,label:'Replace backup only',cancel,
-      consequence:warning+manage+' Slots and Undo Load stay intact.',accept:()=>reset({replaceBackup:true})})
+      consequence:warning+manage+' Replacing the backup keeps all slots and Undo Load.',
+      accept:()=>reset({replaceBackup:true})})
   }
   function choose() {
-    return menu('restart',{title,aside,consequence:warning+'Choose an empty slot to keep a copy.',
-      items:[{id:'cancel',label:'Cancel'},...free.map(slot=>({id:slot.number,label:'Copy to '+label(slot)})),
+    return choices('restart',{title,aside,consequence:warning+'Choose an empty slot to keep a copy.',
+      items:[{id:'cancel',label:'Cancel'},...free.map(id=>({id,label:'Copy to Slot '+id})),
         {id:'replace',label:'Replace backup only'}],
-      hint:'Enter Choose    Esc Cancel'},{back:'pause',select({id}){
+      hint:'Enter Choose    Esc Cancel'},cancel,({id})=>{
         if (id==='cancel') return cancel()
         if (id==='replace') return decision({title,aside,label:'Replace backup only',cancel:choose,
           consequence:warning+'No copy will be kept. Slots and Undo Load stay intact.',
           accept:()=>reset({replaceBackup:true})})
         return decision({title,aside,label:'Copy and start fresh',cancel:choose,
           consequence:warning+'Copy that backup to Slot '+id+' first.',accept:()=>reset({copyTo:id})})
-      }})
+      })
   }
   return choose()
 }
 
-function beforeStartFresh(slot,run) {
-  const title='Before Start fresh', subtitle=time(slot), aside=picture(slot)
+function confirmUndo(slot,id,run,cancel) {
+  return decision({title:'Undo Load',aside:picture(slot),
+    consequence:id==='undo'?'Return to '+time(slot)+' and clear Undo Load.':
+      'Give up the option to return to '+time(slot)+'. Your current position stays intact.',
+    label:id==='undo'?'Undo Load':'Dismiss undo',cancel,accept:()=>run({action:id,confirmed:id})})
+}
+
+function backupMenu(target,slot,run,cancel) {
+  const undo=target==='undo', subtitle=time(slot), aside=picture(slot)
+  const title=undo?'Undo Load':'Before Start fresh'
+  const items=undo ? [{id:'undo',label:'Undo Load'},{id:'dismiss',label:'Dismiss undo'}]
+    : [{id:'restore',label:'Restore'},{id:'dismiss-reset',label:'Dismiss'}]
   function choose() {
-    return menu('preReset',{title,subtitle,aside,hint:'Enter Choose    Esc Back',
-      items:[{id:'restore',label:'Restore'},{id:'dismiss-reset',label:'Dismiss'}]},
-      {back:'slots',select({id,label}){
-        return decision({title,label,aside,cancel:choose,accept:()=>run({action:id,confirmed:id}),
-          consequence:id==='restore'
-            ? 'Restore the position, in-game saves and clock from '+subtitle+'. This uses the backup. Undo Load is unchanged.'
-            : 'Dismiss only the backup from '+subtitle+'. Your current position, slots and Undo Load stay intact.'})
-      }})
+    return choices(target,{title,subtitle,aside,items,
+      footer:[{key:'Enter',label:'Review'},{key:'Esc',label:'Back'}]},cancel,({id,label})=>{
+      if (undo) return confirmUndo(slot,id,run,choose)
+      return decision({title,label,aside,cancel:choose,accept:()=>run({action:id,confirmed:id}),
+        consequence:id==='restore'
+          ? 'Restore the position, in-game saves and clock from '+subtitle+'. This uses the backup. Undo Load is unchanged.'
+          : 'Dismiss only the backup from '+subtitle+'. Your current position, slots and Undo Load stay intact.'})
+    })
   }
   return choose()
+}
+
+function confirmLoad(slot,run,cancel,automatic) {
+  const {number}=slot
+  const source=label(slot)+(slot.capturedAt==null?'':' · '+time(slot))
+  return decision({title:'Load Slot '+number+'?',label:'Load',aside:picture(slot),cancel,
+    consequence:source+'. '+(automatic
+      ? 'Undo Load keeps the position you leave and replaces the previous undo.'
+      : 'Make this your automatic position. The slot and Undo Load stay intact.'),
+    accept:()=>run({action:'load',number,confirmed:'load'})})
+}
+
+export function libraryPositionMenu(state,target,run,cancel) {
+  if (target==='reset') {
+    if (!state.automatic || state.preReset?.incompatible) return cancel()
+    return startFresh(state,run,cancel,'automatic')
+  }
+  const backup=target==='undo' || target==='preReset'
+  const slot=backup ? state[target] : Number.isInteger(target) && state.slots[target-1]
+  if (!slot?.ref || slot.damaged || slot.incompatible) return cancel()
+  if (backup) return backupMenu(target,slot,run,cancel)
+  return confirmLoad({...slot,number:target},run,cancel,state.automatic)
 }
 
 async function openSlots(play,{selected,warning,pathField,recover,restart}={},candidate) {
@@ -146,6 +185,7 @@ async function openSlots(play,{selected,warning,pathField,recover,restart}={},ca
       ...(slot.requiresUpgrade && {warning:'Loading keeps the original slot and opens a compatible copy.'}),
       hint:'Enter Choose    Esc Back'},{
       back:'slots',select({id:action}){
+        if (candidate && action==='load') return confirmLoad(slot,run,back,true)
         if (action==='rename') return nameField(slot,name=>run({action,number,name}),back)
         if (messages[action]) return decision({title:label(slot),aside:picture(slot),
           consequence:'Slot '+number+' · '+time(slot)+'. '+messages[action],
@@ -153,9 +193,11 @@ async function openSlots(play,{selected,warning,pathField,recover,restart}={},ca
         return run({action,number})
       }})
   }
-  if (candidate && restart) return startFresh(state,run)
-  if (candidate && state.slots.every(slot=>slot.locked))
-    warning??='All four slots are locked. Choose a slot and select Unlock before replacing it.'
+  if (candidate && restart) return startFresh(state,run,()=>({kind:'pause'}),'paused')
+  if (candidate && state.slots.every(slot=>slot.ref))
+    warning??=state.slots.every(slot=>slot.locked)
+      ? 'All four slots are locked. Open a slot and select Unlock before Replace or Delete.'
+      : 'All four slots are full. Open an unlocked slot and select Replace or Delete.'
   const items=state.slots.map(slot=>({id:slot.number,label:label(slot),slot,
     action:slot.damaged?'Recover':slot.incompatible?'Unavailable':!slot.ref?'Empty':slot.locked?'Locked':'Saved'}))
   items.push({id:'auto',label:'Automatic progress',action:'View',slot:state.automatic})
@@ -178,15 +220,12 @@ async function openSlots(play,{selected,warning,pathField,recover,restart}={},ca
       }
       if (slot?.incompatible)
         return refresh('Open this position in its original build. No saves were changed.')
-      if (id==='preReset') return beforeStartFresh(slot,run)
+      if (id==='preReset') return backupMenu(id,slot,run,()=>({kind:'slots'}))
       if (id==='auto') return menu('automatic',{title:'Automatic progress',aside:picture(slot),
         description:slot?'Saved '+time(slot)+'. Updated during play and on detach.':'No automatic save yet.',
         items:[{id:'slots',label:'Back'}]},{back:'slots'})
       if (id==='portable') return portableMenu({play,state,run,back,pathField})
-      if (id==='undo' || id==='dismiss') return decision({title:'Undo Load',aside:picture(state.undo),
-        consequence:id==='undo'?'Return to '+time(state.undo)+' and clear Undo Load.':
-          'Keep playing here and give up the option to return to '+time(state.undo)+'.',
-        label:id==='undo'?'Undo Load':'Dismiss undo',cancel:back,accept:()=>run({action:id,confirmed:id})})
+      if (id==='undo' || id==='dismiss') return confirmUndo(state.undo,id,run,back)
       return slot.ref?actions(slot):nameField(slot,name=>run({action:'save',number:id,name}),back)
     }})
 }
