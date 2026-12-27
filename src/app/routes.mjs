@@ -123,6 +123,7 @@ export function navigation({root = home, flags, context, open, changed, refresh,
   async function launch(request, selection) {
     pending = request
     const result = await open(request, selection)
+    if (result.screen === 'open' && request.archive) return browse({}, {notice:result.message})
     if (result.screen === 'open') return result
     return destination(result)
   }
@@ -237,6 +238,8 @@ export function navigation({root = home, flags, context, open, changed, refresh,
           return route({kind:'library',selected:action.entry.key,notice:'Could not verify the position. Check the saves again.'})
         }
       }
+      case 'archive':
+        return launch({kind:'open',path:action.archive.path,archive:action.archive,flags})
       case 'slot':
       case 'play':
       case 'demo': return launch({...action, flags})

@@ -6,7 +6,11 @@ import {openSettingsV2} from './settings-writer.mjs'
 import {openSettings} from './settings.mjs'
 import {gameKey, peekCatalog, peekCatalogV2, readCatalog} from './library/catalog.mjs'
 import {verifyUnmigratedFence, verifyBarrier, checkLegacyInputs, legacyInputs} from './upgrade/legacy.mjs'
-import {reserveOrder, recordActivity, reserveOrderV2, recordActivityV2, finishTargetV1, finishTargetV2} from './library/activity.mjs'
+import {reserveOrder, recordActivity, reserveOrderV2, reserveInCatalog, recordActivityV2, finishTargetV1, finishTargetV2} from './library/activity.mjs'
+import {addImportedGame} from './library/import.mjs'
+import {displayNameForPath, managedRomPath, stageManagedImport} from './library/managed.mjs'
+import {sourceGuard} from './library/source.mjs'
+import {readArchive} from './library/selection.mjs'
 import {repairLibrary as repair, rebuildRecents as rebuild, repairPlayedGame} from './library/repair.mjs'
 import {readActivity, recordOpen, recordOpenV2} from './storage/activity.mjs'
 import {activityForVisibility, classifyIndexes, ownedIndexesV2, retryPublication} from './storage/index.mjs'
@@ -298,9 +302,37 @@ export async function changeFromLibraryV2(lock, positions, {shown, command, syst
 // Called only by the v2 worker, after it owns this game. The host checks the
 // complete first-frame receipt before it sends present. Closing the worker
 // without presenting abandons the reservation without publishing activity.
+// Check the archive again under game ownership. Until a picture is accepted
+// there is no catalog reservation, staged file or journal to undo.
+async function prepareArchive(lease,lock,route,fresh) {
+  const game = ownedGame(lock)
+  const key = gameKey(game)
+  const path = managedRomPath(lease.dir,game)
+  if (!route.direct || route.path !== path) throw Object.assign(Error('Invalid destination.'),{code:'EIDENTITY'})
+  const checkSource = sourceGuard(route.archive.path)
+  const file = await readArchive(route.archive)
+  checkGame(file.game,game)
+  const catalog = peekCatalogV2(lease.dir)
+  const prior = catalog.entries.find(row => gameKey(row.game) === key)
+  if (prior?.hidden) throw Object.assign(Error('Add the game again.'),{code:'EHIDDEN'})
+  if (fresh && (prior?.activity || prior?.legacy)) throw Object.assign(Error('Missing checkpoint.'),{code:'EMISSINGCHECKPOINT'})
+  const title = displayNameForPath(file.name) || game.digest.slice(0,8)
+  return () => {
+    checkSource()
+    const staged = stageManagedImport(lease,lock,file,{expectedRevision:catalog.revision,checkSource})
+    let ticket
+    staged.publish((data,fields) => {
+      addImportedGame(data,fields,title,false)
+      ticket = reserveInCatalog(data,key,{path,direct:true,fresh})
+    })
+    return ticket
+  }
+}
+
 export async function prepareLaunchV2(lease, lock, positions, route, report) {
   const game = ownedGame(lock)
-  const file = route.demo ? null : profileFor(game.system).probe(route.path)
+  let archive = route.archive && await prepareArchive(lease,lock,route,report.reason === 'new')
+  const file = route.demo || archive ? null : profileFor(game.system).probe(route.path)
   if (file) checkGame(file.identity, game)
   if (route.resume && report.reason !== 'ready') refuse(recoveryFailure('missing-checkpoint'))
   let slot
@@ -334,12 +366,23 @@ export async function prepareLaunchV2(lease, lock, positions, route, report) {
         explanation:'Library updates and automatic resume are unavailable. Reopen by file path.'})
     }
   }
-  const initial = !!slot || !!ticket && !ticket.unlisted && report.reason === 'new'
+  const initial = !!slot || (!!archive || !!ticket && !ticket.unlisted) && report.reason === 'new'
   const details = {settings, initial, warning:ticket?.explanation, ...(slot && {slot:slot.picture})}
   let consumed = false, pending = false, playedAt
   async function publish(snapshot) {
     lock.assertHeld()
     if (consumed) throw Error('Launch already decided.')
+    if (archive) {
+      try { ticket = archive() }
+      catch (error) {
+        // No checkpoint has started. A failed import needs a new launch,
+        // never a retry against a partially committed import operation.
+        consumed = true
+        const code = ['ESTALE','ENOENT','EIDENTITY'].includes(error.code) ? 'EIDENTITY' : 'EIMPORT'
+        throw Object.assign(Error('Archive import could not be confirmed.'),{code})
+      }
+      archive = undefined
+    }
     if (!ticket) {
       consumed = true
       return {status:'demo'}
@@ -350,7 +393,12 @@ export async function prepareLaunchV2(lease, lock, positions, route, report) {
           activity.visibility !== ticket.visibility || activity.playedAt !== playedAt)
         throw Error('Launch changed during publication.')
     } else {
-      try { checkGame(profileFor(game.system).probe(file.location).identity, game) }
+      try {
+        const profile = profileFor(game.system)
+        if (file) checkGame(profile.probe(file.location).identity,game)
+        if (!file || (!ticket.unlisted && ticket.path !== file.location))
+          checkGame(profile.probe(ticket.path,{noFollow:true}).identity,game)
+      }
       catch {
         consumed = true
         throw Object.assign(Error('Game changed before launch.'), {code:'EIDENTITY'})

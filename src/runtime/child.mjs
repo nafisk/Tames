@@ -365,7 +365,7 @@ async function dispatch(command) {
         if (data.type === 'presented' && saves?.preparation && !rollback) {
           try { activity = await saves.publish(life.status()) }
           catch (error) {
-            if (!saves.status().failed || error.code === 'EIDENTITY') throw error
+            if (!saves.status().failed || error.code === 'EIDENTITY' || error.code === 'EIMPORT') throw error
             break
           }
         }

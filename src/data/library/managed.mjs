@@ -13,7 +13,13 @@ import {checkGame} from '../../contracts/records.mjs'
 
 function resolvedRoot(root) {
   try { return fs.realpathSync(root) }
-  catch { return resolve(root) }
+  catch (error) {
+    // First launch can precede creation of the data directory under a
+    // symlinked parent (for example /var on macOS).
+    const path = resolve(root)
+    if (error.code !== 'ENOENT' || dirname(path) === path) return path
+    return join(resolvedRoot(dirname(path)),basename(path))
+  }
 }
 
 // Compute the canonical path for a Tames-owned managed ROM copy.

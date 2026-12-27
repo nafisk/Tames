@@ -1,5 +1,5 @@
 import {basename, extname} from 'node:path'
-import {checkGame} from '../../contracts/records.mjs'
+import {checkGame, checksum} from '../../contracts/records.mjs'
 import {registry as defaultRegistry} from '../../systems/registry.mjs'
 import {cancelSource, confirmSource, inspectSource, withSource} from './source.mjs'
 import {zipCandidates} from './zip-names.mjs'
@@ -106,4 +106,25 @@ export async function confirmSelection(ready, {signal} = {}) {
     if (name !== ready.name) throw error('ESTALE')
     return {...ready, rom}
   } catch (cause) { throw failure(cause, signal) }
+}
+
+// A direct launch crosses process boundaries. Send the checked member index
+// and file stamp, never an offset, trusted size, or extraction destination.
+function archiveStamp({dev,ino,size,mtimeNs,ctimeNs}) {
+  return checksum([dev,ino,size,mtimeNs,ctimeNs].join('/'))
+}
+
+export function takeArchive(ready) {
+  const {stamp,index} = consume(ready,'ready')
+  if (!stamp || !ready.archive) throw error('ESTALE')
+  return Object.freeze({path:ready.path,index,stamp:archiveStamp(stamp)})
+}
+
+export async function readArchive({path,index,stamp}, {registry = defaultRegistry,signal} = {}) {
+  try {
+    return await withSource(path, source => {
+      if (archiveStamp(source.stamp) !== stamp) throw error('ESTALE')
+      return readZipGame(source,index,{registry,signal})
+    },undefined,{signal})
+  } catch (cause) { throw failure(cause,signal) }
 }

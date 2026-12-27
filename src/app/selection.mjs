@@ -2,7 +2,8 @@ import {realpathSync} from 'node:fs'
 import {basename, dirname, join} from 'node:path'
 import {setImmediate} from 'node:timers/promises'
 import {previewImports} from './reconcile.mjs'
-import {cancelSelection, chooseSelection, confirmSelection, inspectSelection} from '../data/library/selection.mjs'
+import {cancelSelection, chooseSelection, confirmSelection, inspectSelection, readArchive, takeArchive} from '../data/library/selection.mjs'
+import {managedRomPath} from '../data/library/managed.mjs'
 import {home} from '../data/root.mjs'
 import {chooseMember, reviewSelections} from '../ui/screens/import.mjs'
 
@@ -80,23 +81,29 @@ export async function previewFiles({root = home, path, directory, system, input,
   return next(signal)
 }
 
-// Keep a selected ZIP out of the runner until its managed copy has a
-// publication owner. A plain game can be opened in place.
-export async function directSelection(path, {registry, interactive, signal, changed}) {
+export async function directSelection(path, {root, registry, interactive, signal, changed, archive}) {
   const back = () => ({kind:'quit'})
   const review = row => reviewSelections({rows:[row], directory:basename(path), direct:true, back() {
     if (row.token) cancelSelection(row.token)
     return back()
   }})
-  const accept = token => review({label:token.name, token})
+  async function openArchive(source) {
+    const {game,rom} = await readArchive(source,{registry,signal})
+    return {identity:game,rom,archive:source,location:managedRomPath(root,game)}
+  }
   try {
+    if (archive) {
+      if (archive.path !== path) throw Error('Changed archive.')
+      return await openArchive(archive)
+    }
     // Resolve the parent through directory links before a worker normalizes
     // the stored path. Leave the final component for the no-follow open.
     if (path.split('/').includes('..')) path = join(realpathSync.native(dirname(path)), basename(path))
     const token = await inspectSelection(path, {registry, interactive, signal})
-    if (token.kind === 'choose') return pick(token, {accept, back, signal, changed,
+    if (token.kind === 'choose') return pick(token, {back, signal, changed,
+      accept:selected => ({kind:'archive',archive:takeArchive(selected)}),
       reject:reason => review({label:basename(path), reason})})
-    if (token.archive) return accept(token)
+    if (token.archive) return await openArchive(takeArchive(token))
     const {game, rom} = await confirmSelection(token, {signal})
     return {identity:game, rom, location:token.path}
   } catch (error) {
