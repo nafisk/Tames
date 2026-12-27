@@ -132,11 +132,32 @@ export function verifyBuild(build) {
 
 export const candidateFrameworks = Object.freeze(['CoreFoundation'])
 
-// P047 stages an independent ABI 4 GBA candidate without altering ABI 3 pins.
-export const abi4Inputs = 'c593bdfe7b6f125f7104b67d1f43eab6942bc4e12a23d8ff8699d386cc5aa17b'
+// Select the controller from a verified v11 checkpoint before any game code
+// runs. A flash or EEPROM game can have outgrown its power-on hardware rule.
+// Bind the resulting device to the same mapping libretro exposes for readback.
+export function patchCandidateRestore(original) {
+  const patched = patchRestore(original) + `
+int tames_prepare_seed(int type, unsigned length) {
+    if (!core || core->platform(core) != mPLATFORM_GBA || deferredSetup || !savedata) return 0;
+    struct GBASavedata* save = &((struct GBA*) core->board)->memory.savedata;
+    const enum GBASavedataType target = (enum GBASavedataType) type;
+    if (!save->vf || (save->type != GBA_SAVEDATA_AUTODETECT && save->type != target &&
+        !(save->type == GBA_SAVEDATA_FLASH512 && target == GBA_SAVEDATA_FLASH1M) &&
+        !(save->type == GBA_SAVEDATA_EEPROM512 && target == GBA_SAVEDATA_EEPROM))) return 0;
+    GBASavedataForceType(save, target);
+    return save->type == target && save->data == savedata && GBASavedataSize(save) == length;
+}
+`
+  if (checksum(patched) !== candidateBuild.patch) throw Error('Unexpected candidate restore patch fingerprint')
+  return patched
+}
+
+// Stage an independent ABI 4 GBA candidate without altering ABI 3 pins.
+export const abi4Inputs = '4025d0cb05c3d0d41704f5198e154482d481b98f32c070f423f5f10a4974397c'
 
 export const candidateBuild = Object.freeze({
   ...expectedBuild,
+  patch: '161205df75c265c0a30a03fa09272036cfb7281183e10119ad27f324287d7bf4',
   abi: 4
 })
 

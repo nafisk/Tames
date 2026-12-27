@@ -17,6 +17,7 @@ _Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "RTC1 requires a littl
 
 extern const uint32_t GBASavestateVersion;
 extern int tames_ram_type(void);
+extern int tames_prepare_seed(int type, unsigned length);
 extern int tames_clock(int64_t pair[2], int restore);
 extern void tames_civil_time(int64_t milliseconds);
 extern void tames_reset_audio(int hardware_reset);
@@ -39,7 +40,9 @@ enum gba_error {
     GBA_ERR_FRAME = 8,
     GBA_ERR_FIRST_REPEAT = 9,
     GBA_ERR_AUDIO_OVERFLOW = 10,
-    GBA_ERR_NO_FRAME = 11
+    GBA_ERR_NO_FRAME = 11,
+    GBA_ERR_MEMORY = 12,
+    GBA_ERR_CLOCK = 13
 };
 
 int gba_build(uint8_t *dst, unsigned capacity) {
@@ -449,4 +452,30 @@ int gba_write_ram(const uint8_t *src, unsigned len) {
     memset(ram, 0xff, capacity);
     if (len) memcpy(ram, src, len);
     return 1;
+}
+
+// Cold boot only. Never deserialize the source CPU, frame or RTC override.
+// Reading the hardware clock completes deferred setup without running a frame.
+int gba_seed_cartridge(int type, const uint8_t *ram, unsigned len,
+                       const uint8_t *clock, unsigned clock_len) {
+    static const unsigned bytes[] = {0, 32768, 65536, 131072, 8192, 512};
+    if (!loaded || !may_seed || have_frame || in_step) return 0;
+    may_seed = may_restore = may_set_clock = false;
+    if (!ram || type < 1 || type > 5 || len != bytes[type]) return -GBA_ERR_MEMORY;
+    int64_t pair[2];
+    int rtc = tames_clock(pair, 0);
+    if (rtc < 0 || (rtc == 0 && clock_len)) return -GBA_ERR_CLOCK;
+    if (rtc) {
+        if (!clock || clock_len != 20 || memcmp(clock, "RTC1", 4)) return -GBA_ERR_CLOCK;
+        memcpy(pair, clock + 4, sizeof pair);
+        for (unsigned i = 0; i < 2; ++i)
+            if (pair[i] < -8640000000000LL || pair[i] > 8640000000000LL) return -GBA_ERR_CLOCK;
+    }
+    if (!tames_prepare_seed(type, len) || gba_ram_type() != type || gba_ram_size() != len)
+        return -GBA_ERR_MEMORY;
+    void *dst = retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
+    if (!dst) return -GBA_ERR_MEMORY;
+    memcpy(dst, ram, len);
+    if (rtc && tames_clock(pair, 1) != 1) return -GBA_ERR_CLOCK;
+    return step_error == GBA_ERR_NONE ? 1 : -(int)step_error;
 }

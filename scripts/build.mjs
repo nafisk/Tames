@@ -4,7 +4,7 @@ import {execFileSync} from 'node:child_process'
 import {basename, join} from 'node:path'
 import {checksum, fingerprintId} from '../src/contracts/records.mjs'
 import {bridgeFlags, bridgeFrameworks, candidateBuild, candidateFrameworks, cmakeOptions,
-  expectedBuild, patchBattery, patchRestore} from '../src/systems/mgba/compat.mjs'
+  expectedBuild, patchBattery, patchCandidateRestore, patchRestore} from '../src/systems/mgba/compat.mjs'
 import {audioInputs, stageCandidateInputs, stageNativeInputs, verifyCandidateInputs, verifyNativeInputs,
   verifyStagedCandidateInputs, verifyStagedInputs} from './inputs.mjs'
 
@@ -65,7 +65,8 @@ function prepareTarget(name, source, stage, native) {
   run('git', '-C', source, 'archive', '--output=' + archive, revision)
   run('tar', 'xf', archive, '-C', src)
   const libretro = join(src, 'src/platform/libretro/libretro.c')
-  fs.writeFileSync(libretro, patchRestore(fs.readFileSync(libretro, 'utf8')))
+  const patchCore = name === 'candidate' ? patchCandidateRestore : patchRestore
+  fs.writeFileSync(libretro, patchCore(fs.readFileSync(libretro, 'utf8')))
   const battery = join(src, 'src/gba/savedata.c')
   fs.writeFileSync(battery, patchBattery(fs.readFileSync(battery, 'utf8')))
   if (checksum(fs.readFileSync(libretro)) !== patch) throw Error('Unexpected restore patch fingerprint')

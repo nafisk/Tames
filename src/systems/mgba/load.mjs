@@ -41,6 +41,7 @@ const candidateSymbols = {
   gba_width:size, gba_height:size,
   gba_aspect:{arguments:[],return:'double'},
   gba_last_error:{arguments:[],return:'int32'},
+  gba_seed_cartridge:{arguments:['int32','buffer','uint32','buffer','uint32'],return:'int32'},
   gba_step:{arguments:['uint32','buffer','uint32','buffer','uint32'],return:'int32'}
 }
 

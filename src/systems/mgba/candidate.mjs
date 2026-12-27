@@ -1,7 +1,7 @@
-import {maxStateBytes, memoryKind} from './state.mjs'
+import {cartridgeSeed, maxStateBytes, memoryKind} from './state.mjs'
 import {readRam, readClock, restoreMemory, captureNative} from './mgba.mjs'
 import {verifyCandidateBuild} from './compat.mjs'
-import {checksum, gbaSave} from '../../contracts/records.mjs'
+import {checksum, fields, gbaSave} from '../../contracts/records.mjs'
 import {sealSnapshot, verifySnapshot} from '../../contracts/snapshot.mjs'
 import {validateGba} from '../identity.mjs'
 import {gba} from '../profile.mjs'
@@ -19,7 +19,9 @@ export const candidateErrors = Object.freeze({
   8: Object.freeze({code: 'EFRAME', message: 'mGBA reported an invalid software video frame.'}),
   9: Object.freeze({code: 'EFIRSTREPEAT', message: 'mGBA sent a duplicate frame before the first complete picture.'}),
   10: Object.freeze({code: 'EAUDIO', message: 'mGBA overflowed the stereo audio buffer.'}),
-  11: Object.freeze({code: 'ENOFRAME', message: 'mGBA did not produce a video frame.'})
+  11: Object.freeze({code: 'ENOFRAME', message: 'mGBA did not produce a video frame.'}),
+  12: Object.freeze({code: 'EMEMORY', message: 'Could not verify cartridge memory at power-on.'}),
+  13: Object.freeze({code: 'ECLOCK', message: 'Could not verify the cartridge clock at power-on.'})
 })
 
 function bridgeFailure(code) {
@@ -40,10 +42,17 @@ export function openCandidateGba(bind, rom, {civilTime} = {}) {
   const cartridge = Buffer.from(rom)
   const game = Object.freeze({system: gba.id, digest: checksum(cartridge)})
   const {functions: core, lib} = bind()
-  let closed = false, acquired = false, haveFrame = false
+  let closed = false, acquired = false, haveFrame = false, cold = true
 
   function live() {
     if (closed) throw Object.assign(Error('Emulator closed'), {code: 'ECLOSED'})
+  }
+  function verifySource(snapshot, info) {
+    verifySnapshot(snapshot, game, info)
+    fields(snapshot.hashes, Object.keys(snapshot.payloads))
+    const {frame} = snapshot.payloads
+    for (let i = 3; i < frame.length; i += 4)
+      if (frame[i] !== 255) throw Error('Invalid checkpoint picture.')
   }
   function advance(action) {
     live()
@@ -109,11 +118,10 @@ export function openCandidateGba(bind, rom, {civilTime} = {}) {
       },
       restore(snapshot) {
         live()
+        cold = false
         try {
-          verifySnapshot(snapshot, game, this.describe())
+          verifySource(snapshot, this.describe())
           const {state, frame, battery = Buffer.alloc(0), clock = null} = snapshot.payloads
-          for (let i = 3; i < frame.length; i += 4)
-            if (frame[i] !== 255) throw Error('Invalid checkpoint picture.')
           core.gba_close()
           acquired = false
           haveFrame = false
@@ -133,6 +141,7 @@ export function openCandidateGba(bind, rom, {civilTime} = {}) {
       },
       step(buttons) {
         live()
+        cold = false
         const audio = Buffer.alloc(4096 * 4)
         const count = advance(() => core.gba_step(retroPad(buttons), screen, screen.length, audio, audio.length))
         if (count < 0) throw bridgeFailure(count)
@@ -149,10 +158,48 @@ export function openCandidateGba(bind, rom, {civilTime} = {}) {
           samples: new Int16Array(audio.buffer, audio.byteOffset, count * 2)}
       },
       resetAudio() { live(); core.gba_reset_audio() },
-      reset() { live(); core.gba_reset(); haveFrame = false; screen.fill(0) },
+      reset() { live(); cold = false; core.gba_reset(); haveFrame = false; screen.fill(0) },
       readMemory() { live(); return readRam(core) },
+      seedCartridge(snapshot) {
+        live()
+        if (!cold) throw Object.assign(Error('A fresh machine is required.'), {code: 'EBUSY'})
+        cold = false
+        try {
+          const info = this.describe()
+          verifySource(snapshot, info)
+          const {type, ram, rtc} = cartridgeSeed(snapshot, info.memory, cartridge)
+          if (!type) return {} // No battery or RTC. Leave power-on untouched.
+          if (type === -1) {
+            // Some homebrew never touches a save chip. Leave detection alone
+            // only when both the checkpoint and cold mapping are fully erased.
+            const battery = Buffer.alloc(ram.length)
+            if (!ram.every(byte => byte === 255) || core.gba_ram_type() !== type ||
+                core.gba_ram_size() !== ram.length || core.gba_read_ram(battery, battery.length) !== 1 ||
+                !battery.equals(ram) || readClock(core))
+              throw bridgeFailure(-12)
+            return {battery}
+          }
+          const status = core.gba_seed_cartridge(type, Buffer.from(ram), ram.length,
+            rtc ? Buffer.from(rtc) : Buffer.alloc(gbaSave.maxima.clock), rtc?.length ?? 0)
+          if (status !== 1) throw bridgeFailure(status < 0 ? status : -12)
+          // Read the actual mapping after both writes. Poison every byte so
+          // a short native copy cannot pass even for an all-zero save.
+          const battery = ram.map(byte => byte ^ 255)
+          if (core.gba_ram_type() !== type || core.gba_ram_size() !== ram.length ||
+              core.gba_read_ram(battery, battery.length) !== 1 || !battery.equals(ram))
+            throw bridgeFailure(-12)
+          const clock = rtc ? rtc.map(byte => byte ^ 255) : Buffer.alloc(gbaSave.maxima.clock)
+          const present = core.gba_get_clock(clock, clock.length)
+          if (rtc ? present !== 1 || !clock.equals(rtc) : present !== 0) throw bridgeFailure(-13)
+          return rtc ? {battery, clock} : {battery}
+        } catch (error) {
+          close()
+          throw error
+        }
+      },
       seedMemory(bytes) {
         live()
+        cold = false
         if (!(bytes instanceof Uint8Array) || bytes.buffer instanceof SharedArrayBuffer ||
             !bytes.length || !Object.values(gbaSave.memorySizes).some(sizes => sizes.includes(bytes.length)) ||
             readClock(core) || !core.gba_write_ram(bytes, bytes.length))
