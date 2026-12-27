@@ -5,7 +5,7 @@ import {checkpointIndex,classifyIndexes,classifyIndexesV2,ownedIndexesV2,verifyP
 import {checkRestoreIndexes,commitTransition,recoverHistoryV2,restoredIndex,selectHistoryV2} from './transition.mjs'
 import {stageHistoryV2} from './generation.mjs'
 import {timedCapture} from '../../contracts/snapshot.mjs'
-import {backupGame,cartridgeEvidence} from './portable.mjs'
+import {backupGame,cartridgeEvidence,portableSavesV2} from './portable.mjs'
 import {checkPrivateDirectory} from '../files.mjs'
 import {ownedGame} from '../lock.mjs'
 import {readGeneration} from './read.mjs'
@@ -120,8 +120,10 @@ export function readResumeV2(lock, positions, shown) {
 
 // A dated option refers to both exact index copies and a checked build.
 // The UI never supplies a path to a generation or an index to install.
-export function historyRecoveryV2(lock, {positions, verify, present, aspect}) {
-  let busy = false, decision, pending = false
+export function historyRecoveryV2(lock, options) {
+  const {positions, verify, present, aspect} = options
+  const saves = options.readRom && options.trial && portableSavesV2(lock,options)
+  let busy = false, decision, pending = false, preview
   function source(state, ref) {
     const selected = selectHistoryV2(state.current.index,ref)
     const data = positions.read(lock.dir,selected)
@@ -142,13 +144,17 @@ export function historyRecoveryV2(lock, {positions, verify, present, aspect}) {
   }
   function inspect() {
     const choices = []
-    if (pending || busy) return {report:recoveryFailure('uncertain'),choices,pending}
+    if (pending || busy || preview) return {report:recoveryFailure('uncertain'),choices,pending}
     const state = classifyIndexesV2(lock)
     if (state.journal || state.uncertain) return {report:recoveryFailure('uncertain'),choices,pending}
     if (!state.writable) return {report:recoveryFailure(state.usable ? 'damaged-index' : 'lost-indexes'),
       choices,pending}
     const index = state.current.index
     let report = inspectRecoveryV2(lock,positions)
+    const portable = saves?.inspect()
+    if (portable?.orphan) return {report,choices,pending,portable}
+    if (saves && !portable && report.reason === 'ready')
+      report = recoveryFailure('damaged-checkpoint')
     try {
       verifyPositionsV2(lock,state)
       if (report.reason === 'incompatible' && index.automatic.ref) {
@@ -165,14 +171,14 @@ export function historyRecoveryV2(lock, {positions, verify, present, aspect}) {
       try { choices.push(source(state,ref).choice) }
       catch { lock.assertHeld() } // Incompatible histories stay available in the backup.
     }
-    return {report,choices,pending}
+    return {report,choices,pending,portable}
   }
   function result(reply) {
     pending = reply.outcome === 'uncertain'
     return {...reply,backup:decision.backup}
   }
   async function restore({choice,destination,confirmed}) {
-    if (busy || pending || confirmed !== 'restore-earlier') throw Error('Confirm the exact earlier position.')
+    if (busy || pending || preview || confirmed !== 'restore-earlier') throw Error('Confirm the exact earlier position.')
     busy = true
     decision = undefined
     try {
@@ -195,11 +201,38 @@ export function historyRecoveryV2(lock, {positions, verify, present, aspect}) {
       return result(outcome.result)
     } finally { busy = false }
   }
+  async function prepare(request) {
+    if (!saves || busy || pending || preview) throw Error('Finish recovery first.')
+    busy = true
+    decision = undefined
+    try {
+      const operation = await saves.prepare(request)
+      if (!operation.verified) return operation
+      preview = operation
+      return {verified:true,backup:preview.backup,explanation:preview.explanation}
+    } finally { busy = false }
+  }
+  function cancel() {
+    preview?.cancel()
+    preview = undefined
+  }
+  async function adopt(confirmed) {
+    if (!preview || busy || pending) throw Error('Check this cartridge again.')
+    const operation = preview
+    preview = undefined
+    busy = true
+    try {
+      const outcome = await operation.confirm(confirmed)
+      decision = {backup:operation.backup,retry:outcome.retry}
+      return result(outcome.result)
+    } finally { busy = false }
+  }
   async function retry() {
-    if (busy || !decision) throw Error('No recovery operation to retry.')
+    if (busy || preview || !decision) throw Error('No recovery operation to retry.')
     return result(decision.retry())
   }
-  return {inspect,restore,retry,backup:destination => backupGame(lock,destination)}
+  return {inspect,restore,retry,backup:destination => backupGame(lock,destination),
+    prepare,cancel,adopt,incoming:saves?.incoming,exportSave:saves?.exportSave,copyUnknown:saves?.copyUnknown}
 }
 
 export function inspectRecovery(lock, build) {

@@ -6,6 +6,7 @@ import childProcess from 'node:child_process'
 import {EventEmitter} from 'node:events'
 import {syncBuiltinESMExports} from 'node:module'
 import {checkpointService} from '../../../src/runtime/checkpoints.mjs'
+import {candidateTrial} from '../../fixtures/candidate-trial.mjs'
 import {runTrial, trialOwner} from '../../../src/runtime/trial.mjs'
 import {trialService} from '../../../src/data/storage/trial.mjs'
 import {mgba} from '../../fixtures/mgba.mjs'
@@ -13,12 +14,22 @@ import {keypadRom} from '../../fixtures/keypad.mjs'
 import {storageFixture, snapshot} from '../../fixtures/storage.mjs'
 import {build, game, capture, savedMoment} from '../../fixtures/records.mjs'
 import {memoryPaint} from '../../fixtures/presentation.mjs'
-import {expectedBuild} from '../../../src/systems/mgba/compat.mjs'
+import {cartridgeRom, clockRom} from '../../fixtures/cartridges.mjs'
+import {candidateRecovery} from '../../../src/app/recovery.mjs'
+import {captureMoment} from '../../../src/runtime/snapshot.mjs'
+import {generationSnapshot} from '../../../src/contracts/snapshot.mjs'
+import {openWriter} from '../../../src/data/upgrade/replay.mjs'
+import {readBackup} from '../../../src/data/storage/portable.mjs'
+import {resolveTransitionV2} from '../../../src/data/storage/transition.mjs'
+import {saveWriterV2} from '../../../src/data/storage/writer.mjs'
+import {createRegistry} from '../../../src/systems/registry.mjs'
+import {loadCandidateAdapter, openCandidateAdapter} from '../../../src/systems/mgba/load.mjs'
+import {candidateBuild, expectedBuild} from '../../../src/systems/mgba/compat.mjs'
 import {lockGame} from '../../../src/data/lock.mjs'
 import {archivePrivate} from '../../../src/data/files.mjs'
-import {checkpointIndex, classifyIndexesV2, initializeIndex, publishIndex} from '../../../src/data/storage/index.mjs'
-import {stageGeneration} from '../../../src/data/storage/generation.mjs'
-import {checksum, fingerprintId} from '../../../src/contracts/records.mjs'
+import {checkpointIndex, classifyIndexesV2, initializeIndex, publishIndex, publishIndexV2} from '../../../src/data/storage/index.mjs'
+import {prepareGenerationV2,stageGeneration} from '../../../src/data/storage/generation.mjs'
+import {boundaryIdentity, checksum, fingerprintId} from '../../../src/contracts/records.mjs'
 import {emptyIndexV2, encodeRecord, indexV2Codec} from '../../../src/data/storage/schema.mjs'
 import {positionReader, readGeneration} from '../../../src/data/storage/read.mjs'
 import {historyRecoveryV2, inspectRecovery, inspectRecoveryV2, openFailure, readRecoveryChoice,
@@ -869,4 +880,370 @@ test('v2 history recovery with no authoritative index permits inspection and bac
   assert.deepEqual(fs.readFileSync(join(salvaged.destination, 'game', 'generations', f.newer.ref.id, 'state.bin')),
     f.newer.moment.payloads.state)
   assert.deepEqual(f.snapshot(), before)
+})
+
+async function portableFixture(t, rom = cartridgeRom('sram')) {
+  const io = storageFixture(t)
+  const root = fs.realpathSync(io.dir)
+  fs.chmodSync(root,0o700)
+  const game = {system:'gba',digest:checksum(rom)}
+  const dest = name => join(io.root,name)
+  const path = dest('fixture.gba')
+  fs.writeFileSync(path,rom)
+  const positions = positionReader(expectedBuild)
+  const lease = await openWriter(root)
+  t.after(() => lease.close({abandon:true}))
+  const [lock] = lease.claim({games:[game]}).sessions.values()
+  const player = mgba.open(rom)
+  let earlier, moment
+  try {
+    for (let i=0; i<16; i++) player.step()
+    earlier = captureMoment(player,{frameNumber:16,activeMs:268,capturedAt:1700000000000})
+    for (let i=0; i<4; i++) player.step(['a'])
+    moment = captureMoment(player,{frameNumber:20,activeMs:335,capturedAt:1700000000067})
+  } finally { player.close() }
+  async function save(snapshot) {
+    const writer = saveWriterV2(lock,{positions,compress:true})
+    await writer.submit({...writer.status(),sequence:1,kind:'manual',snapshot})
+    return classifyIndexesV2(lock).current.index
+  }
+  const first = await save(earlier)
+  const pin = first.automatic.ref
+  const pins = {undo:pin,preReset:pin,pins:[pin],slots:[null,null,null,{name:'Keep',locked:true,ref:pin}]}
+  publishIndexV2(lock,first,{...first,revision:first.revision+1,...pins})
+  const index = await save(moment)
+  const file = name => join(lock.dir,'generations',index.automatic.ref.id,name)
+  const owner = (options = {}) => historyRecoveryV2(lock,{positions,aspect:3/2,readRom:() => rom,
+    trial:trialService(runTrial),present:paintV2,...options})
+  return {...io,root,game,path,rom,lock,lease,index,pins,positions,moment,dest,file,owner}
+}
+
+test('candidate adopts an orphan on a copy, saves in-game and reopens with the new bytes and all pins',async t => {
+  const f = await portableFixture(t)
+  const {game,path,root,rom,pins} = f
+  fs.unlinkSync(f.file('state.bin'))
+  fs.unlinkSync(f.file('frame.bin'))
+  f.lease.close()
+  const before = f.snapshot()
+  const systems = createRegistry([loadCandidateAdapter().descriptor])
+  let shown, trials = 0
+  const page = await candidateRecovery({root,entry:{game,path},systems,
+    run(request) {
+      assert.equal(request.ticket.kind,'adopt')
+      assert.deepEqual(request.input.battery,f.moment.payloads.battery)
+      assert.deepEqual(request.input.ref,f.index.automatic.ref)
+      trials++
+      return candidateTrial(request)
+    },
+    present(picture) { shown = Buffer.from(picture.frame.pixels.buffer); return paintV2(picture) }})
+  t.after(() => page.close())
+  const key = (view,name) => view.handle({type:'ui',key:{name}})
+  const select = (view,id) => {
+    const i = view.model.items.findIndex(item => item.id === id)
+    assert.ok(i >= 0, id)
+    assert.equal(view.model.items[view.model.selected].id,'cancel')
+    for (let n=0; n<i; n++) key(view,'down')
+    return key(view,'return')
+  }
+  async function review(view,name) {
+    const field = select(view,'adopt')
+    await field.handle({type:'paste',text:f.dest(name)})
+    const start = await key(field,'return')
+    assert.match(start.model.consequence,/sram.*32768 bytes.*Clock none/)
+    const prompt = await select(start,'accept')
+    assert.match(prompt.model.consequence,/last in-game save/)
+    assert.deepEqual(f.snapshot(),before)
+    assert.equal(shown,undefined)
+    return prompt
+  }
+  const cancelled = await select(await review(page,'cancel'),'cancel')
+  assert.deepEqual(f.snapshot(),before)
+  const done = await select(await review(cancelled,'adopt'),'accept')
+  assert.equal(done.recovered,true)
+  assert.equal(trials,2)
+  const original = join(done.backup,'game','generations',f.index.automatic.ref.id,'battery.srm')
+  assert.deepEqual(fs.readFileSync(original),f.moment.payloads.battery)
+  assert.deepEqual(readBackup(join(done.backup,'incoming')).battery,f.moment.payloads.battery)
+  assert.deepEqual(fs.readFileSync(join(done.backup,'game','game.json')),indexV2Codec.encode(f.index))
+  const positions = positionReader(candidateBuild)
+  let changed
+  for (let pass=0; pass<2; pass++) {
+    const lease = await openWriter(root)
+    try {
+      const [lock] = lease.claim({games:[game]}).sessions.values()
+      const {current,previous} = classifyIndexesV2(lock)
+      if (!pass) assert.deepEqual(previous.bytes,current.bytes)
+      for (const [name,value] of Object.entries(pins)) assert.deepEqual(current.index[name],value)
+      const data = positions.read(lock.dir,current.index)
+      const player = openCandidateAdapter(boundaryIdentity(game,candidateBuild),rom)
+      try {
+        const picture = player.restore(generationSnapshot(data,data.ref))
+        if (pass) {
+          assert.deepEqual(player.readMemory(),changed.payloads.battery)
+          assert.deepEqual(data.payloads.frame,changed.payloads.frame)
+        } else {
+          assert.deepEqual(data.ref,done.ref)
+          assert.deepEqual(Buffer.from(picture.pixels.buffer),shown)
+          assert.equal(player.readMemory()[1],0x3c)
+          for (let i=0; i<4; i++) player.step(['start'])
+          changed = captureMoment(player,{frameNumber:data.manifest.frameNumber+4,activeMs:67,capturedAt:Date.now()})
+          assert.equal(changed.payloads.battery[1],0x18)
+          const writer = saveWriterV2(lock,{positions})
+          const result = await writer.submit({...writer.status(),kind:'manual',sequence:1,snapshot:changed})
+          assert.equal(result.outcome,'committed')
+        }
+      } finally { player.close() }
+    } finally { lease.close() }
+  }
+  assert.deepEqual(fs.readFileSync(original),f.moment.payloads.battery)
+  assert.deepEqual(fs.readFileSync(f.file('battery.srm')),f.moment.payloads.battery)
+})
+
+test('v2 a separate damaged manual slot leaves the complete clock checkpoint exportable',async t => {
+  const f = await portableFixture(t,clockRom())
+  const ref = prepareGenerationV2(f.moment,false,f.game,f.positions)(f.lock)
+  const next = {...f.index,revision:f.index.revision+1,slots:f.index.slots.with(0,{ref,name:'Later',locked:false})}
+  publishIndexV2(f.lock,f.index,next)
+  fs.unlinkSync(join(f.lock.dir,'generations',ref.id,'state.bin'))
+  const before = f.snapshot()
+  const owner = f.owner()
+  const {report,portable:choice} = owner.inspect()
+  assert.equal(report.reason,'ready')
+  const copy = owner.exportSave({choice,kind:'checkpoint',destination:f.dest('intact'),confirmed:'export'})
+  assert.deepEqual(readBackup(copy.destination).payloads,f.moment.payloads)
+  assert.deepEqual(f.snapshot(),before)
+})
+
+test('v2 a stale recovery page cannot copy an unknown file after the owner closes',async t => {
+  const f = await portableFixture(t)
+  const source = f.dest('raw.srm'), destination = f.dest('stale')
+  fs.writeFileSync(source,f.moment.payloads.battery,{mode:0o600})
+  const owner = f.owner()
+  f.lease.close()
+  assert.throws(() => owner.copyUnknown({source,destination,confirmed:'copy'}))
+  assert.equal(fs.existsSync(destination),false)
+})
+
+test('v2 export verifies stored bytes, refuses replacements and offers a complete clock checkpoint',async t => {
+  for (const rom of [clockRom(),cartridgeRom('sram')]) {
+    const f = await portableFixture(t,rom)
+    const owner = f.owner()
+    const before = f.snapshot()
+    const {portable:choice} = owner.inspect()
+    const save = kind => owner.exportSave({choice,kind,destination:f.dest(kind),confirmed:'export'})
+    const raw = save('cartridge')
+    if (choice.clock !== 'none') {
+      assert.deepEqual(raw.actions,['checkpoint','cancel'])
+      assert.equal(fs.existsSync(f.dest('cartridge')),false)
+    } else {
+      assert.equal(raw.bytes,32768)
+      assert.deepEqual(readBackup(raw.destination).battery,f.moment.payloads.battery)
+      assert.throws(() => save('cartridge'),/fresh/)
+    }
+    const full = save('checkpoint')
+    const copy = readBackup(full.destination)
+    assert.equal(full.bytes,Object.values(copy.manifest.payloads).reduce((sum,p) => sum+p.stored,0))
+    assert.deepEqual(copy.payloads,f.moment.payloads)
+    assert.throws(() => save('checkpoint'),/fresh/)
+    assert.deepEqual(f.snapshot(),before)
+    if (choice.clock !== 'none') {
+      fs.unlinkSync(f.file('clock.bin'))
+      assert.ok(!owner.inspect().portable)
+      assert.throws(() => save('checkpoint'))
+      fs.unlinkSync(f.file('state.bin'))
+      assert.ok(!owner.inspect().portable)
+    }
+  }
+})
+
+test('v2 cartridge import binds the source, verified backup, trial and both displayed indexes',async t => {
+  const f = await portableFixture(t)
+  let altered, calls = 0
+  const owner = f.owner({trial:trialService(async request => {
+    calls++
+    const reply = await runTrial(request)
+    altered?.(reply.result)
+    return reply
+  })})
+  const {portable:choice} = owner.inspect()
+  const source = owner.exportSave({choice,kind:'cartridge',destination:f.dest('source'),confirmed:'export'}).destination
+  const input = owner.incoming(choice,source)
+  const prepare = (name,changes) => owner.prepare({choice,input,destination:f.dest(name),confirmed:'trial',...changes})
+  const raw = join(source,'battery.srm')
+  const other = Buffer.from(f.rom)
+  other[other.length-1] ^= 1
+  const foreign = await portableFixture(t,other)
+  const wrong = foreign.owner()
+  const exported = wrong.exportSave({choice:wrong.inspect().portable,kind:'cartridge',
+    destination:foreign.dest('wrong'),confirmed:'export'})
+  const before = f.snapshot()
+  for (const path of [raw,exported.destination]) {
+    const unknown = owner.incoming(choice,path)
+    assert.deepEqual(unknown.actions,['copy','cancel'])
+    await assert.rejects(prepare('denied',{input:unknown}))
+  }
+  const copied = owner.copyUnknown({source:raw,destination:f.dest('unknown'),confirmed:'copy'})
+  assert.equal(copied.verified,false)
+  assert.deepEqual(fs.readFileSync(join(copied.destination,'unverified.srm')),f.moment.payloads.battery)
+  await assert.rejects(prepare('no',{confirmed:'cancel'}))
+  await assert.rejects(prepare('source'))
+  assert.equal(calls,0)
+  const previous = join(f.lock.dir,'game.previous.json')
+  const pair = classifyIndexesV2(f.lock)
+  const edit = () => fs.writeFileSync(previous,indexV2Codec.encode({...pair.previous.index,undo:null}))
+  edit()
+  await assert.rejects(prepare('stale'))
+  assert.equal(calls,0)
+  fs.writeFileSync(previous,pair.previous.bytes)
+  altered = result => { result.seeded = checksum('wrong bytes') }
+  await assert.rejects(prepare('bad-readback'))
+  altered = result => {
+    result.snapshot.payloads.battery[0] ^= 1
+    result.snapshot.hashes.battery = checksum(result.snapshot.payloads.battery)
+  }
+  await assert.rejects(prepare('bad-memory'))
+  altered = undefined
+  const copy = await prepare('copy')
+  fs.writeFileSync(join(copy.backup,'incoming/battery.srm'),'edited')
+  await assert.rejects(owner.adopt('adopt'))
+  await prepare('change')
+  fs.writeFileSync(raw,'edited')
+  await assert.rejects(owner.adopt('adopt'))
+  fs.writeFileSync(raw,f.moment.payloads.battery)
+  await prepare('race')
+  edit()
+  await assert.rejects(owner.adopt('adopt'))
+  fs.writeFileSync(previous,pair.previous.bytes)
+  await prepare('cancel')
+  await assert.rejects(owner.adopt('cancel'))
+  await assert.rejects(owner.adopt('adopt'))
+  assert.deepEqual(f.snapshot(),before)
+  const ready = await prepare('confirmed')
+  const result = await owner.adopt('adopt')
+  assert.equal(result.outcome,'completed')
+  assert.deepEqual(await owner.retry(),result)
+  const next = classifyIndexesV2(f.lock)
+  assert.deepEqual(next.current.index.fallback,f.index.automatic)
+  assert.deepEqual(next.previous.index,f.index)
+  assert.deepEqual(fs.readFileSync(join(ready.backup,'game/game.previous.json')),pair.previous.bytes)
+  assert.deepEqual(readBackup(source).battery,f.moment.payloads.battery)
+})
+
+test('v2 portable choices reject conflicting complete saves and any second use of the missing state',async t => {
+  const f = await portableFixture(t)
+  const owner = f.owner()
+  const {portable:choice} = owner.inspect()
+  const primary = join(f.lock.dir,'game.json')
+  const manifest = f.file('manifest.json')
+  const bytes = fs.readFileSync(manifest)
+  const original = JSON.parse(bytes).record
+  const denied = () => {
+    assert.ok(!owner.inspect().portable)
+    assert.throws(() => owner.exportSave({choice,kind:'checkpoint',destination:f.dest('unsafe'),confirmed:'export'}))
+  }
+  for (const [part,offset,file] of [['battery',1,'battery.srm'],['state',8,'state.bin'],['frame',3,'frame.bin']]) {
+    const stored = fs.readFileSync(f.file(file))
+    const payload = Buffer.from(f.moment.payloads[part])
+    payload[offset] ^= 1
+    const changed = structuredClone(original)
+    changed.payloads[part] = {encoding:'raw',stored:payload.length,decoded:payload.length,hash:checksum(payload)}
+    const record = encodeRecord(changed)
+    fs.writeFileSync(f.file(file),payload)
+    fs.writeFileSync(manifest,record)
+    const index = structuredClone(f.index)
+    index.automatic.ref.hash = index.histories[0].current.hash = checksum(record)
+    fs.writeFileSync(primary,indexV2Codec.encode(index))
+    denied()
+    fs.writeFileSync(f.file(file),stored)
+    fs.writeFileSync(manifest,bytes)
+    fs.writeFileSync(primary,indexV2Codec.encode(f.index))
+  }
+  fs.unlinkSync(f.file('state.bin'))
+  const {portable:orphan} = owner.inspect()
+  assert.equal(orphan.orphan,true)
+  const blocked = f.owner({positions:positionReader(expectedBuild,() => [])})
+  assert.ok(!blocked.inspect().portable)
+  const ref = f.index.automatic.ref
+  for (const patch of [{undo:ref},{preReset:ref},{pins:[ref]},
+    {slots:[null,null,null,{name:'Locked',ref,locked:true}]}]) {
+    fs.writeFileSync(primary,indexV2Codec.encode({...f.index,...patch}))
+    denied()
+  }
+  fs.writeFileSync(primary,indexV2Codec.encode(f.index))
+  const other = join(f.lock.dir,'generations',f.pins.undo.id,'state.bin')
+  fs.truncateSync(other,1)
+  denied()
+  await assert.rejects(owner.prepare({choice:orphan,destination:f.dest('unsafe'),confirmed:'trial'}))
+  assert.equal(fs.existsSync(f.dest('unsafe')),false)
+})
+
+test('v2 rejects a false first picture and a changed backup during paint',async t => {
+  const f = await portableFixture(t)
+  fs.unlinkSync(f.file('state.bin'))
+  for (const name of ['wrong-picture','bad-backup']) {
+    const destination = f.dest(name)
+    const owner = f.owner({present(picture) {
+      if (name === 'wrong-picture') picture.frame.pixels[0] ^= 1
+      else fs.writeFileSync(join(destination,'game/game.json'),'changed')
+      return paintV2(picture)
+    }})
+    const choice = owner.inspect().portable
+    await owner.prepare({choice,destination,confirmed:'trial'})
+    await assert.rejects(owner.adopt('adopt'))
+    assert.deepEqual(classifyIndexesV2(f.lock).current.index,f.index)
+    assert.equal(fs.existsSync(join(f.lock.dir,'transition.json')),false)
+  }
+})
+
+test('v2 interrupted adoption checks the orphan and the journal, then reopens exactly once',async t => {
+  for (const cut of ['before','after','mirror']) {
+    const f = await portableFixture(t)
+    fs.unlinkSync(f.file('state.bin'))
+    const owner = f.owner()
+    const choice = owner.inspect().portable
+    await owner.prepare({choice,destination:f.dest('copy'),confirmed:'trial'})
+    const rename = fs.renameSync
+    let installed = false
+    const fault = t.mock.method(fs,'renameSync',(from,to) => {
+      if (to === join(f.lock.dir,'game.json')) {
+        if (cut === 'before') throw Error('Interrupted')
+        installed = true
+        rename(from,to)
+        if (cut === 'after') throw Error('Interrupted')
+        return
+      }
+      rename(from,to)
+      if (installed && to === join(f.lock.dir,'game.previous.json')) throw Error('Interrupted')
+    })
+    try { assert.equal((await owner.adopt('adopt')).outcome,'uncertain') }
+    finally { fault.mock.restore() }
+    f.lease.close({abandon:true})
+    const lease = await openWriter(f.root)
+    try {
+      const [lock] = lease.claim({games:[f.game]}).sessions.values()
+      const replay = () => resolveTransitionV2(lock,undefined,f.positions)
+      const file = join(lock.dir,'transition.json')
+      const journal = fs.readFileSync(file)
+      const {record} = JSON.parse(journal)
+      record.adoption.seeded = checksum('unrelated cartridge')
+      fs.writeFileSync(file,JSON.stringify({record,checksum:checksum(JSON.stringify(record))}))
+      assert.throws(replay)
+      fs.writeFileSync(file,journal)
+      const battery = f.file('battery.srm')
+      fs.writeFileSync(battery,'changed')
+      assert.throws(replay)
+      assert.deepEqual(fs.readFileSync(file),journal)
+      fs.writeFileSync(battery,f.moment.payloads.battery)
+      const result = replay()
+      assert.equal(result.outcome,cut === 'before' ? 'rolled-back' : 'completed')
+      if (cut === 'before') assert.deepEqual(result.index,f.index)
+      else {
+        assert.deepEqual(result.index.slots,f.pins.slots)
+        assert.deepEqual(classifyIndexesV2(lock).previous.index,result.index)
+        assert.deepEqual(f.positions.read(lock.dir,result.index).ref,result.index.automatic.ref)
+      }
+      assert.equal(replay().outcome,'none')
+      assert.equal(replay().outcome,'none')
+    } finally { lease.close({abandon:true}) }
+  }
 })

@@ -1,4 +1,6 @@
 import fs from 'node:fs'
+import {isDeepStrictEqual} from 'node:util'
+import {crc32} from 'node:zlib'
 import {timedCapture} from '../../contracts/snapshot.mjs'
 import {decodePart, slotEvidence, verifyGeneration} from './read.mjs'
 import {randomBytes} from 'node:crypto'
@@ -7,10 +9,11 @@ import {ownedGame} from '../lock.mjs'
 import {checkGame, checkRef, checksum, filenames, fingerprintId, limits} from '../../contracts/records.mjs'
 import {decodeRecord, encodeRecord, readGenerationPart} from './schema.mjs'
 import {archivePrivate, checkPrivateDirectory, readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
-import {describeGeneration, ownCapture, readGeneration, stageGeneration} from './generation.mjs'
-import {checkpointIndex, classifyIndexes, initializeIndex, ownedIndexesV2} from './index.mjs'
-import {commitTransition} from './transition.mjs'
-import {validateState} from '../../systems/mgba/state.mjs'
+import {describeGeneration, ownCapture, prepareGenerationV2, readGeneration, stageGeneration} from './generation.mjs'
+import {checkpointIndex, checkSavePicture, classifyIndexes, classifyIndexesV2, initializeIndex,
+  ownedIndexesV2, verifyPortablePositionsV2} from './index.mjs'
+import {adoptionIndexV2, commitTransition, recoverHistoryV2} from './transition.mjs'
+import {validateState, verifyStateRom} from '../../systems/mgba/state.mjs'
 import {profileFor} from '../../systems/registry.mjs'
 
 const unavailable = (reason, details = {}) => ({
@@ -284,7 +287,7 @@ export function readBackup(folder) {
   return {header, ref, manifest, payloads, battery: payloads.battery}
 }
 
-function exportCopy(lock, destination, kind, ref, {manifest, payloads}) {
+function exportCopy(lock, destination, kind, ref, {manifest, payloads}, recheck) {
   checkGame(manifest.game, ownedGame(lock))
   checkMemory(manifest, payloads)
   const header = headerFor(kind, ref, manifest)
@@ -305,10 +308,167 @@ function exportCopy(lock, destination, kind, ref, {manifest, payloads}) {
   function verify(dir) {
     lock.assertHeld()
     const copy = readBackup(dir)
+    recheck?.()
     if (!metadata.equals(Buffer.from(JSON.stringify(copy.header)))) throw Error('Backup identity changed.')
   }
   const path = publishCopy(destination, rootOf(lock), write, verify)
   return {status: 'copied', source: ref.id, destination: path, ...header}
+}
+
+// The candidate owner holds the game lease for selection, the disposable
+// trial and publication. Never accept a generation path from a menu.
+export function portableSavesV2(lock, {positions, readRom, trial, aspect, present}) {
+  const game = ownedGame(lock)
+  let rejected
+  function checked(shown, changing = false) {
+    const state = classifyIndexesV2(lock)
+    const index = state.current.index
+    if (!state.cleanable || !index.automatic.ref) throw Error('Inspect both save indexes.')
+    const rom = readRom()
+    checkGame(profileFor(game.system).identify(rom), game)
+    const romId = crc32(rom)
+    const {ref} = index.automatic
+    const orphan = !exists(join(lock.dir, 'generations', ref.id, filenames.state))
+    if (orphan || changing)
+      verifyPortablePositionsV2(lock, positions, [index,state.previous.index], romId, orphan ? ref : undefined)
+    const data = orphan ? adoptionSourceV2(lock,positions,ref) : positions.read(lock.dir,index)
+    if (!data?.manifest) throw Error('Unknown cartridge evidence.')
+    if (!orphan) {
+      verifyStateRom(data.payloads.state,rom)
+      checkSavePicture(data.payloads.frame)
+    }
+    const {manifest} = data
+    const tag = [positions.tag(index),checksum(state.current.bytes),
+      state.previous.bytes && checksum(state.previous.bytes)].join(':')
+    const choice = {...headerFor(orphan ? 'cartridge' : 'checkpoint',ref,manifest),
+      tag, orphan, canTravel:canTravel(manifest),
+      bytes:orphan ? data.battery.length : Object.values(manifest.payloads).reduce((total,part) => total + part.stored,0)}
+    if (tag === rejected) throw Error('The cartridge failed verification.')
+    if (shown !== undefined && !isDeepStrictEqual(choice,shown)) throw Error('Review the changed position.')
+    return {state, index, rom, romId, data, choice}
+  }
+
+  function inspect() {
+    try { return checked().choice }
+    catch { lock.assertHeld(); return null }
+  }
+
+  function incoming(choice, source) {
+    const {index} = checked(choice)
+    if (!choice?.canTravel || choice.orphan) throw Error('No import target.')
+    try {
+      const {manifest,header} = readBackup(source)
+      positions.route(index,manifest)
+      if (header.kind === 'cartridge' && header.cartridge === choice.cartridge && header.size === choice.size)
+        return {verified:true, source:backupPath(source), header}
+    } catch { lock.assertHeld() }
+    return unavailable('unverified-cartridge')
+  }
+
+  function copyUnknown({source, destination, confirmed}) {
+    lock.assertHeld()
+    if (confirmed !== 'copy') throw Error('Confirm the unverified copy first.')
+    const path = backupPath(source)
+    const raw = fs.lstatSync(path).isFile()
+    if (!raw && fs.realpathSync(dirname(resolve(destination))) === path) throw Error('Choose another folder.')
+    return copyRaw(destination,rootOf(lock),visit => {
+      lock.assertHeld()
+      if (raw) visit('unverified.srm',readPrivate(path,limits.battery))
+      else {
+        checkPrivateDirectory(path)
+        const names = ['backup.json','manifest.json',...Object.values(filenames)]
+        for (const name of fs.readdirSync(path).sort()) {
+          if (!names.includes(name)) throw Error('Unexpected cartridge contents.')
+          visit(join('original',name),join(path,name))
+        }
+      }
+      lock.assertHeld()
+    })
+  }
+
+  function exportSave({choice, destination, kind, confirmed}) {
+    if (confirmed !== 'export' || !choice || choice.orphan || !['checkpoint','cartridge'].includes(kind))
+      throw Error('Confirm a complete save source.')
+    const shown = structuredClone(choice)
+    const {data} = checked(shown)
+    const copy = exportCopy(lock,destination,kind,data.ref,data,() => checked(shown))
+    return {...copy,bytes:kind === 'checkpoint' ? shown.bytes : shown.size}
+  }
+
+  async function prepare({choice, input, destination, confirmed}) {
+    if (confirmed !== 'trial' || !choice?.canTravel) throw Error('Confirm backup and trial first.')
+    const shown = structuredClone(choice)
+    const {orphan} = shown
+    const {state,index,rom,romId,data} = checked(shown,true)
+    const external = structuredClone(input)
+    if (orphan ? external !== undefined : !external?.verified ||
+        !isDeepStrictEqual(incoming(shown,external.source),external))
+      throw Error('Review the imported copy.')
+    if (!orphan && fs.realpathSync(dirname(resolve(destination))) === external.source)
+      throw Error('Choose a backup outside the source.')
+    const source = orphan ? data : readBackup(external.source)
+    const {manifest,ref,battery} = source
+    const header = headerFor('cartridge',ref,manifest)
+    if (!orphan && !isDeepStrictEqual(header,external.header)) throw Error('Changed cartridge.')
+    let staged, recheck
+    function collect(visit) {
+      recoveryFiles(lock,(name,path) => {
+        if (!staged || !name.startsWith('game/generations/' + staged.id + '/')) visit(name,path)
+      })
+      const current = orphan ? adoptionSourceV2(lock,positions,ref) : readBackup(external.source)
+      if (!isDeepStrictEqual(current.ref,ref) || !current.battery.equals(battery) ||
+          (!orphan && !isDeepStrictEqual(current.header,header))) throw Error('Cartridge changed.')
+      visit('incoming/backup.json', Buffer.from(JSON.stringify(header)))
+      visit('incoming/manifest.json', encodeRecord(current.manifest))
+      visit('incoming/battery.srm', current.battery)
+    }
+    const saved = copyRaw(destination,rootOf(lock),collect,verify => { recheck = verify })
+    function beforePublish() {
+      checked(shown,true)
+      recheck()
+      const copy = readBackup(join(saved.destination,'incoming'))
+      if (!isDeepStrictEqual(copy.header,header) || !copy.battery.equals(battery))
+        throw Error('Backup does not match the cartridge.')
+      return {ref:copy.ref,manifest:copy.manifest,battery:copy.battery}
+    }
+    const copy = beforePublish()
+    let proof, moment, stage
+    try {
+      proof = await trial(lock,rom,'adopt',copy)
+      if (proof.verified !== true) {
+        if (orphan) rejected = shown.tag
+        return unavailable(proof.reason,{backup:saved.destination})
+      }
+      const {snapshot,seeded,frames} = proof
+      moment = ownCapture(timedCapture(snapshot,{frameNumber:frames,activeMs:0,capturedAt:Date.now()}),game)
+      if (seeded !== checksum(battery) || moment.cartridge !== manifest.cartridge || moment.clock !== 'none' ||
+          moment.payloads.battery?.length !== battery.length) throw Error('Cartridge readback differs.')
+      verifyStateRom(moment.payloads.state,rom)
+      checkSavePicture(moment.payloads.frame)
+      stage = prepareGenerationV2(moment,true,game,positions)
+    } catch (error) {
+      if (orphan) rejected = shown.tag
+      throw error
+    }
+    beforePublish()
+    let decided = false
+    function consume() {
+      if (decided) throw Error('Review the cartridge again.')
+      decided = true
+    }
+    async function confirm(confirmation) {
+      consume()
+      if (confirmation !== 'adopt') throw Error('Confirm adoption first.')
+      beforePublish()
+      staged = stage(lock,index.automatic.ref.id)
+      const candidate = (orphan ? adoptionIndexV2 : checkpointIndex)(index,moment.build,staged)
+      const adoption = {romId,ref,manifest,seeded:proof.seeded,target:staged}
+      return recoverHistoryV2(lock,positions,state,candidate,{aspect,present,beforePublish,adoption,
+        operation:orphan ? 'adopt' : 'import'})
+    }
+    return {verified:true, backup:saved.destination, explanation:proof.explanation, cancel:consume, confirm}
+  }
+  return {inspect, incoming, prepare, exportSave, copyUnknown}
 }
 
 export function exportSave(lock, ref, destination, kind = 'cartridge') {

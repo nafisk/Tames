@@ -55,7 +55,7 @@ export async function candidateRecovery({root, entry, systems, run, present, bac
     const trial = trialService(run,undefined,undefined,systems)
     const owner = report ? {inspect:() => ({report, choices:[], pending:false}),
       backup:destination => backupGame(lock,destination)} : historyRecoveryV2(lock, {
-      positions:positionReader(defaultBuild), aspect:profile.aspect,
+      positions:positionReader(defaultBuild), aspect:profile.aspect, readRom, trial,
       async verify(data,ref) {
         const {snapshot} = await trial(lock,readRom(),'upgrade',generationSnapshot(data,ref))
         readRom()

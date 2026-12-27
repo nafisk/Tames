@@ -7,10 +7,11 @@ import {randomBytes, randomUUID} from 'node:crypto'
 import {join} from 'node:path'
 import {ownedGame, protectPublication} from '../lock.mjs'
 import {readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
-import {checkId, checkRef, checksum, fingerprintId, hash, limits} from '../../contracts/records.mjs'
+import {profileFor} from '../../systems/registry.mjs'
+import {checkId, checkRef, checksum, fields, fingerprintId, hash, limits, number} from '../../contracts/records.mjs'
 import {decodeRecord, encodeRecord, indexV2Codec, readGenerationPart} from './schema.mjs'
 import {checkpointIndex, classifyIndexes, classifyIndexesV2, decodeIndexesV2, replaceIndex, verifyPositionsV2,
-  verifyReferences} from './index.mjs'
+  mirrorAdoptionV2, verifyPortablePositionsV2, verifyReferences} from './index.mjs'
 
 const journal = 'transition.json'
 const limit = 3 * limits.index
@@ -20,6 +21,8 @@ const active = new WeakMap()
 // index itself is the commit point, not the presence of the candidate here.
 function pack(id, operation, before, after, previous, orphan, version = 1, proof) {
   checkId(id)
+  if (version === 2 && (['adopt','import'].includes(operation) !== !!proof?.adoption))
+    throw Error('Missing or unexpected cartridge proof.')
   if (proof) {
     if (orphan !== undefined || !transitionOperations.includes(operation)) throw Error('Invalid branch operation.')
   } else if (operation === 'adopt' || operation === 'restore') checkRef(orphan)
@@ -43,7 +46,8 @@ function unpack(bytes, game, version = 1) {
   const {previous: prior, current: candidate} = version === 2
     ? decodeIndexesV2(game, {previous: before, current: after})
     : {previous: decodeRecord(before, 'index', game), current: decodeRecord(after, 'index', game)}
-  const proof = version === 2 && Object.hasOwn(record, 'phase') ? evidence(prior, candidate, record.damage) : undefined
+  const proof = version === 2 && Object.hasOwn(record, 'phase')
+    ? evidence(prior, candidate, record.damage, record.adoption) : undefined
   if ((!prior.revision && operation !== 'import') || candidate.revision !== prior.revision + 1 ||
       !pack(id, operation, before, after, previous, orphan, version, proof).equals(bytes))
     throw Error('Invalid transition record')
@@ -60,7 +64,7 @@ function branchRefs(index) {
 
 // Derive the pin set from both images, including the pins a successful
 // operation would release. A journal cannot supply independent references.
-function evidence(prior, candidate, damage) {
+function evidence(prior, candidate, damage, adoption) {
   hash(damage)
   const pins = new Map()
   for (const index of [prior, candidate]) {
@@ -69,7 +73,20 @@ function evidence(prior, candidate, damage) {
       pins.set(ref.id, ref)
     }
   }
-  return {phase:'presented', revision:prior.revision, pins:[...pins.values()], damage}
+  if (adoption !== undefined) {
+    fields(adoption, ['romId','ref','manifest','seeded','target'])
+    const {romId, ref, manifest, seeded, target} = adoption
+    number(romId, 0, 0xffffffff)
+    checkRef(ref)
+    checkRef(target)
+    const bytes = encodeRecord(manifest)
+    decodeRecord(bytes, 'manifest', prior.game, ref.id)
+    if (checksum(bytes) !== ref.hash || manifest.clock !== 'none' ||
+        !['sram','flash','eeprom'].includes(manifest.cartridge) ||
+        seeded !== manifest.payloads.battery.hash || !isDeepStrictEqual(target,candidate.automatic.ref))
+      throw Error('Invalid cartridge trial evidence.')
+  }
+  return {phase:'presented', revision:prior.revision, pins:[...pins.values()], damage, ...(adoption && {adoption})}
 }
 
 const damageStamp = damaged => checksum(JSON.stringify([...damaged].sort(([a], [b]) => a.localeCompare(b))))
@@ -130,9 +147,43 @@ export function resetSlotsV2(index, {copyTo, replaceBackup = false}) {
   return index.slots.with(copyTo - 1, {name:'Before Start fresh', locked:false, ref:index.preReset})
 }
 
-// Action owners select and trial the target under the game lock. Rebuild
-// the complete allowed successor before paint and during journal replay.
-function verifyBranch(lock, positions, {prior, candidate, operation}) {
+// A missing state cannot become a fallback. Keep the last complete
+// predecessor, including when the trial wrote a different build's history.
+export function adoptionIndexV2(prior, build, target) {
+  const base = structuredClone(prior)
+  const i = base.histories.findIndex(row => row.fingerprint === base.automatic.fingerprint)
+  const row = base.histories[i]
+  if (row.previous) {
+    row.current = row.previous
+    row.previous = null
+  } else base.histories.splice(i,1)
+  base.automatic = base.fallback ?? 'empty'
+  return checkpointIndex(base, build, target)
+}
+
+function verifyAdoption(lock, positions, prior, candidate, operation, adoption) {
+  const {manifest:source, ref, target} = adoption
+  const orphan = operation === 'adopt'
+  const active = prior.automatic.ref
+  if (!active || target.id === active.id || (orphan && !isDeepStrictEqual(ref,active)))
+    throw Error('Wrong cartridge source.')
+  positions.route(prior, source, orphan ? prior.automatic.fingerprint : undefined)
+  const data = positions.read(lock.dir, candidate)
+  const {manifest} = data
+  const original = orphan ? source : positions.read(lock.dir,prior).manifest
+  const expected = (orphan ? adoptionIndexV2 : checkpointIndex)(prior, manifest.build, target)
+  if (data.source !== positions.destination || manifest.parent !== active.id || manifest.activeMs !== 0 ||
+      manifest.frameNumber !== Math.ceil(profileFor(prior.game.system).fps * 2) ||
+      [original,manifest].some(item => item.cartridge !== source.cartridge || item.clock !== 'none' ||
+        item.payloads.battery?.decoded !== source.payloads.battery.decoded) ||
+      !isDeepStrictEqual(expected,candidate)) throw Error('Unexpected cartridge successor.')
+  return data
+}
+
+// Only a new automatic checkpoint and the corresponding branch pin may
+// change. Action owners select and trial the target under the game lock.
+function verifyBranch(lock, positions, {prior, candidate, operation, adoption}) {
+  if (adoption) return verifyAdoption(lock, positions, prior, candidate, operation, adoption)
   const target = candidate.automatic.ref
   if (operation === 'recover' && target) return verifyHistory(lock, positions, prior, candidate)
   if (!target || !prior.automatic.ref) throw Error('Missing branch position.')
@@ -166,7 +217,15 @@ function verifyBranch(lock, positions, {prior, candidate, operation}) {
   return data
 }
 
-function verifyImages(lock, state, change, expected) {
+function verifyImages(lock, state, change, expected, positions) {
+  if (change.adoption) {
+    verifyBranch(lock, positions, change)
+    verifyPortablePositionsV2(lock, positions, [state.previous.index,change.prior,change.candidate],
+      change.adoption.romId, change.operation === 'adopt' ? change.adoption.ref : undefined)
+    const intact = new Map()
+    if (change.damage !== damageStamp(intact)) throw Error('Unexpected cartridge damage.')
+    return intact
+  }
   const checked = {...state, journal:false, sideFiles:state.sideFiles.filter(name => name !== journal)}
   const damaged = verifyPositionsV2(lock, checked, change.prior, change.candidate, state.previous.index, expected)
   if (change.damage && damageStamp(damaged) !== change.damage) throw Error('Damaged slot changed.')
@@ -209,23 +268,29 @@ export function resolveTransitionV2(lock, expected, positions) {
     throw Error('Another transition needs recovery.')
   const committed = state.current.bytes?.equals(after)
   const pair = diskPair(state)
+  const mirror = committed && operation === 'adopt'
   if (change.orphan || !state.paired || !state.current.bytes.equals(committed ? after : before) ||
       (entry && !isDeepStrictEqual(pair,entry.confirmed) && !isDeepStrictEqual(pair,entry.attempt)) ||
-      (!state.previous.bytes?.equals(before) && (committed ||
+      (!state.previous.bytes?.equals(before) && !(mirror && state.previous.bytes?.equals(after)) && (committed ||
         previousHash(state) !== change.previous)))
     throw Error('Conflicting transition. Preserve both save copies.')
   function verify(now, expectedPair = entry.confirmed) {
     if (!now.paired || !isDeepStrictEqual(diskPair(now),expectedPair))
       throw Error('Save indexes changed during recovery.')
     if (now.journal) requireJournal(lock, bytes)
-    if (change.phase) verifyBranch(lock, positions, change)
-    return verifyImages(lock, now, change, entry?.damaged)
+    if (change.phase && !change.adoption) verifyBranch(lock, positions, change)
+    return verifyImages(lock, now, change, entry?.damaged, positions)
   }
   const damaged = verify(state,pair)
   entry ??= hold(lock, bytes)
   Object.assign(entry,{confirmed:pair, attempt:undefined, damaged})
   syncDirectory(lock.dir)
   verify(classifyIndexesV2(lock))
+  if (mirror && state.previous.bytes.equals(before)) {
+    changePair(entry,{previous:after},() => mirrorAdoptionV2(lock,before,after))
+    syncDirectory(lock.dir)
+    verify(classifyIndexesV2(lock))
+  }
   if (state.journal) {
     requireJournal(lock, bytes)
     changePair(entry,{journal:false},() => fs.unlinkSync(file))
@@ -242,7 +307,7 @@ export function resolveTransitionV2(lock, expected, positions) {
 
 // Check both paths again after writing the temporary file. The primary
 // rename is the only commit point. Recovery never repeats these writes.
-function publishBranch(lock, job, bytes, change) {
+function publishBranch(lock, positions, job, bytes, change) {
   const {state,damaged} = job
   const {before, after} = change
   const entry = Object.assign(hold(lock, bytes), {damaged, confirmed:diskPair(state)})
@@ -256,7 +321,8 @@ function publishBranch(lock, job, bytes, change) {
       const now = classifyIndexesV2(lock)
       if (!now.paired || !isDeepStrictEqual(diskPair(now),entry.confirmed)) throw Error('Transition inputs changed.')
       if (now.journal) requireJournal(lock, bytes)
-      verifyImages(lock, {...now, sideFiles:now.sideFiles.filter(file => join(lock.dir,file) !== temp)}, change, damaged)
+      const inputs = {...now, sideFiles:now.sideFiles.filter(file => join(lock.dir,file) !== temp)}
+      verifyImages(lock, inputs, change, damaged, positions)
       const replace = !!entry.confirmed[field]
       changePair(entry,{[field]:field === 'journal' ? true : contents},() => {
         if (replace) fs.renameSync(temp, path)
@@ -289,7 +355,7 @@ async function presentBranch(lock, positions, job, candidate, {aspect, present, 
   const {session, id, operation} = ticket
   const prior = state.current.index
   const bytes = pack(id, operation, state.current.bytes, indexV2Codec.encode(candidate),
-    previousHash(state), undefined, 2, evidence(prior, candidate, damageStamp(damaged)))
+    previousHash(state), undefined, 2, evidence(prior, candidate, damageStamp(damaged), job.adoption))
   const change = decodeTransitionV2(bytes, ownedGame(lock))
   const data = verifyBranch(lock, positions, change)
   const {width, height, frameNumber, payloads} = data.manifest
@@ -298,7 +364,7 @@ async function presentBranch(lock, positions, job, candidate, {aspect, present, 
     const now = classifyIndexesV2(lock)
     if (!now.writable || !now.current.bytes.equals(change.before) ||
         !isDeepStrictEqual(now.previous.bytes, state.previous.bytes)) throw Error('Stale transition.')
-    verifyImages(lock, now, change, damaged)
+    verifyImages(lock, now, change, damaged, positions)
   }
   recheck()
   const pixels = new Uint32Array(width * height)
@@ -313,7 +379,7 @@ async function presentBranch(lock, positions, job, candidate, {aspect, present, 
   checkTransitionPicture({session, branch:id, frameNumber, width, height, aspect, hash:payloads.frame.hash}, proof)
   recheck()
   beforePublish?.()
-  publishBranch(lock, job, bytes, change)
+  publishBranch(lock, positions, job, bytes, change)
 }
 
 function decision(lock, positions, job) {
@@ -329,7 +395,8 @@ function decision(lock, positions, job) {
   if (!now.writable || !now.current.bytes.equals(indexV2Codec.encode(index)) ||
       !isDeepStrictEqual(now.previous.bytes,job.decision.previous))
     throw Error('Transition decision changed.')
-  verifyPositionsV2(lock, now, index, index, now.previous.index, damaged)
+  if (change?.adoption) verifyImages(lock, now, change, damaged, positions)
+  else verifyPositionsV2(lock, now, index, index, now.previous.index, damaged)
   return {outcome,index,now}
 }
 
@@ -337,8 +404,9 @@ function decision(lock, positions, job) {
 // Only the decision is repeatable. Never ask the core to run a second trial.
 export async function recoverHistoryV2(lock, positions, state, candidate, options) {
   const ticket = {session:randomUUID(), id:randomBytes(16).toString('hex'),
-    operation:'recover', revision:state.current.index.revision}
-  const job = {ticket, state, damaged:verifyPositionsV2(lock,state)}
+    operation:options.adoption ? options.operation : 'recover', revision:state.current.index.revision}
+  const job = {ticket, state, adoption:options.adoption,
+    damaged:options.adoption ? new Map() : verifyPositionsV2(lock,state)}
   function finish() {
     try {
       const {outcome,index} = decision(lock,positions,job)
