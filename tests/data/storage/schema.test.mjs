@@ -5,11 +5,19 @@ import {execFileSync} from 'node:child_process'
 import {join} from 'node:path'
 import {pathToFileURL} from 'node:url'
 import {writerHistory} from '../../../scripts/history.mjs'
-import {generationSnapshot, sealSnapshot, verifySnapshot} from '../../../src/contracts/snapshot.mjs'
+import {generationSnapshot, sealSnapshot, timedCapture, verifySnapshot} from '../../../src/contracts/snapshot.mjs'
 import {game, build, capture, manifest, populatedIndex} from '../../fixtures/records.mjs'
 import {storageFixture} from '../../fixtures/storage.mjs'
-import {privateDirectory} from '../../../src/data/lock.mjs'
-import {checksum, fingerprintId, limits} from '../../../src/contracts/records.mjs'
+import {deflateRawSync} from 'node:zlib'
+import {describeGeneration, ownCapture, stageGeneration} from '../../../src/data/storage/generation.mjs'
+import {initializeIndex} from '../../../src/data/storage/index.mjs'
+import {decodePart, readGeneration, verifyGeneration} from '../../../src/data/storage/read.mjs'
+import {saveWriter} from '../../../src/data/storage/writer.mjs'
+import {expectedBuild} from '../../../src/systems/mgba/compat.mjs'
+import {decodeCheckpoint, maxStateBytes} from '../../../src/systems/mgba/state.mjs'
+import {gbaDescriptor, prepareBoundary} from '../../../src/systems/registry.mjs'
+import {lockGame, privateDirectory} from '../../../src/data/lock.mjs'
+import {checkPayloadSize, checksum, filenames, fingerprintId, gbaSave, limits} from '../../../src/contracts/records.mjs'
 import {decodeRecord, emptyIndex, encodeRecord, readGenerationPart} from '../../../src/data/storage/schema.mjs'
 
 // Give malformed records a correct checksum so validation has to reject
@@ -23,6 +31,7 @@ test('empty and populated indexes and manifests round trip only for the right ga
   noBattery.cartridge = noBattery.clock = 'none'
   delete noBattery.payloads.battery
   delete noBattery.payloads.clock
+  noBattery.payloads.state.stored = noBattery.payloads.state.decoded = 0x61000 + 32 + 16
   for (const value of [emptyIndex(game), populatedIndex(), manifest(), noBattery]) {
     const bytes = encodeRecord(value)
     const read = (data, target = game) => decodeRecord(data, value.kind, target, value.id)
@@ -85,7 +94,8 @@ test('generation reads reject redirected roots, directories, payloads and shared
   const folder = privateDirectory(base, 'generations', id)
   const file = join(folder, 'state.bin')
   fs.writeFileSync(file, 'state', {mode: 0o600})
-  const read = () => readGenerationPart(base, id, 'state')
+  const record = manifest()
+  const read = () => readGenerationPart(base, id, 'state', record)
   assert.equal(read().toString(), 'state')
   assert.throws(() => readGenerationPart(base, id, '../../outside'))
   assert.throws(() => readGenerationPart(base, '../' + id, 'manifest'))
@@ -189,4 +199,287 @@ test('the original three-slot player and the contracts agree on bytes and failur
     const modified = {...snapshot, payloads:{...payloads, [part]:bytes}}
     compare(snapshots.verifySnapshot, verifySnapshot, modified, game, info)
   }
+})
+
+const ceilings = {state: 16 << 20, frame: 16 << 20, battery: 1 << 20, clock: 64 << 10}
+const maxima = {state: 0x61000 + 48 + 131072 + 16, frame: 240 * 160 * 4, battery: 131072, clock: 20}
+
+function moment(cartridge = 'flash', size = 131072) {
+  const result = {...capture(), game}
+  result.cartridge = cartridge
+  const {payloads} = result
+  payloads.state = Buffer.alloc(0x61000 + (size ? 48 : 32) + size + 16)
+  if (size) payloads.battery = Buffer.alloc(size)
+  else delete payloads.battery
+  return result
+}
+
+function recordFor(snapshot) {
+  const id = manifest().id
+  const raw = describeGeneration(game, id, null, snapshot)
+  return decodeRecord(raw, 'manifest', game, id)
+}
+
+test('storage ceilings apply independently to stored and decoded lengths', () => {
+  for (const [part, max] of Object.entries(ceilings)) {
+    assert.equal(limits[part], max)
+    checkPayloadSize(part, max, max)
+    for (const bad of [0, max + 1, NaN, Infinity, 1.5, '1']) {
+      assert.throws(() => checkPayloadSize(part, bad, max))
+      assert.throws(() => checkPayloadSize(part, max, bad))
+    }
+  }
+  for (const name of ['manifest', 'index', 'constructor', '__proto__'])
+    assert.throws(() => checkPayloadSize(name, 1, 1))
+})
+
+test('GBA v11 requires the exact RAM layout, state, frame and RTC1 lengths on both sides', () => {
+  assert.deepEqual(gbaSave.maxima, maxima)
+  assert.equal(maxStateBytes, maxima.state)
+  assert.equal(gbaDescriptor.clockFormat, 'cartridge-v1')
+  assert.deepEqual(gbaDescriptor.memorySizes, {
+    none: [0], undetected: [131072], sram: [32768], flash: [65536, 131072], eeprom: [512, 8192]
+  })
+  for (const [kind, sizes] of Object.entries(gbaDescriptor.memorySizes)) {
+    for (const size of sizes) {
+      const snapshot = moment(kind, size)
+      const m = recordFor(snapshot)
+      assert.deepEqual(ownCapture(snapshot), snapshot)
+      const sealed = sealSnapshot(snapshot)
+      const info = {build, width: 240, height: 160, clock: true, maxStateBytes}
+      verifySnapshot(sealed, game, info)
+      const ref = {id: m.id, hash: checksum(encodeRecord(m))}
+      for (const [part, bytes] of Object.entries(snapshot.payloads)) {
+        assert.equal(m.payloads[part].stored, bytes.length)
+        assert.equal(m.payloads[part].decoded, bytes.length)
+        for (const delta of [-1, 1]) {
+          const length = bytes.length + delta
+          for (const field of ['stored', 'decoded', 'both']) {
+            const bad = structuredClone(m)
+            if (field !== 'decoded') bad.payloads[part].stored = length
+            if (field !== 'stored') bad.payloads[part].decoded = length
+            assert.throws(() => decodeRecord(envelope(bad), 'manifest', game, m.id), /Invalid save/)
+            assert.throws(() => encodeRecord(bad), /Invalid save/)
+          }
+          const payloads = {...snapshot.payloads, [part]: Buffer.alloc(length)}
+          assert.throws(() => ownCapture({...snapshot, payloads}))
+          assert.throws(() => sealSnapshot({...snapshot, payloads}), {code: 'ECHECKPOINT'})
+          assert.throws(() => generationSnapshot({manifest: m, payloads}, ref), {code: 'ECHECKPOINT'})
+          const hashes = {...sealed.hashes, [part]: checksum(payloads[part])}
+          assert.throws(() => verifySnapshot({...sealed, payloads, hashes}, game, info), {code: 'ECHECKPOINT'})
+        }
+      }
+    }
+  }
+})
+
+test('no unknown system, unsupported memory, shared view or late excess can trigger a payload copy', t => {
+  const valid = moment()
+  const m = recordFor(valid)
+  const ref = {id: m.id, hash: checksum(encodeRecord(m))}
+  // Both flash capacities are legal, but the reference binds one of them.
+  assert.throws(() => generationSnapshot({manifest: m, payloads: moment('flash', 65536).payloads}, ref),
+    {code: 'ECHECKPOINT'})
+  const bad = []
+  for (const system of ['gb', 'gbc', 'fixture', 'other', 'constructor', '__proto__']) {
+    const target = {...game, system}
+    assert.throws(() => decodeRecord(envelope({...m, game: target}), 'manifest', target, m.id),
+      system === '__proto__' ? /system or adapter/ : {code: 'EUNSUPPORTED'})
+    bad.push({...valid, game: target})
+  }
+  bad.push({...valid, cartridge: 'sram'}, {...valid, width: 160, height: 240},
+    {...valid, unexpected: Buffer.alloc(maxima.state + 1)},
+    {...valid, payloads: {...valid.payloads, clock: new Uint8Array(new SharedArrayBuffer(20))}})
+  for (const [part, size] of Object.entries(maxima)) {
+    for (const bound of [size, ceilings[part]])
+      bad.push({...valid, payloads: {...valid.payloads, [part]: Buffer.alloc(bound + 1)}})
+  }
+  const original = Buffer.from
+  let copies = 0
+  const hook = t.mock.method(Buffer, 'from', (value, ...args) => {
+    if (value instanceof Uint8Array) ++copies
+    return original(value, ...args)
+  })
+  try {
+    for (const snapshot of bad) assert.throws(() => ownCapture(snapshot))
+    assert.equal(copies, 0)
+    ownCapture(valid)
+    assert.equal(copies, 4)
+  } finally { hook.mock.restore() }
+})
+
+test('deflate verifies the stored length and caps real expansion at the exact decoded length', () => {
+  const original = moment()
+  const m = recordFor(original)
+  for (const part of ['state', 'frame']) {
+    const raw = original.payloads[part]
+    const packed = deflateRawSync(raw)
+    const compressed = bytes => ({...m, payloads: {...m.payloads, [part]: {
+      ...m.payloads[part], encoding: 'deflate', stored: bytes.length, storedHash: checksum(bytes)
+    }}})
+    const valid = compressed(packed)
+    assert.deepEqual(decodePart(packed, valid, part), raw)
+    for (const bound of [maxima[part], ceilings[part]]) {
+      const bad = compressed(packed)
+      bad.payloads[part].decoded = bound + 1
+      assert.throws(() => decodeRecord(envelope(bad), 'manifest', game, bad.id), /Invalid save/)
+      assert.throws(() => decodePart(packed, bad, part), /Invalid save/)
+    }
+    const extra = deflateRawSync(Buffer.alloc(raw.length + 1))
+    assert.throws(() => decodePart(extra, compressed(extra), part), {code: 'ERR_BUFFER_TOO_LARGE'})
+    const tooLarge = Buffer.alloc(raw.length + 1)
+    assert.throws(() => describeGeneration(game, m.id, null, original, {[part]: tooLarge}))
+    assert.throws(() => decodePart(tooLarge, compressed(tooLarge), part), /Invalid save/)
+  }
+})
+
+test('oversized files and metadata fail before payload allocation and leave the committed position intact', async t => {
+  const io = storageFixture(t)
+  const unsupported = lockGame({...game, system: 'gb'}, io.dir)
+  try {
+    const before = io.snapshot()
+    assert.throws(() => saveWriter(unsupported), {code: 'EUNSUPPORTED'})
+    assert.throws(() => stageGeneration(unsupported, capture()), {code: 'EUNSUPPORTED'})
+    assert.deepEqual(io.snapshot(), before)
+  } finally { unsupported.close() }
+  const lock = lockGame(game, io.dir)
+  t.after(() => lock.close({abandon: true}))
+  const writer = saveWriter(lock, {compress: true})
+  const submit = (snapshot, sequence) => writer.submit({...writer.status(), kind: 'autosave', sequence, snapshot})
+  const original = moment()
+  assert.equal((await submit(original, 1)).outcome, 'committed')
+  const ref = initializeIndex(lock).histories[0].current
+  const before = io.snapshot()
+  const {manifest: m} = readGeneration(lock, ref)
+  const folder = join(lock.dir, 'generations', ref.id)
+  for (const [part, max] of Object.entries(maxima)) {
+    const invalid = {...original, payloads: {...original.payloads, [part]: Buffer.alloc(max + 1)}}
+    assert.throws(() => submit(invalid, 2))
+    assert.throws(() => stageGeneration(lock, invalid))
+    assert.equal(writer.status().sequence, 1)
+    assert.deepEqual(io.snapshot(), before)
+
+    const path = join(folder, filenames[part])
+    const stored = fs.readFileSync(path)
+    assert.equal(stored.length, m.payloads[part].stored)
+    fs.appendFileSync(path, Buffer.alloc(1))
+    const hook = t.mock.method(Buffer, 'alloc')
+    try {
+      assert.throws(() => readGeneration(lock, ref), /oversized/)
+      assert.throws(() => readGenerationPart(lock.dir, ref.id, part, m), /oversized/)
+      assert.ok(!hook.mock.calls.some(call => call.arguments[0] === stored.length + 1))
+    } finally {
+      hook.mock.restore()
+      fs.writeFileSync(path, stored)
+    }
+    assert.deepEqual(io.snapshot(), before)
+  }
+  const metadata = join(folder, 'manifest.json')
+  const saved = fs.readFileSync(metadata)
+  const forged = structuredClone(m)
+  forged.payloads.clock.stored = forged.payloads.clock.decoded = maxima.clock + 1
+  const data = envelope(forged)
+  fs.writeFileSync(metadata, data)
+  const opens = t.mock.method(fs, 'openSync')
+  try {
+    assert.throws(() => verifyGeneration(folder, game, {...ref, hash: checksum(data)}), /Invalid save/)
+    assert.deepEqual(opens.mock.calls.map(call => call.arguments[0]), [metadata])
+  } finally {
+    opens.mock.restore()
+    fs.writeFileSync(metadata, saved)
+  }
+  assert.deepEqual(io.snapshot(), before)
+  assert.deepEqual(readGeneration(lock, ref).payloads, original.payloads)
+  // A larger DEFLATE result must fall back to the original bounded view.
+  const noise = moment()
+  let value = 42
+  for (const part of ['state', 'frame']) {
+    const bytes = noise.payloads[part]
+    for (let i = 0; i < bytes.length; ++i) {
+      value ^= value << 13
+      value ^= value >>> 17
+      value ^= value << 5
+      bytes[i] = value
+    }
+    assert.ok(deflateRawSync(bytes, {level: 1}).length > bytes.length)
+  }
+  assert.equal((await submit(noise, 2)).revision, 2)
+  const next = readGeneration(lock, initializeIndex(lock).histories[0].current)
+  assert.deepEqual(next.payloads, noise.payloads)
+  for (const part of ['state', 'frame']) assert.equal(next.manifest.payloads[part].encoding, 'raw')
+})
+
+test('the flat v1 decoder bounds padded base64 and actual expansion without changing the wire format', t => {
+  // A minimal v11 image with 128 KiB of flash and a civil RTC.
+  const raw = {state: Buffer.alloc(maxima.state), picture: Buffer.alloc(maxima.frame),
+    ram: Buffer.alloc(maxima.battery), clock: Buffer.alloc(maxima.clock)}
+  const {state, ram, clock} = raw
+  state.writeUInt32LE(0x0100000b)
+  state[0x2b7] = 1
+  state[0x2e0] = 3
+  state.writeUInt32LE(2, 0x61000)
+  state.writeUInt32LE(ram.length, 0x61004)
+  state.writeBigUInt64LE(0x61030n, 0x61008)
+  state.writeUInt32LE(4, 0x61010)
+  state.writeUInt32LE(16, 0x61014)
+  state.writeBigUInt64LE(BigInt(state.length - 16), 0x61018)
+  clock.write('RTC1')
+  const pack = bytes => deflateRawSync(bytes).toString('base64')
+  const saved = {build: expectedBuild.revision, fingerprint: expectedBuild}
+  for (const [key, bytes] of Object.entries(raw)) saved[key] = pack(bytes)
+  assert.deepEqual(decodeCheckpoint(saved, expectedBuild), {...raw, cartridge: 'flash'})
+  for (const size of [0, 512]) {
+    const excess = pack(Buffer.alloc(gbaSave.stateBytes(size) + 1))
+    const small = {...saved, ram:pack(Buffer.alloc(size)), state:excess}
+    assert.throws(() => decodeCheckpoint(small, expectedBuild), {code:'ERR_BUFFER_TOO_LARGE'})
+  }
+  for (const [key, bytes] of Object.entries(raw)) {
+    const decode = encoded => decodeCheckpoint({...saved, [key]: encoded}, expectedBuild)
+    assert.throws(() => decode(pack(Buffer.alloc(bytes.length + 1))), {code: 'ERR_BUFFER_TOO_LARGE'})
+    const over = Buffer.alloc(bytes.length + 1024 + 1).toString('base64')
+    const from = t.mock.method(Buffer, 'from')
+    try {
+      assert.throws(() => decode(over), /compressed checkpoint length/)
+      assert.ok(!from.mock.calls.some(call => call.arguments[0] === over))
+    } finally { from.mock.restore() }
+  }
+})
+
+// Time the entire submit-to-commit path, then independently measure each
+// file and its verified decoded bytes. Keep timing outside the live writer.
+test('GBA saves report observed stored and decoded maxima and durable commit times', async t => {
+  const {openAdapter} = await import('../../../src/systems/mgba/load.mjs')
+  const {cartridges, cartridgeRom, clockRom} = await import('../../fixtures/cartridges.mjs')
+  const {dir} = storageFixture(t)
+  const stored = {}, decoded = {}, commitMs = {}
+  for (const id of [...cartridges.map(item => item.id), 'clock']) {
+    const rom = id === 'clock' ? clockRom() : cartridgeRom(id)
+    const {game, identity} = prepareBoundary({system: 'gba', rom})
+    const lock = lockGame(game, dir)
+    let adapter
+    try {
+      adapter = openAdapter(identity, rom)
+      for (let n = 0; n < 20; ++n) adapter.step()
+      const snapshot = timedCapture(adapter.capture(), {frameNumber: 20, activeMs: 333, capturedAt: 1000})
+      const writer = saveWriter(lock, {compress: true})
+      const request = {...writer.status(), sequence: 1, kind: 'autosave', snapshot}
+      const start = performance.now()
+      const receipt = await writer.submit(request)
+      commitMs[id] = performance.now() - start
+      assert.equal(receipt.outcome, 'committed')
+      assert.ok(Number.isFinite(commitMs[id]) && commitMs[id] >= 0)
+      const ref = initializeIndex(lock).histories[0].current
+      const {manifest, payloads} = readGeneration(lock, ref)
+      assert.deepEqual(payloads, snapshot.payloads)
+      for (const [part, bytes] of Object.entries(payloads)) {
+        const size = fs.statSync(join(lock.dir, 'generations', ref.id, filenames[part])).size
+        assert.equal(size, manifest.payloads[part].stored)
+        assert.equal(bytes.length, manifest.payloads[part].decoded)
+        stored[part] = Math.max(stored[part] ?? 0, size)
+        decoded[part] = Math.max(decoded[part] ?? 0, bytes.length)
+      }
+    } finally { adapter?.close(); lock.close({abandon: true}) }
+  }
+  assert.deepEqual(decoded, maxima)
+  t.diagnostic(JSON.stringify({system: 'gba', ceilings, maxima, stored, decoded, commitMs}))
 })

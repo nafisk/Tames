@@ -7,6 +7,26 @@ export const limits = Object.freeze({
 export const filenames = Object.freeze({
   state: 'state.bin', frame: 'frame.bin', battery: 'battery.srm', clock: 'clock.bin'
 })
+// Pure save metadata is shared by the registry, offline readers and native
+// adapter. The v11 serializer adds an extension header only for nonempty RAM.
+const memorySizes = Object.freeze({
+  none: Object.freeze([0]), undetected: Object.freeze([131072]),
+  sram: Object.freeze([32768]), flash: Object.freeze([65536, 131072]),
+  eeprom: Object.freeze([512, 8192])
+})
+const width = 240, height = 160, stateBase = 0x61000
+const battery = Math.max(...Object.values(memorySizes).flat())
+const stateBytes = size => stateBase + (size ? 48 : 32) + size + 16
+export const gbaSave = Object.freeze({
+  system: 'gba', width, height, stateBase, stateBytes, memorySizes, clockFormat: 'cartridge-v1',
+  maxima: Object.freeze({state: stateBytes(battery), frame: width * height * 4, battery, clock: 20})
+})
+
+export function saveProfile(system) {
+  if (system !== gbaSave.system) throw Object.assign(Error('Invalid save system'), {code: 'EUNSUPPORTED'})
+  return gbaSave
+}
+
 export const checksum = bytes => createHash('sha256').update(bytes).digest('hex')
 
 export function expect(valid, field) {
@@ -131,47 +151,100 @@ export function fingerprintId(build) {
   return checksum(JSON.stringify(keys.map(key => build[key])))
 }
 
+// Keep the storage envelope independent of any one adapter. This check
+// applies even to a compressed input whose declared output looks plausible.
+export function checkPayloadSize(part, stored, decoded) {
+  expect(Object.hasOwn(filenames, part), 'payload name')
+  number(stored, 1, limits[part])
+  number(decoded, 1, limits[part])
+}
+
+function payloadLayout(system, {width, height, format, cartridge, clock, payloads}, size) {
+  const profile = saveProfile(system)
+  expect(width === profile.width && height === profile.height, 'dimensions')
+  expect(format === 'xrgb8888-le', 'frame format')
+  expect(clock === 'none' || clock === profile.clockFormat, 'clock policy')
+  token(cartridge)
+  expect(Object.hasOwn(profile.memorySizes, cartridge) &&
+    profile.memorySizes[cartridge].includes(size), 'cartridge')
+  const lengths = {state: profile.stateBytes(size), frame: profile.maxima.frame}
+  if (size) lengths.battery = size
+  if (clock !== 'none') lengths.clock = profile.maxima.clock
+  fields(payloads, Object.keys(lengths))
+  return lengths
+}
+
+// Validate every view before copying, hashing or compressing the first.
+// A capture without an identity needs the game supplied by its lock owner.
+export function checkCapture(snapshot, game = snapshot.game) {
+  checkGame(game)
+  if (Object.hasOwn(snapshot, 'game')) checkGame(snapshot.game, game)
+  const {payloads} = snapshot
+  const lengths = payloadLayout(game.system, snapshot, payloads?.battery?.byteLength ?? 0)
+  const checked = {}
+  for (const [part, length] of Object.entries(lengths)) {
+    const bytes = payloads[part]
+    expect(bytes instanceof Uint8Array && !(bytes.buffer instanceof SharedArrayBuffer), 'capture payload')
+    checkPayloadSize(part, bytes.byteLength, bytes.byteLength)
+    expect(bytes.byteLength === length && bytes.length === length, part + ' length')
+    checked[part] = bytes
+  }
+  return checked
+}
+
+const momentFields = ['frameNumber', 'activeMs', 'capturedAt', 'width', 'height', 'format',
+  'cartridge', 'clock', 'build', 'payloads']
+
+function checkMoment(m) {
+  number(m.frameNumber)
+  number(m.activeMs)
+  number(m.capturedAt, 0, 8640000000000000)
+  fingerprintId(m.build)
+}
+
+// Reject extra data in the metadata before structured cloning it.
+export function checkGenerationCapture(snapshot, game) {
+  fields(snapshot, Object.hasOwn(snapshot, 'game') ? [...momentFields, 'game'] : momentFields)
+  checkMoment(snapshot)
+  return checkCapture(snapshot, game)
+}
+
+function checkPart(part, p, expected) {
+  const compressed = p.encoding === 'deflate' && (part === 'state' || part === 'frame')
+  fields(p, ['encoding', 'stored', 'decoded', 'hash', ...(compressed ? ['storedHash'] : [])])
+  checkPayloadSize(part, p.stored, p.decoded)
+  expect(p.decoded === expected, part + ' length')
+  if (compressed) {
+    expect(p.stored < p.decoded, 'compressed length')
+    hash(p.storedHash)
+  } else expect(p.encoding === 'raw' && p.stored === p.decoded, 'payload encoding')
+  hash(p.hash)
+  return p
+}
+
+function manifestLayout(m) {
+  return payloadLayout(m.game.system, m, m.payloads?.battery?.decoded ?? 0)
+}
+
+// Partial reads (salvage, replay and export) need the same bounds even
+// when the other generation files are missing.
+export function manifestPart(m, part) {
+  const lengths = manifestLayout(m)
+  expect(Object.hasOwn(lengths, part), 'payload name')
+  return checkPart(part, m.payloads[part], lengths[part])
+}
+
 function validateManifest(m, id) {
-  fields(m, ['kind', 'version', 'game', 'id', 'parent', 'frameNumber', 'activeMs', 'capturedAt',
-    'width', 'height', 'format', 'cartridge', 'clock', 'build', 'payloads'])
+  fields(m, ['kind', 'version', 'game', 'id', 'parent', ...momentFields])
   checkId(m.id)
   expect(m.id === id, 'generation identity')
   if (m.parent !== null) {
     checkId(m.parent)
     expect(m.id !== m.parent, 'parent')
   }
-  number(m.frameNumber)
-  number(m.activeMs)
-  number(m.capturedAt, 0, 8640000000000000)
-  number(m.width, 1, 4096)
-  number(m.height, 1, 4096)
-  expect(m.format === 'xrgb8888-le', 'frame format')
-  if (m.game.system === 'gba') expect(m.width === 240 && m.height === 160, 'GBA dimensions')
-  fingerprintId(m.build)
-  const parts = ['state', 'frame']
-  token(m.cartridge)
-  if (m.cartridge !== 'none') parts.push('battery')
-  expect(['none', 'cartridge-v1'].includes(m.clock), 'clock policy')
-  if (m.clock !== 'none') parts.push('clock')
-  fields(m.payloads, parts)
-  for (const part of parts) {
-    const p = m.payloads[part]
-    const compressed = p.encoding === 'deflate' && (part === 'state' || part === 'frame')
-    fields(p, ['encoding', 'stored', 'decoded', 'hash', ...(compressed ? ['storedHash'] : [])])
-    number(p.stored, 1, limits[part])
-    number(p.decoded, 1, limits[part])
-    if (compressed) {
-      expect(p.stored < p.decoded, 'compressed length')
-      hash(p.storedHash)
-    } else expect(p.encoding === 'raw' && p.stored === p.decoded, 'payload encoding')
-    hash(p.hash)
-  }
-  expect(m.payloads.frame.decoded === m.width * m.height * 4, 'frame length')
-  if (m.game.system === 'gba') {
-    const sizes = {none: [0], undetected: [131072], sram: [32768], flash: [65536, 131072], eeprom: [512, 8192]}
-    expect(Object.hasOwn(sizes, m.cartridge) &&
-      sizes[m.cartridge].includes(m.payloads.battery?.decoded ?? 0), 'GBA cartridge')
-  }
+  checkMoment(m)
+  for (const [part, length] of Object.entries(manifestLayout(m)))
+    checkPart(part, m.payloads[part], length)
 }
 
 // A manifest crosses the process boundary. Index structure stays with storage.

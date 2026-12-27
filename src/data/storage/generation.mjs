@@ -6,26 +6,29 @@ import {ownedGame, privateDirectory} from '../lock.mjs'
 import {renameExclusive, syncDirectory, writeNew} from '../files.mjs'
 import {verifyGeneration} from './read.mjs'
 import {initializeIndex} from './index.mjs'
-import {checkGame, checksum, filenames, limits} from '../../contracts/records.mjs'
+import {checkGenerationCapture, checkGame, checksum, filenames} from '../../contracts/records.mjs'
 import {encodeRecord} from './schema.mjs'
 export {readGeneration} from './read.mjs'
 
 // Copy each view once at the frame boundary, before doing any file work.
 // Reject unbounded or shared backing storage rather than racing a producer.
-export function ownCapture(snapshot) {
+export function ownCapture(snapshot, game = snapshot.game) {
+  const views = checkGenerationCapture(snapshot, game)
   const {payloads, ...metadata} = snapshot
   const copy = {}
-  for (const [part, bytes] of Object.entries(payloads)) {
-    if (!Object.hasOwn(filenames, part) || !(bytes instanceof Uint8Array) ||
-        bytes.buffer instanceof SharedArrayBuffer || !bytes.length || bytes.length > limits[part])
-      throw Error('Invalid capture payload')
-    copy[part] = Buffer.from(bytes)
-  }
+  for (const [part, bytes] of Object.entries(views)) copy[part] = Buffer.from(bytes)
   return {...structuredClone(metadata), payloads: copy}
 }
 
 export function describeGeneration(game, id, parent, capture, encoded = {}) {
-  const {payloads, ...metadata} = capture
+  const payloads = checkGenerationCapture(capture, game)
+  const {payloads: _, ...metadata} = capture
+  encoded = {...encoded}
+  for (const [part, packed] of Object.entries(encoded)) {
+    if (!['state', 'frame'].includes(part) || !(packed instanceof Uint8Array) ||
+        packed.buffer instanceof SharedArrayBuffer || !packed.length || packed.length >= payloads[part].length)
+      throw Error('Invalid compressed capture payload')
+  }
   const parts = {}
   for (const [part, bytes] of Object.entries(payloads)) {
     const packed = encoded[part]
@@ -36,26 +39,32 @@ export function describeGeneration(game, id, parent, capture, encoded = {}) {
   return encodeRecord({...metadata, kind: 'manifest', version: 1, game, id, parent, payloads: parts})
 }
 
-export function prepareGeneration(snapshot, compress = false) {
-  const capture = ownCapture(snapshot)
+export function prepareGeneration(snapshot, compress = false, game = snapshot.game) {
+  const capture = ownCapture(snapshot, game)
+  const expected = capture.game ?? {...game}
   // No live buffer or mutable metadata escapes this closure. A retry
   // stages the same frame without re-reading the emulator.
-  return (lock, parent = null, renamed) => stageOwned(lock, capture, parent, renamed, compress)
+  return (lock, parent = null, renamed) => stageOwned(lock, capture, parent, renamed, compress, expected)
 }
 
 export function stageGeneration(lock, snapshot, parent = null) {
-  return prepareGeneration(snapshot)(lock, parent)
+  return prepareGeneration(snapshot, false, ownedGame(lock))(lock, parent)
 }
 
-function stageOwned(lock, capture, parent, renamed, compress) {
+function stageOwned(lock, capture, parent, renamed, compress, expected) {
   const game = ownedGame(lock)
-  if (Object.hasOwn(capture, 'game')) checkGame(capture.game, game)
+  checkGame(expected, game)
   const id = randomBytes(16).toString('hex')
   const encoded = {}
   if (compress) for (const part of ['state', 'frame']) {
     const raw = capture.payloads[part]
-    const packed = deflateRawSync(raw, {level: 1})
-    if (packed.length < raw.length) encoded[part] = packed
+    try {
+      const packed = deflateRawSync(raw, {level: 1, maxOutputLength: raw.length})
+      if (packed.length < raw.length) encoded[part] = packed
+    } catch (error) {
+      // Incompressible data is already valid in the raw representation.
+      if (error.code !== 'ERR_BUFFER_TOO_LARGE') throw error
+    }
   }
   const manifest = describeGeneration(game, id, parent, capture, encoded)
   const ref = Object.freeze({id, hash: checksum(manifest)})

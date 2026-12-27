@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import {createHash} from 'node:crypto'
 import {isAbsolute} from 'node:path'
 import {O_NOFOLLOW_ANY} from './lock.mjs'
 
@@ -27,33 +28,68 @@ export function syncDirectory(dir) {
   finally { fs.closeSync(fd) }
 }
 
-export function writeNew(path, bytes) {
+function createPrivate(path, write) {
   const fd = fs.openSync(path, safe | fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600)
   try {
-    fs.writeFileSync(fd, bytes)
+    const result = write(fd)
     fs.fsyncSync(fd)
+    return result
   } finally { fs.closeSync(fd) }
 }
 
-export function readPrivate(path, limit, {sync = false} = {}) {
+export function writeNew(path, bytes) {
+  createPrivate(path, fd => fs.writeFileSync(fd, bytes))
+}
+
+function readInto(fd, bytes, at = 0) {
+  for (let offset = 0; offset < bytes.length;) {
+    const count = fs.readSync(fd, bytes, offset, bytes.length - offset, at + offset)
+    if (!count) throw Error('Storage file truncated')
+    offset += count
+  }
+  return bytes
+}
+
+function inspectPrivate(path, limit, read, sync = false) {
   if (!Number.isSafeInteger(limit) || limit < 0) throw RangeError('Invalid file limit')
   const fd = fs.openSync(path, safe | fs.constants.O_RDONLY)
   try {
     const info = fs.fstatSync(fd, {bigint: true})
     if (!info.isFile() || info.size > limit || info.uid !== BigInt(process.getuid()) ||
         info.nlink !== 1n || (info.mode & 0o077n)) throw Error('Unsafe or oversized storage file')
-    const bytes = Buffer.alloc(Number(info.size))
-    for (let offset = 0; offset < bytes.length;) {
-      const count = fs.readSync(fd, bytes, offset, bytes.length - offset, offset)
-      if (!count) throw Error('Storage file truncated')
-      offset += count
-    }
+    const result = read(fd, Number(info.size))
     if (sync) fs.fsyncSync(fd)
     const after = fs.lstatSync(path, {bigint: true})
     if (after.dev !== info.dev || after.ino !== info.ino || after.ctimeNs !== info.ctimeNs ||
         after.size !== info.size) throw Error('Storage file changed during read')
-    return bytes
+    return result
   } finally { fs.closeSync(fd) }
+}
+
+export function readPrivate(path, limit, {sync = false} = {}) {
+  return inspectPrivate(path, limit, (fd, size) => readInto(fd, Buffer.alloc(size)), sync)
+}
+
+// A raw backup may contain damaged files. Never decode them, use their
+// contents as paths, or allocate a payload-sized buffer for the transfer.
+export function archivePrivate(source, target, limit, verify = false) {
+  return inspectPrivate(source, limit, (input, size) => {
+    function transfer(output, length) {
+      if (verify && length !== size) throw Error('Backup length changed.')
+      const hash = createHash('sha256')
+      const buffer = Buffer.alloc(Math.min(size, 64 * 1024))
+      const check = verify && Buffer.alloc(buffer.length)
+      for (let at = 0; at < size; at += buffer.length) {
+        const chunk = readInto(input, buffer.subarray(0, size - at), at)
+        hash.update(chunk)
+        if (!verify) fs.writeFileSync(output, chunk)
+        else if (!chunk.equals(readInto(output, check.subarray(0, chunk.length), at)))
+          throw Error('Backup verification failed.')
+      }
+      return {size, hash:hash.digest('hex')}
+    }
+    return verify ? inspectPrivate(target, size, transfer) : createPrivate(target, transfer)
+  })
 }
 
 export function checkPrivateDirectory(dir) {
