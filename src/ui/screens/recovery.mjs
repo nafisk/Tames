@@ -52,6 +52,87 @@ function details(report,info) {
   return lines.join(' ')
 }
 
+// Only the locked owner supplies choices. Keep the full selection out of
+// the view model and return it unchanged with the player's confirmation.
+export function candidateRecoveryMenu({entry, owner, back = 'library', close:release, pathField}) {
+  let active, closing
+  function close() {
+    closing ??= Promise.resolve(active).catch(() => {}).then(release)
+    return closing
+  }
+  async function leave(kind = back, extra) {
+    await close()
+    return {kind, entry, ...extra}
+  }
+  async function run(action) {
+    if (active || closing) return
+    let result
+    try {
+      active = Promise.resolve().then(action)
+      result = await active
+    } catch {
+      return page('Could not confirm recovery. Keep all copies and inspect again.')
+    } finally { active = undefined }
+    if (result.outcome === 'completed')
+      return leave('retry', {recovered:true, backup:result.backup, ref:result.ref})
+    return page(result.outcome === 'rolled-back' ? 'The original position was kept.' :
+      'Recovery is unconfirmed. Keep both copies.')
+  }
+  function inspect(report, count) {
+    const {system, digest} = entry.game
+    const view = menu('inspect', {title:'Inspect saves', requireDescription:true,
+      description:'Game ' + system + ' ' + digest.slice(0,12) + '. ' + details(report) +
+        ' ' + count + (count === 1 ? ' verified position.' : ' verified positions.'),
+      items:[{id:'back', label:'Back'}], hint:'Esc Back'}, {select:() => page()})
+    const handle = view.handle
+    view.handle = command => command?.type === 'cancel' ? page() : handle(command)
+    return view
+  }
+  function backupField(choice, label) {
+    return pathField({title:'Choose a new backup folder', cancel:() => page(),
+      description:'Enter a new path outside the save folder.',
+      submit(destination) {
+        if (active || closing) return
+        if (choice) return decision({title:'Restore this position?', label:'Restore position',
+          consequence:label + '. Back up the current files to ' + destination +
+            ' and make this the automatic position? Later progress may be lost.',
+          cancel:() => page(),
+          accept:() => run(() => owner.restore({choice, destination, confirmed:'restore-earlier'}))})
+        owner.backup(destination)
+        return page('File bytes copied and checked. Playability is unverified.')
+      }})
+  }
+  function page(warning) {
+    const {report, choices, pending} = owner.inspect()
+    const trusted = report.reason !== 'lost-indexes'
+    const available = trusted && pending === false ? choices : []
+    const items = [{id:'cancel', label:'Cancel'}]
+    if (trusted && pending === true) items.push({id:'retry', label:'Retry saving this choice'})
+    else {
+      for (const [i, choice] of available.entries()) items.push({id:'position-' + i,
+        label:(i + 1) + '. ' + date(choice.capturedAt) + ' · Frame ' + choice.frameNumber +
+          ' · ' + choice.fingerprint.slice(0,8)})
+      items.push({id:'inspect', label:labels.inspect}, {id:'copy', label:labels.copy})
+    }
+    const description = details(report) + (available.length ? ' Choose a verified position.' : '')
+    const view = menu('recovery', {title:'Recover progress', warning, items,
+      description, requireDescription:true, hint:'Enter Choose    Esc Cancel'},
+      {select({id, label}, index) {
+        if (id === 'cancel') return leave()
+        if (id === 'retry' && trusted && pending) return run(() => owner.retry())
+        if (id === 'inspect') return inspect(report, available.length)
+        if (id === 'copy') return backupField()
+        if (available[index - 1]) return backupField(available[index - 1], label)
+      }})
+    const handle = view.handle
+    return Object.assign(view, {owner:'recovery', close, handle(command) {
+      if (active || closing) return
+      return command?.type === 'cancel' ? leave() : handle(command)
+    }})
+  }
+  return page()
+}
+
 export function recoveryMenu({entry, report, info, back, inspectOnly, close, live,
   actions:offline, advice, pathField}) {
   let message

@@ -5,7 +5,7 @@ import {join} from 'node:path'
 import {ownedGame, privateDirectory} from '../lock.mjs'
 import {renameExclusive, syncDirectory, writeNew} from '../files.mjs'
 import {verifyGeneration} from './read.mjs'
-import {initializeIndex, initializeIndexV2} from './index.mjs'
+import {initializeIndex, initializeIndexV2, ownedIndexesV2} from './index.mjs'
 import {checkGenerationCapture, checkGame, checksum, filenames} from '../../contracts/records.mjs'
 import {encodeRecord} from './schema.mjs'
 export {readGeneration} from './read.mjs'
@@ -46,6 +46,20 @@ export function prepareGeneration(snapshot, compress = false, game = snapshot.ga
 export function prepareGenerationV2(snapshot, compress, game, positions) {
   if (!positions?.destination) throw Error('Missing save destination.')
   return prepare(snapshot, compress, game, initializeIndexV2, positions)
+}
+
+// A trial may need a new build's serialization before the active pointer
+// can be resolved. Never initialize or replace an index while staging it.
+export function stageHistoryV2(lock, snapshot, positions, source) {
+  const game = ownedGame(lock)
+  function checked() {
+    const {current} = ownedIndexesV2(lock)
+    const row = current.histories.find(item => item.fingerprint === source.source)
+    if (!positions.destination || source.revision !== current.revision + 1 ||
+        ![row?.current,row?.previous].some(ref => ref?.id === source.ref.id && ref.hash === source.ref.hash))
+      throw Error('The selected history changed.')
+  }
+  return prepare(snapshot, true, game, checked, positions)(lock,source.ref.id)
 }
 
 function prepare(snapshot, compress, game, initialize, positions) {

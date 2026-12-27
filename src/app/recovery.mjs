@@ -1,15 +1,79 @@
 import {fork} from 'node:child_process'
-import {dirname} from 'node:path'
+import {realpathSync} from 'node:fs'
+import {dirname, join} from 'node:path'
 import {trialOwner} from '../runtime/trial.mjs'
 import {trialService} from '../data/storage/trial.mjs'
 import {generationSnapshot} from '../contracts/snapshot.mjs'
 import {resolveSystem, verifyBoundary} from '../systems/registry.mjs'
+import {checkPrivateDirectory} from '../data/files.mjs'
+import {gameKey} from '../data/library/catalog-records.mjs'
+import {pastedPath} from '../data/library/import.mjs'
+import {preparedRoot} from '../data/root.mjs'
+import {sessionParts} from '../data/session.mjs'
+import {writerLease} from '../data/upgrade/lease.mjs'
+import {verifyFormat} from '../data/upgrade/replay.mjs'
 import {lockGame} from '../data/lock.mjs'
 import {beginMigration,verifyBarrier,checkLegacyInputs,legacyInputs} from '../data/upgrade/legacy.mjs'
 import {classifyIndexes} from '../data/storage/index.mjs'
-import {recoveryOptions,restoreEarlier} from '../data/storage/recovery.mjs'
+import {positionReader} from '../data/storage/read.mjs'
+import {historyRecoveryV2, recoveryFailure, recoveryOptions, restoreEarlier} from '../data/storage/recovery.mjs'
 import {backupGame,prepareAdoption} from '../data/storage/portable.mjs'
 import {boundaryIdentity, checkBoundary, checkGame} from '../contracts/records.mjs'
+import {pathField} from '../ui/decision.mjs'
+import {candidateRecoveryMenu} from '../ui/screens/recovery.mjs'
+
+// Private candidate only. Inspection must never initialize a root, upgrade
+// an older game or create a missing session lock.
+export async function candidateRecovery({root, entry, systems, run, present, back, inspectOnly = false}) {
+  const game = Object.freeze({...entry.game})
+  const {path} = entry
+  const {profile,defaultBuild} = systems.resolve(game.system)
+  const parts = sessionParts(game)
+  const dir = realpathSync(root)
+  if (!preparedRoot(dir, verifyFormat)) throw Error('Storage preparation required.')
+  const lease = await writerLease(dir, {verify:verifyFormat})
+  const close = () => lease.close({abandon:true})
+  try {
+    checkPrivateDirectory(join(dir, ...parts))
+    const lock = lease.claim({games:[game], existing:true}).sessions.get(gameKey(game))
+    function readRom() {
+      lock.assertHeld()
+      const file = profile.probe(path)
+      checkGame(file.identity, game)
+      return file.rom
+    }
+    // A late v1 index or an unavailable trial can never authorize a write.
+    let report
+    if (classifyIndexes(lock).usable) report = {reason:'lost-indexes',
+      explanation:'This save uses an older format. Inspect the files or save a copy.'}
+    else if (inspectOnly) report = recoveryFailure('busy')
+    else if (typeof run !== 'function' || typeof present !== 'function') report = recoveryFailure('setup')
+    else {
+      try { readRom() }
+      catch (error) { report = recoveryFailure(!path || error.code === 'ENOENT' ? 'missing-game' : 'wrong-game') }
+    }
+    const trial = trialService(run,undefined,undefined,systems)
+    const owner = report ? {inspect:() => ({report, choices:[], pending:false}),
+      backup:destination => backupGame(lock,destination)} : historyRecoveryV2(lock, {
+      positions:positionReader(defaultBuild), aspect:profile.aspect,
+      async verify(data,ref) {
+        const {snapshot} = await trial(lock,readRom(),'upgrade',generationSnapshot(data,ref))
+        readRom()
+        return {id:ref.hash,hashes:snapshot.hashes,snapshot}
+      },
+      async present(picture) {
+        const proof = await present(picture)
+        readRom()
+        return proof
+      }
+    })
+    return candidateRecoveryMenu({entry:{...entry, game, path}, owner, back, close,
+      pathField:options => pathField({...options, parse:pastedPath})})
+  } catch (error) {
+    close()
+    throw error
+  }
+}
 
 // The controller never opens a core or stores recovery bytes. A single
 // short-lived child owns the game until confirmation or cancellation.

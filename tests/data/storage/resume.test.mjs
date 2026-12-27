@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import {strict as assert} from 'node:assert'
-import {existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
+import fs, {existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {createTestRenderer} from '@opentui/core/testing'
@@ -17,13 +17,15 @@ import {frameStream} from '../../../src/runtime/frame.mjs'
 import {generationSnapshot} from '../../../src/contracts/snapshot.mjs'
 import {captureMoment} from '../../../src/runtime/snapshot.mjs'
 import {lockGame} from '../../../src/data/lock.mjs'
-import {readGeneration, stageGeneration} from '../../../src/data/storage/generation.mjs'
+import {prepareGenerationV2, readGeneration, stageGeneration} from '../../../src/data/storage/generation.mjs'
+import {resolveTransitionV2} from '../../../src/data/storage/transition.mjs'
 import {checksum, fingerprintId} from '../../../src/contracts/records.mjs'
 import {compatibleSources, expectedBuild} from '../../../src/systems/mgba/compat.mjs'
 import {emptyIndexV2, indexV2Codec} from '../../../src/data/storage/schema.mjs'
 import {inspectIndexesV2} from '../../../src/data/storage/index.mjs'
 import {positionReader} from '../../../src/data/storage/read.mjs'
-import {inspectRecoveryV2, readResumeV2} from '../../../src/data/storage/recovery.mjs'
+import {historyRecoveryV2, inspectRecoveryV2, readResumeV2} from '../../../src/data/storage/recovery.mjs'
+import {memoryPaint} from '../../fixtures/presentation.mjs'
 import {readSlotsV2} from '../../../src/data/storage/slots.mjs'
 import {slotPositionV2} from '../../../src/data/storage/slot-service.mjs'
 import {adoptionSourceV2} from '../../../src/data/storage/portable.mjs'
@@ -329,7 +331,12 @@ function buildHistory(t, build = laterSource, options) {
   const path = join(io.dir, 'Test.gba')
   writeFileSync(path, rom)
   const lock = lockGame(game, io.dir)
-  t.after(() => lock.close())
+  let abandoned = false
+  function abandon() {
+    lock.close({abandon:true})
+    abandoned = true
+  }
+  t.after(() => { if (!abandoned) lock.close() })
   // The superseded generation has a later in-game frame and timestamp.
   const old = stageGeneration(lock, savedMoment(original, 67))
   const moment = savedMoment(build, 9, options)
@@ -347,8 +354,85 @@ function buildHistory(t, build = laterSource, options) {
   const row = {game, path, key:'gba/' + game.digest, activity:{order:1, playedAt:1}}
   const request = {root:io.dir, row, available:true}
   const file = part => join(lock.dir, 'generations', active.id, part)
-  return {io, lock, index, old, active, write, request, file, moment}
+  return {io, lock, index, old, active, write, request, file, moment, abandon}
 }
+
+test('v2 the next owner can finish a previous-generation selection without another trial',async t => {
+  const {io,lock,index,old,write,abandon} = buildHistory(t)
+  const positions = positionReader(original,tested)
+  const selected = prepareGenerationV2(savedMoment(original,3),false,index.game,positions)(lock)
+  index.histories[0].previous = selected
+  index.automatic = 'unresolved'
+  write()
+  const history = historyRecoveryV2(lock,{positions,aspect:3/2,
+    verify({manifest},ref) {
+      assert.deepEqual(ref,selected)
+      return {id:ref.hash,hashes:Object.fromEntries(Object.entries(manifest.payloads).map(([k,v]) => [k,v.hash]))}
+    },
+    present(picture) {
+      assert.equal(picture.frameNumber,3)
+      const pending = {...picture,action:'frame',kind:'first',epoch:2,paneRevision:3,geometry:3,sequence:4,ticket:5}
+      return {pending,receipt:memoryPaint(pending)}
+    }})
+  const choice = history.inspect().choices.find(item => item.ref.id === selected.id)
+  const replace = fs.renameSync
+  const fault = t.mock.method(fs,'renameSync',(temp,target) => {
+    replace(temp,target)
+    if (target === join(lock.dir,'game.json')) throw Error('Lost save reply.')
+  })
+  try {
+    const request = {choice,confirmed:'restore-earlier',destination:join(io.root,'copy')}
+    assert.equal((await history.restore(request)).outcome,'uncertain')
+    assert.equal(history.inspect().pending,true)
+  } finally { fault.mock.restore(); abandon() }
+  const next = lockGame(index.game,io.dir)
+  try {
+    assert.equal(resolveTransitionV2(next,undefined,positions).outcome,'completed')
+    assert.equal(resolveTransitionV2(next,undefined,positions).outcome,'none')
+    const after = inspectIndexesV2(next.dir,index.game).current
+    assert.deepEqual(after.histories[0],{...index.histories[0],current:selected,previous:old})
+    assert.deepEqual(after.automatic.ref,selected)
+    assert.deepEqual(after.histories[1],index.histories[1])
+    assert.deepEqual(after.slots,index.slots)
+    assert.deepEqual(after.undo,index.undo)
+    assert.deepEqual(after.preReset,index.preReset)
+  } finally { next.close() }
+})
+
+test('v2 an unknown active build never authorizes a silent rewind or a changed backup', async t => {
+  const {io,lock,index,old} = buildHistory(t,unknown)
+  const positions = positionReader(original)
+  const destination = join(io.root,'earlier')
+  let corrupt = true
+  const history = historyRecoveryV2(lock,{positions,aspect:3/2,
+    verify({manifest},ref) {
+      assert.deepEqual(ref,old)
+      return {id:ref.hash,hashes:Object.fromEntries(Object.entries(manifest.payloads).map(([k,v]) => [k,v.hash]))}
+    },
+    present(picture) {
+      assert.equal(picture.frameNumber,67)
+      if (corrupt) writeFileSync(join(destination,'backup.json'),'changed')
+      const pending = {...picture,action:'frame',kind:'first',epoch:2,paneRevision:3,
+        geometry:3,sequence:4,ticket:5}
+      return {pending,receipt:memoryPaint(pending)}
+    }})
+  const before = io.snapshot()
+  const {report,choices} = history.inspect()
+  assert.equal(report.reason,'incompatible')
+  assert.deepEqual(report.requiredBuild,unknown)
+  assert.deepEqual(choices.map(item => item.ref),[old])
+  assert.deepEqual(io.snapshot(),before)
+  const request = {choice:choices[0],confirmed:'restore-earlier',destination}
+  await assert.rejects(history.restore(request),/backup/i)
+  assert.deepEqual(io.snapshot(),before)
+  corrupt = false
+  const restored = await history.restore({...request,destination:join(io.root,'retry')})
+  assert.equal(restored.outcome,'completed')
+  const after = inspectIndexesV2(lock.dir,index.game).current
+  assert.deepEqual(after.automatic.ref,old)
+  assert.deepEqual(after.fallback,index.automatic)
+  for (const key of ['histories','slots','undo','preReset']) assert.deepEqual(after[key],index[key])
+})
 
 test('v2 preview, resume, slot and reset reads follow the same active picture on a return to an earlier build', t => {
   const {io, lock, index, old, active, write, request, moment} = buildHistory(t)
