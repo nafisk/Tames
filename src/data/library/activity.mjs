@@ -1,5 +1,6 @@
 import {dirname} from 'node:path'
-import {gameKey, libraryEntry, peekCatalog, updateCatalog} from './catalog.mjs'
+import {libraryEntryV2, nextOrdinal} from './catalog-records.mjs'
+import {editCatalogV2, gameKey, libraryEntry, peekCatalog, updateCatalog} from './catalog.mjs'
 import {isManagedCopy, removeManagedRom, verifyManagedCopy} from './managed.mjs'
 import {starterForGame} from '../../../starters/registry.mjs'
 import {lockGame, ownedGame} from '../lock.mjs'
@@ -152,4 +153,47 @@ export async function removeGame(root, game) {
   } finally {
     lock.close()
   }
+}
+
+// The game lock outlives each short catalog edit. A reservation can leave a
+// gap in nextOrder, but never changes the visible library or resume target.
+export async function reserveOrderV2(lease, lock, {path, direct, fresh}) {
+  const key = gameKey(ownedGame(lock))
+  let ticket
+  await editCatalogV2(lease, catalog => {
+    lock.assertHeld()
+    const entry = lookup(catalog, key)
+    if (entry?.hidden || (!direct && entry?.path !== path))
+      throw Object.assign(Error('Select the game again.'), {code:'EHIDDEN'})
+    if (fresh && (entry?.activity || entry?.legacy))
+      throw Object.assign(Error('Played game has no checkpoint.'), {code:'EMISSINGCHECKPOINT'})
+    ticket = Object.freeze({key, path, direct, visibility:entry?.visibility ?? 0, order:catalog.nextOrder++})
+  })
+  return ticket
+}
+
+export async function recordActivityV2(lease, lock, ticket, playedAt) {
+  const game = ownedGame(lock)
+  const {key, path, order, visibility, direct} = ticket
+  if (key !== gameKey(game) || ticket.unlisted) throw Error('Wrong launch ticket.')
+  let status = 'stale'
+  await editCatalogV2(lease, catalog => {
+    lock.assertHeld()
+    let entry = lookup(catalog, key)
+    if ((entry?.visibility ?? 0) !== visibility || entry?.hidden || entry?.activity?.order >= order ||
+        order >= catalog.nextOrder || (!direct && entry?.path !== path)) return false
+    if (!entry) {
+      entry = libraryEntryV2(game, path, catalog.revision + 1, {ordinal:nextOrdinal(catalog), addedAt:playedAt})
+      catalog.entries.push(entry)
+    }
+    if (!entry.managedCopy) entry.path = path
+    entry.activity = {order, playedAt}
+    status = 'recorded'
+    if (order > catalog.cleared && order > (catalog.target?.order ?? 0)) {
+      catalog.target = {key, order}
+      catalog.lastPlayableSystem = game.system
+      status = 'target'
+    }
+  })
+  return {status}
 }

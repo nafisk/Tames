@@ -1038,3 +1038,191 @@ test('two path launches under catalog failure keep distinct owners and hidden ID
   assert.equal(byId.runner.ready.resumed,true)
   await finish(byId)
 })
+
+import {once} from 'node:events'
+import {MessageChannel} from 'node:worker_threads'
+import {boundaryIdentity} from '../../src/contracts/records.mjs'
+import {frameDelivery} from '../../src/runtime/frames.mjs'
+import {presentFirst} from '../../src/app/startup.mjs'
+import {prepareLaunchV2} from '../../src/data/launch.mjs'
+import {openWriter} from '../../src/data/upgrade/replay.mjs'
+import {runStorageWorkerV2} from '../../src/data/storage/worker.mjs'
+import {inspectIndexesV2} from '../../src/data/storage/index.mjs'
+import {editCatalogV2, peekCatalogV2} from '../../src/data/library/catalog.mjs'
+import {expectedBuild} from '../../src/systems/mgba/compat.mjs'
+import {savedMoment} from '../fixtures/records.mjs'
+
+function launchHome(t) {
+  const f = fixture(t)
+  const root = fs.realpathSync(f.dir)
+  fs.chmodSync(root,0o700)
+  const other = join(f.root,'Other.gba')
+  fs.writeFileSync(other,testRom())
+  let serial = 0
+  async function start(path = f.path, options = {}) {
+    const game = readGba(path).identity
+    const session = 'launch-' + ++serial
+    const {port1,port2} = new MessageChannel()
+    const receive = () => once(port1,'message').then(([message]) => message)
+    const ready = receive()
+    const route = {path,direct:true,...options}
+    await runStorageWorkerV2(port2, {root,game,session,route,build:expectedBuild,
+      identity:boundaryIdentity(game,expectedBuild)}, undefined, {openWriter,prepareLaunchV2})
+    const info = await ready
+    if (!info.ready) {
+      port1.close()
+      throw Object.assign(Error('Launch failed.'),{code:info.error})
+    }
+    let id = 0, closed = false
+    async function close() {
+      if (closed) return
+      closed = true
+      const done = once(port1,'close')
+      port1.postMessage({op:'release',request:{abandon:true}})
+      await done
+    }
+    t.after(close)
+    const index = () => inspectIndexesV2(join(root,'games',game.system,game.digest),game).current
+    function send(op,request) {
+      const answer = receive()
+      port1.postMessage({id:++id,op,request})
+      return answer
+    }
+    const snapshot = info.resume?.snapshot ?? {...savedMoment(expectedBuild,serial),game}
+    const target = {session,branch:'playing'}
+    function show(paint = memoryPaint) {
+      const delivery = frameDelivery({request:(_,picture) => paint(picture)})
+      return presentFirst({ready:target,async request(action,data) {
+        if (action === 'picture') return {...target,action,geometry:data.geometry,
+          sequence:1,type:'result',status:{frameNumber:serial},result:{width:240,height:160,
+            aspect:1.5,pixels:new Uint32Array(Buffer.from(snapshot.payloads.frame).buffer)}}
+        assert.equal(data.type,'presented')
+        const reply = await send('present',info.launch.initial ? snapshot : undefined)
+        if (reply.error) throw Object.assign(Error('Cannot publish.'),{code:reply.error})
+        return {activity:reply.result}
+      }}, delivery, {pane:{epoch:1}})
+    }
+    return {index,show,send,info,close,game,key:gameKey(game)}
+  }
+  async function edit(change) {
+    const lease = await openWriter(root)
+    try { return await editCatalogV2(lease,change) } finally { lease.close() }
+  }
+  return {...f,root,other,start,edit,catalog:() => peekCatalogV2(root)}
+}
+
+test('v2 launch records the exact first position only after a complete matching picture', async t => {
+  const f = launchHome(t)
+  const pending = await f.start()
+  assert.equal(f.catalog().target,null)
+  assert.equal(pending.index().revision,0)
+  const guard = {...pending.info.status,kind:'barrier',sequence:1}
+  assert.equal((await pending.send('submit',guard)).error,'ESAVE')
+  await assert.rejects(pending.show(frame => ({...memoryPaint(frame),ticket:12})),{code:'EPICTURE'})
+  assert.equal(pending.index().activity,null)
+  await pending.close()
+  const again = await f.start()
+  assert.equal((await again.show()).activity.status,'target')
+  const first = again.index()
+  assert.equal(first.revision,1)
+  assert.ok(first.automatic.ref)
+  assert.deepEqual(first.activity,{path:f.path,order:2,visibility:0,playedAt:f.catalog().entries[0].activity.playedAt})
+  assert.equal((await again.send('present')).error,'ESAVE')
+  await again.close()
+  const reopened = await f.start(f.path,{direct:false,resume:true})
+  assert.equal(reopened.info.resume.frameNumber,2)
+  assert.equal((await reopened.show()).activity.status,'target')
+  assert.equal(reopened.index().activity.visibility,f.catalog().entries[0].visibility)
+  assert.deepEqual(reopened.index().automatic,first.automatic)
+  await reopened.close()
+})
+
+test('v2 late first frames cannot replace a newer launch, resurrect hidden rows or survive a changed ROM', async t => {
+  const f = launchHome(t)
+  const a = await f.start()
+  const wait = Promise.withResolvers(), first = Promise.withResolvers()
+  const delayed = a.show(frame => { first.resolve(); return wait.promise.then(() => memoryPaint(frame)) })
+  await first.promise
+  const b = await f.start(f.other)
+  assert.equal((await b.show()).activity.status,'target')
+  const target = {key:b.key, order:2}
+  assert.deepEqual(f.catalog().target,target)
+  wait.resolve()
+  assert.equal((await delayed).activity.status,'recorded')
+  assert.deepEqual(f.catalog().target,target)
+  await a.close()
+  await b.close()
+  const hidden = await f.start(f.path,{direct:false})
+  await f.edit(catalog => {
+    const entry = catalog.entries.find(row => gameKey(row.game) === a.key)
+    entry.hidden = true
+    entry.visibility = catalog.revision + 1
+  })
+  assert.equal((await hidden.show()).activity.status,'stale')
+  assert.deepEqual(f.catalog().target,target)
+  await hidden.close()
+  await assert.rejects(f.start(f.path,{direct:false}),{code:'EHIDDEN'})
+  const changed = await f.start(f.other)
+  fs.copyFileSync(f.path,f.other)
+  await assert.rejects(changed.show(),{code:'EIDENTITY'})
+  assert.deepEqual(f.catalog().target,target)
+  await changed.close()
+})
+
+test('v2 direct play during catalog damage leaves the shortcut and hidden history untouched', async t => {
+  const f = launchHome(t)
+  const a = await f.start()
+  await a.show()
+  await a.close()
+  const target = f.catalog().target
+  const path = join(f.root,'library.json')
+  const good = fs.readFileSync(path)
+  fs.writeFileSync(path,'damaged')
+  const b = await f.start(f.other)
+  assert.match(b.info.launch.warning,/Reopen by file path/)
+  assert.equal((await b.show()).activity.status,'unlisted')
+  assert.equal(b.index().activity,null)
+  await b.close()
+  assert.equal(fs.readFileSync(path,'utf8'),'damaged')
+  fs.writeFileSync(path,good)
+  assert.deepEqual(f.catalog().target,target)
+})
+
+test('v2 catalog failure after first checkpoint preserves the previous target and the new position', async t => {
+  const f = launchHome(t)
+  const a = await f.start()
+  await a.show()
+  await a.close()
+  const target = f.catalog().target
+  const b = await f.start(f.other)
+  const path = join(f.root,'library.json')
+  const afterReservation = fs.readFileSync(path)
+  fs.writeFileSync(path,'damaged')
+  const {activity} = await b.show()
+  assert.equal(activity.status,'library-failed')
+  assert.equal(activity.durable,true)
+  assert.equal(b.index().activity.order,2)
+  assert.equal(b.index().revision,1)
+  await b.close()
+  fs.writeFileSync(path,afterReservation)
+  assert.deepEqual(f.catalog().target,target)
+  const reopened = await f.start(f.other,{resume:true})
+  assert.equal(reopened.info.resume.frameNumber,2)
+  await reopened.close()
+})
+
+test('v2 selection refuses stale paths and missing checkpoints without consuming another order', async t => {
+  const f = launchHome(t)
+  const a = await f.start()
+  await a.show()
+  await a.close()
+  const catalog = f.catalog()
+  const duplicate = join(f.root,'same bytes.gba')
+  fs.copyFileSync(f.path,duplicate)
+  await assert.rejects(f.start(duplicate,{direct:false}),{code:'EHIDDEN'})
+  assert.deepEqual(f.catalog(),catalog)
+  const folder = join(f.root,'games',a.key)
+  fs.renameSync(folder,folder+'.offline')
+  await assert.rejects(f.start(f.path),{code:'EMISSINGCHECKPOINT'})
+  assert.deepEqual(f.catalog(),catalog)
+})

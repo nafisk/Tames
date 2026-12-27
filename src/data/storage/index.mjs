@@ -1,10 +1,10 @@
 import fs from 'node:fs'
 import {isDeepStrictEqual} from 'node:util'
 import {randomUUID} from 'node:crypto'
-import {dirname, join} from 'node:path'
+import {dirname, isAbsolute, join} from 'node:path'
 import {ownedGame, protectPublication, publicationPending} from '../lock.mjs'
 import {checkPrivateDirectory, readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
-import {checkGame, checksum, expect, fingerprintId, gbaSave, limits, number} from '../../contracts/records.mjs'
+import {checkGame, checksum, expect, fingerprintId, gbaSave, limits, number, text} from '../../contracts/records.mjs'
 import {emptyIndex, emptyIndexV2, indexV1Codec, indexV2Codec, requireHistoryRoom} from './schema.mjs'
 import {readerIds, readGeneration, slotEvidence} from './read.mjs'
 
@@ -101,6 +101,9 @@ export function launchActivityV2(game, ticket, {path, playedAt}) {
   expect(!ticket.unlisted && ticket.key === game.system + '/' + game.digest, 'launch ticket')
   number(ticket.order, 1)
   number(ticket.visibility)
+  number(playedAt, 0, 8640000000000000)
+  text(path, 4096)
+  expect(isAbsolute(path), 'game location')
   return {order: ticket.order, path, playedAt, visibility: ticket.visibility}
 }
 
@@ -414,6 +417,17 @@ export function publishIndexV2(lock, base, candidate) {
       JSON.stringify(base.fallback) !== JSON.stringify(candidate.fallback))
     throw Error('Metadata edits must preserve the automatic save.')
   return publish(lock, base, candidate, indexV2Codec)
+}
+
+// Construct the only combined checkpoint and activity change here.
+// Ordinary checkpoint publications still require an exact successor.
+export function publishFirstOpenV2(lock, base, ref, ticket, launch) {
+  if (base.revision !== 0) throw Error('Expected a first launch.')
+  const {manifest} = readGeneration(lock, ref)
+  if (manifest.parent !== null) throw Error('Expected an original checkpoint.')
+  const next = checkpointIndex(base, manifest.build, ref)
+  next.activity = launchActivityV2(base.game, ticket, launch)
+  return publish(lock, base, next, indexV2Codec)
 }
 
 // Only an empty store may take its automatic position from the flat save.

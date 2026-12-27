@@ -225,7 +225,7 @@ export async function checkpointService(player, {root, game, session, onFailure,
   }
 
   function automatic(timing, blur = false) {
-    if (failed || closing || state.paused || state.closed || (active && active.kind !== 'autosave') ||
+    if (!presented || failed || closing || state.paused || state.closed || (active && active.kind !== 'autosave') ||
         (queued && queued.kind !== 'autosave') ||
         (!blur && timing.activeMs < nextSave)) return
     if (timing.activeMs >= nextSave) nextSave += 5000

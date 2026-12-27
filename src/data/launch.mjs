@@ -1,16 +1,17 @@
 import fs from 'node:fs'
 import {dirname, isAbsolute, join} from 'node:path'
+import {openSettingsV2} from './settings-writer.mjs'
 import {openSettings} from './settings.mjs'
 import {gameKey, peekCatalog, peekCatalogV2, readCatalog} from './library/catalog.mjs'
 import {verifyUnmigratedFence, verifyBarrier, checkLegacyInputs, legacyInputs} from './upgrade/legacy.mjs'
-import {reserveOrder, recordActivity} from './library/activity.mjs'
+import {reserveOrder, recordActivity, reserveOrderV2, recordActivityV2} from './library/activity.mjs'
 import {repairLibrary as repair, rebuildRecents as rebuild} from './library/repair.mjs'
-import {readActivity, recordOpen} from './storage/activity.mjs'
+import {readActivity, recordOpen, recordOpenV2} from './storage/activity.mjs'
 import {classifyIndexes, retryPublication} from './storage/index.mjs'
 import {resolveTransition} from './storage/transition.mjs'
 import {inspectRecovery, recoveryFailure} from './storage/recovery.mjs'
 import {profileFor} from '../systems/registry.mjs'
-import {ownedGame} from './lock.mjs'
+import {ownedGame, publicationPending} from './lock.mjs'
 import {checkGame, checksum} from '../contracts/records.mjs'
 
 export const rebuildRecents = root => rebuild(readActivity, root)
@@ -184,4 +185,84 @@ export async function prepareLaunch(lock, build, route, verify) {
     return result
   }
   return {details, preferences, publish}
+}
+
+// Called only by the v2 worker, after it owns this game. The host checks the
+// complete first-frame receipt before it sends present. Closing the worker
+// without presenting abandons the reservation without publishing activity.
+export async function prepareLaunchV2(lease, lock, positions, route, report) {
+  const game = ownedGame(lock)
+  const file = route.demo ? null : profileFor(game.system).probe(route.path)
+  if (file) checkGame(file.identity, game)
+  if (route.resume && report.reason !== 'ready') refuse(recoveryFailure('missing-checkpoint'))
+  const preferences = openSettingsV2({root:lease.dir, lease, lock, flags:route.flags})
+  let settings = preferences.review()
+  if (settings.needsChoice && route.choice) {
+    try {
+      if (typeof route.choice === 'string') settings = await preferences.command({op:'choose',value:route.choice})
+      else if (route.choice.op === 'reset' && route.choice.game === gameKey(game))
+        settings = await preferences.command(route.choice)
+    } catch { settings = {...preferences.review(),resetFailed:true} }
+  }
+  if (settings.needsChoice) throw Object.assign(Error('Choose fallback settings.'),
+    {code:'ESETTINGS',settings:{...settings,game:gameKey(game)}})
+
+  let ticket
+  if (file) {
+    try {
+      ticket = await reserveOrderV2(lease, lock, {path:file.location,
+        direct:!!route.direct, fresh:report.reason === 'new'})
+    } catch (error) {
+      lock.assertHeld()
+      if (!route.direct || !['ECATALOG','EACCES','EPERM','EROFS','EIO','ENOSPC','EBUSY'].includes(error.code))
+        throw error
+      ticket = Object.freeze({key:gameKey(game), unlisted:true,
+        explanation:'Library updates and automatic resume are unavailable. Reopen by file path.'})
+    }
+  }
+  const initial = !!ticket && !ticket.unlisted && report.reason === 'new'
+  const details = {settings, initial, warning:ticket?.explanation}
+  let consumed = false, pending = false, playedAt
+  async function publish(snapshot) {
+    lock.assertHeld()
+    if (consumed) throw Error('Launch already decided.')
+    if (!ticket) {
+      consumed = true
+      return {status:'demo'}
+    }
+    if (pending) {
+      const {activity} = retryPublication(lock)
+      if (activity?.order !== ticket.order || activity.path !== ticket.path ||
+          activity.visibility !== ticket.visibility || activity.playedAt !== playedAt)
+        throw Error('Launch changed during publication.')
+    } else {
+      try { checkGame(profileFor(game.system).probe(file.location).identity, game) }
+      catch {
+        consumed = true
+        throw Object.assign(Error('Game changed before launch.'), {code:'EIDENTITY'})
+      }
+      if (ticket.unlisted) {
+        consumed = true
+        return {status:'unlisted',explanation:ticket.explanation}
+      }
+      playedAt ??= Date.now()
+      try {
+        if (!recordOpenV2(lock, ticket, {path:ticket.path, playedAt, initial:snapshot}, positions)) {
+          consumed = true
+          return {status:'stale'}
+        }
+      } catch (error) {
+        pending = publicationPending(lock)
+        throw error
+      }
+    }
+    consumed = true
+    try { return await recordActivityV2(lease, lock, ticket, playedAt) }
+    catch {
+      lock.assertHeld()
+      return {status:'library-failed',durable:true,
+        explanation:'Game saved. Recent games need repair. Reopen by file path.'}
+    }
+  }
+  return {details,preferences,publish,ticket}
 }

@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import {randomUUID} from 'node:crypto'
 import {dirname, join} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
-import {lockCatalog} from '../lock.mjs'
+import {lockCatalog, lockGuard} from '../lock.mjs'
 import {home} from '../root.mjs'
 import {readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
 import {checksum} from '../../contracts/records.mjs'
@@ -26,11 +26,11 @@ export function upgradeCatalogCopies(lock, original, next) {
 // Only the three bounded catalog records are read while holding this
 // lock. Retry contention outside the critical section, including between
 // separate terminal processes. A busy game never blocks this lock.
-async function locked(root, action) {
+async function locked(root, action, acquire = lockCatalog) {
   const until = performance.now() + 5000
   let lock
   while (!lock) {
-    try { lock = lockCatalog(root) }
+    try { lock = acquire(root) }
     catch (error) {
       if (error.code !== 'EBUSY' || performance.now() >= until) throw error
       await delay(10)
@@ -220,6 +220,8 @@ export const repairCatalog = root => v1Store.repair(root)
 
 // A prepared home supplies its already-held, read-only catalog guard.
 export const guardedCatalogV2 = (lock, edit) => v2Store.updateHeld(lock,edit)
+export const editCatalogV2 = (lease, edit) =>
+  locked(lease, guard => guardedCatalogV2(guard, edit), owner => lockGuard(owner, 'catalog'))
 export const readCatalogV2 = (root, options) => v2Store.read(root, options)
 export const peekCatalogV2 = (root = home, options) => v2Store.peek(root, options)
 export const updateCatalogV2 = (root, edit, options) => v2Store.update(root, edit, options)
