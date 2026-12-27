@@ -11,6 +11,7 @@ const install = 'tests/build/install.test.mjs'
 const serial = [
   // Finish publishing the candidate before the parallel adapter tests load it.
   'tests/build/build.test.mjs',
+  'tests/data/preferences.test.mjs',
   'tests/data/upgrade/compatibility.test.mjs',
   'tests/data/upgrade/rollback.test.mjs',
   'tests/data/upgrade/replay.test.mjs',

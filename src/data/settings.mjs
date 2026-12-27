@@ -280,13 +280,19 @@ export function editSettingsV2(layers, {system = 'gba', scope, changes}) {
 }
 
 function inspectScope(files, scope, previous, profile) {
+  return inspectPreferences(files, scope, (bytes, backup) => {
+    const values = validateSettings(decodePreferences(bytes, backup), profile, scope)
+    resolveSettings({...previous, [scope]: values}, {}, profile)
+    return values
+  })
+}
+
+export function inspectPreferences(files, scope, read) {
   const errors = []
   function decode(file, backup) {
     if (file.bytes === null) return null
     try {
-      const values = validateSettings(decodePreferences(file.bytes, backup), profile, scope)
-      resolveSettings({...previous, [scope]: values}, {}, profile)
-      return values
+      return read(file.bytes, backup)
     } catch (error) {
       errors.push({scope, field: error.field ?? (backup ? 'last-good' : 'file'), code: 'invalid'})
       return null
@@ -301,7 +307,7 @@ function inspectScope(files, scope, previous, profile) {
 
 // On macOS /var itself is an alias. Resolve the existing parent even on
 // first use, without creating folders or following a link at the root.
-function settingsRoot(path) {
+export function settingsRoot(path) {
   const root = resolve(path)
   let parent = root
   while (!fs.lstatSync(parent, {throwIfNoEntry: false})) {
