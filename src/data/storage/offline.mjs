@@ -17,6 +17,14 @@ function verifyStopped(bytes) {
   throw Error('The previous owner may still be running.')
 }
 
+export function staleSession(root, game) {
+  const file = join(fs.realpathSync(root), personalDigest(game)+'.json.pid')
+  const marker = fs.lstatSync(file,{throwIfNoEntry:false})
+  if (!marker || marker.isDirectory()) return false
+  verifyStopped(readPrivate(file,10))
+  return true
+}
+
 // A v1 writer must remove the stale marker before it creates its own.
 // Keep its original inode open so even PID reuse or a quick start + exit
 // between process scans cannot be mistaken for an uninterrupted copy.
@@ -94,6 +102,12 @@ function verifyGameTree(dir, digest) {
 // The caller must explicitly select a new destination. Only a byte-identical,
 // previously published staging result can be reused after interruption.
 export function stageOffline(game, root, destination, catalogFiles) {
+  const copy = pinOffline(game,root,destination,catalogFiles)
+  try { return copy.target } finally { copy.close() }
+}
+
+// Keep the old PID inode pinned across asynchronous preparation and trial.
+export function pinOffline(game, root, destination, catalogFiles, candidate = false) {
   const digest = personalDigest(game)
   if (!fs.lstatSync(root).isDirectory()) throw Error('Expected a legacy data folder')
   const parent = fs.realpathSync(dirname(resolve(destination)))
@@ -103,16 +117,36 @@ export function stageOffline(game, root, destination, catalogFiles) {
       origin.startsWith(target + '/')) throw Error('Choose a separate destination')
   const source = beginMigration(root)
   let marker
+  function close() {
+    try { marker?.close() }
+    finally { source.close() }
+  }
   try {
     marker = pinMarker(join(source.dir, digest + '.json.pid'))
     const {inputs, rollback} = collect(source, digest)
+    const recheck = () => {
+      compare(rollback, collect(source,digest).rollback)
+      marker.check()
+    }
     const check = dir => {
       verifyBarrier(dir, game)
       const lock = readPrivate(join(dir, 'migration.lock'), 12).toString()
       if (!/^[1-9]\d{0,9}\n$/.test(lock)) throw Error('Unrecognized destination lock')
       verify(join(dir, 'rollback'), rollback)
       const extra = ['rollback', 'migration.lock', digest + '.json.pid']
-      if (dir === target) extra.push(...catalogFiles(dir, digest, inputs))
+      if (dir === target) {
+        extra.push(...catalogFiles(dir, digest, inputs))
+        // Preparation can stop after taking the first lock, before intent.
+        if (candidate && present('upgrade.lock')) {
+          readPrivate(join(dir,'upgrade.lock'),0)
+          extra.push('upgrade.lock')
+          if (present('roms')) {
+            verify(join(dir,'roms'),new Map(),['gba'])
+            verify(join(dir,'roms/gba'),new Map())
+            extra.push('roms')
+          }
+        }
+      }
       // A completed staging step can already have a partially converted
       // game on retry. Recheck the source and every staged input without
       // copying anything over the destination or following derived links.
@@ -125,8 +159,7 @@ export function stageOffline(game, root, destination, catalogFiles) {
         }
       }
       verify(dir, inputs, extra)
-      compare(rollback, collect(source, digest).rollback)
-      marker.check()
+      recheck()
     }
     if (!fs.lstatSync(target, {throwIfNoEntry: false})) {
       const temp = fs.mkdtempSync(join(parent, '.tames-offline-'))
@@ -151,17 +184,48 @@ export function stageOffline(game, root, destination, catalogFiles) {
     }
     syncDirectory(parent)
     checkPrivateDirectory(target)
+    const start = fs.lstatSync(target,{bigint:true})
+    const present = name => !!fs.lstatSync(join(target,name),{throwIfNoEntry:false})
+    function confirm() {
+      const end = fs.lstatSync(target,{bigint:true})
+      if (end.dev !== start.dev || end.ino !== start.ino) throw Error('Offline destination changed.')
+      verifyBarrier(target,game)
+      for (const [name,bytes] of inputs)
+        if (!readPrivate(join(target,name),bytes.length).equals(bytes)) throw Error('Offline input changed.')
+      for (const ext of ['.json','.srm'])
+        if (present(digest+ext) !== inputs.has(digest+ext)) throw Error('Offline inputs changed.')
+      if (present('games')) verifyGameTree(join(target,'games'),digest)
+      recheck()
+    }
+    function verifyPrepared(hasSnapshot) {
+      confirm()
+      verify(join(target,'rollback'),rollback,hasSnapshot ? ['v1'] : [])
+      verify(target,inputs,['rollback',digest+'.json.pid','format.json','upgrade.lock','migration.lock',
+        'settings.lock','catalog.lock','games','roms','library.json','library.backup.json',
+        ...(present('catalog.pending.json') ? ['catalog.pending.json'] : [])])
+      verify(join(target,'roms'),new Map(),['gba'])
+      verify(join(target,'roms/gba'),new Map())
+    }
+    const pinned = {target,verifyPrepared,close}
+    if (candidate && ['format.json','upgrade.json','.upgrade-next'].some(present)) {
+      confirm()
+      // Replay is responsible for validating a pending rollback/v1 tree.
+      // Never accept changes to the flat source or its original PID.
+      for (const [name,bytes] of rollback)
+        if (!readPrivate(join(target,'rollback',name),bytes.length).equals(bytes))
+          throw Error('Offline copy differs. Preserve both copies.')
+      return pinned
+    }
     check(target)
-    const reader = beginMigration(target)
+    const reader = beginMigration(target,{inspect:true})
     try {
-      reader.fence(game)
       check(target)
       reader.recheck()
     } finally { reader.close() }
     marker.check()
-    return target
-  } finally {
-    try { marker?.close() }
-    finally { source.close() }
+    return pinned
+  } catch (error) {
+    close()
+    throw error
   }
 }

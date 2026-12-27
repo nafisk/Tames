@@ -92,7 +92,7 @@ function catalogStore({emptyRecord, encode, decode, strictMarker = false}) {
         checksum(copy.bytes) === record.parent)
     }
     syncDirectory(dir)
-    lock.initialize()
+    lock.confirmMarker()
     if (record.revision === 1) syncDirectory(dirname(dir))
     for (const copy of copies) {
       if (!same(copy, bytes)) install(lock, copy.name, bytes, copy.bytes, options)
@@ -146,22 +146,25 @@ function catalogStore({emptyRecord, encode, decode, strictMarker = false}) {
 
   // Edits are synchronous in-memory merges against the latest revision.
   // Stage paths, file contents and game-lock work before entering this call.
-  function update(root, edit, {expectedRevision, ...options} = {}) {
-    return locked(root, lock => {
-      const base = current(lock, options)
-      const {revision} = base.record
-      if (expectedRevision !== undefined && expectedRevision !== revision)
-        throw Object.assign(Error('Library changed. Refresh the selection.'), {code: 'ESTALE'})
-      const next = structuredClone(base.record)
-      const result = edit(next)
-      if (result === false) return base.record
-      if (result !== undefined) throw TypeError('Expected a synchronous library edit.')
-      next.revision = revision + 1
-      next.parent = base.bytes ? checksum(base.bytes) : null
-      const bytes = encode(next, options)
-      install(lock, pending, bytes, null, options)
-      return complete(lock, {bytes, record: next}, options).record
-    })
+  function update(root, edit, options) {
+    return locked(root, lock => updateHeld(lock,edit,options))
+  }
+
+  function updateHeld(lock, edit, {expectedRevision, ...options} = {}) {
+    lock.assertHeld()
+    const base = current(lock, options)
+    const {revision} = base.record
+    if (expectedRevision !== undefined && expectedRevision !== revision)
+      throw Object.assign(Error('Library changed. Refresh the selection.'), {code: 'ESTALE'})
+    const next = structuredClone(base.record)
+    const result = edit(next)
+    if (result === false) return base.record
+    if (result !== undefined) throw TypeError('Expected a synchronous library edit.')
+    next.revision = revision + 1
+    next.parent = base.bytes ? checksum(base.bytes) : null
+    const bytes = encode(next, options)
+    install(lock, pending, bytes, null, options)
+    return complete(lock, {bytes, record: next}, options).record
   }
 
   // Explicit repair only. Never promote a lone primary or guess between
@@ -199,7 +202,7 @@ function catalogStore({emptyRecord, encode, decode, strictMarker = false}) {
     })
   }
 
-  return {current, read, peek, update, repair}
+  return {current, read, peek, update, updateHeld, repair}
 }
 
 const v1Store = catalogStore({emptyRecord: emptyCatalogV1, encode: encodeCatalogV1, decode: decodeCatalogV1})
@@ -215,6 +218,8 @@ export const peekCatalog = (root = home) => v1Store.peek(root)
 export const updateCatalog = (root, edit, options) => v1Store.update(root, edit, options)
 export const repairCatalog = root => v1Store.repair(root)
 
+// A prepared home supplies its already-held, read-only catalog guard.
+export const guardedCatalogV2 = (lock, edit) => v2Store.updateHeld(lock,edit)
 export const readCatalogV2 = (root, options) => v2Store.read(root, options)
 export const peekCatalogV2 = (root = home, options) => v2Store.peek(root, options)
 export const updateCatalogV2 = (root, edit, options) => v2Store.update(root, edit, options)

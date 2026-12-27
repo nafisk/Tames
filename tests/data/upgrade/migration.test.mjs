@@ -29,6 +29,9 @@ import {prepareGenerationV2} from '../../../src/data/storage/generation.mjs'
 import {indexV2Codec} from '../../../src/data/storage/schema.mjs'
 import {archivedPlayer} from '../../fixtures/archived-v1.mjs'
 import {createV1Homes, reopenV1} from '../../fixtures/v1-homes.mjs'
+import {offlineController} from '../../fixtures/runner.mjs'
+import {peekCatalogV2} from '../../../src/data/library/catalog.mjs'
+import {storageRoot} from '../../../src/data/root.mjs'
 
 const migrateLibrary = (root,paths) => migrate(root,paths,trialService(runTrial))
 
@@ -306,6 +309,86 @@ test('a newer launch reservation or clear supersedes a legacy target forever', a
     await migrateLibrary(a.dir)
     assert.deepEqual(await readCatalog(a.dir), catalog)
   }
+})
+
+test('private controller retries a stopped offline upgrade without rewinding later play', async t => {
+  const f = await createV1(t,3)
+  const game = id(f)
+  const marker = join(f.dir,f.id+'.json.pid')
+  const open = name => offlineController({[name]:f.dir},game,f.path)
+  assert.equal(open('TAMES_HOME'),null)
+  fs.writeFileSync(marker,String(process.pid),{mode:0o600})
+  assert.throws(() => open('TAMES_HOME'),/still be running/)
+  fs.writeFileSync(marker,'2147483647')
+  const originals = () => ['.json','.json.pid','.srm'].map(ext => fs.readFileSync(join(f.dir,f.id+ext)))
+  const before = originals()
+  const dest = join(storageFixture(t).root,'offline')
+  const menu = open('TAMES_HOME')
+  assert.deepEqual(menu.actions,['cancel','copy'])
+  assert.match(menu.message,/Quit.*Ctrl\+D.*TermGBA/)
+  assert.equal((await menu.choose('cancel')).status,'cancelled')
+  assert.equal(fs.existsSync(dest),false)
+  const unlink = fs.unlinkSync
+  const cut = t.mock.method(fs,'unlinkSync',path => {
+    if (path.endsWith('/upgrade.json')) throw Error('interrupted at publication')
+    return unlink(path)
+  })
+  try { await assert.rejects(menu.choose('copy',dest),/interrupted at publication/) }
+  finally { cut.mock.restore() }
+  assert.ok(fs.existsSync(join(dest,'upgrade.json')))
+  const guards = () => ['migration','catalog','settings'].map(name => {
+    const path = join(dest,name+'.lock')
+    const stat = fs.lstatSync(path,{bigint:true})
+    assert.equal(stat.mode & 0o777n,0o400n)
+    return [stat.ino,fs.readFileSync(path)]
+  })
+  const inodes = guards()
+  const result = await open('TERMGBA_HOME').choose('copy',dest)
+  assert.equal(result.status,'copied')
+  assert.equal(fs.existsSync(join(dest,'upgrade.json')),false)
+  const home = {dir:result.root,game,path:f.path}
+  const newest = await reopen(home, data => advance(home,data))
+  for (const name of ['TAMES_HOME','TERMGBA_HOME']) {
+    const retry = await open(name).choose('copy',dest)
+    const dir = storageRoot({[name]:dest})
+    const [row] = peekCatalogV2(dir).entries
+    assert.deepEqual(row.game,game)
+    assert.notDeepEqual(retry.current,result.current)
+    await reopen({dir,game,path:name === 'TAMES_HOME' ? f.path : row.path},({saved,current}) => {
+      assert.deepEqual(saved.ref,retry.current)
+      assert.deepEqual(saved.payloads,newest.payloads)
+      assert.deepEqual(current.migration.ref,result.current)
+    })
+    assert.deepEqual(guards(),inodes)
+    assert.deepEqual(originals(),before)
+  }
+  const personal = join(dest,'personal')
+  fs.writeFileSync(personal,'preserve',{mode:0o600})
+  await assert.rejects(menu.choose('copy',dest),/destination/)
+  assert.equal(fs.readFileSync(personal,'utf8'),'preserve')
+  fs.unlinkSync(personal)
+  const replaced = join(dest,'settings.lock')
+  fs.renameSync(replaced,dest+'.prior')
+  fs.writeFileSync(replaced,inodes[2][1],{mode:0o400})
+  await assert.rejects(menu.choose('copy',dest))
+  assert.deepEqual(originals(),before)
+})
+
+test('an offline home already played on v1 retains its nested sealed rollback', async t => {
+  const f = await createV1(t,1)
+  const game = id(f)
+  const env = {TAMES_HOME:f.dir}
+  fs.writeFileSync(join(f.dir,f.id+'.json.pid'),'2147483647',{mode:0o600})
+  const root = stageOffline(game,f.dir,join(storageFixture(t).root,'upgrade'))
+  assert.equal((await migrateLibrary(root,[f.path]))[0].status,'registered')
+  const menu = offlineController(env,game,f.path)
+  const first = await menu.choose('copy',root)
+  assert.deepEqual(await menu.choose('copy',root),first)
+  const original = join(root,'rollback/v1/rollback/original.pid')
+  assert.equal(fs.readFileSync(original,'utf8'),'2147483647')
+  fs.writeFileSync(original,'2147483646')
+  await assert.rejects(menu.choose('copy',root),/Rollback evidence/)
+  assert.equal(fs.readFileSync(join(root,'rollback/original.pid'),'utf8'),'2147483647')
 })
 
 test('offline registration consumes its rollback pointer once and checks originals on later retries', async t => {

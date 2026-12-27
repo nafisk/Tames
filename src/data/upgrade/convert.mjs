@@ -15,7 +15,7 @@ import {claimInventory, inventoryHome, inventoryTree} from './inventory.mjs'
 import {gameKey, peekCatalog, upgradeCatalogCopies} from '../library/catalog.mjs'
 import {convertCatalogV1ToV2, emptyCatalogV1, validateCatalogV2} from '../library/catalog-records.mjs'
 import {retireStarters} from './starters.mjs'
-import {stageOffline as stage} from '../storage/offline.mjs'
+import {pinOffline, stageOffline as stage} from '../storage/offline.mjs'
 
 // A retried offline copy may already be registered. Admit only this game's
 // catalog files and only while the recorded inputs still match the source.
@@ -35,6 +35,10 @@ function catalogFiles(dir, digest, inputs) {
 
 export function stageOffline(game, root, destination) {
   return stage(game, root, destination, catalogFiles)
+}
+
+export function offlineSource(game, root, destination) {
+  return pinOffline(game, root, destination, catalogFiles, true)
 }
 
 export function convertLibrary(record, context) {
