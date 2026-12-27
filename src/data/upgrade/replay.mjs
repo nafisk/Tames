@@ -3,9 +3,10 @@ import {dirname, join} from 'node:path'
 import {isDeepStrictEqual} from 'node:util'
 import {checksum} from '../../contracts/records.mjs'
 import {finishStaged, readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
-import {O_NOFOLLOW_ANY} from '../lock.mjs'
+import {lockGame, lockGuard, O_NOFOLLOW_ANY} from '../lock.mjs'
 import {inspectIndexes, ownedIndexesV2} from '../storage/index.mjs'
 import {reconcileImport} from '../library/import-replay.mjs'
+import {pendingImport} from '../library/catalog.mjs'
 import {beginUpgrade, publishConversion} from './convert.mjs'
 import {guardWriters, protectedEntries} from './guards.mjs'
 import {assertPreparing, inventoryTree} from './inventory.mjs'
@@ -220,19 +221,48 @@ export function prepareStorage(lease) {
 
 export async function openWriter(root) {
   const lease = await writerLease(root,{verify:verifyFormat,prepare:prepareStorage})
-  return Object.freeze({...lease,claim(options) {
+  let claimed = false
+
+  function reconcile(game,lock,catalog,expected) {
+    if (inspectIndexes(lock.dir,game).usable)
+      throw Object.assign(Error('Older save found. Inspect or export this game separately.'),{code:'ELATEV1'})
+    reconcileImport(lease,lock,path => {
+      const names = fs.readdirSync(lock.dir)
+      if (names.every(name => ['session.lock','import.json','.import-next'].includes(name))) return false
+      const {current,previous} = ownedIndexesV2(lock)
+      return current.activity?.path === path || previous?.activity?.path === path
+    },catalog,expected)
+  }
+
+  function recoverPendingImport(destination) {
+    const expected = pendingImport(lease)
+    if (!expected) return
+    // Never take a second session out of order. A launch does this work
+    // before claiming its destination. Later contenders must retry.
+    if (claimed) throw Object.assign(Error('Retry the library change after play.'),{code:'EBUSY'})
+    let lock, catalog
+    try {
+      lock = lockGame(expected.game,lease.dir,lease,true)
+      catalog = lockGuard(lease,'catalog',true)
+      reconcile(expected.game,lock,catalog,expected)
+    } catch (cause) {
+      if (cause.code === 'EBUSY') throw cause
+      // Unlisted play must not bypass this game's missing import journal.
+      const code = isDeepStrictEqual(destination,expected.game) ? 'ERECOVERY' : 'ECATALOG'
+      throw Object.assign(Error('Cannot verify the pending import. Keep both copies.'),{code,cause})
+    } finally {
+      catalog?.close()
+      lock?.close()
+    }
+  }
+
+  return Object.freeze({...lease,recoverPendingImport,claim(options) {
     const held = lease.claim(options)
+    claimed = true
     try {
       for (const [key,lock] of held.sessions) {
         const [system,digest] = key.split('/')
-        if (inspectIndexes(lock.dir,{system,digest}).usable)
-          throw Object.assign(Error('Older save found. Inspect or export this game separately.'),{code:'ELATEV1'})
-        reconcileImport(lease,lock,path => {
-          const names = fs.readdirSync(lock.dir)
-          if (names.every(name => ['session.lock','import.json','.import-next'].includes(name))) return false
-          const {current,previous} = ownedIndexesV2(lock)
-          return current.activity?.path === path || previous?.activity?.path === path
-        },held.guards.catalog)
+        reconcile({system,digest},lock,held.guards.catalog)
       }
       return held
     } catch (error) { lease.close(); throw error }

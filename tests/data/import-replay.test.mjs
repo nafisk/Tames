@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict'
 import {spawnSync} from 'node:child_process'
 import fs from 'node:fs'
+import {syncBuiltinESMExports} from 'node:module'
 import {basename, dirname, join} from 'node:path'
 import {test} from 'node:test'
-import {gameKey, libraryEntryV2} from '../../src/data/library/catalog-records.mjs'
-import {editCatalogV2, peekCatalogV2} from '../../src/data/library/catalog.mjs'
+import {checksum} from '../../src/contracts/records.mjs'
+import {encodeCatalogV2, gameKey, libraryEntryV2} from '../../src/data/library/catalog-records.mjs'
+import {editCatalogV2, peekCatalogV2, readCatalogV2, repairCatalogV2} from '../../src/data/library/catalog.mjs'
 import {managedRomPath, verifyManagedOwnership} from '../../src/data/library/managed.mjs'
 import {inventoryTree} from '../../src/data/upgrade/inventory.mjs'
 import {openWriter} from '../../src/data/upgrade/replay.mjs'
-import {lockGuard} from '../../src/data/lock.mjs'
+import {lockGame, lockGuard} from '../../src/data/lock.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
 import {gba} from '../../src/systems/profile.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
@@ -93,6 +95,10 @@ async function home(t) {
   const writerLease = await openWriter(root)
   writerLease.close()
   // Prepare the home once. Each run imports a distinct, previously unseen game.
+  const child = (script, ...args) => spawnSync(process.execPath,
+    ['--experimental-ffi', '--input-type=module', '-e', script, ...args], {
+      cwd:join(import.meta.dirname, '../..'), env:f.env, encoding:'utf8', timeout:15000, killSignal:'SIGKILL'
+    })
   let serial = 0
   return (cut, {reuse = false, action = 'publish'} = {}) => {
     const rom = testRom()
@@ -108,13 +114,11 @@ async function home(t) {
     const files = fs.readdirSync(dirname(copy))
     const journal = join(root, 'games', key, 'import.json')
     const pending = join(root, 'catalog.pending.json')
-    const args = ['--experimental-ffi', '--input-type=module', '-e', writer, source, String(cut), action]
-    const result = spawnSync(process.execPath, args, {
-      cwd:join(import.meta.dirname, '../..'), env:f.env, encoding:'utf8', timeout:15000
-    })
+    const result = child(writer, source, String(cut), action)
+    assert.ifError(result.error)
     if (cut) assert.equal(result.signal, 'SIGKILL', result.stderr || String(cut))
     else assert.equal(result.status, 0, result.stderr)
-    return {root, game, key, copy, source, rom, before, original, files, journal, pending,
+    return {child, root, game, key, copy, source, rom, before, original, files, journal, pending,
       ...JSON.parse(result.stdout)}
   }
 }
@@ -250,6 +254,185 @@ test('a newer unproven reference prevents removal of the interrupted copy', asyn
     })
   } finally { lease.close() }
   await retry(f, true)
+})
+
+test('generic reads and repair refuse a published import decision', async t => {
+  const run = await home(t)
+  const f = run(decision)
+  // A prepared home's read-only guard would stop generic callers before decoding.
+  const dir = join(dirname(f.root), 'generic')
+  fs.mkdirSync(dir, {mode:0o700})
+  for (const name of ['catalog.lock', 'library.json', 'library.backup.json', 'catalog.pending.json'])
+    fs.writeFileSync(join(dir, name), fs.readFileSync(join(f.root, name)), {mode:0o600})
+  const before = inventoryTree(dir)
+  for (const call of [readCatalogV2, repairCatalogV2]) {
+    await assert.rejects(call(dir), {code:'ECATALOG'})
+    assert.deepEqual(inventoryTree(dir), before)
+  }
+})
+
+// Bound even a synchronous lock wait while another process owns the game.
+const catalogCaller = String.raw`
+  import assert from 'node:assert/strict'
+  import {withCatalogWriter} from './src/app/reconcile.mjs'
+  import {saveConsoleView} from './src/data/library/query.mjs'
+
+  const [action, code] = process.argv.slice(1)
+  const sort = lease => saveConsoleView(lease, 'gba', {sort:'alphabetical', selectedKey:null, scroll:0})
+  const result = withCatalogWriter(process.env.TAMES_HOME, action === 'sort' ? sort : undefined)
+  if (code) await assert.rejects(result, {code})
+  else process.stdout.write(JSON.stringify(await result))
+`
+
+for (const action of ['repair', 'sort']) test(action + ' verifies the pending import before proceeding', async t => {
+  for (const state of ['replaced', 'busy']) {
+    const run = await home(t)
+    const f = run(decision)
+    const expected = read(f.pending).record
+    const id = inode(f.copy)
+    const call = (code = '') => {
+      const result = f.child(catalogCaller, action, code)
+      assert.ifError(result.error)
+      assert.equal(result.status, 0, result.stderr)
+      if (!code) return JSON.parse(result.stdout)
+    }
+    if (state === 'replaced') {
+      fs.writeFileSync(f.copy + '.new', f.rom, {mode:0o600})
+      fs.renameSync(f.copy + '.new', f.copy)
+      assert.notEqual(inode(f.copy), id)
+    }
+    const lock = state === 'busy' ? lockGame(f.game, f.root) : null
+    try {
+      const before = inventoryTree(f.root)
+      assert.throws(() => peekCatalogV2(f.root), {code:'ECATALOG'})
+      assert.deepEqual(inventoryTree(f.root), before)
+      for (let attempt = 0; attempt < 2; attempt++) {
+        call(lock ? 'EBUSY' : 'ECATALOG')
+        assert.deepEqual(inventoryTree(f.root), before)
+      }
+    } finally { lock?.close() }
+    if (!lock) continue
+
+    const intact = inventoryTree(f.root)
+    assert.throws(() => peekCatalogV2(f.root), {code:'ECATALOG'})
+    assert.deepEqual(inventoryTree(f.root), intact)
+    // The exact decision can now finish once, followed only by the requested edit.
+    if (action === 'sort') {
+      expected.parent = checksum(encodeCatalogV2(expected))
+      expected.revision++
+      expected.views.gba = {sort:'alphabetical', selectedKey:null, scroll:0}
+    }
+    assert.deepEqual(call(), expected)
+    assert.deepEqual(peekCatalogV2(f.root), expected)
+    assert.equal(fs.existsSync(f.journal), false)
+    assert.equal(fs.existsSync(f.pending), false)
+    assert.equal(inode(f.copy), id)
+    assert.deepEqual(fs.readFileSync(f.copy), f.rom)
+    const after = inventoryTree(f.root)
+    assert.deepEqual(call(), expected)
+    assert.deepEqual(inventoryTree(f.root), after)
+  }
+})
+
+test('handoff releases the guard and rejects a replacement decision or missing journal', async t => {
+  for (const change of ['decision','journal']) {
+    const run = await home(t)
+    const f = run(decision)
+    const lease = await openWriter(f.root)
+    const open = fs.openSync
+    let after
+    try {
+      fs.openSync = (path,...args) => {
+        if (!after && path === join(dirname(f.journal),'session.lock')) {
+          fs.openSync = open
+          lockGuard(lease,'catalog').close()
+          if (change === 'decision') {
+            fs.copyFileSync(f.pending,f.pending + '.swap')
+            fs.renameSync(f.pending + '.swap',f.pending)
+          } else fs.renameSync(f.journal,f.journal + '.gone')
+          after = inventoryTree(f.root)
+        }
+        return open(path,...args)
+      }
+      syncBuiltinESMExports()
+      await assert.rejects(editCatalogV2(lease,assert.fail),{code:'ECATALOG'})
+      assert.deepEqual(inventoryTree(f.root),after)
+    } finally {
+      fs.openSync = open
+      syncBuiltinESMExports()
+      lease.close()
+    }
+  }
+})
+
+const otherLaunch = String.raw`
+  import {once} from 'node:events'
+  import {MessageChannel} from 'node:worker_threads'
+  import {boundaryIdentity} from './src/contracts/records.mjs'
+  import {prepareLaunchV2} from './src/data/launch.mjs'
+  import {runStorageWorkerV2} from './src/data/storage/worker.mjs'
+  import {openWriter} from './src/data/upgrade/replay.mjs'
+  import {expectedBuild as build} from './src/systems/mgba/compat.mjs'
+  import {gba} from './src/systems/profile.mjs'
+  import {savedMoment} from './tests/fixtures/records.mjs'
+  const root = process.env.TAMES_HOME
+  const route = {path:process.argv[1],direct:true}
+  const game = gba.probe(route.path).identity
+  const {port1,port2} = new MessageChannel()
+  const ready = once(port1,'message')
+  await runStorageWorkerV2(port2,{root,game,session:'other',route,build,identity:boundaryIdentity(game,build)},
+    undefined,{openWriter,prepareLaunchV2})
+  const [info] = await ready
+  if (!info.ready) throw Error(info.error)
+  const presented = once(port1,'message')
+  port1.postMessage({id:1,op:'present',request:info.launch.initial ? {...savedMoment(build,1),game} : undefined})
+  const [reply] = await presented
+  const closed = once(port1,'close')
+  port1.ref()
+  port1.postMessage({op:'release',request:{abandon:true}})
+  await closed
+  process.stdout.write(reply.result.status)
+`
+
+test('a missing game journal cannot turn its own pending import into unlisted play', async t => {
+  const run = await home(t)
+  const f = run(decision)
+  fs.renameSync(f.journal,f.source + '.journal')
+  const before = inventoryTree(f.root)
+  const result = f.child(otherLaunch,f.source)
+  assert.ifError(result.error)
+  assert.match(result.stderr,/Error: ERECOVERY/)
+  assert.equal(result.status,1)
+  assert.deepEqual(inventoryTree(f.root),before)
+})
+
+test('a different game can play unlisted without publishing a replaced import', async t => {
+  const run = await home(t)
+  const f = run(decision)
+  const path = join(dirname(f.source),'other.gba')
+  const rom = testRom()
+  fs.writeFileSync(path,rom)
+  const other = gameKey(gba.identify(rom))
+  assert.notEqual(other,f.key)
+  const launch = status => {
+    const result = f.child(otherLaunch,path)
+    assert.ifError(result.error)
+    assert.equal(result.status,0,result.stderr)
+    assert.equal(result.stdout,status)
+  }
+  fs.renameSync(f.copy,f.copy + '.original')
+  fs.writeFileSync(f.copy,f.rom,{mode:0o600})
+  const before = inventoryTree(f.root)
+  launch('unlisted')
+  assert.deepEqual(inventoryTree(f.root,new Set(['games/' + other])),before)
+  fs.renameSync(f.copy + '.original',f.copy)
+  const expected = read(f.pending).record
+  launch('target')
+  const catalog = peekCatalogV2(f.root)
+  assert.deepEqual(catalog.entries.filter(row => gameKey(row.game) === f.key),expected.entries)
+  assert.equal(catalog.target.key,other)
+  assert.equal(fs.existsSync(f.journal),false)
+  assert.equal(fs.existsSync(f.pending),false)
 })
 
 test('busy catalog releases the game and defers the same interrupted decision', async t => {

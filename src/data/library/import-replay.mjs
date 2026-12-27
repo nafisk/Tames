@@ -14,8 +14,9 @@ function requireEvidence(ok) {
 
 // The game lock is already held. A surviving catalog decision commits the
 // import. Without one, only a proven private stage or new rename can go.
-export function reconcileImport(lease, lock, saved, heldCatalog) {
+export function reconcileImport(lease, lock, saved, heldCatalog, expected) {
   const journal = readImportIntent(lease,lock)
+  if (expected) requireEvidence(journal)
   if (!journal) return
   const {record:intent} = journal
   const {key, game, operation, path, stage, existed, identity, phase, prior, revision} = intent
@@ -57,9 +58,10 @@ export function reconcileImport(lease, lock, saved, heldCatalog) {
   }
   try {
     current()
-    const data = recoverImportCatalog(guard,intent,committed)
+    const data = recoverImportCatalog(guard,intent,committed,expected)
     const entry = row(data)
     if (entry?.importId !== operation) {
+      requireEvidence(!expected)
       requireEvidence(data.revision >= revision && equal(entry,prior) &&
         !data.entries.some(other => other.importId === operation))
       const staged = stat(stage), installed = stat(path)

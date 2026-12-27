@@ -246,11 +246,11 @@ export function lockGame({system, digest}, root = home, lease, existing = false)
   if (lease) {
     lease.assertHeld()
     if (root !== lease.dir) throw Error('Wrong writer root.')
-    if (lease.exclusive) {
+    if (lease.exclusive || existing) {
       for (let i=1;i<=parts.length;i++) checkDirectory(join(root,...parts.slice(0,i)),true)
     }
   }
-  const dir = lease?.exclusive ? join(root,...parts) : privateDirectory(root,...parts)
+  const dir = lease && (lease.exclusive || existing) ? join(root,...parts) : privateDirectory(root,...parts)
   const owner = acquire(dir,'session.lock',existing,lease ?
     {check:lease.assertHeld,silent:true,prepare:lease.exclusive} : {})
   const lock = Object.freeze({...owner, close({abandon = false} = {}) {

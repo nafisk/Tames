@@ -401,8 +401,8 @@ test('pending import binds the game and operation and blocks generic completion 
     replace(f.path)
     const before = f.snapshot()
     assert.throws(() => peekCatalogV2(f.root), {code:'ECATALOG'})
-    await assert.rejects(editCatalogV2(f.lease, assert.fail), {code:'ECATALOG'})
-    await assert.rejects(repairGuardedCatalogV2(f.lease), {code:'ECATALOG'})
+    await assert.rejects(editCatalogV2(f.lease, assert.fail), {code:'EBUSY'})
+    await assert.rejects(repairGuardedCatalogV2(f.lease), {code:'EBUSY'})
     assert.deepEqual(f.snapshot(), before)
   }
 })

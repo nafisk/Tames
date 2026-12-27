@@ -259,17 +259,43 @@ export function publishImportV2(lock, edit, copying) {
   return v2Store.updateHeld(lock, edit, {expectedRevision:copying.revision}, copying)
 }
 
+// The first guard only identifies the session to acquire. Nothing from
+// this read authorizes a write after the guard has been released.
+export function pendingImport(lease) {
+  const path = join(lease.dir,pending)
+  if (!fs.lstatSync(path,{throwIfNoEntry:false})) return
+  const lock = lockGuard(lease,'catalog',true)
+  try {
+    const stat = fs.lstatSync(path,{bigint:true,throwIfNoEntry:false})
+    if (!stat) return
+    const bytes = readPrivate(path,limit)
+    const parsed = JSON.parse(bytes)
+    if (parsed?.kind !== 'managed-import') return
+    const {operation,key,record} = parsed
+    requireValid(bytes.equals(importDecision(operation,key,record)))
+    encodeCatalogV2(record)
+    const entry = record.entries.find(row => gameKey(row.game) === key)
+    requireValid(entry && !entry.hidden && operation && entry.importId === operation)
+    lock.assertHeld()
+    return {game:entry.game,bytes,stat}
+  } catch { requireValid(false) }
+  finally { lock.close() }
+}
+
 // Only the matching game owner can finish an import. The ordinary decoder
 // rejects this envelope even if the nested catalog is itself valid.
-export function recoverImportCatalog(lock, intent, verify) {
+export function recoverImportCatalog(lock, intent, verify, expected) {
   lock.assertHeld()
   const path = join(lock.dir,pending)
   const {operation,key,revision} = intent
   const stage = join(lock.dir,'.catalog-' + operation)
   const staged = fs.lstatSync(stage,{bigint:true,throwIfNoEntry:false})
-  const published = fs.lstatSync(path,{throwIfNoEntry:false})
+  const published = fs.lstatSync(path,{bigint:true,throwIfNoEntry:false})
+  if (expected) requireValid(published && published.dev === expected.stat.dev &&
+    published.ino === expected.stat.ino && published.ctimeNs === expected.stat.ctimeNs)
   if (!published && !staged) return v2Store.current(lock).record
   const decision = readPrivate(published ? path : stage,limit)
+  if (expected) requireValid(decision.equals(expected.bytes))
   let parsed
   try { parsed = JSON.parse(decision) } catch { requireValid(false) }
   if (published && !staged && parsed?.kind !== 'managed-import') return v2Store.current(lock).record
@@ -293,14 +319,18 @@ export function recoverImportCatalog(lock, intent, verify) {
   }
   return v2Store.complete(lock,{bytes,record,decision,operation,verifyImport}).record
 }
-export const editCatalogV2 = (lease, edit, options) =>
-  locked(lease, guard => guardedCatalogV2(guard, edit, options), owner => lockGuard(owner, 'catalog'))
+export async function editCatalogV2(lease, edit, options) {
+  lease.recoverPendingImport?.()
+  return locked(lease, guard => guardedCatalogV2(guard, edit, options), owner => lockGuard(owner, 'catalog',true))
+}
 export const readCatalogV2 = (root, options) => v2Store.read(root, options)
 export const peekCatalogV2 = (root = home, options) => v2Store.peek(root, options)
 export const updateCatalogV2 = (root, edit, options) => v2Store.update(root, edit, options)
 export const repairCatalogV2 = (root, options) => v2Store.repair(root, options)
-export const repairGuardedCatalogV2 = (lease, options) =>
-  v2Store.repair(lease, options, owner => lockGuard(owner,'catalog',true))
+export async function repairGuardedCatalogV2(lease, options) {
+  lease.recoverPendingImport?.()
+  return v2Store.repair(lease, options, owner => lockGuard(owner,'catalog',true))
+}
 
 // This is a disposable projection. Even a stale writer must not leak a
 // hidden row or change the authoritative target. No game reads here.
