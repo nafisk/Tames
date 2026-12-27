@@ -1,6 +1,7 @@
 import {test} from 'node:test'
 import {strict as assert} from 'node:assert'
 import fs, {existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
+import {crc32} from 'node:zlib'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {createTestRenderer} from '@opentui/core/testing'
@@ -338,8 +339,15 @@ function buildHistory(t, build = laterSource, options) {
   }
   t.after(() => { if (!abandoned) lock.close() })
   // The superseded generation has a later in-game frame and timestamp.
-  const old = stageGeneration(lock, savedMoment(original, 67))
+  const earlierMoment = savedMoment(original, 67)
   const moment = savedMoment(build, 9, options)
+  for (const {payloads} of [earlierMoment, moment]) {
+    payloads.state.writeUInt32LE(crc32(rom), 8)
+    for (let i = 3; i < payloads.frame.length; i += 4) payloads.frame[i] = 255
+  }
+  if (options?.wrongRom) moment.payloads.state[8] ^= 1
+  if (options?.badPicture) moment.payloads.frame[3] = 0
+  const old = stageGeneration(lock, earlierMoment)
   const active = stageGeneration(lock, moment)
   const earlier = {fingerprint:fingerprintId(original), current:old, previous:null}
   const latest = {fingerprint:fingerprintId(build), current:active, previous:null}
@@ -432,6 +440,102 @@ test('v2 an unknown active build never authorizes a silent rewind or a changed b
   assert.deepEqual(after.automatic.ref,old)
   assert.deepEqual(after.fallback,index.automatic)
   for (const key of ['histories','slots','undo','preReset']) assert.deepEqual(after[key],index[key])
+})
+
+test('v2 preview checks eligibility and the focused file before inspecting saves', t => {
+  const {request} = buildHistory(t)
+  const inspect = t.mock.fn(inspectIndexesV2)
+  const preview = libraryPreviewV2(inspect, positionReader(original, tested))
+  const missing = {...request, row:{...request.row, path:null}}
+  assert.equal(preview.read({...missing, available:false, busy:true}).action, 'Unavailable')
+  assert.equal(preview.read({...missing, busy:true}).action, 'Busy')
+  assert.equal(preview.read(missing).action, 'Locate')
+  writeFileSync(request.row.path, cartridgeRom('sram'))
+  assert.equal(preview.read(request).action, 'Locate')
+  rmSync(request.row.path)
+  assert.equal(preview.read(request).action, 'Locate')
+  assert.equal(inspect.mock.callCount(), 0)
+})
+
+test('v2 preview offers Play only for a clean first launch and never creates a store', t => {
+  const io = storageFixture(t)
+  const rom = cartridgeRom('flash64')
+  const game = {system:'gba', digest:checksum(rom)}
+  const row = {game, path:join(io.dir, 'First.gba'), key:'gba/' + game.digest}
+  writeFileSync(row.path, rom)
+  const preview = libraryPreviewV2(inspectIndexesV2, positionReader(original))
+  const request = {root:io.dir, row}
+  const before = io.snapshot()
+  assert.equal(preview.read(request).action, 'Play')
+  for (const evidence of [{activity:{order:1, playedAt:1}}, {legacy:{status:'locate'}}])
+    assert.equal(preview.read({...request, row:{...row, ...evidence}}).action, 'Recover')
+  assert.deepEqual(io.snapshot(), before)
+  writeFileSync(join(io.dir, game.digest + '.srm'), 'unknown')
+  assert.equal(preview.read(request).action, 'Recover')
+  rmSync(join(io.dir, game.digest + '.srm'))
+  const lock = lockGame(game, io.dir)
+  try {
+    writeFileSync(join(lock.dir, 'game.json'), indexV2Codec.encode(emptyIndexV2(game)), {mode:0o600})
+    assert.equal(preview.read(request).action, 'Play')
+    writeFileSync(join(lock.dir, 'battery.srm'), 'unknown')
+    assert.equal(preview.read(request).action, 'Recover')
+  } finally { lock.close() }
+})
+
+test('v2 preview rejects mismatched state identity and invalid pixels even with valid hashes', t => {
+  const preview = libraryPreviewV2(inspectIndexesV2, positionReader(original, tested))
+  for (const options of [{wrongRom:true}, {badPicture:true}]) {
+    const {request} = buildHistory(t, laterSource, options)
+    assert.deepEqual(preview.read(request), {action:'Recover'})
+  }
+})
+
+test('v2 preview asks about adoption only for a missing active state and requires proof', t => {
+  const {request, file, index, write, lock, active, io} = buildHistory(t)
+  index.slots[3] = index.preReset = null
+  write()
+  const positions = positionReader(original, tested)
+  let verified = false
+  const inspectCartridge = t.mock.fn(() => verified)
+  const preview = libraryPreviewV2(inspectIndexesV2, positions, {inspectCartridge})
+  const picture = readFileSync(file('frame.bin'))
+  rmSync(file('frame.bin'))
+  assert.equal(preview.read(request).action, 'Recover')
+  assert.equal(inspectCartridge.mock.callCount(), 0)
+  writeFileSync(file('frame.bin'), picture, {mode:0o600})
+  rmSync(file('state.bin'))
+  const before = io.snapshot()
+  assert.equal(preview.read(request).action, 'Recover')
+  const {previous} = inspectIndexesV2(lock.dir, index.game)
+  assert.deepEqual(inspectCartridge.mock.calls[0].arguments, [
+    {dir:lock.dir, index, previous, row:request.row, positions}
+  ])
+  verified = true
+  assert.deepEqual(preview.read(request), {action:'Adopt save', revision:index.revision, ref:active})
+  assert.deepEqual(io.snapshot(), before)
+})
+
+test('v2 preview isolates a broken slot and rechecks the game after reading slots', t => {
+  const {request, index, write, active, moment, io} = buildHistory(t)
+  const lost = {name:'Keep', locked:true, ref:{id:'f'.repeat(32), hash:checksum('lost')}}
+  index.slots[1] = lost
+  write()
+  const positions = positionReader(original, tested)
+  const before = io.snapshot()
+  const view = libraryPreviewV2(inspectIndexesV2, positions).read(request)
+  assert.equal(view.action, 'Resume')
+  assert.equal(view.revision, index.revision)
+  assert.deepEqual(view.ref, active)
+  assert.deepEqual(view.slots, [null, {...lost, damaged:true}, null,
+    {...index.slots[3], capturedAt:moment.capturedAt}])
+  assert.deepEqual(view.undo.ref, index.undo)
+  assert.deepEqual(view.preReset.ref, index.preReset)
+  assert.deepEqual(io.snapshot(), before)
+  const racing = libraryPreviewV2(inspectIndexesV2, {...positions, read(dir, current, target) {
+    if (target === 4) rmSync(request.row.path)
+    return positions.read(dir, current, target)
+  }})
+  assert.deepEqual(racing.read(request), {action:'Locate'})
 })
 
 test('v2 preview, resume, slot and reset reads follow the same active picture on a return to an earlier build', t => {
@@ -588,10 +692,18 @@ test('slot choices still open a verified manual-only game without creating histo
   writeFileSync(join(lock.dir, 'game.json'), indexV2Codec.encode(index))
   const before = io.snapshot()
   const reader = positionReader(original, tested)
+  const preview = libraryPreviewV2(inspectIndexesV2, reader)
+  const view = preview.read(request)
+  assert.equal(view.action, 'Saves')
+  assert.equal(view.revision, index.revision)
+  assert.equal(view.frame.id, active.hash)
+  assert.deepEqual(view.slots, [{...index.slots[0], capturedAt:moment.capturedAt}, null, null, null])
   const list = readSlotsV2(lock, reader)
   assert.equal(list.automatic, null)
   assert.deepEqual(slotPositionV2(lock, reader, 1, list.revision, list.slots[0]).snapshot.payloads, moment.payloads)
   assert.deepEqual(io.snapshot(), before)
+  writeFileSync(join(io.dir, index.game.digest + '.srm'), 'unknown')
+  assert.equal(preview.read(request).action, 'Recover')
 })
 
 test('adoption offers copy or cancel on absent or damaged evidence, retaining build failures', t => {
@@ -619,12 +731,15 @@ test('adoption offers copy or cancel on absent or damaged evidence, retaining bu
 })
 
 test('intact incompatible positions do not hide compatible slots or qualify for damage repair', t => {
-  const {lock, index, write, old, active, io} = buildHistory(t)
+  const {lock, index, write, old, active, io, request} = buildHistory(t)
   index.slots[0] = {ref:old, name:'Another build', locked:true}
   index.preReset = old
   write()
   const before = io.snapshot()
   const positions = positionReader(thirdBuild, () => [route(laterSource)])
+  const view = libraryPreviewV2(inspectIndexesV2, positions).read(request)
+  assert.equal(view.action, 'Resume')
+  assert.deepEqual(view.slots[0], {...index.slots[0], incompatible:true})
   const list = readSlotsV2(lock, positions)
   assert.deepEqual(list.automatic.ref, active)
   assert.deepEqual(list.slots[3].ref, active)

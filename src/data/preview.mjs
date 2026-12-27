@@ -1,13 +1,38 @@
 import {Worker, parentPort, workerData} from 'node:worker_threads'
 import {setTimeout as delay} from 'node:timers/promises'
-import {inspectIndexes} from './storage/index.mjs'
-import {verifyGeneration} from './storage/read.mjs'
-import {previewTag as tag, readPreview as read} from './library/preview.mjs'
+import {statSync} from 'node:fs'
+import {inspectIndexes, inspectIndexesV2, inspectOrphanV2} from './storage/index.mjs'
+import {verifyGeneration, positionReader} from './storage/read.mjs'
+import {sessionBusy} from './lock.mjs'
+import {candidateBuild} from '../systems/mgba/compat.mjs'
+import {libraryPreviewV2, previewTag as tag, readPreview as read} from './library/preview.mjs'
 import {pastedPath, previewSelection as select} from './library/import.mjs'
 
 const readers = Object.freeze({inspectIndexes, verifyGeneration})
 export const previewTag = (root, row, build) => tag(readers, root, row, build)
 export const readPreview = request => read(readers, request)
+
+function candidateReader(build) {
+  return libraryPreviewV2(inspectIndexesV2,positionReader(build),{inspectCartridge:inspectOrphanV2})
+}
+
+export function previewServiceV2(root,{build = candidateBuild,available = true} = {}) {
+  const reader = candidateReader(build)
+  return {
+    tagFor(row) {
+      if (!available) return 'unavailable'
+      let file
+      try { file = row.path && statSync(row.path,{bigint:true}) } catch {}
+      let busy
+      try { busy = sessionBusy(row.game,root) } catch { busy = 'unreadable' }
+      return [reader.tagFor(root,row),busy,file?.dev,file?.ino,file?.ctimeNs,file?.size].join(':')
+    },
+    read(row,tag,signal) {
+      if (!available) return {action:'Unavailable'}
+      return loadPreview({root,row,build,available,version:2},signal)
+    }
+  }
+}
 
 export async function previewAdd(input, {root, cwd, system, copy = true} = {}) {
   return previewSelection(pastedPath(input, cwd), input, root, {system, copy})
@@ -18,9 +43,10 @@ export function previewSelection(path, input, root, options) {
 }
 
 // Delay full cartridge and checkpoint reads while arrows are moving.
-// The page allows one request in flight and replaces queued selections.
+// The page cancels the previous request when the selection changes.
 export async function loadPreview(request,signal) {
   await delay(45,undefined,{signal})
+  signal.throwIfAborted()
   return new Promise((resolve,reject)=>{
     const worker = new Worker(new URL(import.meta.url),{workerData:{preview:request},execArgv:[]})
     const stop = () => { void worker.terminate() }
@@ -34,5 +60,11 @@ export async function loadPreview(request,signal) {
   })
 }
 
-if (parentPort && workerData?.preview && import.meta.main)
-  parentPort.postMessage(readPreview(workerData.preview))
+if (parentPort && workerData?.preview && import.meta.main) {
+  const request = workerData.preview
+  if (request.version === 2) {
+    const {root,row,build} = request
+    const busy = sessionBusy(row.game,root)
+    parentPort.postMessage(candidateReader(build).read({...request,busy}))
+  } else parentPort.postMessage(readPreview(request))
+}

@@ -35,8 +35,14 @@ export function retirementName({id,hash}) {
 // can describe a different save, so its identity must still match if present.
 export function slotEvidence(lock, ref, mirrored = false) {
   ownedGame(lock)
+  const files = inspectSlotEvidence(lock.dir, ref, mirrored)
+  lock.assertHeld()
+  return files
+}
+
+export function inspectSlotEvidence(folder, ref, mirrored = false) {
   checkRef(ref)
-  const root = join(lock.dir, 'generations')
+  const root = join(folder, 'generations')
   checkPrivateDirectory(root)
   let dir = join(root, ref.id)
   if (mirrored && !fs.lstatSync(dir, {throwIfNoEntry:false}))
@@ -52,7 +58,6 @@ export function slotEvidence(lock, ref, mirrored = false) {
     if (part === 'manifest' && checksum(bytes) !== ref.hash) throw Error('Conflicting slot identity.')
     files.set(name, bytes)
   }
-  lock.assertHeld()
   return files
 }
 

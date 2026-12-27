@@ -1,6 +1,6 @@
 import {clean} from './width.mjs'
 import {renderFooter} from './footer.mjs'
-import {listWindow, previewPanel} from './library.mjs'
+import {fitTitle, listWindow, previewPanel} from './library.mjs'
 
 export function menuLayout(model, surface, footer) {
   const {columns, rows, width, wrap, put, putPill, putInput, finish, selected, total} = surface
@@ -122,7 +122,8 @@ export function menuLayout(model, surface, footer) {
     const rightNeed = (action ? width(action) + 1 : 0) + (meter ? width(meter) + 1 : 0)
     const room = size - 4 - rightNeed
     const full = clean(item.label)
-    const label = width(full) > room && item.shortLabel && !model.consequence ? clean(item.shortLabel) : full
+    const label = item.libraryTitle ? fitTitle(full, room, width)
+      : width(full) > room && item.shortLabel && !model.consequence ? clean(item.shortLabel) : full
     if (current && (room < 1 || (model.consequence && width(label) > room))) return enlarge()
     visible.push({label, action, meter, disabled:item.disabled, accent:item.accent, room, current,
       y:first + relOffsets[idx]})

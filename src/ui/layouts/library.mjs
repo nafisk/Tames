@@ -1,5 +1,26 @@
 import {clean} from './width.mjs'
 
+const graphemes = new Intl.Segmenter('en', {granularity:'grapheme'})
+
+export function fitTitle(title, room, width) {
+  if (width(title) <= room) return title
+  let tail = '', head = '', left = room - width('…')
+  const parts = Array.from(graphemes.segment(title), part => part.segment)
+  // Leave space for a short ID, including its distinguishing last digit.
+  while (parts.length && left > room / 3) {
+    const next = parts.pop()
+    if (width(next) > left) break
+    tail = next + tail
+    left -= width(next)
+  }
+  for (const next of parts) {
+    left -= width(next)
+    if (left < 0) break
+    head += next
+  }
+  return head + '…' + tail
+}
+
 // The library sends a slice of a longer list. Keep focus and scroll in
 // absolute row numbers while indexing only the entries we received.
 export function listWindow(model, {rows, total, selected}, maxContentRows) {
@@ -55,13 +76,17 @@ export function previewPanel(model, {put, width}, {left, size, gutter, usable, s
       put(x + 3, ly, model.aside.label, 'muted', w - 3)
     }
   } else if (model.aside.art) {
-    const imgH = Math.max(4, h - 2)
+    const imgH = Math.max(4, h - (model.aside.duration ? 3 : 2))
     const imgArea = {image:model.aside.art, x, y:topPanel, width:w, height:imgH, align:'center'}
     art = {[model.aside.art]: imgArea}
     if (model.aside.label) {
       const lbl = clean(model.aside.label)
       const lx = x + Math.max(0, Math.floor((w - Math.min(w, width(lbl))) / 2))
       put(lx, topPanel + imgH + 1, lbl, 'quiet', w)
+      if (model.aside.duration) {
+        const line = clean(model.aside.duration)
+        put(x + Math.max(0, Math.floor((w - width(line)) / 2)), topPanel + imgH + 2, line, 'quiet', w)
+      }
     }
   } else if (model.aside.lines?.length) {
     for (const [i, line] of model.aside.lines.slice(0, h).entries())

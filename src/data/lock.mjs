@@ -221,6 +221,26 @@ export function ownedGame(lock) {
   return game
 }
 
+// A preview can report contention, but only the eventual writer can
+// authorize launch. Never create a directory, marker or PID while browsing.
+export function sessionBusy(game, root) {
+  if (!lstatSync(root,{throwIfNoEntry:false})) return false
+  let dir = realpathSync(root)
+  for (const part of sessionParts(game)) {
+    dir = join(dir,part)
+    if (!lstatSync(dir,{throwIfNoEntry:false})) return false
+    checkDirectory(dir,true)
+  }
+  if (!lstatSync(join(dir,'session.lock'),{throwIfNoEntry:false})) return false
+  try {
+    acquire(dir,'session.lock',true,{readOnly:true,shared:true,silent:true}).close()
+    return false
+  } catch (error) {
+    if (error.code === 'EBUSY') return true
+    throw error
+  }
+}
+
 export function lockGame({system, digest}, root = home, lease, existing = false) {
   const parts = sessionParts({system, digest})
   if (lease) {

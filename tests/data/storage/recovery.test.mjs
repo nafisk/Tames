@@ -19,6 +19,8 @@ import {candidateRecovery} from '../../../src/app/recovery.mjs'
 import {captureMoment} from '../../../src/runtime/snapshot.mjs'
 import {generationSnapshot} from '../../../src/contracts/snapshot.mjs'
 import {openWriter} from '../../../src/data/upgrade/replay.mjs'
+import {inspectIndexesV2, inspectOrphanV2} from '../../../src/data/storage/index.mjs'
+import {libraryPreviewV2} from '../../../src/data/library/preview.mjs'
 import {readBackup} from '../../../src/data/storage/portable.mjs'
 import {resolveTransitionV2} from '../../../src/data/storage/transition.mjs'
 import {saveWriterV2} from '../../../src/data/storage/writer.mjs'
@@ -917,6 +919,53 @@ async function portableFixture(t, rom = cartridgeRom('sram')) {
     trial:trialService(runTrial),present:paintV2,...options})
   return {...io,root,game,path,rom,lock,lease,index,pins,positions,moment,dest,file,owner}
 }
+
+test('passive cartridge inspection requires the unshared automatic save in both indexes',async t => {
+  const f = await portableFixture(t)
+  const previous = classifyIndexesV2(f.lock).previous.index
+  const request = {dir:f.lock.dir,index:f.index,previous,row:{game:f.game},positions:f.positions}
+  const inspect = changes => inspectOrphanV2({...request,...changes})
+  const reader = libraryPreviewV2(inspectIndexesV2,f.positions,{inspectCartridge:inspectOrphanV2})
+  const preview = () => reader.read({root:f.root,row:{game:f.game,path:f.path}})
+  assert.equal(preview().action,'Resume')
+  assert.equal(inspect(),false)
+  fs.unlinkSync(f.file('state.bin'))
+  const before = f.snapshot()
+  assert.equal(inspect(),true)
+  assert.equal(preview().action,'Adopt save')
+  assert.equal(inspect({positions:positionReader(expectedBuild,() => [])}),false)
+  assert.equal(inspect({row:{game}}),false)
+  assert.deepEqual(f.snapshot(),before)
+
+  for (const [key,name] of [['index','game.json'],['previous','game.previous.json']]) {
+    const path = join(f.lock.dir,name)
+    const shared = {...request[key],pins:[f.index.automatic.ref]}
+    fs.writeFileSync(path,indexV2Codec.encode(shared))
+    assert.equal(inspect({[key]:shared}),false)
+    assert.equal(inspect(),false)
+    fs.writeFileSync(path,indexV2Codec.encode(request[key]))
+  }
+  fs.truncateSync(f.file('frame.bin'),1)
+  assert.equal(inspect(),false)
+  fs.unlinkSync(f.file('frame.bin'))
+  assert.equal(inspect(),true)
+  fs.writeFileSync(f.file('unknown'),'extra',{mode:0o600})
+  assert.equal(inspect(),false)
+  fs.unlinkSync(f.file('unknown'))
+  const battery = Buffer.from(f.moment.payloads.battery)
+  battery[0] ^= 1
+  fs.writeFileSync(f.file('battery.srm'),battery)
+  assert.equal(inspect(),false)
+  assert.equal(preview().action,'Recover')
+})
+
+test('passive cartridge inspection rejects a required clock even if the clock file is missing',async t => {
+  const f = await portableFixture(t,clockRom())
+  const previous = classifyIndexesV2(f.lock).previous.index
+  fs.unlinkSync(f.file('state.bin'))
+  fs.unlinkSync(f.file('clock.bin'))
+  assert.equal(inspectOrphanV2({dir:f.lock.dir,index:f.index,previous,row:{game:f.game},positions:f.positions}),false)
+})
 
 test('candidate adopts an orphan on a copy, saves in-game and reopens with the new bytes and all pins',async t => {
   const f = await portableFixture(t)
