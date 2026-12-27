@@ -57,14 +57,24 @@ function encode(overrides, backup) {
   return bytes
 }
 
-export function decodePreferences(bytes, backup) {
+function decodeRecord(bytes, backup, versions) {
   if (!bytes) throw Error('No readable settings.')
   const data = JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(bytes))
-  if (data?.version !== 1 || !Object.hasOwn(data, 'overrides') ||
+  if (!versions.includes(data?.version) || !Object.hasOwn(data, 'overrides') ||
       Object.keys(data).length !== (backup ? 3 : 2) ||
       (backup && data.checksum !== checksum(JSON.stringify(data.overrides))))
     throw Error('Invalid settings version or checksum.')
-  return data.overrides
+  return {version: data.version, overrides: data.overrides}
+}
+
+export function decodePreferences(bytes, backup) {
+  return decodeRecord(bytes, backup, [1]).overrides
+}
+
+// Keep the version until the caller knows whether this is config or a game.
+// Verify last-good against the original overrides before any conversion.
+export function decodePreferenceRecord(bytes, backup) {
+  return decodeRecord(bytes, backup, [1, 2])
 }
 
 function replace(file, bytes) {
