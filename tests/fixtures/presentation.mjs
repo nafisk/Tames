@@ -57,7 +57,7 @@ async function traceSettings(root) {
   const {inputFocus} = await import('../../src/ui/controls/focus.mjs')
   const candidate = process.argv[3] === 'candidate'
   const {openMeasuredTerminal, openCandidateTerminal} = await import('../../src/terminal/session.mjs')
-  let delayed = false
+  let delayed = false, feedback, output
   const focus = inputFocus({owner:'menu', source:'kitty', resolve:() => {}})
   let owner, pane, page, fatal, closing = false, queue = Promise.resolve()
 
@@ -67,6 +67,7 @@ async function traceSettings(root) {
     closing = true
     owner?.force('controller')
     page?.close?.().catch(() => {})
+    feedback?.close()
   }
 
   async function paint(key, keyMs, stallMs) {
@@ -98,7 +99,7 @@ async function traceSettings(root) {
       output:{measure:true},
       pane:{report(reading) { pane = reading }},
       onInput(event) {
-        const keyMs = now()
+        const keyMs = now(), accepted = performance.now()
         const command = focus.route(event, keyMs)
         if (command?.type !== 'ui') return
         const key = command.key.name
@@ -107,6 +108,11 @@ async function traceSettings(root) {
           if (key === 'q') {
             closing = true
             await page.close?.()
+            if (feedback) {
+              const ready = await output.ready
+              await feedback.close()
+              if (!ready) throw Error('Missing offline menu output.')
+            }
             await owner.close()
             return
           }
@@ -117,9 +123,12 @@ async function traceSettings(root) {
             const until = keyMs + stallMs
             while (now() < until) await new Promise(resolve => setTimeout(resolve, Math.ceil(until - now())))
           }
+          const finish = feedback?.begin(page,command,accepted)
           const next = await page.handle(command)
           if (next?.screen === 'settings') page = next
           else if (next?.kind !== 'paint') throw Error('Unexpected settings action.')
+          feedback?.update(page,undefined,true)
+          finish?.(next,page)
           await paint(key, keyMs, stallMs)
         }).catch(fail)
       }
@@ -138,6 +147,8 @@ async function traceSettings(root) {
     if (candidate) {
       const {candidateSettings} = await import('../../src/app/graphics-settings.mjs')
       const {menuSettings} = await import('../../src/app/settings-owner.mjs')
+      const {menuFeedback, warmMenuAudio} = await import('../../src/app/menu-audio.mjs')
+      feedback = menuFeedback({root, open:() => output = warmMenuAudio({offline:true})})
       page = await candidateSettings({root, pane, create(options, changed) {
         const writer = menuSettings(options, changed)
         return {...writer, async command(request) {
@@ -148,6 +159,7 @@ async function traceSettings(root) {
           return writer.command(request)
         }}
       }})
+      feedback.update(page,undefined,true)
     } else page = await settingsMenu({root, pane, frame})
     await paint('open', null, 0)
     const closed = await owner.closed

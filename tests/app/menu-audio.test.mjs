@@ -1,7 +1,145 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {menuDevice, menuStream, menuTiming, warmMenuAudio} from '../../src/app/menu-audio.mjs'
+import {menuDevice, menuFeedback, menuStream, menuTiming, warmMenuAudio} from '../../src/app/menu-audio.mjs'
 import {loadCandidateAudio} from '../../src/systems/audio.mjs'
+import {runApplication} from '../../src/app/application.mjs'
+import {openRunner} from '../../src/app/controller.mjs'
+import {homeMenu} from '../../src/ui/screens/home.mjs'
+import {consoleMenu} from '../../src/ui/screens/console.mjs'
+import {pauseMenu} from '../../src/ui/screens/pause.mjs'
+import {inputFocus} from '../../src/ui/controls/focus.mjs'
+import {resolveSettingsV2} from '../../src/data/settings.mjs'
+import {memoryPaint, presentToMemory} from '../fixtures/presentation.mjs'
+import {keypadRom} from '../fixtures/keypad.mjs'
+import {storageFixture} from '../fixtures/storage.mjs'
+
+const key = (name, owner='menu') => ({type:'ui', owner, key:{name}})
+
+test('the controller cues committed menu actions and drops no-ops and failed routes', {timeout:5000}, async t => {
+  const {dir:root} = storageFixture(t)
+  const closed = Promise.withResolvers(), input = Promise.withResolvers()
+  const events = [], screens = []
+  const output = {play:(cue,volume)=>events.push([cue,volume]), cancel:()=>events.push('stop'),
+    close:()=>events.push('close')}
+  const openFeedback = options => menuFeedback({...options,open:()=>output})
+  const pages = {openMenu:request=>request.kind==='library' ? {screen:'library'} : homeMenu({}),
+    consoleMenu:()=>consoleMenu({gbaCount:0}),
+    library:()=>{throw Error('failed route')}}
+  const run = runApplication({kind:'home'}, {root,pages,openFeedback,resolve:()=>({screen:'home'}),
+    openSession({onInput,pane}) {
+      input.resolve(onInput)
+      const view = {request(type,message) {
+        assert.equal(type,'screen')
+        screens.push(message.model)
+        return memoryPaint(message)
+      }}
+      const measured = Promise.resolve().then(()=>pane.report({source:'kitty',state:{columns:80,rows:24}}))
+      return {view,measured,closed:closed.promise,force:()=>closed.resolve({clean:false})}
+    }})
+  t.after(()=>closed.resolve({clean:true}))
+  const failed = assert.rejects(run,/failed route/)
+  const send = await input.promise
+  const painted = () => new Promise(resolve=>setImmediate(resolve))
+  async function tap(name) {
+    for (const eventType of ['press','release']) send({type:'key',key:{name,eventType}})
+    await painted()
+  }
+  await painted()
+  await tap('up')
+  assert.deepEqual(events,[])
+  await tap('down')
+  await tap('up')
+  await tap('return')
+  assert.equal(screens.at(-1).title,'Select console')
+  await tap('right')
+  await tap('return')
+  assert.match(screens.at(-1).notice,/coming soon/)
+  await tap('escape')
+  assert.deepEqual(events,['move','move','accept','move','error','back'].map(cue=>[cue,60]))
+  await tap('return')
+  const before = events.length
+  await tap('return')
+  await failed
+  assert.deepEqual(events.slice(before),['stop','close'])
+})
+
+test('text, disabled sound, mute, zero, blur and return to play stay silent', async t => {
+  const {dir:root} = storageFixture(t)
+  const events = []
+  const feedback = menuFeedback({root,open:()=>({
+    play:(cue,volume,time)=>events.push([cue,volume,time]),cancel:()=>events.push('stop'),close() {}
+  })})
+  const home = homeMenu({}), console = consoleMenu({gbaCount:0})
+  const choose = () => feedback.begin(home,key('return'),42)({kind:'console'},console)
+  const user = {menuAudio:true, muted:false,volume:37}
+  const edit = values => feedback.update({report:{choices:{user:{values:{...user,...values}}}}},null,true)
+  edit({})
+  assert.equal(feedback.begin(home,key('s','field'),10),undefined)
+  assert.equal(feedback.begin(home,{type:'paste',text:'game'},11),undefined)
+  assert.equal(feedback.begin(home,key('/'),12),undefined)
+  const stale = feedback.begin(home,key('return'),41)
+  feedback.cancel()
+  feedback.update(home,null,true)
+  stale({kind:'console'},console)
+  choose()
+  assert.deepEqual(events,['stop',['accept',37,42]])
+  for (const change of [{menuAudio:false},{muted:true},{volume:0}]) {
+    edit(change)
+    choose()
+    assert.equal(events.at(-1),'stop')
+    edit({})
+  }
+  feedback.update(home,null,false)
+  choose()
+  feedback.update(home,null,true)
+  feedback.update(undefined,{},true)
+  choose()
+  assert.deepEqual(events.slice(2),Array(5).fill('stop'))
+  await feedback.close()
+})
+
+test('a delayed menu device cannot delay Pause navigation or advance the cartridge', {timeout:10000}, async t => {
+  const {dir:root} = storageFixture(t)
+  const runner = await openRunner({root,rom:keypadRom(),scripted:true,audioSink:'silent'})
+  t.after(()=>runner.disconnect())
+  await presentToMemory(runner)
+  const paused = await runner.request('event',{type:'menu'},2)
+  const picture = async () => (await runner.request('picture',{geometry:1})).result
+  const frame = await picture()
+  const page = pauseMenu({title:'Marker',frame,focus:inputFocus({owner:'pause'})})
+  const play = {settings:resolveSettingsV2({user:{volume:37},game:{volume:21}})}
+  const gate = Promise.withResolvers(), cues = []
+  let active = false
+  const ready = gate.promise.then(()=>{active=true})
+  const feedback = menuFeedback({root,open:()=>({ready,
+    play(cue,volume) { if (active) cues.push([cue,volume]) },cancel() {},close() {}})})
+  t.after(()=>feedback.close())
+  feedback.update(page,play,true)
+  function move(name) {
+    const command = key(name,'pause')
+    const finish = feedback.begin(page,command,performance.now())
+    const intent = page.handle(command)
+    finish(intent,page)
+  }
+  move('down')
+  assert.equal(page.model.selected,1)
+  assert.equal(active,false)
+  gate.resolve()
+  await ready
+  move('up')
+  assert.deepEqual(cues,[['move',21]])
+  for (const game of [{muted:true},{volume:0}]) {
+    play.settings = resolveSettingsV2({user:{volume:37},game})
+    feedback.update(page,play,true)
+    move('down')
+  }
+  assert.deepEqual(cues,[['move',21]])
+  const advanced = await runner.request('advance',{},250)
+  assert.equal(advanced.status.frameNumber,paused.status.frameNumber)
+  assert.deepEqual((await picture()).pixels,frame.pixels)
+  assert.equal(page.model.aside.frame,frame)
+  await runner.close()
+})
 
 function fixture(t) {
   const events = []

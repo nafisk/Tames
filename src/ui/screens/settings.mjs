@@ -9,6 +9,7 @@ const fields = {
   statusRow: 'Status bar',
   volume: 'Game volume',
   muted: 'Mute',
+  menuAudio: 'Menu audio',
   speedMode: 'Fast-forward',
   muteFastForward: 'Mute at 4×'
 }
@@ -101,6 +102,7 @@ export async function settingsMenu({playing, frame, access, previewFor, legacy, 
   let report = await access({op:'read'})
   let stable, revision = 0, writing = false, pending = Promise.resolve()
   if (!report.choices[scope]) scope = 'user'
+  const fieldScope = field => field === 'menuAudio' ? 'user' : scope
 
   function render(field, problem) {
     const next = build(field, problem)
@@ -112,7 +114,9 @@ export async function settingsMenu({playing, frame, access, previewFor, legacy, 
       change(typeof choice === 'string' ? {op:'choose', value:choice} : choice)})
     const preview = previewFor(report)
     const items = report.choices.game ? [{id:'scope', label:'Apply to', action:'< ' + scopeLabel(scope) + ' >'}] : []
-    for (const [id, label] of Object.entries(fields)) {
+    for (const [id, title] of Object.entries(fields)) {
+      if (!project && id === 'menuAudio') continue
+      const label = fieldScope(id) === scope ? title : title + ' · All games'
       const value = project ? report.requested[id] : preview.actual[id]
       items.push({id, label, groupBreak:groupStarts.has(id), ...formatField(id, value)})
     }
@@ -170,7 +174,7 @@ export async function settingsMenu({playing, frame, access, previewFor, legacy, 
       shortcut(key) {
         const id = items[page.model.selected].id
         if (key.name === 'backspace' && Object.hasOwn(fields, id))
-          return change({op:'edit', scope, field:id}, id)
+          return change({op:'edit', scope:fieldScope(id), field:id}, id)
         if (['left', 'right'].includes(key.name) && (id === 'scope' || Object.hasOwn(fields, id)))
           return adjust(id, key.name === 'left' ? -1 : 1)
       }
@@ -192,7 +196,7 @@ export async function settingsMenu({playing, frame, access, previewFor, legacy, 
     if (field === 'setup') return {kind:'setup'}
     if (field === 'reload') return change({op:'reload'}, field)
     if (field.startsWith('reset-')) return resetDialog(report, field.slice(6), change, 'settings')
-    const currentScope = report.choices[scope] ? scope : 'user'
+    const currentScope = fieldScope(field)
     const before = report.choices[currentScope].values[field]
     const range = options[field]
     const value = range ? range[(range.indexOf(before) + direction + range.length) % range.length]

@@ -18,7 +18,7 @@ function usage(publicMessage) {
 // Only the controller reads the terminal. Game edges go straight to the
 // runner, independent of the view. Menus serialize their own decisions.
 export async function runApplication(request,{root=home,measure=false,audioSink,observe,openSession=openMeasuredTerminal,
-  scripted=false,resolve=resolveLaunch,pages=libraryPages,openRunner=productionRunner}={}) {
+  scripted=false,resolve=resolveLaunch,pages=libraryPages,openRunner=productionRunner,openFeedback}={}) {
   const {openMenu} = pages
   const explicit=['resume','open','demo'].includes(request.kind)
   const initial=await resolve(request,{root})
@@ -26,13 +26,14 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     usage(initial.message ?? 'Run tames doctor and check the game path.')
   let owner,game,play,pane,page,interrupted,question,closing=false,focused=true,checking=true,returningHome=false
   let failed=explicit && !!initial.error,timer,padTimer,fatal,queue=Promise.resolve()
-  let waitingForPane,lastHold
+  let waitingForPane,lastHold,feedback
   let focus=inputFocus({owner:'menu',resolve:()=>undefined})
   const context=()=>({pane,runner:game?.runner,play})
   const refresh=()=>owner.pane.refresh('retry')
   const nav=navigation({pages,root,flags:request.flags,context,open,refresh,
     changed(current,next) {
       if (!current || page!==current) return
+      feedback?.update(next ?? current,play,focused)
       if (!next || current===next) return redraw()
       enqueue(()=>{ if (page===current) return action(next) })
     }})
@@ -67,6 +68,8 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
       play.draw().catch(problem)
   }
   function show(next) {
+    if (next && !feedback) feedback=openFeedback?.({root})
+    feedback?.update(next,play,focused)
     if (page!==next) {
       if (page?.screen==='library' && page!==interrupted) page.close?.()
       clearInterval(padTimer)
@@ -221,6 +224,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
   }
   async function close({discard=false,leaveWithoutSaving=false}={}) {
     if (closing) return
+    feedback?.cancel()
     const current = game
     closing=true
     if (discard) owner.setRunner(undefined)
@@ -269,7 +273,11 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     if (result) return action(result)
   }
   function terminal(event) {
-    if (event.type==='focus') focused=event.focused
+    if (event.type==='focus') {
+      focused=event.focused
+      if (focused) feedback?.update(page,play,true)
+      else feedback?.cancel()
+    }
     if (event.type==='focus' && !focused) lastHold={type:'blur'}
     if (event.type==='resize' && (event.columns<12 || event.rows<5)) lastHold=event
     page?.clear?.()
@@ -285,12 +293,15 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     if (event.type==='focus') return terminal(event)
     if (event.key?.ctrl && event.key.name==='c' && event.key.eventType!=='release') return owner.force('SIGINT')
     const active=play,source=page
-    const at=game?.runner.now() ?? performance.now()
+    const accepted=performance.now()
+    const at=game?.runner.now() ?? accepted
     const command=focus.route(event,at)
     if (!command) return
     if (question && source===question.page && ['ui','cancel'].includes(command.type)) {
       const {answer}=question
+      const cue=feedback?.begin(source,command,accepted)
       Promise.resolve(source.handle(command)).then(result=>{
+        cue?.(result,page)
         if (typeof result==='boolean') answer.resolve(result)
         else if (result?.kind==='paint') redraw()
       }).catch(error=>{answer.resolve(false);problem(error)})
@@ -309,9 +320,11 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
       }).catch(problem)
     } else if (source) enqueue(async()=>{
       if (source!==page || active!==play) return
+      const cue=feedback?.begin(source,command,accepted)
       const intent=await source.handle(command)
       if (intent) await action(intent)
       else if (!focus.status().visible) show(source)
+      if (!closing) cue?.(intent,page)
     })
   }
   function invalidate(epoch,reason,{width,height}) {
@@ -367,6 +380,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     game?.delivery.close()
     if (page?.screen==='library') page.close?.()
     if (interrupted?.screen==='library') interrupted.close?.()
-    await nav.dispose()
+    try { await nav.dispose() }
+    finally { await feedback?.close() }
   }
 }

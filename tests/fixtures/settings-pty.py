@@ -663,6 +663,7 @@ def candidate(home, graphics):
         ("statusRow", True, False),
         ("volume", 60, 70),
         ("muted", False, True),
+        ("menuAudio", True, False),
         ("speedMode", "hold", "toggle"),
         ("muteFastForward", False, True),
     ]
@@ -729,6 +730,8 @@ def candidate(home, graphics):
         tty.exit()
         saved = json.loads((Path(env["TAMES_HOME"]) / "config.json").read_text())
         assert saved["overrides"].get("video", "sharp") == "sharp"
+        assert "menuAudio" not in saved["overrides"]
+        assert len(edits) == 90
         failures = violations(edits)
         print(json.dumps(dict(candidate=mode, samples=len(edits), p95Ms=p95(edits),
                               observedViolations=failures)))
