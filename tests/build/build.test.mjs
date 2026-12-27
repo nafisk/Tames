@@ -64,7 +64,8 @@ test('release selects every terminal variant and keeps hardware manual', () => {
   ].sort())
   assert.deepEqual(hardware.map(args => args.join(' ')).sort(),[
     'python3 -B tests/fixtures/matrix-pty.py --live','node --experimental-ffi tools/checks/measure.mjs --stall --device',
-    '.native/check-pcm --device','npm run test:audio','caffeinate -i npm run test:audio -- --endurance'
+    '.native/check-pcm --device','.native/check-pcm-v2 --device',
+    'npm run test:audio','caffeinate -i npm run test:audio -- --endurance'
   ].sort())
 })
 

@@ -9,6 +9,7 @@ static int16_t input[2 * (CAPACITY + 1)], output[2 * (CAPACITY + 1)];
 
 static void bounds_and_reset(unsigned hz, unsigned burst) {
     assert(!sound_start(SOUND_OFFLINE, hz, 100, 1));
+    assert(!producer_qos);
     sound_drift(1);
     assert(prefill == (hz == 65536 ? 3276 : 6553));
     assert(target == (hz == 65536 ? 4914 : 9829));
@@ -244,7 +245,29 @@ static void route_test(void) {
     }
 }
 
-int main(void) {
+// Explicit live check. No samples are submitted to the output.
+static void device_qos_test(void) {
+    assert(!sound_start(SOUND_DEVICE, 65536, 0, 1) && !producer_qos);
+    assert(!sound_start(SOUND_DEVICE, 65536, 1, 1) && producer_qos);
+    pthread_override_t owner = producer_qos;
+    assert(!sound_configure(SOUND_DEVICE, 65536, 2) && producer_qos == owner);
+    sound_speed(4);
+    assert(factor == 4 && producer_qos);
+    assert(!sound_menu_start(SOUND_DEVICE) && !producer_qos);
+    assert(!sound_start(SOUND_DEVICE, 65536, 1, 1) && producer_qos);
+    sound_close();
+    assert(!producer_qos);
+    sound_close();
+    assert(!producer_qos);
+    puts("Game producer priority acquired, renewed and released. Menu and mute unaffected.");
+}
+
+int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--device")) {
+        device_qos_test();
+        return 0;
+    }
+    assert(argc == 1);
     route_test();
     menu_test();
     for (int i = 0; i < CAPACITY; ++i) {
