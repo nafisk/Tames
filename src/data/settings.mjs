@@ -10,7 +10,7 @@ import {initializeIndex, initializeIndexV2} from './storage/index.mjs'
 import {lockSettings, ownedGame} from './lock.mjs'
 import {checkGame} from '../contracts/records.mjs'
 import {backupPreferences, decodePreferenceRecord, decodePreferences, preferenceFiles,
-  storePreferences} from './preferences.mjs'
+  storePreferences, storePreferencesV2} from './preferences.mjs'
 
 const hostKeys = Object.freeze({
   fastForward: 'space', mute: 'm', quieter: '-', louder: '+', layout: 'f', video: 'g',
@@ -319,6 +319,38 @@ export function settingsRoot(path) {
   return join(fs.realpathSync(parent), relative(parent, root))
 }
 
+// Flat progress can follow an earlier menu edit. Read both settings
+// versions here, and publish only a game pair under the existing guard.
+export function importFlatSettings(lock, guard, values) {
+  guard.assertHeld()
+  const game = ownedGame(lock)
+  if (game.system !== 'gba' || lock.dir !== join(guard.dir,...sessionParts(game)) ||
+      initializeIndexV2(lock).revision) throw Error('Expected a first GBA import.')
+  const defaults = validateSettings(values,gba,'game')
+  const user = preferenceFiles(guard.dir,'config')
+  const files = preferenceFiles(lock.dir,'settings')
+  const layers = {}
+  for (const [scope,pair] of [['user',user],['game',files]]) {
+    const state = inspectPreferences(pair,scope,(bytes,backup) => {
+      const settings = decodeSettingsV2(bytes,scope,backup)
+      resolveSettingsV2({...layers,[scope]:settings})
+      return settings
+    })
+    const interrupted = scope === 'game' && !state.main && isDeepStrictEqual(state.good,defaults)
+    if (state.errors.some(e => !interrupted || e.code !== 'missing'))
+      throw Error('Resolve settings recovery before migration.')
+    layers[scope] = state.main ?? {}
+  }
+  const merged = {...defaults,...layers.game}
+  resolveSettingsV2({...layers,game:merged})
+  if (Object.keys(merged).length) storePreferencesV2(files,merged,({rollback = false} = {}) => {
+    lock.assertHeld()
+    guard.assertHeld()
+    if (!rollback && preferenceFiles(guard.dir,'config').stamp !== user.stamp)
+      throw Object.assign(Error('Settings changed.'),{code:'ESTALE'})
+  })
+}
+
 // Loading and config check are passive. Only explicit scoped edits take
 // a settings lock. Game writes additionally need the live game owner.
 export function openSettings({root, lock, game, flags = {}, capabilities = {}, profile = gba} = {}) {
@@ -369,14 +401,12 @@ export function openSettings({root, lock, game, flags = {}, capabilities = {}, p
     accepted = true
     return describe()
   }
-  function write(scope, overrides, reset, guard) {
+  function write(scope, overrides, reset) {
     if (scope === 'game') {
       if (!lock) throw Error('Game ownership required for settings.')
-      if (guard) {
-        if (guard.dir !== root || initializeIndexV2(lock).revision) throw Error('Expected a first import.')
-      } else initializeIndex(lock)
+      initializeIndex(lock)
     }
-    const owner = guard ?? lockSettings(root)
+    const owner = lockSettings(root)
     try {
       for (const key of scopes) {
         const current = scopeFiles(key)
@@ -388,7 +418,7 @@ export function openSettings({root, lock, game, flags = {}, capabilities = {}, p
       owner.assertHeld()
       storePreferences(files, overrides)
       return backup
-    } finally { if (!guard) owner.close() }
+    } finally { owner.close() }
   }
   function edit(scope, field, value) {
     return change(scope, [[field, value]])
@@ -432,8 +462,8 @@ export function openSettings({root, lock, game, flags = {}, capabilities = {}, p
     temporary = preview
     return describe()
   }
-  function importLegacy(values, guard) {
-    if (!lock || (!guard && initializeIndex(lock).migration?.phase !== 'staged'))
+  function importLegacy(values) {
+    if (!lock || initializeIndex(lock).migration?.phase !== 'staged')
       throw Error('No staged migration.')
     const state = loaded.game
     const defaults = validateSettings(values, profile, 'game')
@@ -444,7 +474,7 @@ export function openSettings({root, lock, game, flags = {}, capabilities = {}, p
       throw Error('Resolve settings recovery before migration.')
     const merged = {...defaults, ...state.main}
     resolveSettings({...layers, game: merged}, {}, profile)
-    if (Object.keys(merged).length) write('game', merged, false, guard)
+    if (Object.keys(merged).length) write('game', merged, false)
     return load()
   }
   function reset(scope, {confirmed = false} = {}) {

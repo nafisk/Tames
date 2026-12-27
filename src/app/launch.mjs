@@ -8,7 +8,7 @@ import {positionReader} from '../data/storage/read.mjs'
 import {home} from '../data/root.mjs'
 import {descriptorForExtension, registry, resolveSystem} from '../systems/registry.mjs'
 import {testRom} from '../diagnostics/test-rom.mjs'
-import {gameKey, peekCatalog, peekCatalogV2, readCatalog} from '../data/library/catalog.mjs'
+import {gameKey, peekCatalog, peekCatalogV2, previewCatalogV2, readCatalog} from '../data/library/catalog.mjs'
 import {resolveId, resolveLastPlayableSystem} from '../data/library/query.mjs'
 import {priorEntry} from '../data/upgrade/starters.mjs'
 import {privateDirectory} from '../data/lock.mjs'
@@ -128,7 +128,7 @@ export async function resolveLaunchV2(request, {
   if (!['home','library','search','auto','resume','play','open','demo'].includes(kind))
     throw Error('Not a launch command.')
 
-  const peek = () => peekCatalogV2(root, {registry:systems})
+  const peek = () => previewCatalogV2(root, {registry:systems})
   const changed = () => ({screen:'library', error:true, message:'Selection changed. Choose the game again.'})
   let catalog, entry, file, descriptor
   try {

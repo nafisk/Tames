@@ -1,4 +1,5 @@
-import {home} from '../data/root.mjs'
+import {freshRoot, home} from '../data/root.mjs'
+import {openWriter} from '../data/upgrade/replay.mjs'
 import {inspectAudio} from './probe.mjs'
 import {openMeasuredTerminal} from '../terminal/session.mjs'
 import {shortcutWarning} from './supervisor.mjs'
@@ -13,6 +14,18 @@ import {navigation, playSession} from './routes.mjs'
 
 function usage(publicMessage) {
   throw Object.assign(Error('Launch failed.'),{publicMessage})
+}
+
+// Call only after interactive admission. Looking at an older library is
+// passive until a menu action or the storage worker needs to write.
+export async function runApplicationV2(request, options) {
+  if (!options?.pages?.resolve || !options.openRunner) throw Error('Missing player services.')
+  const root = options.root ?? home
+  if (['home','auto','library','search'].includes(request.kind) && freshRoot(root)) {
+    const writer = await openWriter(root)
+    writer.close()
+  }
+  return runApplication(request,options)
 }
 
 // Only the controller reads the terminal. Game edges go straight to the

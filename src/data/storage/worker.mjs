@@ -78,18 +78,18 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner, 
       if (workerData.standby) checkGame((await launchOwner.readArchive(route.archive)).game,game)
     } else if (route) checkGame(profile.probe(route.path).identity,game)
     const expected = v2 && route?.expectedPosition
-    if (v2 && route) {
+    if (v2 && (route || launchOwner)) {
       if (!launchOwner) throw Error('Unsupported launch route.')
       lease = await launchOwner.openWriter(root)
-      if (!route.demo) {
+      if (!route?.demo) {
         try { lease.recoverPendingImport(game) }
         catch (error) {
           // Only raw direct play can continue without library publication.
           // The destination's own journal must still pass claim below.
-          if (!route.direct || route.archive || !['EBUSY','ECATALOG'].includes(error.code)) throw error
+          if (!route?.direct || route.archive || !['EBUSY','ECATALOG'].includes(error.code)) throw error
         }
       }
-      const existing = !!(route.launchSlot || expected)
+      const existing = !!(route?.launchSlot || expected)
       lock = lease.claim({games:[game],existing}).sessions.get(game.system + '/' + game.digest)
     } else lock = lockGame(game, root)
     positions = v2 && positionReader(build)
@@ -120,6 +120,14 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner, 
     if (v2 && !expected) {
       try { resolveTransitionV2(lock, undefined, positions) }
       catch { throw Object.assign(Error('Resolve the interrupted transition.'), {code:'ERECOVERY'}) }
+    }
+    // Recheck flat progress under the same game lease that will publish
+    // play. A standby worker must wait for activation before running a trial.
+    if (v2 && route && !route.demo && !route.archive && !fromSlot && game.system === 'gba' &&
+        (['.json','.srm'].some(ext => lstatSync(join(root,game.digest+ext),{throwIfNoEntry:false})) ||
+          classifyIndexesV2(lock).current.index?.migration)) {
+      if (!launchOwner.reconcileGame) throw Object.assign(Error('Check older saves.'),{code:'ERECOVERY'})
+      await launchOwner.reconcileGame(lease,game,route.path,verify,build,lock)
     }
     report ??= v2 ? inspectRecoveryV2(lock, positions) : inspectRecovery(lock, build)
     if (fromSlot ? report.reason !== 'missing-checkpoint' : !['new', 'ready'].includes(report.reason))

@@ -20,7 +20,7 @@ import {saveWriterV2} from './storage/writer.mjs'
 import {trialService} from './storage/trial.mjs'
 import {inspectRecovery, recoveryFailure} from './storage/recovery.mjs'
 import {profileFor} from '../systems/registry.mjs'
-import {ownedGame, publicationPending} from './lock.mjs'
+import {lockGuard, ownedGame, publicationPending} from './lock.mjs'
 import {checkGame, checksum} from '../contracts/records.mjs'
 import {generationSnapshot} from '../contracts/snapshot.mjs'
 
@@ -44,22 +44,24 @@ export async function repairActivityV2(lease, lock, positions) {
 
 // Candidate launch and offline restore use the same identity and lock order.
 // The caller retains the writer lease until the game has been closed.
-export async function reconcileGame(writer, game, path, verify) {
+export async function reconcileGame(writer, game, path, verify, build, held) {
   const file = profileFor(game.system).probe(path)
   checkGame(file.identity,game)
-  const {sessions,guards} = writer.claim({games:[game],locks:['migration','settings','catalog']})
   const key = gameKey(game)
-  const lock = sessions.get(key)
+  const lock = held ?? writer.claim({games:[game]}).sessions.get(key)
+  checkGame(ownedGame(lock),game)
+  const guards = {}
   try {
+    for (const name of ['migration','settings','catalog']) guards[name] = lockGuard(writer,name,true)
     const catalog = peekCatalogV2(writer.dir)
     const row = catalog.entries.find(item => gameKey(item.game) === key)
     const {reconcileLegacy} = await import('./upgrade/migrate.mjs')
-    const migration = await reconcileLegacy(lock,guards,file.rom,row?.legacy,verify)
+    const migration = await reconcileLegacy(lock,guards,file.rom,row?.legacy,verify,build)
     return {lock,migration}
   } finally {
-    guards.catalog.close()
-    guards.settings.close()
-    guards.migration.close()
+    guards.catalog?.close()
+    guards.settings?.close()
+    guards.migration?.close()
   }
 }
 

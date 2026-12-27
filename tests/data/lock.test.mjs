@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {execFileSync, fork, spawn} from 'node:child_process'
-import {chmodSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, statSync, symlinkSync,
+import {chmodSync, existsSync, linkSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, symlinkSync,
   unlinkSync, writeFileSync} from 'node:fs'
 import {once} from 'node:events'
 import {homedir} from 'node:os'
@@ -8,6 +8,9 @@ import {join} from 'node:path'
 import {test} from 'node:test'
 import {pathToFileURL} from 'node:url'
 import {writerHistory} from '../../scripts/history.mjs'
+import {testRom} from '../../src/diagnostics/test-rom.mjs'
+import {readGba} from '../../src/systems/identity.mjs'
+import {inspectIndexesV2} from '../../src/data/storage/index.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
 import {storageRoot} from '../../src/data/root.mjs'
 import {preparationLease, writerLease} from '../../src/data/upgrade/lease.mjs'
@@ -269,6 +272,68 @@ test('v2 surviving child keeps its own lease after its launcher exits', async t 
   assert.throws(() => preparationLease(dir),{code:'EBUSY'})
   parent.stdin.end()
   await eof
+  preparationLease(dir).close()
+})
+
+test('a checkpoint worker can finish a save after its controller exits', {timeout:20000}, async t => {
+  const {root,dir,env} = storageFixture(t)
+  chmodSync(dir,0o700)
+  const data = realpathSync(dir)
+  const path = join(realpathSync(root),'game.gba')
+  writeFileSync(path,testRom(),{mode:0o600})
+  const {identity} = readGba(path)
+  const moduleURL = name => JSON.stringify(new URL(name,import.meta.url))
+  // Only the runner keeps the worker alive. The controlling process exits
+  // when the first checkpoint commits, leaving stdin as the detach signal.
+  const runner = `
+    import {once} from 'node:events'
+    import {Worker} from 'node:worker_threads'
+    import {checkpointService} from ${moduleURL('../../src/runtime/checkpoints.mjs')}
+    import {candidateBuild as build} from ${moduleURL('../../src/systems/mgba/compat.mjs')}
+    import {savedMoment} from ${moduleURL('../fixtures/records.mjs')}
+    const game = ${JSON.stringify(identity)}
+    const end = once(process.stdin.resume(),'end')
+    setTimeout(() => process.exit(1),15000).unref()
+    const saves = await checkpointService(null,{game,root:process.env.TAMES_HOME,build,
+      session:'survivor',route:{path:process.argv[1],direct:true},
+      launch:workerData => new Worker(new URL(${moduleURL('../fixtures/slot-launch.mjs')}),
+        {workerData,execArgv:['--experimental-ffi']})})
+    let sequence = 0
+    saves.attach({describe:() => ({snapshots:true,build}),
+      capture:() => ({...savedMoment(build,++sequence),game})})
+    await saves.publish({frameNumber:1,activeMs:16})
+    process.send('ready')
+    await end
+    const result = await saves.detach({frameNumber:2,activeMs:32},'detach')
+    await saves.close()
+    process.stdout.write(result.outcome)
+  `
+  const owner = spawn(process.execPath,['--input-type=module','-e',`
+    import {spawn} from 'node:child_process'
+    import {once} from 'node:events'
+    const child = spawn(process.execPath,['--experimental-ffi','--input-type=module','-e',
+      ...process.argv.slice(1)],{stdio:['inherit','inherit','inherit','ipc']})
+    const [message] = await Promise.race([once(child,'message'),once(child,'exit')])
+    if (message !== 'ready') process.exit(1)
+    child.disconnect()
+    child.unref()
+  `,runner,path],{env:{...env,TAMES_HOME:data,TERMGBA_HOME:data},
+    stdio:['pipe','pipe','inherit']})
+  let reply = ''
+  owner.stdout.on('data',bytes => { reply += bytes })
+  const closed = once(owner,'close')
+  const current = () => inspectIndexesV2(join(data,'games/gba',identity.digest),identity).current
+  try {
+    assert.deepEqual(await once(owner,'exit'),[0,null])
+    assert.equal(current().revision,1)
+    assert.throws(() => preparationLease(data),{code:'EBUSY'})
+    assert.throws(() => lockGame(identity,data),{code:'EBUSY'})
+  } finally {
+    owner.stdin.end()
+    await closed
+  }
+  assert.equal(reply,'committed')
+  assert.equal(current().revision,2)
   preparationLease(dir).close()
 })
 

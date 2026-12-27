@@ -1,6 +1,6 @@
 import {basename, extname, join} from 'node:path'
 import {doctor} from './doctor.mjs'
-import {peekCatalog} from '../data/library/catalog.mjs'
+import {peekCatalog, previewCatalogV2} from '../data/library/catalog.mjs'
 import {browse} from '../data/library/query.mjs'
 import {decodeSettingsV2, inspectPreferences, openSettings, resolveSettings, resolveSettingsV2,
   settingsRoot, validateSettings} from '../data/settings.mjs'
@@ -100,11 +100,13 @@ export function inspectCandidateConfig(request, {root, systems = ['gba'], game})
   }
 }
 
-export async function inspectCommand(request, {env = process.env, root = storageRoot(env), probes, terminal} = {}) {
+export async function inspectCommand(request, {env = process.env, root = storageRoot(env), probes, terminal,
+  candidate = false} = {}) {
   const {kind, json} = request
   try {
     if (kind === 'list') {
-      const games = browse(peekCatalog(root),{root}).rows.map(gameSummary)
+      const catalog = candidate ? previewCatalogV2(root) : peekCatalog(root)
+      const games = browse(catalog,{root}).rows.map(gameSummary)
       const text = games.map(row => row.id + '  ' + row.title).join('\n') || 'No visible games. Run tames library.'
       return {out: json ? JSON.stringify({version: 1, games}) : text}
     }
@@ -113,6 +115,7 @@ export async function inspectCommand(request, {env = process.env, root = storage
       return {out: json ? JSON.stringify({version: 1, ...report}) : setupText(report)}
     }
     if (kind === 'config') {
+      if (candidate) return inspectCandidateConfig(request,{root})
       const settings = openSettings({root}).describe()
       if (settings.errors.length) return {error: settings.errors.map(configProblem).join('\n')}
       return {out: request.operation === 'show' ? configText(settings) : 'Configuration OK.'}
