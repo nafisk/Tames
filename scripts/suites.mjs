@@ -41,6 +41,7 @@ const serial = [
   'tests/ui/console-menu.test.mjs'
 ]
 const parallel = [
+  'tests/build/content.test.mjs',
   'tests/data/zip-stream.test.mjs',
   'tests/data/zip-memory.test.mjs',
   'tests/data/zip-names.test.mjs',
