@@ -24,6 +24,14 @@ export const expectedBuild = Object.freeze({
   options: checksum(JSON.stringify(coreSettings))
 })
 
+// A route is directional and bound to both complete build identities.
+// Add a destination only after testing its loader against the source.
+const installed = fingerprintId(expectedBuild)
+const gbaSources = Object.freeze([Object.freeze({fingerprint: installed, loader: 'gba-v11'})])
+export function compatibleSources(system, destinationFingerprint) {
+  return system === 'gba' && destinationFingerprint === installed ? gbaSources : []
+}
+
 // Only in the private adapter build. Native file trailers would write
 // directly into the next bank of our fixed-capacity libretro mapping.
 export function patchBattery(original) {

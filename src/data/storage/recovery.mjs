@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import {join} from 'node:path'
-import {classifyIndexes,verifyReferences} from './index.mjs'
+import {classifyIndexes,ownedIndexesV2,verifyReferences} from './index.mjs'
 import {checkRestoreIndexes,commitTransition,restoredIndex} from './transition.mjs'
 import {backupGame,cartridgeEvidence} from './portable.mjs'
 import {checkPrivateDirectory} from '../files.mjs'
@@ -79,6 +79,39 @@ function readChoice(lock, ref, key, newer) {
 
 function history(index, key) {
   return index?.histories.find(item => item.fingerprint === key)
+}
+
+// Launch and recovery pin the same verified position. A previous index
+// or a different build's row is never an implicit replacement.
+export function inspectRecoveryV2(lock, positions) {
+  try {
+    const index = ownedIndexesV2(lock)?.current
+    if (!index?.revision) return result('new', 'open', 'none', {revision: index?.revision})
+    const data = positions.read(lock.dir, index)
+    if (!data) return recoveryFailure('missing-checkpoint')
+    const {capturedAt, frameNumber, activeMs} = data.manifest
+    const checkpoint = Object.freeze({ref: Object.freeze(data.ref), tag: positions.tag(index),
+      capturedAt, frameNumber, activeMs})
+    lock.assertHeld()
+    return result('ready', 'resume', 'verified', {revision: index.revision, checkpoint})
+  } catch (error) {
+    lock.assertHeld()
+    const reason = {EINCOMPATIBLE: 'incompatible', EIDENTITY: 'wrong-game',
+      ECONFLICT: 'conflict', EUNCERTAIN: 'uncertain', ENOENT: 'missing-checkpoint'}[error.code]
+    return recoveryFailure(reason ?? 'damaged-checkpoint')
+  }
+}
+
+export function readResumeV2(lock, positions, shown) {
+  const index = ownedIndexesV2(lock)?.current
+  if (!index || shown?.reason !== 'ready' || shown.revision !== index.revision ||
+      positions.tag(index) !== shown.checkpoint?.tag)
+    throw Object.assign(Error('Review the changed save.'), {code: 'ESTALE'})
+  const data = positions.read(lock.dir, index)
+  if (!data || data.ref.id !== shown.checkpoint.ref.id || data.ref.hash !== shown.checkpoint.ref.hash)
+    throw Object.assign(Error('Review the changed save.'), {code: 'ESTALE'})
+  lock.assertHeld()
+  return data
 }
 
 export function inspectRecovery(lock, build) {

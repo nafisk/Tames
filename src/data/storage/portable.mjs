@@ -8,7 +8,7 @@ import {checkGame, checkRef, checksum, filenames, fingerprintId, limits} from '.
 import {decodeRecord, encodeRecord, readGenerationPart} from './schema.mjs'
 import {archivePrivate, checkPrivateDirectory, readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
 import {describeGeneration, ownCapture, readGeneration, stageGeneration} from './generation.mjs'
-import {checkpointIndex, classifyIndexes, initializeIndex} from './index.mjs'
+import {checkpointIndex, classifyIndexes, initializeIndex, ownedIndexesV2} from './index.mjs'
 import {commitTransition} from './transition.mjs'
 import {validateState} from '../../systems/mgba/state.mjs'
 import {profileFor} from '../../systems/registry.mjs'
@@ -160,6 +160,23 @@ function checkMemory(manifest, payloads) {
 function canTravel(manifest) {
   return manifest.game.system === 'gba' && manifest.clock === 'none' &&
     ['sram', 'flash', 'eeprom'].includes(manifest.cartridge)
+}
+
+// Only a missing state may offer the active generation's cartridge.
+// Never seed from a superseded history or guess an unknown clock.
+export function adoptionSourceV2(lock, positions, shown) {
+  const index = ownedIndexesV2(lock)?.current
+  const active = index?.automatic
+  if (!active?.ref || active.ref.id !== shown?.id || active.ref.hash !== shown.hash)
+    return unavailable('unverified-cartridge')
+  const evidence = cartridgeEvidence(lock, active.ref)
+  const route = positions.route(index, evidence.manifest, active.fingerprint)
+  if (!canTravel(evidence.manifest) || exists(join(lock.dir, 'generations', active.ref.id, filenames.state)))
+    return unavailable('unverified-cartridge')
+  try { decodePart(evidence.battery, evidence.manifest, 'battery') }
+  catch { return unavailable('unverified-cartridge') }
+  lock.assertHeld()
+  return {verified: true, revision: index.revision, ...route, ...evidence}
 }
 
 export function readBackup(folder) {

@@ -1,11 +1,27 @@
 import {readSlots,editSlot,loadSlot,undoLoad,dismissUndo} from './slots.mjs'
 import {backupGame,exportFrozen,readBackup,prepareAdoption} from './portable.mjs'
-import {initializeIndex,retryPublication} from './index.mjs'
+import {initializeIndex,ownedIndexesV2,retryPublication} from './index.mjs'
 import {resolveTransition} from './transition.mjs'
 import {ownedGame,publicationPending} from '../lock.mjs'
 import {ownCapture,readGeneration} from './generation.mjs'
 import {generationSnapshot} from '../../contracts/snapshot.mjs'
 import {checkGame, fingerprintId} from '../../contracts/records.mjs'
+
+export function slotPositionV2(lock, positions, target, revision, shown) {
+  const index = ownedIndexesV2(lock)?.current
+  if (!index || index.revision !== revision || shown?.tag !== positions.tag(index) || shown.target !== target)
+    throw Object.assign(Error('Save slots changed.'), {code: 'ESTALE'})
+  // Only a verified manual-only index can open without an automatic save.
+  // A slot is never a silent substitute for a lost active generation.
+  if (target !== 'automatic') positions.read(lock.dir, index)
+  const data = positions.read(lock.dir, index, target)
+  if (!data || data.ref.id !== shown.ref?.id || data.ref.hash !== shown.ref.hash)
+    throw Object.assign(Error('Save position changed.'), {code: 'ESTALE'})
+  lock.assertHeld()
+  const {frameNumber,activeMs} = data.manifest
+  return {frameNumber,activeMs,snapshot:generationSnapshot(data,data.ref),
+    source:data.source,destination:data.destination,loader:data.loader}
+}
 
 function currentPosition(lock,build) {
   const history=initializeIndex(lock).histories.find(item=>item.fingerprint===fingerprintId(build))

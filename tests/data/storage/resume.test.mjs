@@ -18,7 +18,17 @@ import {generationSnapshot} from '../../../src/contracts/snapshot.mjs'
 import {captureMoment} from '../../../src/runtime/snapshot.mjs'
 import {lockGame} from '../../../src/data/lock.mjs'
 import {readGeneration, stageGeneration} from '../../../src/data/storage/generation.mjs'
-import {checksum} from '../../../src/contracts/records.mjs'
+import {checksum, fingerprintId} from '../../../src/contracts/records.mjs'
+import {compatibleSources, expectedBuild} from '../../../src/systems/mgba/compat.mjs'
+import {emptyIndexV2, indexV2Codec} from '../../../src/data/storage/schema.mjs'
+import {inspectIndexesV2} from '../../../src/data/storage/index.mjs'
+import {positionReader} from '../../../src/data/storage/read.mjs'
+import {inspectRecoveryV2, readResumeV2} from '../../../src/data/storage/recovery.mjs'
+import {readSlotsV2} from '../../../src/data/storage/slots.mjs'
+import {slotPositionV2} from '../../../src/data/storage/slot-service.mjs'
+import {adoptionSourceV2} from '../../../src/data/storage/portable.mjs'
+import {libraryPreviewV2} from '../../../src/data/library/preview.mjs'
+import {capture} from '../../fixtures/records.mjs'
 
 const space={source:'kitty', name:'space'}
 function temp(t){
@@ -297,4 +307,229 @@ test('a captured moment cannot be staged under another game or relabeled during 
     copy.manifest.frameNumber++
     assert.throws(() => generationSnapshot(copy, ref), {code: 'ECHECKPOINT'})
   } finally { lock.close() }
+})
+
+// Synthetic v11 payloads let us check selection and source validation
+// without opening any core. Only the test reader knows the extra routes.
+const original = expectedBuild
+const laterSource = {...original, options: checksum('later build')}
+const thirdBuild = {...original, patch: checksum('third build')}
+const unknown = {...original, abi: 99}
+const route = build => ({fingerprint: fingerprintId(build), loader: 'gba-v11'})
+const tested = (system, destination) => {
+  if (system !== 'gba') return []
+  if ([original, thirdBuild].some(build => fingerprintId(build) === destination)) return [route(original), route(laterSource)]
+  return []
+}
+
+function savedMoment(build, seed, {clock = false, badMemory = false, badClock = false} = {}) {
+  const moment = capture(seed)
+  moment.build = build
+  const {state, battery} = moment.payloads
+  state.fill(0)
+  state.writeUInt32LE(0x0100000b)
+  state[0x2e0] = 2
+  state.writeUInt32LE(2, 0x61000)
+  state.writeUInt32LE(battery.length, 0x61004)
+  state.writeBigUInt64LE(0x61030n, 0x61008)
+  state.writeUInt32LE(4, 0x61010)
+  state.writeUInt32LE(16, 0x61014)
+  state.writeBigUInt64LE(BigInt(state.length - 16), 0x61018)
+  if (!badMemory) battery.copy(state, 0x61030)
+  if (clock) {
+    state[0x2b7] = 1
+    moment.payloads.clock.fill(0).write(badClock ? 'RTC2' : 'RTC1')
+  } else {
+    moment.clock = 'none'
+    delete moment.payloads.clock
+  }
+  return moment
+}
+
+function buildHistory(t, build = laterSource, options) {
+  const io = storageFixture(t)
+  const rom = cartridgeRom('flash64')
+  const game = {system:'gba', digest:checksum(rom)}
+  const path = join(io.dir, 'Test.gba')
+  writeFileSync(path, rom)
+  const lock = lockGame(game, io.dir)
+  t.after(() => lock.close())
+  // The superseded generation has a later in-game frame and timestamp.
+  const old = stageGeneration(lock, savedMoment(original, 67))
+  const moment = savedMoment(build, 9, options)
+  const active = stageGeneration(lock, moment)
+  const earlier = {fingerprint:fingerprintId(original), current:old, previous:null}
+  const latest = {fingerprint:fingerprintId(build), current:active, previous:null}
+  const index = {...emptyIndexV2(game), revision:2, histories:[earlier,latest],
+    automatic:{fingerprint:latest.fingerprint, ref:active}, undo:old, preReset:active}
+  index.slots[3] = {name:'Harbor', locked:true, ref:active}
+  const previous = {...emptyIndexV2(game), revision:1, histories:[earlier],
+    automatic:{fingerprint:earlier.fingerprint, ref:old}}
+  writeFileSync(join(lock.dir, 'game.previous.json'), indexV2Codec.encode(previous), {mode:0o600})
+  const write = () => writeFileSync(join(lock.dir, 'game.json'), indexV2Codec.encode(index))
+  write()
+  const row = {game, path, key:'gba/' + game.digest, activity:{order:1, playedAt:1}}
+  const request = {root:io.dir, row, available:true}
+  const file = part => join(lock.dir, 'generations', active.id, part)
+  return {io, lock, index, old, active, write, request, file, moment}
+}
+
+test('v2 preview, resume, slot and reset reads follow the same active picture on a return to an earlier build', t => {
+  const {io, lock, index, old, active, write, request, moment} = buildHistory(t)
+  const {root, row} = request
+  const frame = moment.payloads.frame
+  const tags = new Set()
+  for (const build of [original,thirdBuild]) {
+    const positions = positionReader(build, tested)
+    const preview = libraryPreviewV2(inspectIndexesV2, positions)
+    for (let i = 0; i < 2; i++) {
+      const before = io.snapshot()
+      const tag = preview.tagFor(root, row)
+      tags.add(tag)
+      const picture = preview.read({...request, tag})
+      assert.equal(picture.action, 'Resume')
+      assert.equal(picture.frame.id, active.hash)
+      assert.deepEqual(Buffer.from(picture.frame.pixels.buffer, picture.frame.pixels.byteOffset,
+        picture.frame.pixels.byteLength), frame)
+      const shown = inspectRecoveryV2(lock, positions)
+      assert.equal(shown.reason, 'ready')
+      assert.equal(shown.checkpoint.tag, tag)
+      const opened = readResumeV2(lock, positions, shown)
+      assert.equal(opened.loader, 'gba-v11')
+      assert.equal(opened.source, fingerprintId(laterSource))
+      assert.equal(opened.destination, fingerprintId(build))
+      assert.deepEqual(opened.payloads, moment.payloads)
+      const list = readSlotsV2(lock, positions)
+      assert.deepEqual(list.automatic.ref, active)
+      assert.deepEqual(list.undo.ref, old)
+      assert.deepEqual(list.preReset.ref, active)
+      assert.deepEqual(list.slots[3].frame, frame)
+      for (const choice of [list.slots[3], list.preReset, list.automatic])
+        assert.deepEqual(slotPositionV2(lock, positions, choice.target, list.revision, choice).snapshot.payloads.frame, frame)
+      assert.throws(() => slotPositionV2(lock, positions, 4, list.revision, list.undo), {code:'ESTALE'})
+      assert.throws(() => slotPositionV2(lock, positions, 5, list.revision, {...list.slots[3], target:5}), RangeError)
+      assert.equal(adoptionSourceV2(lock, positions, old).verified, false)
+      assert.equal(adoptionSourceV2(lock, positions, active).verified, false)
+      assert.deepEqual(io.snapshot(), before)
+      index.histories.reverse()
+      write()
+    }
+  }
+  assert.equal(tags.size, 2)
+})
+
+test('a cached preview and a shown launch choice expire with the revision, reference or destination', t => {
+  const {lock, index, old, write, request} = buildHistory(t)
+  const earlier = positionReader(original, tested), later = positionReader(thirdBuild, tested)
+  const preview = libraryPreviewV2(inspectIndexesV2, earlier)
+  const shown = inspectRecoveryV2(lock, earlier)
+  const tag = preview.tagFor(request.root, request.row)
+  assert.equal(libraryPreviewV2(inspectIndexesV2, later).read({...request, tag}).action, 'Recover')
+  assert.throws(() => readResumeV2(lock, later, shown), {code:'ESTALE'})
+  const oldTag = earlier.tag({...index, revision:1})
+  assert.notEqual(oldTag, tag)
+  index.automatic = {fingerprint:fingerprintId(original), ref:old}
+  write()
+  assert.equal(preview.read({...request, tag}).action, 'Recover')
+  assert.throws(() => readResumeV2(lock, earlier, shown), {code:'ESTALE'})
+  assert.equal(preview.read(request).frame.id, old.hash)
+  assert.equal(libraryPreviewV2(inspectIndexesV2, positionReader(original)).read(request).action, 'Resume')
+})
+
+test('unknown, ambiguous, missing and conflicting active sources never fall back to an installed build', t => {
+  const {io, lock, index, write, file, request} = buildHistory(t)
+  const positions = positionReader(original, tested)
+  const check = (reader, reason) => {
+    const before = io.snapshot()
+    const view = libraryPreviewV2(inspectIndexesV2, reader).read(request)
+    assert.equal(view.action, 'Recover')
+    assert.equal(view.frame, undefined)
+    const report = inspectRecoveryV2(lock, reader)
+    assert.equal(report.reason, reason)
+    assert.ok(!report.actions.includes('resume'))
+    assert.deepEqual(io.snapshot(), before)
+  }
+  assert.deepEqual(compatibleSources('gb', fingerprintId(original)), [])
+  check(positionReader(original), 'incompatible')
+  check(positionReader(unknown), 'incompatible')
+  check(positionReader(original, () => [route(laterSource),route(laterSource)]), 'incompatible')
+  check(positionReader(original, () => [{...route(laterSource),loader:'unknown'}]), 'incompatible')
+  const previous = index.automatic
+  index.automatic = 'unresolved'
+  write()
+  check(positions, 'conflict')
+  index.automatic = previous
+  write()
+  const {automatic, ...withoutPointer} = index
+  const damaged = Buffer.from(JSON.stringify({record:withoutPointer, checksum:checksum(JSON.stringify(withoutPointer))}))
+  writeFileSync(join(lock.dir, 'game.json'), damaged)
+  check(positions, 'damaged-checkpoint')
+  write()
+  const state = readFileSync(file('state.bin'))
+  rmSync(file('state.bin'))
+  check(positions, 'missing-checkpoint')
+  writeFileSync(file('state.bin'), state, {mode:0o600})
+  writeFileSync(join(lock.dir, 'transition.json'), 'pending')
+  check(positions, 'uncertain')
+})
+
+test('the source decoder rejects unknown ABI, mismatched RAM and invalid clocks even with valid hashes', t => {
+  for (const [build, options, reason] of [
+    [unknown, {}, 'incompatible'], [laterSource, {badMemory:true}, 'damaged-checkpoint'],
+    [laterSource, {clock:true,badClock:true}, 'damaged-checkpoint'], [laterSource, {clock:true}, 'ready']
+  ]) {
+    const {lock, request} = buildHistory(t, build, options)
+    const reader = positionReader(original, tested)
+    assert.equal(inspectRecoveryV2(lock, reader).reason, reason)
+    assert.equal(libraryPreviewV2(inspectIndexesV2,reader).read(request).action,
+      reason === 'ready' ? 'Resume' : 'Recover')
+  }
+})
+
+test('only a verified cartridge from the active record can be considered for adoption', t => {
+  const {lock, file, active, old, moment, io} = buildHistory(t)
+  rmSync(file('state.bin'))
+  const positions = positionReader(original, tested)
+  const evidence = adoptionSourceV2(lock, positions, active)
+  assert.equal(evidence.verified, true)
+  assert.deepEqual(evidence.battery, moment.payloads.battery)
+  assert.equal(adoptionSourceV2(lock, positions, old).verified, false)
+  assert.throws(() => adoptionSourceV2(lock, positionReader(original), active), {code:'EINCOMPATIBLE'})
+  writeFileSync(file('battery.srm'), Buffer.alloc(evidence.battery.length))
+  const before = io.snapshot()
+  assert.equal(adoptionSourceV2(lock, positions, active).verified, false)
+  assert.deepEqual(io.snapshot(), before)
+})
+
+test('slot choices expire on a destination change even when the slot and revision are identical', t => {
+  const {lock} = buildHistory(t)
+  const positions = positionReader(original, tested)
+  const list = readSlotsV2(lock, positions)
+  assert.throws(() => slotPositionV2(lock, positionReader(thirdBuild, tested), 4,
+    list.revision, list.slots[3]), {code:'ESTALE'})
+})
+
+test('slot choices cannot bypass a damaged automatic position, including through undo', t => {
+  const {lock, file, index, write, old} = buildHistory(t)
+  const positions = positionReader(original, tested)
+  index.slots[0] = {ref:old, name:'Earlier', locked:false}
+  write()
+  const list = readSlotsV2(lock, positions)
+  rmSync(file('state.bin'))
+  for (const choice of [list.slots[0], list.undo])
+    assert.throws(() => slotPositionV2(lock, positions, choice.target, list.revision, choice), {code:'ENOENT'})
+})
+
+test('slot choices still open a verified manual-only game without creating history', t => {
+  const {lock, io, request, moment, active} = buildHistory(t)
+  const index = {...emptyIndexV2(request.row.game), revision:1}
+  index.slots[0] = {ref:active, name:'First', locked:false}
+  rmSync(join(lock.dir, 'game.previous.json'))
+  writeFileSync(join(lock.dir, 'game.json'), indexV2Codec.encode(index))
+  const before = io.snapshot()
+  const reader = positionReader(original, tested)
+  const list = readSlotsV2(lock, reader)
+  assert.equal(list.automatic, null)
+  assert.deepEqual(slotPositionV2(lock, reader, 1, list.revision, list.slots[0]).snapshot.payloads, moment.payloads)
+  assert.deepEqual(io.snapshot(), before)
 })
