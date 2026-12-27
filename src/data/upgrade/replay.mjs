@@ -4,7 +4,8 @@ import {isDeepStrictEqual} from 'node:util'
 import {checksum} from '../../contracts/records.mjs'
 import {finishStaged, readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
 import {O_NOFOLLOW_ANY} from '../lock.mjs'
-import {inspectIndexes} from '../storage/index.mjs'
+import {inspectIndexes, ownedIndexesV2} from '../storage/index.mjs'
+import {reconcileImport} from '../library/import-replay.mjs'
 import {beginUpgrade, publishConversion} from './convert.mjs'
 import {guardWriters, protectedEntries} from './guards.mjs'
 import {assertPreparing, inventoryTree} from './inventory.mjs'
@@ -226,6 +227,12 @@ export async function openWriter(root) {
         const [system,digest] = key.split('/')
         if (inspectIndexes(lock.dir,{system,digest}).usable)
           throw Object.assign(Error('Older save found. Inspect or export this game separately.'),{code:'ELATEV1'})
+        reconcileImport(lease,lock,path => {
+          const names = fs.readdirSync(lock.dir)
+          if (names.every(name => ['session.lock','import.json','.import-next'].includes(name))) return false
+          const {current,previous} = ownedIndexesV2(lock)
+          return current.activity?.path === path || previous?.activity?.path === path
+        },held.guards.catalog)
       }
       return held
     } catch (error) { lease.close(); throw error }
