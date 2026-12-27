@@ -5,9 +5,10 @@ import {test} from 'node:test'
 import childProcess, {fork} from 'node:child_process'
 import {once} from 'node:events'
 import fs, {existsSync, readFileSync, symlinkSync, writeFileSync} from 'node:fs'
-import {join} from 'node:path'
+import {dirname, join} from 'node:path'
 import {storageFixture} from '../../fixtures/storage.mjs'
-import {beginMigration, decodeLegacy, decodeLegacyPointer, readLegacy} from '../../../src/data/upgrade/legacy.mjs'
+import {beginMigration, decodeLegacy, decodeLegacyPointer, readLegacy,
+  requireOlderPlayersStopped} from '../../../src/data/upgrade/legacy.mjs'
 import {createV1, inputs} from '../../fixtures/v1.mjs'
 import {mgba, nativeBuild} from '../../fixtures/mgba.mjs'
 import {checksum} from '../../../src/contracts/records.mjs'
@@ -23,13 +24,15 @@ import {captureMoment} from '../../../src/runtime/snapshot.mjs'
 import {openSettings} from '../../../src/data/settings.mjs'
 import {cartridgeRom} from '../../fixtures/cartridges.mjs'
 
-async function legacy(t, fixture, entry) {
+async function legacy(t, fixture, entry, {
+  args = ['private game name.gba', 'terminal.mjs'], execArgv = ['--experimental-ffi'], source
+} = {}) {
   const script = join(fixture.root, entry)
-  symlinkSync(new URL('../../fixtures/legacy-player.mjs', import.meta.url), script)
-  const child = fork(script, ['private game name.gba', 'terminal.mjs'], {
-    env: fixture.env, execArgv: ['--experimental-ffi']
-  })
-  const deadline = setTimeout(() => child.kill('SIGKILL'), 15000).unref()
+  fs.mkdirSync(dirname(script), {recursive: true})
+  if (source) writeFileSync(script, source)
+  else symlinkSync(new URL('../../fixtures/legacy-player.mjs', import.meta.url), script)
+  const child = fork(script, args, {env: fixture.env, execArgv})
+  const deadline = setTimeout(() => { if (child.connected) child.disconnect() }, 15000).unref()
   child.once('exit', () => clearTimeout(deadline))
   const exited = once(child, 'exit')
   const next = () => Promise.race([
@@ -51,6 +54,141 @@ async function legacy(t, fixture, entry) {
     }
   }
 }
+
+function blocked(child, code = 'EBUSY') {
+  assert.throws(requireOlderPlayersStopped, error => {
+    assert.equal(error.code, code)
+    assert.equal(error.owner, child.pid)
+    assert.equal(error.publicMessage, error.message)
+    assert.ok(error.message.includes('PID ' + child.pid + ')'))
+    assert.match(error.message, /Quit at Home.*save and detach.*Ctrl\+D.*D in the original TermGBA/)
+    assert.doesNotMatch(error.message, /private|\.mjs|\.gba|\/|kill/i)
+    return true
+  })
+}
+
+function layout(f, marker = 'storage/legacy-owner.c') {
+  const dir = join(f.root, 'private checkout')
+  fs.mkdirSync(dirname(join(dir, marker)), {recursive: true})
+  writeFileSync(join(dir, 'terminal.mjs'), '')
+  writeFileSync(join(dir, marker), '')
+  return dir
+}
+
+test('upgrade refuses a Home controller before, during and after a pending import', async t => {
+  const f = storageFixture(t)
+  const dir = layout(f)
+  const player = await legacy(t, f, 'private checkout/app.mjs', {
+    args: [join(dir, 'terminal.mjs'), '--menu'],
+    source: `
+      import {openSync, closeSync} from 'node:fs'
+      import {join} from 'node:path'
+      let fd
+      process.on('message', command => {
+        if (command === 'import') fd = openSync(join(process.env.TAMES_HOME, 'private.gba'), 'wx')
+        if (command === 'finish') closeSync(fd)
+        process.send(command)
+      })
+      process.send('ready')
+    `
+  })
+  blocked(player)
+  assert.equal(await player.send('import'), 'import')
+  const pending = f.snapshot()
+  blocked(player)
+  assert.deepEqual(f.snapshot(), pending)
+  assert.equal(await player.send('finish'), 'finish')
+  fs.unlinkSync(join(dir, 'app.mjs'))
+  fs.unlinkSync(join(dir, 'storage/legacy-owner.c'))
+  layout(f, 'native/macos/legacy-owner.c')
+  blocked(player)
+  fs.rmSync(dir, {recursive: true})
+  blocked(player)
+  fs.mkdirSync(dir)
+  writeFileSync(join(dir, 'app.mjs'), '')
+  blocked(player, 'EUNCERTAIN')
+  await player.stop()
+  requireOlderPlayersStopped()
+})
+
+test('upgrade recognizes each old fork even after the checkout is updated in place', async t => {
+  for (const entry of ['host/child.mjs', 'host/recovery.mjs', 'host/reconcile.mjs', 'ui/view.mjs']) {
+    const f = storageFixture(t)
+    const dir = layout(f)
+    const args = entry === 'host/child.mjs' ? ['private session', 'private branch'] : []
+    const child = await legacy(t, f, 'private checkout/' + entry, {args})
+    blocked(child)
+    fs.unlinkSync(join(dir, entry))
+    fs.unlinkSync(join(dir, 'storage/legacy-owner.c'))
+    layout(f, 'native/macos/legacy-owner.c')
+    blocked(child)
+    fs.rmSync(dir, {recursive: true})
+    blocked(child, 'EUNCERTAIN')
+    await child.stop()
+    requireOlderPlayersStopped()
+  }
+})
+
+test('transitional writers stay visible by role after removal without blocking flat migration', async t => {
+  for (const args of [['controller', '/private/bin/termgba', '--menu'], ['runner', 'id', 'branch'],
+    ['recovery'], ['reconcile']]) {
+    const f = storageFixture(t)
+    const entry = 'src/app/v1-entry.mjs'
+    const child = await legacy(t, f, entry, {args})
+    blocked(child)
+    fs.unlinkSync(join(f.root, entry))
+    blocked(child)
+    beginMigration(f.dir).close()
+    await child.stop()
+    requireOlderPlayersStopped()
+  }
+})
+
+test('upgrade ignores unrelated scripts, preloads, later arguments and new entry paths', async t => {
+  const f = storageFixture(t)
+  const dir = layout(f)
+  const preload = join(dir, 'terminal.mjs')
+  const execArgv = ['--experimental-ffi', '--import', preload, '--trace-warnings', '--']
+  for (const entry of ['app.mjs', 'host/child.mjs', 'ui/view.mjs', 'other.mjs',
+    'xsrc/app/v1-entry.mjs', 'private checkout/src/app/app.mjs', 'private checkout/src/runtime/child.mjs',
+    'private checkout/src/app/recovery.mjs', 'private checkout/src/terminal/view/view.mjs']) {
+    const args = entry.includes('/src/') ? [preload, '--menu'] : ['private.gba', preload, 'src/app/v1-entry.mjs']
+    const child = await legacy(t, f, entry, {execArgv, args})
+    requireOlderPlayersStopped()
+    await child.stop()
+  }
+})
+
+test('upgrade refuses ambiguous installations and missing transitional roles', async t => {
+  const f = storageFixture(t)
+  writeFileSync(join(f.root, 'terminal.mjs'), '')
+  for (const entry of ['host/recovery.mjs', 'src/app/v1-entry.mjs']) {
+    const child = await legacy(t, f, entry, {args: []})
+    blocked(child, 'EUNCERTAIN')
+    await child.stop()
+  }
+})
+
+test('upgrade requires a fresh, complete response from an upgrade-aware probe', t => {
+  const scan = t.mock.method(childProcess, 'spawnSync', () => ({status: 2, stdout: ''}))
+  const uncertain = error => error.code === 'EUNCERTAIN' && error.owner === undefined &&
+    error.publicMessage === error.message && !error.message.includes('private')
+  assert.throws(requireOlderPlayersStopped, uncertain)
+  assert.equal(scan.mock.callCount(), 3)
+  const clear = {status: 0, stdout: 'clear\n'}
+  scan.mock.mockImplementationOnce(() => clear, 4)
+  requireOlderPlayersStopped()
+  assert.equal(scan.mock.callCount(), 5)
+  for (const result of [{...clear, signal: 'SIGTERM'}, {...clear, error: Error('private')},
+    {status: 3, stdout: 'clear\n'}, {status: 2, stdout: '800\n'}, {status: null, stdout: 'clear\n'},
+    ...['', 'clear', '123\n456\n', '0\n', '1\n', '01\n', '-9\n', '2147483648\n', process.pid + '\n',
+      'private', 'clear\nprivate', Buffer.from('clear\n')].map(stdout => ({status: 0, stdout}))]) {
+    scan.mock.mockImplementation(() => result)
+    assert.throws(requireOlderPlayersStopped, uncertain)
+  }
+  scan.mock.mockImplementation(() => { throw Error('private') })
+  assert.throws(requireOlderPlayersStopped, uncertain)
+})
 
 test('migration excludes other owners and releases after close or failed scan', t => {
   const {dir} = storageFixture(t)
@@ -92,6 +230,7 @@ test('a second stale-file unlink cannot hide either running legacy launcher', as
   const marker = join(f.dir, 'fixture.json.pid')
   writeFileSync(marker, '99999999')
   const a = await legacy(t, f, 'tames')
+  blocked(a)
   assert.throws(() => beginMigration(f.dir), {code: 'EBUSY', owner: a.pid})
   const b = await legacy(t, f, 'termgba')
   assert.equal(await a.send('observe'), '99999999')
@@ -116,6 +255,7 @@ test('a second stale-file unlink cannot hide either running legacy launcher', as
 test('the legacy alias alone is detected and an unrelated script argument is ignored', async t => {
   const f = storageFixture(t)
   const b = await legacy(t, f, 'termgba')
+  blocked(b)
   assert.throws(() => beginMigration(f.dir), {code: 'EBUSY', owner: b.pid})
   await b.stop()
   const unrelated = await legacy(t, f, 'other.mjs')
@@ -128,6 +268,7 @@ test('a direct Node entry point launched after the first check prevents migratio
   const owner = beginMigration(f.dir)
   try {
     const child = await legacy(t, f, 'terminal.mjs')
+    blocked(child)
     assert.throws(owner.recheck, {code: 'EBUSY', owner: child.pid})
     await child.stop()
     owner.recheck()
