@@ -15,20 +15,21 @@ import {slotService} from './slot-service.mjs'
 import {boundaryIdentity, checkBoundary, checkGame, checkWorkerFields} from '../../contracts/records.mjs'
 import {registry} from '../../systems/registry.mjs'
 import {trialService} from './trial.mjs'
+import {resolveTransitionV2, transitionServiceV2} from './transition.mjs'
 
 export async function runStorageWorker(port, workerData, prepareLaunch, systems = registry) {
   return serve(port, workerData, prepareLaunch, systems, false)
 }
 
 // Selected by the host, never by a request or an on-disk version flag.
-export async function runStorageWorkerV2(port, workerData, systems = registry, launchOwner) {
-  return serve(port, workerData, undefined, systems, true, launchOwner)
+export async function runStorageWorkerV2(port, workerData, systems = registry, launchOwner, prepareTransition) {
+  return serve(port, workerData, undefined, systems, true, launchOwner, prepareTransition)
 }
 
-async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner) {
+async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner, prepareTransition) {
   const {game, build, identity, root = home, session, route} = workerData
   let lease, lock, writer, launch, published, preferences, slots, positions
-  let finish, destination
+  let finish, destination, changes, aspect, barrierPending
   const createWriter = () => v2 ? saveWriterV2(lock, {session, compress:true, positions})
     : saveWriter(lock, {session, compress:true})
   async function release(abandon) {
@@ -38,7 +39,7 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner) 
   }
   // Replies use a dedicated port. They can never be interpreted as a save
   // command or satisfy a later request.
-  const verify = trialService(request => new Promise((resolve,reject) => {
+  const exchange = (op, request) => new Promise((resolve,reject) => {
     const {port1,port2} = new MessageChannel()
     const lost = () => {
       port1.close()
@@ -51,17 +52,21 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner) 
       if (value) resolve(value)
       else lost()
     })
-    try { port.postMessage({op:'trial',request,reply:port2},[port2]) }
+    try { port.postMessage({op,request,reply:port2},[port2]) }
     catch (error) { port1.close(); port2.close(); reject(error) }
-  }),session,()=>writer?.status().branch ?? 0)
+  })
+  const verify = trialService(request => exchange('trial',request),session,()=>writer?.status().branch ?? 0,
+    v2 ? systems : undefined)
   function status() {
-    return {...writer.status(), uncertain: publicationPending(lock) || !!published,
+    const branch = changes ? changes.status() : writer.status()
+    return {...branch, uncertain: publicationPending(lock) || !!published || !!changes?.pending(),
       launchCommitted: ['target','recorded','library-failed'].includes(published?.status)}
   }
   async function open() {
     checkBoundary(identity,boundaryIdentity(game,build))
     checkWorkerFields(workerData)
     const {profile} = systems.verifyBoundary(identity,{build})
+    aspect = profile.aspect
     // Refuse a different destination before asking the source to park.
     // Launch rechecks the file under the lock after activation.
     if (route?.demo) {
@@ -86,6 +91,10 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner) 
       preferences = launch.preferences
     }
     positions = v2 && positionReader(build)
+    if (v2) {
+      try { resolveTransitionV2(lock, undefined, positions) }
+      catch { throw Object.assign(Error('Resolve the interrupted transition.'), {code:'ERECOVERY'}) }
+    }
     const report = v2 ? inspectRecoveryV2(lock, positions) : inspectRecovery(lock, build)
     if (!['new', 'ready'].includes(report.reason)) throw Object.assign(Error('Recovery required.'), {code: 'ERECOVERY'})
     if (report.reason === 'new' && ['.json', '.srm'].some(ext =>
@@ -101,8 +110,17 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner) 
       launch = await launchOwner.prepareLaunchV2(lease, lock, positions, route, report)
       preferences = launch.preferences
     }
+    startWriter()
+    port.postMessage({ready: true, identity, status: status(), resume, launch: launch?.details,
+      ...(changes && {transitions:true})})
+  }
+  function startWriter() {
     writer = createWriter()
-    port.postMessage({ready: true, identity, status: status(), resume, launch: launch?.details})
+    if (v2 && prepareTransition) changes = transitionServiceV2(lock, writer, positions, {
+      aspect,
+      prepare:request => prepareTransition({lock, positions, verify, ...request}),
+      present:request => exchange('transitionPicture', request)
+    })
   }
 
   try {
@@ -120,6 +138,8 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner) 
         if (snapshot) checkBoundary(boundaryIdentity(snapshot.game,snapshot.build),identity)
         if (op === 'slots' && request?.rom !== undefined)
           systems.verifyBoundary(identity,{rom:request.rom})
+        if (changes?.pending() && op !== 'retryTransition' && !(op === 'release' && request?.abandon === true))
+          throw Error('Finish the pending transition first.')
         if (op === 'release') {
           await release(request.abandon)
           closed = true
@@ -129,7 +149,7 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner) 
           // Publication consumes a single-use ticket. If reopening the
           // writer fails, retry just that step and keep the original receipt.
           published ??= await launch.publish(request)
-          writer = createWriter()
+          startWriter()
           result = published
           if (['target','recorded'].includes(result.status)) finish = launch.finish
           if (result.status === 'library-failed' || result.status === 'unlisted')
@@ -142,7 +162,9 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner) 
           result = exportFrozen(lock, request.snapshot, request.destination)
         } else if (launch && v2 && !(op === 'return' && launch.canReturn()))
           throw Error('Present the first picture before saving.')
-        else if (op==='slots' && !launch && !v2) {
+        else if (changes && (op === 'transition' || op === 'retryTransition')) {
+          result = await changes.run(request, op === 'retryTransition')
+        } else if (op==='slots' && !launch && !v2) {
           slots??=slotService(lock,writer,build,verify)
           result=await slots(request)
         } else if (op === 'preference' && preferences && !launch) {
@@ -151,6 +173,7 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner) 
             result = await preferences.command(request)
           } catch { result = {rejected:true} }
         } else if (op === 'return') {
+          if (writer.status().paused) throw Error('Resolve the branch barrier first.')
           const state = v2 ? classifyIndexesV2(lock) : classifyIndexes(lock)
           if (published || !state.writable || state.current.index.revision !== writer.status().revision)
             throw Error('Unconfirmed save.')
@@ -163,14 +186,23 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner) 
           if (launch) finish = () => ({status:'library-failed'})
           launch = undefined
           result = {outcome:'unsaved'}
-        } else if (op === 'retry') result = await writer.retry()
-        else if (op === 'resume') result = writer.resumeBranch(request)
+        } else if (op === 'retry') {
+          if (barrierPending) changes.checkBarrier()
+          result = await writer.retry()
+        } else if (op === 'resume') result = writer.resumeBranch(request)
         else if (op === 'submit') {
+          const barrier = changes && request.kind === 'barrier'
+          if (barrier) changes.checkBarrier()
           const submitted = writer.submit(request)
+          barrierPending = barrier
           if (request.kind === 'detach') destination = request.destination === 'home' ? 'home' : 'detach'
           result = await submitted
         }
         else throw Error('Invalid storage operation.')
+        if (changes && result?.outcome === 'drained') {
+          barrierPending = false
+          result.original = changes.freeze()
+        }
         // Retry can complete the original detach. Keep the owner until its
         // shortcut decision finishes, even if the catalog is busy or damaged.
         if (finish && destination && result?.outcome === 'committed' && writer.status().closed) {

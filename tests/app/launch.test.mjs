@@ -1061,7 +1061,7 @@ function launchHome(t) {
   const other = join(f.root,'Other.gba')
   fs.writeFileSync(other,testRom())
   let serial = 0
-  async function start(path = f.path, options = {}) {
+  async function start(path = f.path, options = {}, prepareTransition) {
     const game = readGba(path).identity
     const session = 'launch-' + ++serial
     const {port1,port2} = new MessageChannel()
@@ -1069,7 +1069,7 @@ function launchHome(t) {
     const ready = receive()
     const route = {path,direct:true,...options}
     await runStorageWorkerV2(port2, {root,game,session,route,build:expectedBuild,
-      identity:boundaryIdentity(game,expectedBuild)}, undefined, {openWriter,prepareLaunchV2})
+      identity:boundaryIdentity(game,expectedBuild)}, undefined, {openWriter,prepareLaunchV2}, prepareTransition)
     const info = await ready
     if (!info.ready) {
       port1.close()
@@ -1142,6 +1142,33 @@ for (const destination of ['home','detach']) test('v2 owns the game until the ' 
   await active.close()
   const reopened = await f.start(f.path,{direct:false,resume:true})
   assert.equal(reopened.info.resume.frameNumber,42)
+})
+
+test('v2 branch barriers use the writer reopened after presenting the first picture', async t => {
+  const f = launchHome(t)
+  const active = await f.start(f.path, {}, () => assert.fail('Unexpected trial'))
+  assert.equal(active.info.transitions,true)
+  const barrier = state => active.send('submit',{...state,kind:'barrier',sequence:1})
+  assert.equal((await barrier(active.info.status)).error,'ESAVE')
+  const {status} = await active.show()
+  const first = active.index()
+  const drained = await barrier(status)
+  assert.equal(drained.result.outcome,'drained')
+  assert.equal(drained.status.paused,true)
+  assert.equal(drained.status.sequence,1)
+  assert.deepEqual(drained.result.original,first.automatic.ref)
+  assert.equal((await active.send('return')).error,'ESAVE')
+  const resumed = await active.send('resume',drained.result)
+  assert.equal(resumed.status.paused,false)
+  assert.equal(resumed.status.branch,status.branch+1)
+  assert.equal(resumed.status.revision,first.revision)
+  const snapshot = {...savedMoment(expectedBuild,42),game:active.game}
+  const exit = await active.send('submit',{...resumed.status,kind:'detach',destination:'detach',sequence:2,snapshot})
+  assert.equal(exit.result.outcome,'committed')
+  assert.equal(exit.result.shortcut.status,'kept')
+  await active.close()
+  const next = await f.start(f.path,{direct:false,resume:true})
+  assert.equal(next.info.resume.frameNumber,42)
 })
 
 test('v2 launch records the exact first position only after a complete matching picture', async t => {

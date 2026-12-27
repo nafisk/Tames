@@ -1,8 +1,11 @@
+import {randomBytes} from 'node:crypto'
+import {isPackedPicture} from '../contracts/receipt.mjs'
 import {Worker, isMarkedAsUntransferable} from 'node:worker_threads'
-import {sealSnapshot} from '../contracts/snapshot.mjs'
-import {boundaryIdentity, checkBoundary} from '../contracts/records.mjs'
+import {generationSnapshot, sealSnapshot, verifySnapshot} from '../contracts/snapshot.mjs'
+import {boundaryIdentity, checkBoundary, checkRef, checksum, limits} from '../contracts/records.mjs'
 import {captureMoment} from './snapshot.mjs'
 import {recoveryFailure} from '../data/storage/recovery.mjs'
+import {checkTransitionPicture, transitionOperations} from '../data/storage/transition.mjs'
 import {trialOwner} from './trial.mjs'
 
 function storageError(code) {
@@ -22,6 +25,7 @@ export async function checkpointService(player, {root, game, session, onFailure,
   const claim = standby && Promise.withResolvers()
   const ready = Promise.withResolvers(), joined = Promise.withResolvers()
   let state, active, queued, failed, closing = false, exited = false
+  let transitions, change, original
   let nextSave, sequence = 0, serial = 0
 
   function status() {
@@ -62,7 +66,13 @@ export async function checkpointService(player, {root, game, session, onFailure,
           !isMarkedAsUntransferable(buffer)) transfer.add(buffer)
     }
     try { worker.postMessage({op: job.op, id: job.id, request}, [...transfer]) }
-    catch { fail(storageError('EWORKER')) }
+    catch {
+      // A synchronous clone failure never sent the ticket. Keep the barrier usable.
+      if (job.op === 'transition') {
+        active = change = undefined
+        job.reply.reject(storageError('EWORKER'))
+      } else fail(storageError('EWORKER'))
+    }
   }
 
   let trial
@@ -72,7 +82,8 @@ export async function checkpointService(player, {root, game, session, onFailure,
       checkBoundary(ticket.identity,identity)
       if (trial || player || closing || standby || reserved || ticket.session !== session ||
           ticket.branch !== (state?.branch ?? 0) ||
-          (state ? active?.op !== 'slots' || !['load','source','undo','adopt'].includes(ticket.kind)
+          (state ? !['slots','transition'].includes(active?.op) || !['load','source','undo','adopt'].includes(ticket.kind) ||
+            active.op === 'transition' && (!active.present || ticket.revision !== state.revision)
                  : ticket.kind !== 'migrate'))
         throw storageError('ESTALE')
       trial = request
@@ -86,13 +97,69 @@ export async function checkpointService(player, {root, game, session, onFailure,
     }
   }
 
+  async function transitionPicture({request, reply}) {
+    const job = active
+    if (job?.op !== 'transition' || closing || trial || !state.paused || !job.present ||
+        request?.session !== session || request.branch !== change.ticket.id ||
+        request.revision !== change.ticket.revision + 1) return reply?.close()
+    const present = job.present
+    job.present = undefined
+    job.painting = true
+    try {
+      if (!isPackedPicture(request.frame)) throw storageError('ESTALE')
+      checkRef(request.ref)
+      const {width, height, aspect, pixels} = request.frame
+      const shown = {session, branch:request.branch, ref:{...request.ref}, frameNumber:request.frameNumber,
+        width, height, aspect, hash:checksum(pixels)}
+      const proof = await present(request)
+      if (closing || active !== job) return
+      checkTransitionPicture(shown, proof)
+      reply.postMessage(proof)
+      change.shown = shown
+    } catch {
+      // A closed reply port cancels the candidate, including a failed paint.
+    } finally {
+      job.painting = false
+      reply?.close()
+    }
+  }
+
+  function confirmsTransition(next, result) {
+    const {ticket, shown} = change
+    if (result?.id !== ticket.id || result.operation !== ticket.operation ||
+        result.session !== session || result.sequence !== ticket.sequence || next.sequence !== ticket.sequence ||
+        result.branch !== next.branch || result.revision !== next.revision) return false
+    if (result.outcome === 'uncertain')
+      return next.paused && next.uncertain && next.branch === ticket.branch && next.revision === ticket.revision
+    const committed = result.outcome === 'completed'
+    if ((!committed && result.outcome !== 'rolled-back') || next.paused || next.uncertain ||
+        next.branch !== ticket.branch + 1 || next.revision !== ticket.revision + Number(committed)) return false
+    try {
+      const {frameNumber, activeMs, snapshot} = result.position
+      checkRef(result.ref)
+      const {manifest} = result
+      const expected = committed ? shown?.ref : original
+      if (expected?.id !== result.ref.id || expected.hash !== result.ref.hash ||
+          manifest.frameNumber !== frameNumber || manifest.activeMs !== activeMs ||
+          !Number.isSafeInteger(activeMs + 5000)) return false
+      const verified = generationSnapshot({manifest, payloads:snapshot.payloads},result.ref)
+      verifySnapshot(verified, game, {build:committed ? native : manifest.build, width:manifest.width,
+        height:manifest.height, clock:manifest.clock !== 'none', maxStateBytes:limits.state})
+      result.position.snapshot = verified
+      return !committed || shown.frameNumber === frameNumber && shown.hash === verified.hashes.frame
+    } catch { return false }
+  }
+
   // Validate both halves before a queued operation inherits the writer's state.
   function confirms(job, {status:next, result, error}) {
     if (!Number.isSafeInteger(next.branch) || next.branch < state.branch ||
         !Number.isSafeInteger(next.revision) || next.revision < state.revision) return false
+    if (job.op === 'transition' || job.op === 'retryTransition')
+      return !error && confirmsTransition(next, result)
     if (job.op === 'slots') return true // Slot edits have their own branch barrier.
     const resume = job.op === 'resume' && !error
     if (next.branch !== state.branch + (resume ? 1 : 0)) return false
+    if (job.op === 'return' && next.paused && !error) return false
     if (error || !['submit','retry','resume'].includes(job.op)) return true
     const order = job.op === 'submit' ? job.sequence : state.sequence
     if (result?.session !== session || result.branch !== next.branch ||
@@ -100,12 +167,17 @@ export async function checkpointService(player, {root, game, session, onFailure,
       return false
     if (resume) return !next.paused
     const barrier = job.op === 'retry' ? next.paused : job.kind === 'barrier'
+    if (transitions && barrier) {
+      if (!next.paused) return false
+      try { checkRef(result.original) } catch { return false }
+    }
     return next.revision === state.revision + (barrier ? 0 : 1) &&
       result.outcome === (barrier ? 'drained' : 'committed')
   }
 
   worker.on('message', message => {
     if (message.op === 'trial') return void verify(message)
+    if (transitions && message.op === 'transitionPicture') return void transitionPicture(message)
     if (!state) {
       if (message.ready || message.reserved) {
         try { checkBoundary(message.identity,identity) }
@@ -119,13 +191,19 @@ export async function checkpointService(player, {root, game, session, onFailure,
       if (!message.ready || message.status?.session !== session)
         return fail(Object.assign(storageError(message.error ?? 'EWORKER'),
           {owner:message.owner, report:message.report, settings:message.settings}))
+      transitions = message.transitions === true
       preparation = message.launch
       state = message.status
       nextSave = (message.resume?.activeMs ?? 0) + 5000
       ready.resolve(message.resume)
       return
     }
-    if (!active || message.id !== active.id || message.status?.session !== session) return
+    if (!active || message.id !== active.id) return
+    if (message.status?.session !== session) {
+      if (active.op !== 'transition' && active.op !== 'retryTransition') return
+      state = {...state, uncertain:true}
+      return fail(storageError('ESTALE'))
+    }
     const job = active
     if (!confirms(job, message)) {
       state = {...state, uncertain:true}
@@ -133,11 +211,21 @@ export async function checkpointService(player, {root, game, session, onFailure,
     }
     state = message.status
     if (message.error) return fail(storageError(message.error))
+    if (transitions && message.result?.outcome === 'drained') original = {...message.result.original}
+    if (job.op === 'transition' || job.op === 'retryTransition') {
+      if (message.result.outcome !== 'uncertain') {
+        nextSave = message.result.position.activeMs + 5000
+        change.done = true
+      }
+    }
     if (job.op==='slots') {
       sequence = Math.max(sequence,state.sequence)
       if (message.result?.position) nextSave=message.result.position.activeMs+5000
     }
-    if (job.op === 'resume') nextSave = job.activeMs + 5000
+    if (job.op === 'resume') {
+      original = undefined
+      nextSave = job.activeMs + 5000
+    }
     if (metrics && job.started !== undefined)
       metrics.save(performance.now() - job.started, message.result?.outcome)
     active = undefined
@@ -193,6 +281,8 @@ export async function checkpointService(player, {root, game, session, onFailure,
   function save(kind, timing, keep = false, destination) {
     if (!['autosave', 'manual', 'barrier', 'switch', 'detach'].includes(kind) ||
         !presented || closing || failed || state.closed || state.paused ||
+        change || (transitions && !player && kind !== 'barrier') ||
+        (transitions && kind === 'barrier' && !state.revision && !active) ||
         (active && active.kind !== 'autosave') || (queued && queued.kind !== 'autosave'))
       return Promise.reject(storageError('EORDER'))
     const started = metrics && performance.now()
@@ -225,8 +315,8 @@ export async function checkpointService(player, {root, game, session, onFailure,
   }
 
   function automatic(timing, blur = false) {
-    if (!presented || failed || closing || state.paused || state.closed || (active && active.kind !== 'autosave') ||
-        (queued && queued.kind !== 'autosave') ||
+    if (!presented || failed || closing || state.paused || state.closed || (transitions && !player) ||
+        (active && active.kind !== 'autosave') || (queued && queued.kind !== 'autosave') ||
         (!blur && timing.activeMs < nextSave)) return
     if (timing.activeMs >= nextSave) nextSave += 5000
     // The first failure is reported through onFailure, never retried by the timer.
@@ -254,7 +344,7 @@ export async function checkpointService(player, {root, game, session, onFailure,
   // drain() first lets two waiters overwrite each other's active command.
   async function whenIdle(start) {
     while (active) await active.reply.promise
-    if (!presented || closing || exited || failed || state.closed) throw storageError('EORDER')
+    if (!presented || closing || exited || failed || state.closed || change) throw storageError('EORDER')
     return start?.()
   }
   function slots(receipt) {
@@ -265,8 +355,45 @@ export async function checkpointService(player, {root, game, session, onFailure,
     })
   }
 
+  // The caller parks the exact live moment first. A barrier supersedes
+  // any queued autosave. A retry carries no input, trial or paint callback.
+  function transition(barrier, operation, input, present) {
+    if (active || player || closing || exited || failed || !state.paused || change || !original ||
+        !transitionOperations.includes(operation) ||
+        typeof present !== 'function' || barrier?.outcome !== 'drained' || barrier.session !== session ||
+        barrier.branch !== state.branch || barrier.sequence !== state.sequence || barrier.revision !== state.revision)
+      throw storageError('EORDER')
+    const ticket = {session, branch:state.branch, sequence:state.sequence, revision:state.revision,
+      operation, id:randomBytes(16).toString('hex')}
+    change = {ticket}
+    return sendTransition('transition', {...ticket, input}, present)
+  }
+
+  function retryTransition() {
+    if (closing || exited || !change || state.sequence !== change.ticket.sequence) throw storageError('EORDER')
+    if (active) {
+      // Preparation can roll back without a picture. The worker orders this
+      // query after the original operation. Neither trial nor paint may restart.
+      if (trial || active.painting || !['transition','retryTransition'].includes(active.op))
+        throw storageError('EORDER')
+      const job = {op:'retryTransition', kind:'retryTransition', id:++serial,
+        receipt:change.ticket, reply:active.reply}
+      send(job)
+      return job.reply.promise
+    }
+    change.done = false
+    failed = undefined
+    return sendTransition('retryTransition', change.ticket)
+  }
+
+  function sendTransition(op, receipt, present) {
+    const job = {op, id:++serial, kind:op, receipt, present, reply:Promise.withResolvers()}
+    send(job)
+    return job.reply.promise
+  }
+
   function operation(op, receipt, activeMs) {
-    if (active || closing || exited || (op === 'retry' ? !state.failed : !state.paused))
+    if (change || active || closing || exited || (op === 'retry' ? !state.failed : !state.paused))
       throw storageError('EORDER')
     if (op === 'resume' && (!Number.isSafeInteger(activeMs) || activeMs < 0 ||
         !Number.isSafeInteger(activeMs + 5000) || receipt?.session !== session ||
@@ -280,8 +407,9 @@ export async function checkpointService(player, {root, game, session, onFailure,
   }
 
   async function recover(action, timing, destination) {
-    if (!failed || active || closing || exited || !timing.paused ||
-        !status().recovery.actions.includes(action)) throw storageError('EORDER')
+    if (change || !failed || active || closing || exited || !timing.paused ||
+        (action === 'resume-1x' && state.paused) || !status().recovery.actions.includes(action))
+      throw storageError('EORDER')
     if (action === 'copy' || action === 'resume-1x') {
       const copy = action === 'copy'
       const snapshot = copy ? captureMoment(player, {frameNumber:timing.frameNumber,
@@ -312,7 +440,7 @@ export async function checkpointService(player, {root, game, session, onFailure,
 
   async function close({abandon = false} = {}) {
     if (closing || exited) return joined.promise
-    if (!abandon && (active || failed)) throw storageError('EORDER')
+    if (!abandon && (active || failed || change && !change.done)) throw storageError('EORDER')
     closing = true
     await trials.close()
     if (reserved) {
@@ -330,10 +458,14 @@ export async function checkpointService(player, {root, game, session, onFailure,
     return initial
   }
   function attach(core) {
-    if (player || !state || !core.describe().snapshots) throw storageError('EORDER')
+    if (change && !change.done || player || !state || !core.describe().snapshots) throw storageError('EORDER')
+    change = original = undefined
     player = core
   }
   return Object.freeze({status, takeResume, save:(kind,timing) => save(kind,timing), automatic, close,
+    // A reserved game learns its worker's capabilities only on activation.
+    get transition() { return transitions ? transition : undefined },
+    get retryTransition() { return transitions ? retryTransition : undefined },
     get preparation() { return preparation },
     attach, activate, publish, preference, drain:() => whenIdle(), slots, recover, park: timing => save('manual',timing,true),
     detach:(timing,destination) => save('detach', timing, false, destination),

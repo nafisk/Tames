@@ -1,13 +1,15 @@
 import fs from 'node:fs'
 import {isDeepStrictEqual} from 'node:util'
-import {decodePart} from './read.mjs'
+import {acceptsPresentation, isPackedPicture} from '../../contracts/receipt.mjs'
+import {generationSnapshot} from '../../contracts/snapshot.mjs'
+import {decodePart, readGeneration} from './read.mjs'
 import {randomBytes, randomUUID} from 'node:crypto'
 import {join} from 'node:path'
 import {ownedGame, protectPublication} from '../lock.mjs'
 import {readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
-import {checkId, checkRef, checksum, fingerprintId, limits} from '../../contracts/records.mjs'
-import {decodeRecord, encodeRecord, readGenerationPart} from './schema.mjs'
-import {classifyIndexes, classifyIndexesV2, decodeIndexesV2, replaceIndex, verifyPositionsV2,
+import {checkId, checkRef, checksum, fingerprintId, hash, limits} from '../../contracts/records.mjs'
+import {decodeRecord, encodeRecord, indexV2Codec, readGenerationPart} from './schema.mjs'
+import {checkpointIndex, classifyIndexes, classifyIndexesV2, decodeIndexesV2, replaceIndex, verifyPositionsV2,
   verifyReferences} from './index.mjs'
 
 const journal = 'transition.json'
@@ -16,14 +18,16 @@ const active = new WeakMap()
 
 // Both complete indexes remain pinned while the journal exists. The game
 // index itself is the commit point, not the presence of the candidate here.
-function pack(id, operation, before, after, previous, orphan, version = 1) {
+function pack(id, operation, before, after, previous, orphan, version = 1, proof) {
   checkId(id)
-  if (operation === 'adopt' || operation === 'restore') checkRef(orphan)
+  if (proof) {
+    if (orphan !== undefined || !transitionOperations.includes(operation)) throw Error('Invalid branch operation.')
+  } else if (operation === 'adopt' || operation === 'restore') checkRef(orphan)
   else if (orphan !== undefined) throw Error('Unexpected orphan reference')
-  if (!['load', 'undo', 'import', 'adopt', 'restore'].includes(operation) ||
+  if ((!proof && !['load', 'undo', 'import', 'adopt', 'restore'].includes(operation)) ||
       (previous !== null && (typeof previous !== 'string' || !/^[0-9a-f]{64}$/.test(previous))))
     throw Error('Invalid transition metadata')
-  const record = {version, id, operation, previous, orphan,
+  const record = {version, id, operation, previous, orphan, ...proof,
     before: before.toString('base64'), after: after.toString('base64')}
   return Buffer.from(JSON.stringify({record, checksum: checksum(JSON.stringify(record))}))
 }
@@ -39,10 +43,62 @@ function unpack(bytes, game, version = 1) {
   const {previous: prior, current: candidate} = version === 2
     ? decodeIndexesV2(game, {previous: before, current: after})
     : {previous: decodeRecord(before, 'index', game), current: decodeRecord(after, 'index', game)}
+  const proof = version === 2 && Object.hasOwn(record, 'phase') ? evidence(prior, candidate, record.damage) : undefined
   if ((!prior.revision && operation !== 'import') || candidate.revision !== prior.revision + 1 ||
-      !pack(id, operation, before, after, previous, orphan, version).equals(bytes))
+      !pack(id, operation, before, after, previous, orphan, version, proof).equals(bytes))
     throw Error('Invalid transition record')
-  return {id, operation, previous, before, after, prior, candidate, orphan}
+  return {id, operation, previous, before, after, prior, candidate, orphan, ...proof}
+}
+
+export const transitionOperations = Object.freeze(['load', 'undo', 'reset', 'restore', 'adopt', 'import', 'recover'])
+
+// Derive the pin set from both images, including the pins a successful
+// operation would release. A journal cannot supply independent references.
+function evidence(prior, candidate, damage) {
+  hash(damage)
+  const pins = new Map()
+  for (const index of [prior, candidate]) {
+    const refs = [index.undo, index.preReset, index.migration?.ref, ...index.pins,
+      ...index.slots.map(slot => slot?.ref),
+      ...index.histories.flatMap(row => [row.current, row.previous])]
+    for (const ref of refs) if (ref) {
+      if (pins.has(ref.id) && pins.get(ref.id).hash !== ref.hash) throw Error('Conflicting transition pins.')
+      pins.set(ref.id, ref)
+    }
+  }
+  return {phase:'presented', revision:prior.revision, pins:[...pins.values()], damage}
+}
+
+const damageStamp = damaged => checksum(JSON.stringify([...damaged].sort(([a], [b]) => a.localeCompare(b))))
+const previousHash = state => state.previous.bytes ? checksum(state.previous.bytes) : null
+
+// Only a new automatic checkpoint and the corresponding branch pin may
+// change. Action owners select and trial the target under the game lock.
+function verifyBranch(lock, positions, {prior, candidate, operation}) {
+  const target = candidate.automatic.ref
+  if (!target || !prior.automatic.ref) throw Error('Missing branch position.')
+  const same = ref => ref?.id === target.id && ref.hash === target.hash
+  if ((operation === 'load' && !prior.slots.some(slot => same(slot?.ref))) ||
+      (operation === 'undo' && !same(prior.undo)) ||
+      (operation === 'restore' && !same(prior.preReset)) ||
+      (operation === 'reset' && same(prior.automatic.ref)))
+    throw Error('Unexpected source position.')
+  const data = positions ? positions.read(lock.dir, candidate) : readGeneration(lock, target)
+  if (positions) positions.read(lock.dir, prior)
+  const next = checkpointIndex(prior, data.manifest.build, target)
+  if (operation === 'load') next.undo = prior.automatic.ref
+  if (operation === 'undo') next.undo = null
+  if (operation === 'reset') next.preReset = prior.automatic.ref
+  if (operation === 'restore') next.preReset = null
+  if (!isDeepStrictEqual(next, candidate)) throw Error('Unexpected branch successor.')
+  return data
+}
+
+function verifyImages(lock, state, change, expected) {
+  const checked = {...state, journal:false, sideFiles:state.sideFiles.filter(name => name !== journal)}
+  const damaged = verifyPositionsV2(lock, checked, change.prior, change.candidate, state.previous.index, expected)
+  if (change.damage && damageStamp(damaged) !== change.damage) throw Error('Damaged slot changed.')
+  return damaged
 }
 
 // Read-only. Installed publication and replay always use v1, regardless
@@ -51,9 +107,22 @@ export function decodeTransitionV2(bytes, game) {
   return unpack(bytes, game, 2)
 }
 
+// A failed rename or unlink may have reached disk. While the owner is
+// alive, only that single outstanding change can be ambiguous.
+function diskPair(state) {
+  return {current:state.current.bytes, previous:state.previous.bytes, journal:state.journal}
+}
+
+function changePair(entry, update, write) {
+  entry.attempt = {...entry.confirmed, ...update}
+  write()
+  entry.confirmed = entry.attempt
+  entry.attempt = undefined
+}
+
 // Replay follows the visible commit point only. An absent or unpaired
 // index cannot be reconstructed from the journal alone.
-export function resolveTransitionV2(lock) {
+export function resolveTransitionV2(lock, expected, positions) {
   const game = ownedGame(lock)
   const file = join(lock.dir, journal)
   let entry = active.get(lock)
@@ -62,34 +131,214 @@ export function resolveTransitionV2(lock) {
   if (state.uncertain && !entry) throw Error('Another publication is pending.')
   const bytes = entry?.bytes ?? readPrivate(file, limit)
   const change = decodeTransitionV2(bytes, game)
-  const {before, after, prior, candidate, operation, id} = change
+  const {before, after, prior, operation, id} = change
+  if (expected && (expected.id !== id || expected.operation !== operation ||
+      expected.revision !== undefined && expected.revision !== prior.revision))
+    throw Error('Another transition needs recovery.')
   const committed = state.current.bytes?.equals(after)
-  const visible = committed ? after : before
-  if (change.orphan || !state.paired || !state.current.bytes.equals(visible) ||
-      (entry && (!entry.visible?.equals(visible) || !isDeepStrictEqual(entry.previous, state.previous.bytes))) ||
+  const pair = diskPair(state)
+  if (change.orphan || !state.paired || !state.current.bytes.equals(committed ? after : before) ||
+      (entry && !isDeepStrictEqual(pair,entry.confirmed) && !isDeepStrictEqual(pair,entry.attempt)) ||
       (!state.previous.bytes?.equals(before) && (committed ||
-        (state.previous.bytes ? checksum(state.previous.bytes) : null) !== change.previous)))
+        previousHash(state) !== change.previous)))
     throw Error('Conflicting transition. Preserve both save copies.')
-  function verify(now) {
-    if (!now.current.bytes?.equals(visible) || !now.paired ||
-        !isDeepStrictEqual(now.previous.bytes, state.previous.bytes))
+  function verify(now, expectedPair = entry.confirmed) {
+    if (!now.paired || !isDeepStrictEqual(diskPair(now),expectedPair))
       throw Error('Save indexes changed during recovery.')
     if (now.journal) requireJournal(lock, bytes)
-    const checked = {...now, journal:false, sideFiles:now.sideFiles.filter(name => name !== journal)}
-    return verifyPositionsV2(lock, checked, prior, candidate, now.previous.index, entry?.damaged)
+    if (change.phase) verifyBranch(lock, positions, change)
+    return verifyImages(lock, now, change, entry?.damaged)
   }
-  const damaged = verify(state)
-  if (!entry) entry = Object.assign(hold(lock, bytes), {damaged, visible, previous:state.previous.bytes})
+  const damaged = verify(state,pair)
+  entry ??= hold(lock, bytes)
+  Object.assign(entry,{confirmed:pair, attempt:undefined, damaged})
   syncDirectory(lock.dir)
   verify(classifyIndexesV2(lock))
-  if (state.journal) fs.unlinkSync(file)
+  if (state.journal) {
+    requireJournal(lock, bytes)
+    changePair(entry,{journal:false},() => fs.unlinkSync(file))
+  }
   syncDirectory(lock.dir)
   const final = classifyIndexesV2(lock)
   if (final.journal) throw Error('Transition removal not confirmed.')
   verify(final)
   active.delete(lock)
   entry.release()
-  return {outcome:committed ? 'completed' : 'rolled-back', operation, id, index:final.current.index}
+  return {outcome:committed ? 'completed' : 'rolled-back', operation, id, index:final.current.index,
+    previous:final.previous.bytes}
+}
+
+// Check both paths again after writing the temporary file. The primary
+// rename is the only commit point. Recovery never repeats these writes.
+function publishBranch(lock, job, bytes, change) {
+  const {state,damaged} = job
+  const {before, after} = change
+  const entry = Object.assign(hold(lock, bytes), {damaged, confirmed:diskPair(state)})
+  job.change = change
+  function install(name, contents, field) {
+    const temp = join(lock.dir, '.transition-' + randomUUID())
+    const path = join(lock.dir, name)
+    try {
+      writeNew(temp, contents)
+      if (!readPrivate(temp, limit).equals(contents)) throw Error('Transition staging failed.')
+      const now = classifyIndexesV2(lock)
+      if (!now.paired || !isDeepStrictEqual(diskPair(now),entry.confirmed)) throw Error('Transition inputs changed.')
+      if (now.journal) requireJournal(lock, bytes)
+      verifyImages(lock, {...now, sideFiles:now.sideFiles.filter(file => join(lock.dir,file) !== temp)}, change, damaged)
+      const replace = !!entry.confirmed[field]
+      changePair(entry,{[field]:field === 'journal' ? true : contents},() => {
+        if (replace) fs.renameSync(temp, path)
+        else renameExclusive(temp, path)
+      })
+    } finally {
+      try { fs.unlinkSync(temp) }
+      catch (error) { if (error.code !== 'ENOENT') throw error }
+    }
+  }
+  install(journal, bytes, 'journal')
+  syncDirectory(lock.dir)
+  if (!state.previous.bytes?.equals(before)) {
+    install('game.previous.json', before, 'previous')
+    syncDirectory(lock.dir)
+  }
+  install('game.json', after, 'current')
+}
+
+export function checkTransitionPicture({session, branch, frameNumber, width, height, aspect, hash}, {pending, receipt}) {
+  const frame = pending?.frame
+  if (pending?.session !== session || pending.branch !== branch || pending.kind !== 'first' ||
+      pending.frameNumber !== frameNumber || !isPackedPicture(frame) || frame.width !== width ||
+      frame.height !== height || frame.aspect !== aspect || checksum(frame.pixels) !== hash ||
+      !acceptsPresentation(pending, receipt)) throw Error('Unconfirmed transition picture.')
+}
+
+// Hold the drained writer through the trial, first paint, durable decision
+// and reopen. Only the host supplies prepare. IPC never supplies an index.
+export function transitionServiceV2(lock, writer, positions, {aspect, prepare, present}) {
+  let last, frozen, busy = false
+  const pending = () => !!last && !last.done
+
+  function original() {
+    const state = classifyIndexesV2(lock)
+    if (!state.writable || state.current.index.revision !== writer.status().revision)
+      throw Error('Unconfirmed branch barrier.')
+    checkRef(state.current.index.automatic.ref)
+    return state
+  }
+
+  // A drained writer needs a position it can reopen even if the trial fails.
+  function checkBarrier() {
+    if (!positions.read(lock.dir, original().current.index)) throw Error('Missing original position.')
+  }
+
+  // Capture the byte pair when the barrier drains, before returning its
+  // receipt across IPC. A same-revision swap must not start a trial.
+  function freeze() {
+    const status = writer.status()
+    if (!status.paused || pending()) throw Error('Expected a drained writer.')
+    const state = original()
+    frozen = {sequence:status.sequence, before:state.current.bytes, previous:state.previous.bytes}
+    return state.current.index.automatic.ref
+  }
+
+  async function start(job, input) {
+    const {ticket, state, damaged} = job
+    const {session, id, operation} = ticket
+    const prior = state.current.index
+    const candidate = await prepare({...ticket, base:structuredClone(prior), input})
+    const bytes = pack(id, operation, state.current.bytes, indexV2Codec.encode(candidate),
+      previousHash(state), undefined, 2, evidence(prior, candidate, damageStamp(damaged)))
+    const change = decodeTransitionV2(bytes, ownedGame(lock))
+    const data = verifyBranch(lock, positions, change)
+    const {width, height, frameNumber, payloads} = data.manifest
+    if (data.source !== positions.destination) throw Error('Expected a destination checkpoint.')
+    function recheck() {
+      const now = classifyIndexesV2(lock)
+      if (!now.writable || !now.current.bytes.equals(change.before) ||
+          !isDeepStrictEqual(now.previous.bytes, state.previous.bytes)) throw Error('Stale transition.')
+      verifyImages(lock, now, change, damaged)
+    }
+    recheck()
+    const pixels = new Uint32Array(width * height)
+    new Uint8Array(pixels.buffer).set(data.payloads.frame)
+    // A newly staged boot is still absent from both indexes during paint.
+    const release = protectPublication(lock)
+    let proof
+    try {
+      proof = await present({session, branch:id, frameNumber, frame:{width,height,aspect,pixels},
+        ref:data.ref, revision:change.candidate.revision})
+    } finally { release() }
+    checkTransitionPicture({session, branch:id, frameNumber, width, height, aspect, hash:payloads.frame.hash}, proof)
+    recheck()
+    publishBranch(lock, job, bytes, change)
+  }
+
+  function finish(job) {
+    const {state, ticket, damaged, change} = job
+    // Retain the exact decision even if the writer's own directory sync
+    // fails after the journal was removed, or the final reply was lost.
+    if (!job.decision) {
+      job.decision = change ? resolveTransitionV2(lock, ticket, positions) :
+        {outcome:'rolled-back', index:state.current.index, previous:state.previous.bytes}
+    }
+    const {outcome, index} = job.decision
+    const now = classifyIndexesV2(lock)
+    if (!now.writable || !now.current.bytes.equals(indexV2Codec.encode(index)) ||
+        !isDeepStrictEqual(now.previous.bytes,job.decision.previous))
+      throw Error('Transition decision changed.')
+    verifyPositionsV2(lock, now, index, index, now.previous.index, damaged)
+    if (writer.status().paused) writer.resumeBranch(ticket)
+    const reopened = classifyIndexesV2(lock)
+    if (!reopened.writable || !reopened.current.bytes.equals(now.current.bytes) ||
+        !isDeepStrictEqual(reopened.previous.bytes,now.previous.bytes)) throw Error('Changed during reopen.')
+    const data = positions.read(lock.dir, index)
+    const {frameNumber, activeMs} = data.manifest
+    const position = {frameNumber, activeMs, snapshot:generationSnapshot(data, data.ref)}
+    const status = writer.status()
+    if (status.branch !== ticket.branch + 1 || status.sequence !== ticket.sequence ||
+        status.revision !== index.revision || status.paused) throw Error('Stale branch reopen.')
+    job.done = true
+    return {...ticket, branch:status.branch, revision:status.revision, outcome, ref:data.ref, manifest:data.manifest, position}
+  }
+
+  async function run(request, retry = false) {
+    if (busy) throw Error('Transition already running.')
+    const {session, branch, revision, sequence, id, operation, input} = request
+    const ticket = {session, branch, revision, sequence, id, operation}
+    const status = writer.status()
+    if (retry) {
+      if (!last || input !== undefined || !isDeepStrictEqual(last.ticket, ticket) || status.sequence !== sequence)
+        throw Error('Stale transition retry.')
+    } else {
+      checkId(id)
+      if (pending() || id === last?.ticket.id || !transitionOperations.includes(operation) || !status.paused ||
+          session !== status.session || branch !== status.branch || revision !== status.revision ||
+          sequence !== status.sequence) throw Error('Stale branch barrier.')
+      const state = classifyIndexesV2(lock)
+      if (!state.writable || state.current.index.revision !== revision || frozen?.sequence !== sequence ||
+          !state.current.bytes.equals(frozen.before) || !isDeepStrictEqual(state.previous.bytes,frozen.previous) ||
+          !positions.read(lock.dir, state.current.index)) throw Error('Missing or changed original position.')
+      last = {ticket, state, status, damaged:verifyPositionsV2(lock, state)}
+    }
+    busy = true
+    try {
+      if (!retry) {
+        try { await start(last, input) }
+        catch {
+          // Before publication, cancellation or a failed trial returns the
+          // verified source. An interrupted write first needs explicit retry.
+          if (last.change) return {...ticket, outcome:'uncertain'}
+        }
+      }
+      return finish(last)
+    } catch {
+      if (last.done) throw Error('Stale transition receipt.')
+      return {...ticket, outcome:'uncertain'}
+    } finally { busy = false }
+  }
+  // The runner owns the drained branch until the new position is fully
+  // verified, even if a writer internally reopened before a failed reread.
+  return {run, pending, checkBarrier, freeze, status:() => pending() ? last.status : writer.status()}
 }
 
 // Restore may select only an existing reference in the authoritative
