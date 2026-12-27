@@ -119,6 +119,11 @@ function acquire(dir, name, inspect = false, options = {}) {
         if (options.readOnly) throw Error('Guarded catalog marker is read-only.')
         if (!fstatSync(fd).size && writeSync(fd, '1') !== 1) throw Error('Incomplete catalog marker')
         fsyncSync(fd)
+      },
+      confirmMarker() {
+        if (!options.readOnly) return this.initialize()
+        if (!this.initialized()) throw Error('Missing guarded catalog marker.')
+        fsyncSync(fd)
       }
     }),
     recordOwner() {

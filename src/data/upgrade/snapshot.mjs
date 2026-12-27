@@ -27,6 +27,13 @@ function digest(entries) {
     .sort(([a],[b]) => a < b ? -1 : a > b ? 1 : 0))
 }
 
+export function verifySealedHome(root, expected) {
+  if (expected === null) return false
+  const folder = join(root,'rollback/v1')
+  if (digest(inventoryTree(folder)) !== expected) conflict()
+  return true
+}
+
 // Derive the digest from the verified input, never from whatever happened
 // to be present at the destination. A settings-only copy has no catalog.
 function plan(intent) {

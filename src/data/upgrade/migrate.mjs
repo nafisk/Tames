@@ -5,7 +5,11 @@ import {resolveSystem} from '../../systems/registry.mjs'
 import {generationSnapshot, timedCapture} from '../../contracts/snapshot.mjs'
 import {openSettings} from '../settings.mjs'
 import {readGba, validateGba} from '../../systems/identity.mjs'
-import {gameKey, libraryEntry, readCatalog, updateCatalog} from '../library/catalog.mjs'
+import {gameKey, guardedCatalogV2, libraryEntry, readCatalog, updateCatalog} from '../library/catalog.mjs'
+import {libraryEntryV2} from '../library/catalog-records.mjs'
+import {offlineSource} from './convert.mjs'
+import {openWriter} from './replay.mjs'
+import {verifySealedHome} from './snapshot.mjs'
 import {lockGame, ownedGame} from '../lock.mjs'
 import {beginMigration, checkLegacyInputs, decodeLegacy, decodeLegacyPointer, guardedSource, legacyInputs,
   verifyBarrier} from './legacy.mjs'
@@ -216,6 +220,50 @@ export async function reconcileLegacy(lock, guards, rom, registered, verify) {
   recheck()
   index = publishMigrationV2(lock,index,decoded.source,ref)
   return {rollback:copy,index,current:ref}
+}
+
+// An offline destination belongs to one title. A retry may finish a pending
+// registration, but never redirect an existing row or change recents.
+export async function migrateOffline(game, root, destination, path, verify) {
+  const file = readGba(path)
+  if (gameKey(file.identity) !== gameKey(game)) conflict()
+  const copy = offlineSource(game,root,destination)
+  let writer
+  try {
+    writer = await openWriter(copy.target)
+    const {sessions,guards} = writer.claim({games:[game],locks:['migration','settings','catalog']})
+    const lock = sessions.get(gameKey(game))
+    function check() {
+      lock.assertHeld()
+      const {snapshot} = JSON.parse(readPrivate(join(writer.dir,'format.json'),16384))
+      copy.verifyPrepared(verifySealedHome(writer.dir,snapshot))
+      guards.catalog.assertHeld()
+    }
+    check()
+    const catalog = guardedCatalogV2(guards.catalog,() => false)
+    const [row] = catalog.entries
+    if (row && (catalog.entries.length !== 1 || gameKey(row.game) !== gameKey(game) ||
+        !row.legacy || row.managedCopy)) conflict()
+    const result = await reconcileLegacy(lock,guards,file.rom,row?.legacy,async (...args) => {
+      const proof = await verify(...args)
+      check()
+      return proof
+    })
+    if (!result) conflict()
+    check()
+    if (!row) {
+      const {checkpoint,battery,revision} = result.index.migration
+      const legacy = {checkpoint,battery,revision,status:'registered'}
+      guardedCatalogV2(guards.catalog,data => {
+        if (data.entries.length || data.revision !== catalog.revision) conflict()
+        data.entries.push(libraryEntryV2(game,file.location,data.revision+1,{ordinal:1,legacy}))
+      })
+    }
+    check()
+    return {root:writer.dir,game,current:result.current}
+  } finally {
+    try { writer?.close({abandon:true}) } finally { copy.close() }
+  }
 }
 
 function oldPointer(root) {

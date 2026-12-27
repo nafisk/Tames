@@ -1,6 +1,27 @@
 import {fork} from 'node:child_process'
 import {trialService} from '../data/storage/trial.mjs'
 import {trialOwner} from '../runtime/trial.mjs'
+import {staleSession} from '../data/storage/offline.mjs'
+
+// The candidate controller offers a copy only after a positive stale-PID
+// check. The action rechecks the source and never removes a session marker.
+export function offlineChoice({game, root, path}, verify) {
+  if (!staleSession(root,game)) return null
+  return {
+    screen:'offline',
+    message:'Close older players first. Choose Quit at Home, Ctrl+D in Tames or D in TermGBA. ' +
+      'Copy this game to a separate folder. The original stays in place.',
+    actions:['cancel','copy'],
+    async choose(action, destination) {
+      if (action === 'cancel') return {status:'cancelled'}
+      if (action !== 'copy' || typeof destination !== 'string' || !destination.trim())
+        throw Error('Choose a separate destination.')
+      const {migrateOffline} = await import('../data/upgrade/migrate.mjs')
+      const result = await migrateOffline(game,root,destination,path,verify)
+      return {status:'copied',...result}
+    }
+  }
+}
 
 // Migration verification may temporarily open a core. Do it in a short-lived
 // process before the game runner starts, never in the keyboard controller.
