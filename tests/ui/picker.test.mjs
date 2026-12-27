@@ -1,5 +1,6 @@
 import test from 'node:test'
-import {libraryPages} from '../../src/app/library.mjs'
+import {directoryPicker} from '../../src/ui/screens/picker.mjs'
+import {candidatePages,libraryPages} from '../../src/app/library.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import {join} from 'node:path'
@@ -212,4 +213,156 @@ test('a legacy field preserves quick duplicate letters without repeating confirm
   focus.push('confirm')
   focus.presented(focus.status().epoch)
   assert.equal(send('return'),undefined)
+})
+
+const esc = page => page.handle({type:'cancel'})
+function paint(page,columns=80,rows=22) {
+  const view = layout(page.model,{columns,rows})
+  page.painted(view)
+  return view
+}
+
+async function candidate(t,options={}) {
+  const f = folder(t)
+  const cwd = fs.realpathSync.native(f.cwd)
+  fs.mkdirSync(join(cwd,'sub'))
+  fs.mkdirSync(join(cwd,'Images'))
+  for (const file of ['sub/plain.gba','Ignore.gb','Game.gba','Next.ZIP']) f.write(file,'')
+  const before = snapshot(f.root)
+  const pages = candidatePages({settingsMenu:() => assert.fail(),...options})
+  const page = pages.addGameScreen(f.options)
+  t.after(page.close)
+  await page.ready
+  return {page,cwd,unchanged:() => assert.deepEqual(snapshot(f.root),before)}
+}
+
+test('location and accepted types sit above the prompt in a narrow or wide terminal',async t => {
+  const {page,cwd,unchanged} = await candidate(t)
+  assert.equal(page.owner,'field')
+  assert.equal(page.model.directory,cwd)
+  for (const [columns,rows] of [[36,10],[80,20],[132,40]]) {
+    const view = paint(page,columns,rows)
+    const header = view.plain.findIndex(line => line.includes('.gba  .zip'))
+    assert.ok(header >= 0)
+    assert.match(view.plain[header],/games\s+\.gba/)
+    assert.match(view.plain[header+1],/›.*\|Path/)
+    assert.match(view.plain[header+2],/\.\.\//)
+    assert.equal(view.accepts,true)
+    assert.ok(!view.plain.join('').includes('Ignore.gb'))
+  }
+  assert.equal(paint(page,13,6).accepts,false)
+  unchanged()
+})
+
+test('paste, nested Tab and Enter resolve an exact file. Rejected input stays editable',async t => {
+  const calls = []
+  const {page,cwd,unchanged} = await candidate(t,{previewAdd:selection => {
+    calls.push(selection)
+    return {kind:'review'}
+  }})
+  hit(page,'i',{shift:true,sequence:'I'})
+  assert.equal(page.value,'I')
+  esc(page)
+  paste(page,'rm -rf /')
+  await hit(page,'return')
+  assert.match(page.model.warning,/Unsupported command/)
+  assert.equal(page.value,'rm -rf /')
+  hit(page,'u',{ctrl:true})
+  paste(page,'sub/nope.gba')
+  await hit(page,'return')
+  assert.equal(page.model.warning,'Path not found.')
+  assert.equal(page.value,'sub/nope.gba')
+  esc(page)
+  paste(page,'sub/pl\n')
+  await hit(page,'tab')
+  assert.equal(page.value,'sub/plain.gba')
+  assert.equal(page.model.directory,cwd)
+  assert.equal(calls.length,0)
+  assert.deepEqual(await hit(page,'return'),{kind:'review'})
+  assert.equal(calls[0].path,join(cwd,'sub','plain.gba'))
+  assert.equal(calls[0].folder,false)
+  unchanged()
+})
+
+test('Up, Tab, slash and Esc preserve the draft before Esc clears or exits',async t => {
+  const {page,unchanged} = await candidate(t)
+  paste(page,'draft')
+  for (const key of ['up','tab','/','escape']) {
+    hit(page,'down')
+    assert.equal(page.model.listing,true)
+    paste(page,'ignored')
+    assert.ok(paint(page).plain.some(line => line.includes('▸')))
+    if (key === 'escape') esc(page)
+    else hit(page,key)
+    assert.equal(page.model.listing,false)
+    assert.equal(page.value,'draft')
+  }
+  assert.equal(esc(page).kind,'paint')
+  assert.equal(page.value,'')
+  assert.equal(esc(page).kind,'library')
+  unchanged()
+})
+
+test('only a deliberate file choice or I in the listing opens a one-level preview',async t => {
+  const {page,cwd,unchanged} = await candidate(t)
+  paste(page,'cd Images')
+  await hit(page,'return')
+  assert.equal(page.model.directory,join(cwd,'Images'))
+  assert.equal(page.value,'')
+  hit(page,'down')
+  await hit(page,'return')
+  assert.equal(page.model.directory,cwd)
+  paste(page,'ls')
+  await hit(page,'return')
+  hit(page,'down')
+  hit(page,'down')
+  hit(page,'up')
+  assert.equal(page.model.selected,0)
+  const review = await hit(page,'i')
+  assert.equal(review.screen,'import')
+  assert.deepEqual(review.model.items.slice(1).map(item => item.label),['Game.gba','Next.ZIP'])
+  assert.equal((await esc(review)).cwd,cwd)
+  hit(page,'end')
+  const file = await hit(page,'return')
+  assert.deepEqual(file.model.items.slice(1).map(item => item.label),['Next.ZIP'])
+  unchanged()
+})
+
+test('10,000 rows send a small window and retain the selected row on paging and resize',async t => {
+  const entries = Array.from({length:10000},(_,i) => ({name:'Title '+i+'.gba',directory:false}))
+  const browser = {async start(){ return {kind:'listing',directory:'/',entries} },close(){}}
+  const page = directoryPicker({browser,resolve:join,display:x=>x,extensions:['.gba']})
+  t.after(page.close)
+  await page.ready
+  hit(page,'down')
+  const initial = paint(page)
+  hit(page,'pagedown')
+  assert.equal(page.model.selected,initial.count)
+  hit(page,'end')
+  for (const rows of [20,9,40]) {
+    const result = paint(page,70,rows)
+    assert.equal(result.selected,9999)
+    assert.match(result.plain[result.selectedRow],/▸ Title 9999.gba/)
+    assert.ok(page.model.items.length < 90)
+  }
+  hit(page,'home')
+  assert.equal(paint(page).selected,0)
+})
+
+test('a late Tab reply cannot overwrite typing',async () => {
+  const job = Promise.withResolvers()
+  const browser = {
+    async start(){ return {kind:'listing',directory:'/',entries:[]} },
+    complete:() => job.promise, cancel(){}, close(){}
+  }
+  const page = directoryPicker({browser,resolve:join,display:x=>x,extensions:['.gba']})
+  await page.ready
+  hit(page,'p')
+  const completion = hit(page,'tab')
+  await Promise.resolve()
+  hit(page,'a')
+  job.resolve({kind:'completion',text:'plain.gba'})
+  await completion
+  assert.equal(page.value,'pa')
+  page.close()
 })

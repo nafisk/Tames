@@ -2,7 +2,42 @@ import {clean} from './width.mjs'
 import {renderFooter} from './footer.mjs'
 import {fitTitle, listWindow, previewPanel} from './library.mjs'
 
+function pickerLayout(model,surface) {
+  const {columns,rows,width,put,putInput,finish,total,selected,wrap} = surface
+  const size = Math.min(72,columns-2), left = Math.floor((columns-size)/2)
+  const types = model.extensions.join('  ')
+  const room = size-width(types)-2
+  const warning = wrap(clean(model.warning),size) ?? []
+  const capacity = rows-4-warning.length
+  if (room < 5 || capacity < 1) {
+    put(left,1,'Enlarge','hint',size)
+    renderFooter(put,width,left,rows-1,size,model)
+    return finish({accepts:false})
+  }
+  const top = Math.max(model.itemOffset,selected-capacity+1,
+    Math.min(model.top,selected,Math.max(0,total-capacity)))
+  const count = Math.min(capacity,model.itemOffset+model.items.length-top)
+  const start = Math.max(0,Math.floor((rows-4-Math.max(count,1)-warning.length)/2))
+  put(left,start,fitTitle(clean(model.directory || 'Add game'),room,width),'title',room)
+  put(left+size-width(types),start,types,'quiet')
+  put(left,start+1,'›',model.listing ? 'quiet' : 'detail')
+  putInput(left+1,start+1,size-1,model.field,model.listing ? undefined : 'Path or cd <folder>')
+  for (const [i,line] of warning.entries()) put(left,start+2+i,line,'error',size)
+  const first = start+2+warning.length
+  for (let i=0;i<count;i++) {
+    const entry = model.items[top+i-model.itemOffset]
+    const current = model.listing && selected === top+i
+    if (current) put(left,first+i,'▸','selected')
+    put(left+2,first+i,fitTitle(clean(entry.label),size-2,width),
+      current ? 'selected' : entry.id === 'folder' ? 'detail' : 'text',size-2)
+  }
+  if (!count || model.busy) put(left,first+count,model.busy ? 'Reading…' : 'No matching files','quiet',size)
+  renderFooter(put,width,left,Math.min(rows-1,first+Math.max(count,1)+1),size,model)
+  return finish({accepts:true,top,count,selected,first,left,stride:1,selectedRow:first+selected-top})
+}
+
 export function menuLayout(model, surface, footer) {
+  if (model.mode === 'picker') return pickerLayout(model,surface)
   const {columns, rows, width, wrap, put, putPill, putInput, finish, selected, total} = surface
   const {items} = model
   const hasAside = !!model.aside && Boolean(model.aside.art || model.aside.lines?.length || model.aside.pairs?.length)

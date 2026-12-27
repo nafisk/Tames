@@ -670,3 +670,28 @@ test('Library search from + Add game clamps selection and Settings resets game s
   assert.equal(adjusted.screen, 'settings')
   assert.equal(adjusted.scope, 'user')
 })
+
+test('candidate Add game routes a preview back to its original folder and console',async t => {
+  const f = storageFixture(t)
+  const cwd = fs.realpathSync.native(f.root)
+  fs.writeFileSync(join(cwd,'Test.gba'),testRom())
+  const review = Promise.withResolvers()
+  const pages = candidatePages({settingsMenu:() => assert.fail()})
+  const nav = navigation({root:f.dir,pages,context:() => ({}),open:() => assert.fail(),
+    changed(page,next) { if (next) review.resolve(next) }})
+  const page = await nav.route({kind:'add',system:'gba',cwd})
+  await page.ready
+  paste(page,'Test.gba')
+  assert.equal(hit(page,'return').kind,'paint')
+  const preview = await review.promise
+  assert.equal(preview.screen,'import')
+  page.close()
+  const again = await nav.route(await cancel(preview),preview)
+  await again.ready
+  assert.equal(again.system,'gba')
+  assert.equal(again.model.directory,cwd)
+  assert.equal(again.value,'Test.gba')
+  assert.deepEqual(f.snapshot(),[])
+  again.close()
+  await nav.dispose()
+})

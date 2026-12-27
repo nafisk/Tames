@@ -7,10 +7,11 @@ import {join} from 'node:path'
 const root = join(import.meta.dirname, '..')
 const smoke = 'tests/diagnostics/test.mjs'
 const install = 'tests/build/install.test.mjs'
+// Node sorts test paths even with concurrency one. Run the native build
+// test separately so its candidate bridge exists before any app tests.
+const build = 'tests/build/build.test.mjs'
 // The old player detects running copies across homes. Run this group alone.
 const serial = [
-  // Finish publishing the candidate before the parallel adapter tests load it.
-  'tests/build/build.test.mjs',
   'tests/data/preferences.test.mjs',
   'tests/data/upgrade/compatibility.test.mjs',
   'tests/data/upgrade/rollback.test.mjs',
@@ -22,6 +23,13 @@ const serial = [
   'tests/data/lock.test.mjs',
   'tests/data/upgrade/legacy.test.mjs',
   'tests/data/upgrade/migration.test.mjs',
+  // These create a fresh guarded home or run its archived writer. A v1
+  // process in another test is visible even when the homes are separate.
+  'tests/app/cli.test.mjs',
+  'tests/data/catalog.test.mjs',
+  'tests/data/storage/recovery.test.mjs',
+  'tests/ui/ui.test.mjs',
+  'tests/data/upgrade/v1.test.mjs',
   'tests/app/launch.test.mjs',
   'tests/data/storage/save-failure.test.mjs',
   'tests/app/switch.test.mjs',
@@ -41,8 +49,6 @@ const parallel = [
   'tests/systems/adapter.test.mjs',
   'tests/ui/bindings.test.mjs',
   'tests/systems/cartridge.test.mjs',
-  'tests/data/catalog.test.mjs',
-  'tests/app/cli.test.mjs',
   'tests/systems/clock.test.mjs',
   'tests/ui/controls.test.mjs',
   'tests/diagnostics/demo.test.mjs',
@@ -60,7 +66,6 @@ const parallel = [
   'tests/ui/picker.test.mjs',
   'tests/data/storage/portable.test.mjs',
   'tests/app/process.test.mjs',
-  'tests/data/storage/recovery.test.mjs',
   'tests/data/storage/resume.test.mjs',
   'tests/data/storage/retention.test.mjs',
   'tests/runtime/runner.test.mjs',
@@ -72,8 +77,6 @@ const parallel = [
   'tests/app/startup.test.mjs',
   'tests/data/storage/storage.test.mjs',
   'tests/data/storage/transition.test.mjs',
-  'tests/ui/ui.test.mjs',
-  'tests/data/upgrade/v1.test.mjs',
   'tests/data/upgrade/starters.test.mjs',
   'tests/terminal/video.test.mjs',
   'tests/data/storage/writer.test.mjs'
@@ -81,7 +84,7 @@ const parallel = [
 
 const ignored = new Set(['.git', '.native', 'node_modules', 'roms', 'saves', 'bios'])
 export function suiteInventory(source = root) {
-  const paths = [smoke, install, ...serial, ...parallel]
+  const paths = [smoke, install, build, ...serial, ...parallel]
   const remaining = new Set(paths)
   if (remaining.size !== paths.length) throw Error('Duplicate test path in suite inventory')
 
@@ -97,7 +100,7 @@ export function suiteInventory(source = root) {
   }
   scan('')
   if (remaining.size) throw Error('Missing test in suite inventory')
-  return {smoke, install, serial, parallel}
+  return {smoke, install, build, serial, parallel}
 }
 
 function run(...args) {
@@ -112,6 +115,7 @@ if (import.meta.main) {
     run('--test', install)
   } else {
     run(smoke)
+    run('--test', build)
     run('--test', '--test-concurrency=1', ...serial)
     run('--test', ...parallel)
   }

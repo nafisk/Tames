@@ -32,19 +32,25 @@ export function directoryBrowser({cwd = callerDirectory(), home = homedir(), ext
     cancel()
     const job = pending = new AbortController()
     const directory = view?.directory ?? cwd ?? home
-    let result
+    let reply
     try {
-      result = await read({kind,input,directory,home,extensions},job.signal)
+      reply = await read({kind,input,directory,home,extensions},job.signal)
     } catch {
-      result = {kind:'error',message:'Could not read the folder. Try again.'}
+      reply = {result:{kind:'error',message:'Could not read the folder. Try again.'}}
     }
     if (job !== pending) return
     pending = undefined
+    if (reply.home) home = reply.home
+    const result = reply.result
     if (result.kind === 'listing') view = result
     return result
   }
   return {
     get current() { return view },
+    display(path) {
+      if (path === home) return '~'
+      return path.startsWith(home + '/') ? '~' + path.slice(home.length) : path
+    },
     start:() => request('start'),
     open:path => request('open',path),
     submit:input => request('submit',input),

@@ -1,5 +1,6 @@
 import {existsSync, lstatSync, readdirSync} from 'node:fs'
 import {dirname, extname, join, resolve as absolute} from 'node:path'
+import {directoryBrowser} from '../data/library/directory.mjs'
 import {home} from '../data/root.mjs'
 import {editCatalogV2, gameKey, peekCatalog as peek, peekCatalogV2} from '../data/library/catalog.mjs'
 import {removeGame} from '../data/library/activity.mjs'
@@ -19,9 +20,9 @@ import {candidatePauseMenu} from '../ui/screens/pause.mjs'
 import {candidateSlotsMenu} from '../ui/screens/slots.mjs'
 import {consoleMenu as consoles} from '../ui/screens/console.mjs'
 import {library as showLibrary, libraryV2, differentGame} from '../ui/screens/library.mjs'
-import {addGameScreen as add} from '../ui/screens/add.mjs'
+import {addGameScreen as add, selectionPreview} from '../ui/screens/add.mjs'
 import {reviewAdd} from '../ui/screens/import.mjs'
-import {picker as pick} from '../ui/screens/picker.mjs'
+import {picker as pick, directoryPicker} from '../ui/screens/picker.mjs'
 import {checkSetup} from './preferences.mjs'
 import {menuGuidance} from '../ui/screens/setup.mjs'
 
@@ -188,11 +189,19 @@ export function candidateLibrary({catalog, system, root = home, lease, build, av
 }
 
 // Only the private composition supplies the candidate settings and save pages.
-export function candidatePages({settingsMenu:openSettings, positions, ...services}) {
+export function candidatePages({settingsMenu:openSettings, positions, systems = registry,
+  previewAdd = selectionPreview, ...services}) {
   if (typeof openSettings !== 'function') throw TypeError('Supply a settings page.')
   const pages = libraryActions({...services, guidance:menuGuidance, decorateHome:homeShortcuts,
     setup:({liveBuild = {}}) => menuGuidance.launch(liveBuild)})
-  return {...pages, positions, guidance:menuGuidance, pauseMenu:candidatePauseMenu, shortcuts:menuShortcuts,
+  return {...pages, positions,
+    addGameScreen({root = home, cwd, system = 'gba', ...options} = {}) {
+      const extensions = [systems.profile(system).extension,'.zip']
+      const browser = directoryBrowser({cwd,extensions})
+      return directoryPicker({...options,system,extensions,resolve:absolute,browser,display:browser.display,
+        review:selection => previewAdd({...selection,root})})
+    },
+    guidance:menuGuidance, pauseMenu:candidatePauseMenu, shortcuts:menuShortcuts,
     async settingsMenu(options) {
       try { return await openSettings(options) }
       catch { return menuGuidance.settings(options.back) }
@@ -204,7 +213,7 @@ export function candidatePages({settingsMenu:openSettings, positions, ...service
 // while deciding what to show in a v2 menu.
 export function launchPagesV2({systems = registry, inspectCore = inspectCandidateBuild, ...services}) {
   const resolve = (request,options) => resolveLaunchV2(request,{systems,inspect:inspectCore,...options})
-  const pages = candidatePages({...services,resolve,inspectCore,peekCatalog:root => peekCatalogV2(root,{registry:systems})})
+  const pages = candidatePages({...services,systems,resolve,inspectCore,peekCatalog:root => peekCatalogV2(root,{registry:systems})})
   async function openMenu(request,{root = home,pane} = {}) {
     const result = await resolve(request,{root})
     if (result.screen === 'home') return homeMenu({damaged:result.damaged,

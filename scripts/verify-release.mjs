@@ -77,7 +77,7 @@ try {
   stage='native inputs'
   verifyNativeInputs(source)
   stage='suite inventory'
-  const {smoke,serial,parallel}=suiteInventory(source)
+  const {smoke,build,serial,parallel}=suiteInventory(source)
   check('source layout','node','scripts/verify-layout.mjs')
   check('npm ci offline','npm','ci','--offline','--ignore-scripts','--no-audit','--no-fund')
   check('module and native boundaries','node','scripts/verify-boundaries.mjs')
@@ -90,9 +90,10 @@ try {
         report.build.revision!==expectedBuild.revision.slice(0,12)) throw new Failure('wrong candidate')
   }
   const node=['node','--experimental-ffi','--test','--test-reporter=tap']
+  const built=count('candidate build tests',...node,build)
   const first=count('legacy and launch tests',...node,'--test-concurrency=1',...serial)
   const rest=count('remaining tests',...node,...parallel)
-  console.log((first+rest)+' tests passed across '+(serial.length+parallel.length)+' files')
+  console.log((built+first+rest)+' tests passed across '+(1+serial.length+parallel.length)+' files')
   count('npm run test:install','npm','run','test:install')
   check('npm run test:pcm','npm','run','test:pcm')
   check('kitty-pty.py','python3',join(source,'tools/checks/kitty-pty.py'))
