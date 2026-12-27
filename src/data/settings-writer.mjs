@@ -49,9 +49,12 @@ export function openSettingsV2({root, prepare, lease, lock, system, flags = {}, 
   function review() {
     const report = resolve({...layers, flags})
     const choices = {}
-    for (const scope of scopes) choices[scope] = {
-      stamp:loaded[scope].files.stamp, values:resolve(through(scope)).requested,
-      overrides:structuredClone(layers[scope])
+    for (const scope of scopes) {
+      const {requested, source} = resolve(through(scope))
+      choices[scope] = {
+        stamp:loaded[scope].files.stamp, values:requested, bindingSource:source.bindings,
+        overrides:structuredClone(layers[scope])
+      }
     }
     return {...report, choices, system, defaults:resolve({flags}).actual.bindings,
       errors:structuredClone(errors), temporaryOnly:!!errors.length, needsChoice:!!errors.length && !choice,

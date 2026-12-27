@@ -2,9 +2,9 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {spawnSync} from 'node:child_process'
 import {join} from 'node:path'
-import {chmodSync, existsSync, symlinkSync, writeFileSync} from 'node:fs'
+import {chmodSync, existsSync, mkdirSync, symlinkSync, writeFileSync} from 'node:fs'
 import {libraryEntry, updateCatalog} from '../../src/data/library/catalog.mjs'
-import {inspectCommand} from '../../src/app/inspection.mjs'
+import {inspectCandidateConfig, inspectCommand} from '../../src/app/inspection.mjs'
 import {openRunner} from '../../src/app/controller.mjs'
 import {keypadRom} from '../fixtures/keypad.mjs'
 import {parseCommand} from '../../src/app/cli.mjs'
@@ -213,4 +213,114 @@ test('all passive commands honor the same explicit root or caller environment', 
     assert.equal(JSON.parse(out).storage.status, 'new')
     assert.equal(existsSync(root), false)
   }
+})
+
+const showConfig = parseCommand(['config', 'show'])
+const checkConfig = parseCommand(['config', 'check'])
+
+test('candidate config groups resolved values, sources and fallback reasons by console', t => {
+  const f = storageFixture(t)
+  const overrides = {volume: 37, menuAudio: false, video: 'fast', smooth: true, bindings: {detach: 'Q'},
+    systems: {gba: {volume: 72, bindings: {a: 'm', mute: 'z'}}, gb: {bindings: {mute: 'a'}}}}
+  writeFileSync(join(f.dir, 'config.json'), JSON.stringify({version: 2, overrides}), {mode: 0o600})
+  const before = f.snapshot()
+  const options = {root: f.dir, systems: ['gba', 'gb', 'gbc']}
+  assert.deepEqual(inspectCandidateConfig(checkConfig, options), {out: 'Configuration OK.'})
+  const {out} = inspectCandidateConfig(showConfig, options)
+  const groups = out.split('\n\n')
+  assert.deepEqual(groups.map(group => group.split('\n')[0]), ['[Shared]', '[GBA]', '[GB]', '[GBC]'])
+  const [shared, gba, gb, gbc] = groups
+  for (const group of groups) {
+    assert.match(group, /menuAudio\s+false \(user\)/)
+    assert.match(group, /bindings\.detach\s+q \(user\)/)
+    assert.match(group, /smooth\s+false \(user\) · requested true · Smoothing requires Sharp\./)
+  }
+  for (const group of [shared, gb, gbc]) {
+    assert.match(group, /volume\s+37 \(user\)/)
+    assert.doesNotMatch(group, /bindings\.[lr]\s/)
+  }
+  assert.doesNotMatch(shared, /bindings\.a\s/)
+  assert.match(gba, /volume\s+72 \(user\.systems\.gba\)/)
+  assert.match(gba, /bindings\.a\s+m \(user\.systems\.gba\)/)
+  assert.match(gba, /bindings\.mute\s+z \(user\.systems\.gba\)/)
+  assert.match(gba, /bindings\.l\s+a \(console\)/)
+  assert.match(gb, /bindings\.a\s+z \(console\)/)
+  assert.match(gb, /bindings\.mute\s+a \(user\.systems\.gb\)/)
+  assert.match(gbc, /bindings\.mute\s+m \(built-in\)/)
+  assert.equal(inspectCandidateConfig(showConfig, {root: f.dir}).out, [shared, gba].join('\n\n'))
+  assert.deepEqual(f.snapshot(), before)
+})
+
+test('candidate config rejects invalid shared, enabled and inactive data without disclosing it', t => {
+  const f = storageFixture(t)
+  const path = join(f.dir, 'config.json')
+  for (const [overrides, expected] of [
+    [{menuAudio: 'SECRET'}, /menuAudio/],
+    [{systems: {gba: {bindings: {a: 'x'}}}}, /GBA · bindings\.a/],
+    [{systems: {gb: {bindings: {l: 'v'}}}}, /GB · bindings\.l/],
+    [{systems: {gbc: {bindings: {'SECRET\x1b': 'v'}}}}, /GBC · unknown setting/],
+    [{systems: {'/Users/SECRET': {}}}, /unknown system/]
+  ]) {
+    writeFileSync(path, JSON.stringify({version: 2, overrides}), {mode: 0o600})
+    const before = f.snapshot()
+    for (const request of [checkConfig, showConfig]) {
+      const {out, error} = inspectCandidateConfig(request, {root: f.dir})
+      assert.equal(out, undefined)
+      assert.match(error, expected)
+      assert.doesNotMatch(error, /SECRET|\x1b|\/Users\/|[a-f0-9]{64}/)
+    }
+    assert.deepEqual(f.snapshot(), before)
+  }
+})
+
+test('candidate config reads legacy swaps and checks only the selected game', t => {
+  const f = storageFixture(t)
+  const options = {root: f.dir, systems: ['gba', 'gb']}
+  const game = {system: 'gba', digest: 'a'.repeat(64)}
+  const dir = join(f.dir, 'games', game.system, game.digest)
+  mkdirSync(dir, {recursive: true, mode: 0o700})
+  const file = join(dir, 'settings.json')
+  writeFileSync(join(f.dir, 'config.json'), JSON.stringify({version: 1,
+    overrides: {bindings: {a: 'm', mute: 'z', detach: 'D'}}}), {mode: 0o600})
+  writeFileSync(file, 'SECRET', {mode: 0o600})
+  const before = f.snapshot()
+  assert.deepEqual(inspectCandidateConfig(checkConfig, options), {out: 'Configuration OK.'})
+  const {out} = inspectCandidateConfig(showConfig, options)
+  assert.match(out, /bindings\.a\s+m \(user\.systems\.gba\)/)
+  assert.match(out, /bindings\.detach\s+d \(user\)/)
+  const {error} = inspectCandidateConfig(checkConfig, {...options, game})
+  assert.match(error, /Game configuration · GBA/)
+  assert.doesNotMatch(error, /SECRET|[a-f0-9]{64}/)
+  assert.deepEqual(f.snapshot(), before)
+  writeFileSync(file, JSON.stringify({version: 2, overrides: {bindings: {a: 'v'}}}))
+  const selected = f.snapshot()
+  const [, gba, gb] = inspectCandidateConfig(showConfig, {...options, game}).out.split('\n\n')
+  assert.match(gba, /bindings\.a\s+v \(game\)/)
+  assert.match(gb, /bindings\.a\s+z \(console\)/)
+  assert.doesNotMatch(gb, /\(game\)/)
+  assert.deepEqual(f.snapshot(), selected)
+  writeFileSync(join(f.dir, 'config.last-good.json'), 'SECRET', {mode: 0o600})
+  const damaged = f.snapshot()
+  assert.match(inspectCandidateConfig(checkConfig, options).error, /last-good · invalid/)
+  assert.deepEqual(f.snapshot(), damaged)
+})
+
+test('candidate config needs no bridge, subprocess, file creation or prepared home', t => {
+  const f = storageFixture(t)
+  const root = join(f.dir, 'missing')
+  assert.match(inspectCandidateConfig(showConfig, {root}).out, /bindings\.a\s+z \(console\)/)
+  assert.deepEqual(inspectCandidateConfig(checkConfig, {root}), {out: 'Configuration OK.'})
+  const result = spawnSync(process.execPath, ['--permission', '--allow-fs-read=*', '--input-type=module', '-e', `
+    import assert from 'node:assert/strict'
+    import {parseCommand} from './src/app/cli.mjs'
+    import {inspectCandidateConfig} from './src/app/inspection.mjs'
+    for (const operation of ['show', 'check']) {
+      const request = parseCommand(['config', operation])
+      const result = inspectCandidateConfig(request, {root: process.env.TAMES_HOME})
+      assert.ok(result.out, result.error)
+    }
+  `], {cwd: join(import.meta.dirname, '../..'), env: f.env, encoding: 'utf8', timeout: 5000})
+  assert.ifError(result.error)
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(f.snapshot(), [])
 })

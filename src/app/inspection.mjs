@@ -1,8 +1,11 @@
-import {basename, extname} from 'node:path'
+import {basename, extname, join} from 'node:path'
 import {doctor} from './doctor.mjs'
 import {peekCatalog} from '../data/library/catalog.mjs'
 import {browse} from '../data/library/query.mjs'
-import {openSettings, resolveSettings} from '../data/settings.mjs'
+import {decodeSettingsV2, inspectPreferences, openSettings, resolveSettings, resolveSettingsV2,
+  settingsRoot, validateSettings} from '../data/settings.mjs'
+import {preferenceFiles} from '../data/preferences.mjs'
+import {sessionParts} from '../data/session.mjs'
 import {storageRoot} from '../data/root.mjs'
 
 // Shell output may end up in a bug report. Never fall back to a filename,
@@ -39,12 +42,62 @@ function configText({actual, requested, source, reasons}) {
   return lines.join('\n')
 }
 
-function configProblem({field, code}) {
+const configSystems = ['gba', 'gb', 'gbc']
+
+function configProblem({field, code, scope, system}) {
   const {bindings, ...defaults} = resolveSettings().actual
   const known = ['file', 'last-good', 'bindings', ...Object.keys(defaults),
     ...Object.keys(bindings).map(k => 'bindings.' + k)]
+  if (system !== undefined) known.push('systems', 'menuAudio')
   const label = known.includes(field) ? field : 'unknown setting'
-  return 'User configuration · ' + label + ' · ' + code + '. Check config.json or reset in Settings.'
+  const profile = system === undefined ? '' :
+    ' · ' + (configSystems.includes(system) ? system.toUpperCase() : 'unknown system')
+  const [owner, file] = scope === 'game' ? ['Game', 'settings.json'] : ['User', 'config.json']
+  return owner + ' configuration' + profile + ' · ' + label + ' · ' + code +
+    '. Check ' + file + ' or reset in Settings.'
+}
+
+// The candidate supplies enabled profiles and, only in a selected session,
+// a game identity. A plain config command never consults the resume target.
+export function inspectCandidateConfig(request, {root, systems = ['gba'], game}) {
+  if (request.kind !== 'config' || !['show', 'check'].includes(request.operation))
+    return {error: 'Use config show or config check.'}
+  if (!Array.isArray(systems) || !systems.length || systems.some(id => !configSystems.includes(id)) ||
+      (game && !systems.includes(game.system))) return {error: 'Invalid console selection.'}
+  try {
+    root = settingsRoot(root)
+    const layers = {}, problems = new Set()
+    function read(scope, files, system) {
+      const {main, errors} = inspectPreferences(files, scope, (bytes, backup) => {
+        const values = decodeSettingsV2(bytes, scope, backup)
+        const report = resolveSettingsV2({...layers, [scope]: values}, {}, system)
+        for (const issue of report.inactiveErrors) problems.add(configProblem(issue))
+        return values
+      })
+      for (const issue of errors) problems.add(configProblem({...issue, system}))
+      layers[scope] = main ?? {}
+    }
+    read('user', preferenceFiles(root, 'config'), systems[0])
+    if (game && !problems.size)
+      read('game', preferenceFiles(join(root, ...sessionParts(game)), 'settings'), game.system)
+    if (problems.size) return {error: [...problems].join('\n')}
+    if (request.operation === 'check') return {out: 'Configuration OK.'}
+
+    // Show shared shortcuts separately. Only a merged console map can
+    // tell whether a shared key collides with a button or another shortcut.
+    const {systems: overrides, bindings = {}, ...values} = layers.user
+    const shared = resolveSettingsV2({user: values})
+    shared.actual.bindings = validateSettings({bindings}, {buttons: []}).bindings ?? {}
+    for (const action of Object.keys(shared.actual.bindings)) shared.source.bindings[action] = 'user'
+    const groups = ['[Shared]\n' + configText(shared)]
+    for (const system of systems) {
+      const selected = game?.system === system ? layers : {user: layers.user}
+      groups.push('[' + system.toUpperCase() + ']\n' + configText(resolveSettingsV2(selected, {}, system)))
+    }
+    return {out: groups.join('\n\n')}
+  } catch {
+    return {error: 'Cannot read settings. Check the selected configuration and folder permissions.'}
+  }
 }
 
 export async function inspectCommand(request, {env = process.env, root = storageRoot(env), probes, terminal} = {}) {
