@@ -64,6 +64,9 @@ def check(home,name):
     def catalog():
         return json.loads((data/'library.json').read_bytes())['record']
     def paste(p,value):
+        # Finish the field's first paint before sending the entire paste.
+        p.settle(.06)
+        p.output.clear()
         p.send(b'\x1b[200~'+str(value).encode()+b'\x1b[201~')
         p.settle(.28)
     before=listing()
@@ -77,9 +80,11 @@ def check(home,name):
         paste(p,'Same edition')
         p.wait('Same edition')
         p.press('esc',.5)
+        p.wait('Search')
         p.press('a',.36)
         p.wait('Add game')
         paste(p,batch)
+        p.wait('Add here')
         counts='3 new · 0 duplicate · 1 unsupported · 1 skipped'
         p.press('enter',.36)
         p.wait(counts)
@@ -89,6 +94,7 @@ def check(home,name):
         p.press('enter',.36)
         p.wait(counts)
         p.press('down')
+        p.wait('▸ Add 3 games')
         p.press('enter',.48)
         p.wait('Game added')
         upgraded=original[batch/'Existing.gba']
