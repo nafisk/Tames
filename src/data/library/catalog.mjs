@@ -12,6 +12,17 @@ export {gameKey, libraryEntry} from './catalog-records.mjs'
 
 const primary = 'library.json', mirror = 'library.backup.json', pending = 'catalog.pending.json'
 
+// Conversion is a single successor to the exact archived catalog. The
+// root transaction publishes both mirrors while holding the catalog guard.
+export function upgradeCatalogCopies(lock, original, next) {
+  lock.assertHeld()
+  requireValid(lock.initialized() && next.revision === original.revision + 1 &&
+    next.parent === (original.revision ? checksum(encodeCatalogV1(original)) : null))
+  const bytes = encodeCatalogV2(next)
+  decodeCatalogV2(bytes)
+  return new Map([[primary,bytes],[mirror,bytes]])
+}
+
 // Only the three bounded catalog records are read while holding this
 // lock. Retry contention outside the critical section, including between
 // separate terminal processes. A busy game never blocks this lock.

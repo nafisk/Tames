@@ -5,7 +5,7 @@ import {checksum} from '../../contracts/records.mjs'
 import {readPrivate, syncDirectory} from '../files.mjs'
 import {checkExclusion, O_NOFOLLOW_ANY} from '../lock.mjs'
 import {assertPreparing, inventoryTree} from './inventory.mjs'
-import {writeIntent} from './convert.mjs'
+import {advanceIntent} from './journal.mjs'
 import {requireOlderPlayersStopped} from './legacy.mjs'
 
 const paths = ['games','games/gba','roms','roms/gba']
@@ -41,11 +41,6 @@ function protect(fd, path, entry, mode) {
   throw Error('Old players could still write here.')
 }
 
-function record(context, changes) {
-  const {lease,intent} = context
-  context.intent = writeIntent(lease,intent,{...intent,...changes})
-}
-
 // Record new directory identities while they are still writable. No old
 // file may disappear or change as a consequence of setting up the parents.
 function prepareParents(context) {
@@ -70,7 +65,7 @@ function prepareParents(context) {
   if (created.length !== added.size || created.some(item => !item.dir || item.mode !== 0o700) ||
       !isDeepStrictEqual(entries.filter(item => !added.has(item.name)),intent.entries))
     throw Error('Storage changed before protection.')
-  record(context,{phase:'guarding',entries,created:[...intent.created,...added]})
+  advanceIntent(context,{phase:'guarding',entries,created:[...intent.created,...added]})
 }
 
 export function protectedEntries(intent) {
@@ -132,6 +127,6 @@ export function guardWriters(context) {
   verifyGuards(context)
   if (!isDeepStrictEqual(inventoryTree(lease.dir,ignore),protectedEntries(intent)))
     throw Error('Storage changed during protection.')
-  record(context,{phase:'guarded'})
+  advanceIntent(context,{phase:'guarded'})
   return context
 }
