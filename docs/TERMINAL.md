@@ -30,14 +30,14 @@ Gameplay always gets the full available rectangle. Use a single status row. Show
 
 ```text
 Narrow     1×  ? Menu  D Detach
-80 cols    Riverbend    1×    Vol 60%    Fit    ? Menu    D Detach
-Wide       Riverbend    1×    Vol 60%    Kitty Sharp    Fit 1320×880    ? Menu    D Detach
+80 cols    Sky Trail    1×    Vol 60%    Fit    ? Menu    D Detach
+Wide       Sky Trail    1×    Vol 60%    Kitty Sharp    Fit 1320×880    ? Menu    D Detach
 ```
 
 **?** or **F1** pauses and opens the same searchable menu. Give it keyboard focus before global game shortcuts run. On legacy terminals, accept the actual question-mark character. Use a recovery binding independent of user remaps. Keep **D**, **Ctrl+D**, **Q** and **Esc** for detach during ordinary gameplay through the compatibility release. Within a menu, **Esc** goes back. Within a text field, letters enter text. Display the active meaning of Escape. Require confirmation for irreversible actions. Keep routine detach to one key.
 
 ```text
-Riverbend     Paused                             / Find
+Sky Trail     Paused                             / Find
 > Resume             Enter    Last save     2 minutes ago
   Save or load                Audio         60% on this Mac
   Controls                    Display       Fit · 1320×880

@@ -31,7 +31,7 @@ export function differentGame(review) {
 function confirmRemove(row, remove, system, duplicateName) {
   const titleName = duplicateName ? row.label + ' (' + row.id + ')' : row.label
   const consequence = row.managed
-    ? 'Only the Tames copy will be removed. Your original file and saved progress stay safe.'
+    ? 'Only a verified Tames copy will be deleted. Your original file and saved progress stay safe.'
     : 'Remove ' + titleName + ' from your library? Your original file and saved progress stay safe.'
   return Object.assign(menu('remove', {
     mode: 'form',
@@ -48,8 +48,11 @@ function confirmRemove(row, remove, system, duplicateName) {
     async select(item) {
       if (item.id !== 'remove') return {kind:'library', system, selected:row.key}
       try {
-        await remove(row.game)
-        return {kind:'library', system, notice: row.managed ? 'Copy removed · Saves kept' : 'Removed · Saves kept'}
+        const {removed, deletedCopy, retainedCopy} = await remove(row)
+        if (removed === false) return {kind:'library', system, warning:'This game is no longer in the library.'}
+        const notice = retainedCopy ? 'Hidden · Copy retained · Saves kept'
+          : deletedCopy ? 'Copy removed · Saves kept' : 'Removed · Saves kept'
+        return {kind:'library', system, notice}
       } catch (error) {
         const warning = error.code === 'EBUSY'
           ? (error.lock === 'catalog'
@@ -114,7 +117,7 @@ export function library(options) {
 
   async function remember() {
     const row = current()
-    if (!row || !catalog.entries.some(e => !e.hidden && e.game.system === row.game.system && e.game.digest === row.game.digest)) return
+    if (!row || row.visibility === 0) return
     try { catalog = await rememberView(view, row.key, top) }
     catch { warning = 'Selection could not be saved.' }
   }
@@ -180,7 +183,7 @@ export function library(options) {
     }
     if (name === 'a') { await remember(); return {kind:'add', system} }
     if (!row) return
-    if ((name === 'delete' || name === 'r') && !row.builtin) {
+    if (name === 'delete' || name === 'r') {
       await remember()
       const sameName = list.rows.filter(r => r.label.toLowerCase() === row.label.toLowerCase()).length > 1
       return confirmRemove(row, remove, system, sameName)
@@ -207,15 +210,12 @@ export function library(options) {
     if (addFocused) {
       aside = {art:'cartGBA', label:'Copy a local .gba file'}
     } else if (row) {
-      const origin = row.builtin ? 'Included' : 'Imported'
-      const caption = preview?.blocked ? 'Emulator unavailable · ' + origin : frame
-        ? 'Played ' + formatPlayTime(frame.activeMs) + ' · ' + origin
-        : preview?.action === 'Recover' ? 'Needs recovery · ' + origin
-        : preview?.action === 'Locate' ? 'File missing · ' + origin
-        : (row.subtitle ? row.subtitle + ' · ' + origin : 'Ready to play · ' + origin)
-      if (frame) aside = {art:'frame', frame, label:caption}
-      else if (row.coverArt) aside = {art:row.coverArt, label:caption}
-      else aside = {art:'cartGBA', label:caption}
+      const status = preview?.blocked ? 'Emulator unavailable' : frame
+        ? 'Played ' + formatPlayTime(frame.activeMs)
+        : preview?.action === 'Recover' ? 'Needs recovery'
+        : preview?.action === 'Locate' ? 'File missing' : 'Ready to play'
+      const label = status + ' · Imported'
+      aside = frame ? {art:'frame', frame, label} : {art:'cartGBA', label}
     }
 
     const n = list.rows.length
@@ -225,11 +225,10 @@ export function library(options) {
           ? [{key:'↑ ↓', label:'Move'}, {key:'Enter', label:enterAction}, {key:'Esc', label:'Clear'}]
           : [{key:'Esc', label:'Clear search'}])
       : [
-          {key:'↑ ↓', label:'Move'},
+          ...(n ? [{key:'↑ ↓', label:'Move'}] : []),
           {key:'Enter', label:enterAction},
           {key:'A', label:'Add'},
-          ...(row && !row.builtin ? [{key:'R', label:'Remove'}] : []),
-          ...(n > 2 ? [{key:'/', label:'Search'}] : []),
+          ...(row ? [{key:'R', label:'Remove'}, {key:'/', label:'Search'}] : []),
           {key:'Esc', label:'Back'}
         ]
     const shortFooter = field
@@ -400,7 +399,7 @@ export function libraryV2({system, query, rememberView, selected, search, back =
   }
 
   function canRemove() {
-    return remove && !field && !warning && !branch?.offset && rows[index] && !rows[index].builtin &&
+    return remove && !field && !warning && !branch?.offset && rows[index] &&
       ['play','saves','locate','recovery'].includes(libraryDecision(preview).kind)
   }
 

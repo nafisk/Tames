@@ -108,7 +108,7 @@ export function libraryActions({resolve = resolveLaunch, exists = existsSync, pe
     let catalog
     try { catalog = peekCatalog(root) } catch { catalog = null }
     if (guidance) return consolePicker(catalog, options)
-    const gbaCount = catalog ? rows(catalog, {system:'gba', includeStarters:true, root}).rows.length : 2
+    const gbaCount = catalog ? rows(catalog, {system:'gba', root}).rows.length : 0
     return consoles({...options, gbaCount})
   }
 
@@ -146,7 +146,7 @@ export function libraryActions({resolve = resolveLaunch, exists = existsSync, pe
       back: 'library',
       warning: 'Choose the original file for ' + name + '.',
       async onLocate(path) {
-        const result = await locate(root, entry.game, path)
+        const result = await locate(root, entry.game, path, entry)
         if (result.status === 'located') return {kind:'library', selected:gameKey(entry.game)}
         if (result.status !== 'mismatch') return guidance
           ? {kind:'library', selected:gameKey(entry.game), warning:guidance.emulator('unsupported')}
@@ -170,11 +170,11 @@ export function libraryActions({resolve = resolveLaunch, exists = existsSync, pe
     available ??= !!runner || status === 'ready'
     return showLibrary({...options, catalog:catalog ?? peekCatalog(root),
       unavailable:guidance?.emulator(available ? 'unsupported' : status),
-      rows:(data, view) => rows(data, {...view, includeStarters:true, root}),
+      rows:(data, view) => rows(data, {...view, root}),
       tagFor:row => tagFor(root, row, build),
       read:(row, tag, signal) => read({root, row, available, build, tag}, signal),
       rememberView:(view, key, top) => remember(root, view, key, top),
-      locate:row => findGame(row, root), remove:game => remove(root, game)})
+      locate:row => findGame(row, root), remove:row => remove(root, row.game, row)})
   }
 
   return {openMenu, repairFromMenu, consoleMenu, picker, addGameScreen, findGame, library}

@@ -45,6 +45,22 @@ fs.mkdirSync(join(batch,'Ignored folder'))
 def check(home,name):
     env=environment(home)
     data=Path(env['TAMES_HOME'])
+    with Terminal(env,[],name=name,size=(120,36)) as p:
+        p.wait('Select console')
+        p.press('enter')
+        p.wait('Game Boy Advance')
+        p.press('enter')
+        p.wait('▸ + Add game')
+        p.press('esc')
+        p.wait('Select console')
+        p.press('esc')
+        p.wait('Settings')
+        p.key('q')
+        p.exit()
+    result=subprocess.check_output([command(name),'list','--json'],env=env,cwd=ROOT)
+    assert json.loads(result)['games']==[]
+    assert not (data/'roms').exists() and not (data/'games').exists()
+    print(name,'· First launch has no games or saved sessions',flush=True)
     subprocess.run(['node','--input-type=module','-e',SEED],cwd=ROOT,env=env,check=True)
     batch=home/'Add here'
     def hashes():
@@ -77,7 +93,7 @@ def check(home,name):
     assert len(before)==999 and not any(g['played'] for g in before)
     assert all(g['id']!='gba:'+original[home/'Title 5.gba'][:8] for g in before)
     with Terminal(env,['library'],name=name,size=(120,36)) as p:
-        p.wait('1001 games')
+        p.wait('999 games')
         p.settle(.65)
         p.press('/',.4)
         p.wait('Clear')

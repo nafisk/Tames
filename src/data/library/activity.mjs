@@ -5,7 +5,7 @@ import {sourceGuard} from './source.mjs'
 import {libraryEntryV2, nextOrdinal} from './catalog-records.mjs'
 import {editCatalogV2, gameKey, guardedCatalogV2, libraryEntry, peekCatalog, updateCatalog} from './catalog.mjs'
 import {isManagedCopy, managedRomPath, removeManagedRom, removeOwnedCopy, verifyManagedCopy} from './managed.mjs'
-import {starterForGame} from '../../../starters/registry.mjs'
+import {checkedPriorEntry, retiredTitle} from '../upgrade/starters.mjs'
 import {lockGame, lockGuard, ownedGame} from '../lock.mjs'
 import {checkGame} from '../../contracts/records.mjs'
 
@@ -22,7 +22,7 @@ export async function reserveOrder(lock, {direct = false, fresh = false} = {}) {
     const entry = lookup(catalog, key)
     if (fresh && (entry?.activity || entry?.legacy))
       throw Object.assign(Error('Played game has no checkpoint.'), {code:'EMISSINGCHECKPOINT'})
-    if (!direct && (!entry || entry.hidden))
+    if ((!direct && !entry) || (entry?.hidden && (!direct || retiredTitle(entry.game))))
       throw Object.assign(Error('Game is no longer visible.'), {code: 'EHIDDEN'})
     ticket = Object.freeze({key, order: catalog.nextOrder++, visibility: entry?.visibility ?? 0, direct})
   })
@@ -53,8 +53,8 @@ export async function recordActivity(lock, ticket, {path, playedAt}) {
       }
       const existingManaged = entry.path && isManagedCopy(rootOf(lock), game, entry.path)
       if (!existingManaged || isManagedCopy(rootOf(lock), game, path)) entry.path = path
-      const starter = starterForGame(game)
-      if (starter && !entry.title) entry.title = starter.title
+      const title = retiredTitle(game)
+      if (title) entry.title ??= title
       publishedVisibility.set(ticket, entry.visibility)
       entry.activity = {order, playedAt}
       status = 'recorded'
@@ -129,46 +129,48 @@ export function hideGame(root, game) {
 // verify managed copy contents before deletion, hide catalog entry FIRST
 // (so catalog lock contention never deletes a visible ROM), then unlink ONLY
 // the verified Tames copy while preserving original external files and all saves.
-export async function removeGame(root, game) {
+export async function removeGame(root, game, selected) {
   checkGame(game)
-  if (starterForGame(game)) throw Object.assign(Error('Included starter games cannot be removed.'), {code: 'EBUILTIN'})
   const key = gameKey(game)
   const lock = lockGame(game, root)
   try {
     const snapshot = peekCatalog(root)
-    const existing = lookup(snapshot, key)
+    const existing = checkedPriorEntry(root,game,lookup(snapshot,key),selected)
     if (!existing || existing.hidden) return {removed: false, deletedCopy: false}
     const targetPath = existing.path
-    const looksManaged = isManagedCopy(root, game, targetPath)
+    // A known digest does not prove ownership of a copy left by an older player.
+    const looksManaged = !retiredTitle(game) && isManagedCopy(root, game, targetPath)
     if (looksManaged && !verifyManagedCopy(root, game, targetPath)) {
       throw Object.assign(Error('Managed copy could not be verified before removal.'), {code: 'EIDENTITY'})
     }
-    let committedPath = null
     try {
       await updateCatalog(root, catalog => {
         lock.assertHeld()
-        const entry = lookup(catalog, key)
-        if (!entry || entry.hidden) return false
-        committedPath = entry.path
+        let entry = lookup(catalog, key)
+        const row = checkedPriorEntry(root,game,entry,existing)
+        if (!entry) {
+          entry = row
+          catalog.entries.push(entry)
+        }
         entry.hidden = true
         entry.visibility = catalog.revision + 1
         if (catalog.target?.key === key) {
+          catalog.cleared = Math.max(catalog.cleared,catalog.target.order)
           catalog.target = null
-          catalog.cleared = catalog.nextOrder - 1
         }
       })
     } catch (error) {
       if (error.code === 'EBUSY') error.lock = 'catalog'
       throw error
     }
-    if (!committedPath) return {removed: false, deletedCopy: false}
     let deletedCopy = false
-    if (isManagedCopy(root, game, committedPath)) {
+    if (looksManaged) {
       lock.assertHeld()
-      deletedCopy = removeManagedRom(root, game, committedPath)
+      deletedCopy = removeManagedRom(root, game, targetPath)
       if (!deletedCopy) throw Object.assign(Error('Could not remove the managed copy.'), {code: 'EREMOVE'})
     }
-    return {removed: true, deletedCopy}
+    const retainedCopy = !deletedCopy && retiredTitle(game) && isManagedCopy(root,game,targetPath)
+    return {removed: true, deletedCopy, ...(retainedCopy && {retainedCopy:true})}
   } finally {
     lock.close()
   }

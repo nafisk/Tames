@@ -1,6 +1,6 @@
 import {memoryPaint} from '../fixtures/presentation.mjs'
 import {test} from 'node:test'
-import {candidatePages, libraryPages} from '../../src/app/library.mjs'
+import {candidatePages, libraryActions, libraryPages} from '../../src/app/library.mjs'
 import {systems, hasSystem, descriptorForExtension} from '../../src/systems/registry.mjs'
 import {createTestRenderer} from '@opentui/core/testing'
 import {illustrations, imageBox} from '../../src/terminal/view/illustrations.mjs'
@@ -10,9 +10,6 @@ import fs from 'node:fs'
 import {join} from 'node:path'
 import {storageFixture, snapshot} from '../fixtures/storage.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
-import {mgba} from '../fixtures/mgba.mjs'
-import {buildStarters} from '../../starters/build.mjs'
-import {starters, starterById} from '../../starters/registry.mjs'
 import {readGba} from '../../src/systems/identity.mjs'
 import {checksum} from '../../src/contracts/records.mjs'
 import {lockCatalog, lockGame} from '../../src/data/lock.mjs'
@@ -25,7 +22,6 @@ import {isManagedCopy, managedRomPath, removeManagedRom, verifyManagedCopy} from
 import {removeGame} from '../../src/data/library/activity.mjs'
 import {pastedPath} from '../../src/data/library/import.mjs'
 import {previewAdd} from '../../src/data/preview.mjs'
-import {browse} from '../../src/data/library/query.mjs'
 import {resolveLaunch} from '../../src/app/launch.mjs'
 import {openVerified} from '../../src/app/controller.mjs'
 import {parseCommand} from '../../src/app/cli.mjs'
@@ -38,138 +34,68 @@ const hit = (page, name, extra = {}) => page.handle({type: 'ui', key: {name, ...
 const cancel = page => page.handle({type: 'cancel'})
 const paste = (page, text) => page.handle({type: 'paste', text})
 
-test('built-in starter ROMs compile deterministically and match the shipped bundle', () => {
-  const rebuilt = buildStarters()
-  assert.equal(rebuilt.length, starters.length)
-  for (const item of rebuilt) {
-    const shipped = starterById(item.id)
-    assert.ok(shipped, item.id)
-    assert.equal(item.digest, shipped.digest)
-    assert.deepEqual(item.rom, shipped.rom())
-  }
+test('first launch offers only Add game and leaves the library untouched', async t => {
+  const f = storageFixture(t)
+  const inspect = () => ({status:'missing'})
+  const nav = navigation({root:f.dir, context:() => ({inspect}), changed() {},
+    open:() => assert.fail('unexpected launch')})
+  t.after(() => nav.dispose())
+  const home = await openMenu(parseCommand([]), {root:f.dir, inspect})
+  assert.equal(home.screen, 'home')
+  const consoles = await nav.route(hit(home, 'return'), home)
+  assert.equal(consoles.model.items[0].action, '0 games')
+  const empty = await nav.route(hit(consoles, 'return'), consoles)
+  t.after(() => empty.close())
+  assert.equal(empty.model.kickerRight, '0 games')
+  assert.deepEqual(empty.model.items.map(item => item.label), ['+ Add game'])
+  assert.equal(empty.model.selected, 0)
+  assert.equal(await hit(empty, 'r'), undefined)
+  assert.deepEqual(await hit(empty, 'a'), {kind:'add', system:'gba'})
+  const add = await nav.route(await hit(empty, 'return'), empty)
+  assert.equal(add.screen, 'add')
+  assert.match(add.model.description, /\.gba/)
+  const back = await nav.route(cancel(add), add)
+  assert.equal(back.model.items[back.model.selected].label, '+ Add game')
+  back.close()
+  assert.deepEqual(f.snapshot(), [])
 })
 
-test('Riverbend boots on mGBA, rotates rounds, supports 5-digit scores and survives completed-round SRAM reload', () => {
-  const rom = starterById('riverbend').rom()
-  const game = mgba.open(rom)
-  let sram
-  try {
-    // Advance past title screen.
-    for (let i = 0; i < 4; i++) game.step()
-    game.step(['a'])
-    for (let i = 0; i < 4; i++) game.step()
-    const firstFrame = Buffer.from(game.step().pixels.buffer)
-    assert.ok(firstFrame.length === 240 * 160 * 4)
-    // Seed a completed-round (5/5 lanterns) SRAM record matching Riverbend's SaveData struct.
-    const seeded = Buffer.alloc(32768, 0xff)
-    const px = 112, py = 94, dir = 0, litMask = 0x1f, round = 7, timeMode = 0, score = 1050
-    const sum = ((0x5a3c + px * 3 + py * 7 + dir + (litMask << 3) + (round << 5) + (timeMode << 9)) ^ (score + (score >>> 16))) & 0xffff
-    seeded.write('RVB2', 0, 'ascii')
-    seeded.writeInt16LE(px, 4)
-    seeded.writeInt16LE(py, 6)
-    seeded[8] = dir
-    seeded[9] = litMask
-    seeded[10] = round
-    seeded[11] = timeMode
-    seeded.writeUInt32LE(score, 12)
-    seeded.writeUInt16LE(sum, 16)
-    seeded.writeUInt16LE(0, 18)
-    sram = seeded
-  } finally { game.close() }
-
-  const reloaded = mgba.open(rom)
-  try {
-    reloaded.seedMemory(sram)
-    reloaded.reset()
-    // Let Riverbend finish build_bg() into EWRAM and enter its main frame loop.
-    for (let i = 0; i < 30; i++) reloaded.step()
-    // Pressing A on a completed-round reload MUST advance to Round 8 instead of softlocking!
-    for (let i = 0; i < 4; i++) reloaded.step(['a'])
-    for (let i = 0; i < 6; i++) reloaded.step()
-    assert.equal(reloaded.describe().memory, 'sram')
-    assert.equal(reloaded.describe().portableMemory, true)
-    const after = reloaded.readMemory()
-    assert.equal(after.toString('ascii', 0, 4), 'RVB2')
-    assert.equal(after[10], 8, 'round must advance from 7 to 8 after completed-round SRAM reload')
-    assert.equal(after[9], 0, 'lantern mask must reset for the new round')
-  } finally { reloaded.close() }
-})
-
-test('Night Circuit runs smoothly above 30 FPS, catches 50ms taps and eliminates lane parking exploits', () => {
-  const rom = starterById('night-circuit').rom()
-  const game = mgba.open(rom)
-  try {
-    for (let i = 0; i < 14; i++) game.step()
-    const gbaFps = game.describe().fps
-
-    // 1. Sustained visual update rate over 300 active frames (including intro_hint phase) must exceed 30 FPS!
-    let prev = checksum(Buffer.from(game.step().pixels.buffer))
-    let first120 = 0, total300 = 0
-    for (let i = 0; i < 300; i++) {
-      const held = (i % 150 === 0) ? ['start'] : (i % 30 < 15 ? ['left'] : ['right'])
-      const h = checksum(Buffer.from(game.step(held).pixels.buffer))
-      if (h !== prev) {
-        if (i < 120) first120++
-        total300++
-        prev = h
-      }
+test('a game with progress outside the catalog can be located or removed without saving a view', async () => {
+  const root = '/test'
+  const game = {system:'gba', digest:'a'.repeat(64)}
+  const row = {game, key:gameKey(game), label:'Map', visibility:0,
+    path:join(root, 'roms', 'gba', game.digest + '.gba'), managed:true}
+  const pages = libraryActions({
+    peekCatalog:() => ({views:{}, entries:[]}),
+    rows(_, options) {
+      assert.equal(options.root, root)
+      return {rows:[row], index:0, scroll:0}
+    },
+    tagFor:() => row.key, readPreview:() => ({action:'Locate'}),
+    list:() => [], remember:() => assert.fail('unexpected selection write'),
+    locate:async (dir, identity, path, selected) => {
+      assert.deepEqual([dir, identity, path, selected], [root, game, '/Map.gba', row])
+      return {status:'located'}
+    },
+    remove:async (dir, identity, selected) => {
+      assert.deepEqual([dir, identity, selected], [root, game, row])
+      return {removed:true, deletedCopy:false, retainedCopy:true}
     }
-    const fps120 = first120 * gbaFps / 120
-    const fps300 = total300 * gbaFps / 300
-    assert.ok(fps120 >= 30, 'expected >= 30 FPS in first 120 frames, got ' + fps120.toFixed(2))
-    assert.ok(fps300 >= 30, 'expected >= 30 FPS sustained over 300 frames, got ' + fps300.toFixed(2))
-
-    // 2. Short 50ms (3-frame) L/R drift taps must register visibly against a no-input baseline.
-    for (const [offset, btn] of [[0, 'l'], [1, 'r'], [2, 'l'], [5, 'r']]) {
-      game.reset()
-      for (let i = 0; i < 16 + offset; i++) game.step()
-      const base = game.capture()
-      for (let i = 0; i < 3; i++) game.step()
-      const idleHash = checksum(Buffer.from(game.step().pixels.buffer))
-      game.restore(base)
-      for (let i = 0; i < 3; i++) game.step([btn])
-      const tapHash = checksum(Buffer.from(game.step().pixels.buffer))
-      assert.notEqual(tapHash, idleHash, `50ms ${btn} tap at offset ${offset} must visibly move the car`)
-    }
-
-    // 3. Parking in any lane (holding right, left, or center) must actually deplete all 3 shields
-    //    and render the Game Over card (checked via actual HUD shield pip & Game Over border pixels,
-    //    plus verifying pressing A restarts with shields restored to rule out a frozen screen).
-    for (const held of [['right'], ['left'], []]) {
-      game.reset()
-      for (let i = 0; i < 14; i++) game.step()
-      const startFrame = game.step()
-      // Active shield pip pixel at (200, 6) vs depleted pip & Game Over red border at (120, 49).
-      const pipAt = (frame, idx) => frame.pixels[6 * 240 + (196 + idx * 13 + 4)]
-      const activePip = pipAt(startFrame, 0)
-      assert.equal(pipAt(startFrame, 1), activePip)
-      assert.equal(pipAt(startFrame, 2), activePip)
-      let diedAt = -1, gameOverFrame
-      for (let i = 0; i < 60 * 25; i++) {
-        const frame = game.step(held)
-        const allDepleted = [0, 1, 2].every(idx => pipAt(frame, idx) !== activePip)
-        // Game Over modal draws top & bottom red borders at y=49 and y=104 (x=39..200).
-        const borderTop = frame.pixels[49 * 240 + 120]
-        const borderBot = frame.pixels[104 * 240 + 120]
-        const hasRedBorder = borderTop === borderBot && borderTop !== frame.pixels[48 * 240 + 120] &&
-          (((borderTop >>> 16) & 0xff) > 180)
-        if (allDepleted && hasRedBorder) {
-          diedAt = i
-          gameOverFrame = frame
-          break
-        }
-      }
-      assert.ok(diedAt > 0 && diedAt < 60 * 25 && gameOverFrame,
-        `parking (${held.join('+') || 'center'}) must deplete all 3 shields and show Game Over, got diedAt=${diedAt}`)
-      // Verify pressing A restarts the race with all 3 shields visibly restored!
-      for (let i = 0; i < 4; i++) game.step(['a'])
-      const restarted = game.step()
-      assert.ok([0, 1, 2].every(idx => pipAt(restarted, idx) === activePip),
-        `pressing A after Game Over (${held.join('+') || 'center'}) must restore all 3 shields`)
-    }
-    assert.equal(game.describe().memory, 'sram')
-    assert.equal(game.describe().portableMemory, true)
-  } finally { game.close() }
+  })
+  assert.equal(pages.consoleMenu({root}).model.items[0].action, '1 game')
+  const page = await pages.library({root, available:true})
+  await page.ready
+  assert.equal(page.model.items[0].action, 'Locate')
+  const picker = await hit(page, 'return')
+  assert.equal(picker.screen, 'locate')
+  paste(picker, '/Map.gba')
+  assert.equal((await hit(picker, 'return')).selected, row.key)
+  const dialog = await hit(page, 'r')
+  assert.match(dialog.model.consequence, /verified Tames copy/)
+  hit(dialog, 'down')
+  assert.equal((await hit(dialog, 'return')).notice, 'Hidden · Copy retained · Saves kept')
+  assert.equal(page.model.warning, undefined)
+  page.close()
 })
 
 test('Console selector uses live pane.state geometry and blocks Coming soon search loophole', async t => {
@@ -217,6 +143,10 @@ test('Console selector uses live pane.state geometry and blocks Coming soon sear
   const searched = await nav.route(hit(back, '/'), back)
   assert.equal(searched.screen, 'library')
   assert.equal(searched.system, 'gba')
+  assert.equal(searched.owner, 'field')
+  assert.equal(searched.model.total, 0)
+  await cancel(searched)
+  assert.equal(searched.model.items[searched.model.selected].label, '+ Add game')
   searched.close()
 })
 
@@ -502,11 +432,23 @@ test('Add game handles errors inline, copies & verifies ROMs, survives moving or
   assert.ok(fs.existsSync(entry.path))
   fs.writeFileSync(entry.path, copyBytes)
 
-  // Clean removal deletes ONLY the managed copy, keeps original file & saves, and never touches starters!
-  await assert.rejects(() => removeGame(f.dir, starterById('riverbend').game), {code: 'EBUILTIN'})
+  const page = await library({root:f.dir, system:'gba', available:true, selected:added.selected})
+  await page.ready
+  assert.equal(consoleMenu({root:f.dir}).model.items[0].action, '1 game')
+  assert.equal(page.model.kickerRight, '1 game')
+  assert.deepEqual(page.model.items.map(item => item.label), ['Emerald Version', '+ Add game'])
+  assert.equal(page.model.items[0].action, 'Play')
+  assert.deepEqual(page.model.aside, {art:'cartGBA', label:'Ready to play · Imported'})
+  assert.ok(page.model.footer.some(item => item.key === 'R'))
+  const dialog = await hit(page, 'r')
+  page.close()
+  assert.equal(dialog.model.items[dialog.model.selected].label, 'Cancel')
+  assert.equal(dialog.model.items[1].label, 'Remove copy')
   const gamesBefore = snapshot(join(f.dir, 'games'))
-  const removed = await removeGame(f.dir, identity)
-  assert.equal(removed.deletedCopy, true)
+  hit(dialog, 'down')
+  const removed = await hit(dialog, 'return')
+  assert.equal(removed.notice, 'Copy removed · Saves kept')
+  assert.equal(consoleMenu({root:f.dir}).model.items[0].action, '0 games')
   assert.equal(fs.existsSync(entry.path), false)
   assert.equal(fs.existsSync(movedPath), true)
   assert.deepEqual(snapshot(join(f.dir, 'games')), gamesBefore)
@@ -518,6 +460,8 @@ test('Add game handles errors inline, copies & verifies ROMs, survives moving or
   assert.doesNotMatch(reconfirm.model.description, /Restores verified saved progress/)
   const readded = await hit(reconfirm, 'return')
   assert.equal(readded.notice, 'Game added')
+  assert.equal(readded.selected, added.selected)
+  assert.equal(consoleMenu({root:f.dir}).model.items[0].action, '1 game')
 
   // Positive + negative control for verified save restoration under expectedBuild:
   // 1) Intact checkpoint MUST report "Restores verified saved progress" & "Added · Save restored".
@@ -536,6 +480,12 @@ test('Add game handles errors inline, copies & verifies ROMs, survives moving or
   assert.match(intactConfirm.model.description, /Restores verified saved progress/)
   const intactResult = await hit(intactConfirm, 'return')
   assert.equal(intactResult.notice, 'Added · Save restored')
+  const saved = await library({root:f.dir, available:true})
+  await saved.ready
+  assert.equal(saved.model.aside.art, 'frame')
+  assert.equal(saved.model.aside.frame.id, genRef.hash)
+  assert.match(saved.model.aside.label, /^Played .* · Imported$/)
+  saved.close()
 
   // 2) Removing again and deleting state.bin while keeping game.json intact MUST NOT claim verified restoration!
   await removeGame(f.dir, identity)
@@ -581,10 +531,21 @@ test('Older linked external game upgrades cleanly into a managed copy via Add ga
   assert.ok(fs.existsSync(extPath))
 })
 
+async function importGame(f, name, variant) {
+  const file = join(f.root, name + '.gba')
+  const rom = testRom()
+  rom[30000] = variant
+  fs.writeFileSync(file, rom)
+  const preview = await previewAdd(file, {root:f.dir})
+  assert.equal((await preview.confirm()).count, 1)
+  return preview.items[0].game
+}
+
 test('Per-game sessions stay independent and Save & return home vs Save & detach manage target properly', async t => {
   const f = storageFixture(t)
-  const river = starterById('riverbend')
-  const night = starterById('night-circuit')
+  const first = await importGame(f, 'Map', 1)
+  const second = await importGame(f, 'Sprint', 2)
+  assert.equal(consoleMenu({root:f.dir}).model.items[0].action, '2 games')
   const view = {async request(type, req) {
     assert.equal(type, 'frame')
     return memoryPaint(req)
@@ -592,59 +553,60 @@ test('Per-game sessions stay independent and Save & return home vs Save & detach
   const opts = {root: f.dir, pane: {epoch: 1}, view, audioSink: 'silent', scripted: true}
 
   // Save and return home before the game owner releases its lock.
-  const r1 = await openVerified({kind: 'play', id: 'gba:' + river.digest, flags: {}}, opts)
-  assert.equal(r1.screen, 'game')
-  const r1Step = await r1.runner.request('advance', {}, 120)
+  const firstRun = await openVerified({kind: 'play', id: 'gba:' + first.digest, flags: {}}, opts)
+  assert.equal(firstRun.screen, 'game')
+  const firstStep = await firstRun.runner.request('advance', {}, 120)
   const firstOrder = peekCatalog(f.dir).target.order
-  assert.equal((await r1.runner.close({destination:'home'})).code, 0)
+  assert.equal((await firstRun.runner.close({destination:'home'})).code, 0)
   assert.equal(peekCatalog(f.dir).cleared, firstOrder)
   assert.equal(peekCatalog(f.dir).target, null)
 
-  // Plain auto-launch opens Home after Save & return home, while explicit --resume resumes Riverbend!
+  // Explicit resume can still find the first game after returning Home.
   assert.equal((await resolveLaunch(parseCommand([]), {root: f.dir})).screen, 'home')
   const explicitResume = await resolveLaunch(parseCommand(['--resume']), {root: f.dir})
   assert.equal(explicitResume.screen, 'ready')
-  assert.equal(explicitResume.entry.game.digest, river.digest)
+  assert.equal(explicitResume.entry.game.digest, first.digest)
 
   // Detaching keeps the original launch order.
-  const n1 = await openVerified({kind: 'play', id: 'gba:' + night.digest, flags: {}}, opts)
-  assert.equal(n1.screen, 'game')
-  const n1Step = await n1.runner.request('advance', {}, 240)
+  const secondRun = await openVerified({kind: 'play', id: 'gba:' + second.digest, flags: {}}, opts)
+  assert.equal(secondRun.screen, 'game')
+  const secondStep = await secondRun.runner.request('advance', {}, 240)
   const order = peekCatalog(f.dir).nextOrder
-  assert.equal((await n1.runner.close()).code, 0)
+  assert.equal((await secondRun.runner.close()).code, 0)
   assert.equal(peekCatalog(f.dir).nextOrder,order)
-  assert.equal(peekCatalog(f.dir).target.key, gameKey(night.game))
+  assert.equal(peekCatalog(f.dir).target.key, gameKey(second))
 
-  // Plain auto-launch reattaches directly to Night Circuit at its exact frame!
-  const n2 = await openVerified(parseCommand([]), opts)
-  assert.equal(n2.screen, 'game')
-  assert.equal(n2.game.digest, night.digest)
-  assert.equal(n2.first.status.frameNumber, n1Step.status.frameNumber)
-  assert.equal((await n2.runner.close()).code, 0)
+  // Auto-launch reattaches to the second game at its exact frame.
+  const reattached = await openVerified(parseCommand([]), opts)
+  assert.equal(reattached.screen, 'game')
+  assert.equal(reattached.game.digest, second.digest)
+  assert.equal(reattached.first.status.frameNumber, secondStep.status.frameNumber)
+  assert.equal((await reattached.runner.close()).code, 0)
 
-  // Reopening Riverbend restores Riverbend's independent checkpoint frame!
-  const r2 = await openVerified({kind: 'play', id: 'gba:' + river.digest, flags: {}}, opts)
-  assert.equal(r2.screen, 'game')
-  assert.equal(r2.first.status.frameNumber, r1Step.status.frameNumber)
-  assert.equal((await r2.runner.close()).code, 0)
+  // The first game still has its own checkpoint.
+  const reopened = await openVerified({kind: 'play', id: 'gba:' + first.digest, flags: {}}, opts)
+  assert.equal(reopened.screen, 'game')
+  assert.equal(reopened.first.status.frameNumber, firstStep.status.frameNumber)
+  assert.equal((await reopened.runner.close()).code, 0)
 })
 
 test('Library search from + Add game clamps selection and Settings resets game scope after returning Home', async t => {
   const f = storageFixture(t)
-  // Library search from "+ Add game" row must clamp selection to valid index 0.
+  const game = await importGame(f, 'Map', 1)
   const lib = await library({root: f.dir, system: 'gba', available: true})
   t.after(() => lib.close())
   await lib.ready
-  // Move to "+ Add game" row (past the 2 built-in starters).
   await hit(lib, 'end')
   assert.equal(lib.model.items.at(-1).label, '+ Add game')
-  assert.equal(lib.model.selected, 2)
+  assert.equal(lib.model.selected, 1)
   await hit(lib, '/')
   assert.equal(lib.model.selected, 0, 'selection must clamp to first game when + Add game hides during search')
-  assert.equal((await hit(lib, 'return')).kind, 'play')
+  const play = await hit(lib, 'return')
+  assert.equal(play.kind, 'play')
+  assert.equal(play.id, 'gba:' + game.digest)
 
   // Settings opened during play ('game' scope) must safely reset to 'user' scope once returned Home.
-  const lock = lockGame(starterById('riverbend').game, f.dir)
+  const lock = lockGame(game, f.dir)
   t.after(() => lock.close())
   const {openSettings} = await import('../../src/data/settings.mjs')
   const prefs = openSettings({lock})

@@ -3,7 +3,6 @@ import {homedir} from 'node:os'
 import {extname, isAbsolute, join, resolve} from 'node:path'
 import {profileForExtension} from '../../systems/registry.mjs'
 import {home} from '../root.mjs'
-import {starterForGame} from '../../../starters/registry.mjs'
 import {additionTime, gameKey, libraryEntry, peekCatalog, peekCatalogV2, updateCatalog} from './catalog.mjs'
 import {libraryEntryV2, nextOrdinal} from './catalog-records.mjs'
 import {copyManagedRom, displayNameForPath, isManagedCopy, managedRomPath, stageManagedImport} from './managed.mjs'
@@ -61,13 +60,12 @@ function classify(files, catalog, root, {copy, readPreview}) {
   return files.map(file => {
     if (!file.game) return file
     const key = gameKey(file.game)
-    const starter = starterForGame(file.game)
     const row = known.get(key)
     const repeated = seen.has(key)
     seen.add(key)
     // An older external linked entry can be upgraded into a managed Tames copy.
-    const upgradeLinked = Boolean(copy && !repeated && !starter && row && !row.hidden && !isManagedCopy(root, file.game, row.path))
-    const duplicate = repeated || !!starter || (row && !row.hidden && !upgradeLinked)
+    const upgradeLinked = Boolean(copy && !repeated && row && !row.hidden && !isManagedCopy(root, file.game, row.path))
+    const duplicate = repeated || (row && !row.hidden && !upgradeLinked)
     // Verify actual checkpoint payload files on disk before promising save restoration.
     const verifiedCheckpoint = Boolean(row && row.hidden &&
       readPreview({root, row: {...row, key, path: file.path}, available: true}).action === 'Resume')

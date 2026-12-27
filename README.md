@@ -2,7 +2,7 @@
 
 **Games for your Terminal**
 
-Play Game Boy Advance games in a terminal on an Apple silicon Mac. Tames runs [mGBA](https://github.com/libretro/mgba) locally, draws through [OpenTUI](https://opentui.com/) and plays stereo audio through Core Audio. Includes two original playable starter games (**Riverbend** and **Night Circuit**) plus managed ROM importing. Detach with **Ctrl+D** and reopen the same game from another terminal.
+Play Game Boy Advance games in a terminal on an Apple silicon Mac. Tames runs [mGBA](https://github.com/libretro/mgba) locally, draws through [OpenTUI](https://opentui.com/) and plays stereo audio through Core Audio. Your library starts empty. Choose **Select console**, **Game Boy Advance**, then **+ Add game** to import a local ROM. Detach with **Ctrl+D** and reopen the same game from another terminal.
 
 **Source preview.** The offline player passed the automated checks on Apple silicon. A first install on a clean Mac is still unverified. See the [release decision and test results](docs/verification/release.md).
 

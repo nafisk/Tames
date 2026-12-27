@@ -1,3 +1,11 @@
+import {renameSync,writeFileSync} from 'node:fs'
+import {resolveLaunch} from '../../../src/app/launch.mjs'
+import {peekCatalog,peekCatalogV2} from '../../../src/data/library/catalog.mjs'
+import {browse,locate} from '../../../src/data/library/query.mjs'
+import {removeGame} from '../../../src/data/library/activity.mjs'
+import {previewAdd,readPreview,verifiedProgress} from '../../../src/data/preview.mjs'
+import {snapshot} from '../../fixtures/storage.mjs'
+import {openWriter} from '../../../src/data/upgrade/replay.mjs'
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {join} from 'node:path'
@@ -97,6 +105,55 @@ test('the archived three-slot writer creates independent upgrade sources', async
     assert.equal(clock.automatic.saved.payloads.clock.subarray(0, 4).toString(), 'RTC1')
     assert.equal(starter.game.digest, archive.starters.starterById('riverbend').digest)
     verifyReopen(archive, starter)
+  })
+
+  await t.test('the installed library can recover and re-add a real earlier title without rebuilding it', async () => {
+    const {dir:root,game,path} = starter
+    const rows = () => browse(peekCatalog(root),{root}).rows
+    const [original] = rows()
+    const before = snapshot(root)
+    const request = {kind:'play',id:original.id}
+    const options = {root,inspect:() => ({status:'ready'})}
+    assert.equal(original.label,'Riverbend')
+    assert.equal(readPreview({root,row:original,available:true}).action,'Resume')
+    assert.equal((await resolveLaunch(request,options)).screen,'ready')
+    assert.deepEqual(snapshot(root),before)
+
+    const moved = path+'.elsewhere.gba'
+    renameSync(path,moved)
+    assert.equal((await resolveLaunch(request,options)).screen,'locate')
+    assert.ok(!existsSync(path))
+    writeFileSync(path,'changed')
+    assert.equal((await resolveLaunch(request,options)).screen,'locate')
+    assert.equal((await locate(root,game,moved,original)).status,'located')
+    assert.equal(readFileSync(path,'utf8'),'changed')
+    await assert.rejects(removeGame(root,game,original),{code:'ESTALE'})
+    assert.equal((await removeGame(root,game,rows()[0])).removed,true)
+    assert.deepEqual(rows(),[])
+    assert.equal(peekCatalog(root).target,null)
+    const importAgain = await previewAdd(moved,{root})
+    assert.equal(importAgain.counts.new,1)
+    assert.equal((await importAgain.confirm()).restored,true)
+    const [copy] = rows()
+    assert.notEqual(copy.path,moved)
+    assert.equal(readPreview({root,row:copy,available:true}).action,'Resume')
+    verifyReopen(archive,{...starter,path:copy.path})
+    assert.equal(peekCatalog(root).target,null)
+    assert.deepEqual(readFileSync(copy.path),readFileSync(moved))
+    assert.equal((await removeGame(root,game,copy)).retainedCopy,true)
+    assert.deepEqual(rows(),[])
+    assert.equal((await (await previewAdd(moved,{root})).confirm()).restored,true)
+    verifyReopen(archive,{...starter,path:copy.path})
+
+    const lease = await openWriter(root)
+    lease.close()
+    const converted = peekCatalogV2(root)
+    const [row] = converted.entries
+    assert.equal(converted.target,null)
+    assert.equal(row.hidden,false)
+    assert.equal(row.path,copy.path)
+    assert.equal(row.managedCopy,null)
+    assert.equal(verifiedProgress(root,row),true)
   })
 
   await t.test('hiding or truncating one slot on a duplicate leaves its source untouched', () => {

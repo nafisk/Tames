@@ -109,10 +109,6 @@ export function removeManagedRom(root, game, candidatePath) {
   return true
 }
 
-export function ensureStarterRom(root, starter) {
-  return copyManagedRom(root, starter.game, starter.rom())
-}
-
 export function displayNameForPath(filePath) {
   const base = basename(filePath)
   const ext = extname(base)
