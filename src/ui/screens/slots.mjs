@@ -2,6 +2,7 @@ import {decision} from '../decision.mjs'
 import {textField} from '../field.mjs'
 import {menu} from '../menu.mjs'
 import {portableMenu} from './portable.mjs'
+import {slotRecoveryMenu} from './recovery.mjs'
 
 const label=slot=>'Slot '+slot.number+(slot.name?' · '+slot.name:'')
 const time=slot=>new Date(slot.capturedAt).toLocaleString()
@@ -28,17 +29,30 @@ function nameField(slot,save,back) {
   }}
 }
 
-export async function slotsMenu(play,{selected,warning,pathField}={}) {
+export function slotsMenu(play, options) {
+  return openSlots(play, options, false)
+}
+
+// Only injected private pages can request the four-slot service.
+export function candidateSlotsMenu(play, options) {
+  return openSlots(play, options, true)
+}
+
+async function openSlots(play,{selected,warning,pathField,recover}={},candidate) {
   const {support}=play
   if (!support.enabled) return menu('slots',{title:'Save slots',description:support.reason,
     items:[{id:'pause',label:'Back'}]},{back:'pause'})
   const state=await play.slots({action:'read'})
-  if (state.status!=='ready') return menu('slots',{title:'Save slots',warning:'Could not verify the save list.',
-    items:[{id:'slots',label:'Retry'},{id:'pause',label:'Back'}]},{back:'pause'})
-  const back=()=>slotsMenu(play,{selected,pathField})
+  const refresh=warning=>openSlots(play,{selected,pathField,recover,warning},candidate)
+  const back=()=>refresh()
+  if (candidate && state.status==='uncertain') return interrupted()
+  if (state.status!=='ready' || candidate && (!state.stamp || state.slots?.length !== 4))
+    return menu('slots',{title:'Save slots',warning:'Could not verify the save list.',
+      items:[{id:'slots',label:'Retry'},{id:'pause',label:'Back'}]},{back:'pause'})
   function interrupted(review,message='Save unconfirmed. The game stays paused.') {
     const page=menu('slot-retry',{title:'Check save',warning:message,failed:true,
-      items:[{id:'retry',label:'Retry'},{id:'copy',label:'Copy files'},{id:'exit',label:'Exit without saving'}],
+      items:[{id:'retry',label:'Retry'},...(candidate?[]:[{id:'copy',label:'Copy files'}]),
+        {id:'exit',label:'Exit without saving'}],
       hint:'Enter Choose    Game paused'},{select:({id})=>{
         if (id==='copy') return pathField({title:'Copy files to a new folder',cancel:()=>interrupted(review),
           async submit(destination) {
@@ -58,13 +72,14 @@ export async function slotsMenu(play,{selected,warning,pathField}={}) {
     return page
   }
   async function run(request,review) {
-    const result=await play.slots({...request,revision:state.revision})
+    const result=await play.slots({...request,revision:state.revision,...(candidate && {stamp:state.stamp})})
     if (result.status==='uncertain') return interrupted(review)
     if (result.verified && review) return review(result)
     const message=({unavailable:'Could not verify this change. Previous progress kept.',
       stale:'Saves changed. Review the current list.',locked:'Unlock this slot first.',
       copied:'Copy saved and verified.'})[result.status]
-    return slotsMenu(play,{pathField,selected:request.number ?? selected,warning:message})
+    selected=request.number ?? selected
+    return refresh(message)
   }
   function actions(slot) {
     const {number,locked}=slot
@@ -75,7 +90,9 @@ export async function slotsMenu(play,{selected,warning,pathField}={}) {
       load:'Return to this position. Undo Load keeps the position you leave and replaces the previous undo.',
       replace:'Replace this save with the paused position. The old slot will be lost.',
       delete:'Delete this slot. Automatic progress stays intact.'}
+    if (candidate) messages.unlock='Unlock this slot. Replacing or deleting it still needs confirmation.'
     return menu('slot',{title:label(slot),subtitle:time(slot),aside:picture(slot),items,
+      ...(slot.requiresUpgrade && {warning:'Loading keeps the original slot and opens a compatible copy.'}),
       hint:'Enter Choose    Esc Back'},{
       back:'slots',select({id:action}){
         if (action==='rename') return nameField(slot,name=>run({action,number,name}),back)
@@ -85,16 +102,29 @@ export async function slotsMenu(play,{selected,warning,pathField}={}) {
         return run({action,number})
       }})
   }
+  if (candidate && state.slots.every(slot=>slot.locked))
+    warning??='All four slots are locked. Choose a slot and select Unlock before replacing it.'
   const items=state.slots.map(slot=>({id:slot.number,label:label(slot),slot,
-    action:!slot.ref?'Empty':slot.locked?'Locked':'Saved'}))
+    action:slot.damaged?'Recover':slot.incompatible?'Unavailable':!slot.ref?'Empty':slot.locked?'Locked':'Saved'}))
   items.push({id:'auto',label:'Automatic progress',action:'View',slot:state.automatic})
-  if (state.undo) items.push({id:'undo',label:'Undo Load',slot:state.undo},{id:'dismiss',label:'Dismiss undo'})
-  items.push({id:'portable',label:'Portable saves'})
+  if (state.undo) {
+    items.push({id:'undo',label:'Undo Load',slot:state.undo})
+    if (!state.undo.incompatible) items.push({id:'dismiss',label:'Dismiss undo'})
+  }
+  if (!candidate) items.push({id:'portable',label:'Portable saves'})
   return menu('slots',{title:'Save slots',warning,items,selected:items.findIndex(item=>item.id===selected),
     hint:'Enter Choose    Esc Back'},{
-    back:'pause',decorate:({slot})=>({aside:picture(slot),subtitle:slot?.ref?time(slot):undefined}),
+    back:'pause',decorate:({slot})=>({aside:picture(slot),
+      subtitle:slot?.damaged || slot?.incompatible ? (slot.locked?'Locked':undefined) : slot?.ref?time(slot):undefined}),
     select({id,slot}){
       selected=id
+      if (candidate && slot?.damaged) {
+        if (!recover) return refresh('This slot needs repair. Keep it until recovery is available.')
+        const actions=recover({number:id,ref:slot.ref,revision:state.revision})
+        return slotRecoveryMenu({slot,actions,pathField,refresh})
+      }
+      if (slot?.incompatible)
+        return refresh('Open this position in its original build. No saves were changed.')
       if (id==='auto') return menu('automatic',{title:'Automatic progress',aside:picture(slot),
         description:slot?'Saved '+time(slot)+'. Updated during play and on detach.':'No automatic save yet.',
         items:[{id:'slots',label:'Back'}]},{back:'slots'})

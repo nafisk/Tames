@@ -1,15 +1,16 @@
-import {readSlots,editSlot,loadSlot,undoLoad,dismissUndo} from './slots.mjs'
+import {randomUUID} from 'node:crypto'
+import {readSlots,editSlot,loadSlot,undoLoad,dismissUndo,editSlotV2,readSlotsV2} from './slots.mjs'
 import {archiveSlot,backupGame,exportFrozen,readBackup,prepareAdoption,restoreSlotFiles} from './portable.mjs'
 import {initializeIndex,ownedIndexesV2,retryPublication,classifyIndexesV2,
-  verifyPositionsV2,publishSlotRecovery} from './index.mjs'
+  checkpointIndex,verifyPositionsV2,publishSlotRecovery} from './index.mjs'
 import fs from 'node:fs'
 import {join} from 'node:path'
 import {isDeepStrictEqual} from 'node:util'
 import {syncDirectory} from '../files.mjs'
 import {resolveTransition} from './transition.mjs'
 import {ownedGame,publicationPending} from '../lock.mjs'
-import {ownCapture,readGeneration} from './generation.mjs'
-import {generationSnapshot} from '../../contracts/snapshot.mjs'
+import {ownCapture,prepareGenerationV2,readGeneration} from './generation.mjs'
+import {generationSnapshot,timedCapture} from '../../contracts/snapshot.mjs'
 import {checkGame, fingerprintId} from '../../contracts/records.mjs'
 
 export function recoverSlotV2(lock, positions, {number, revision, ref}) {
@@ -74,6 +75,117 @@ export function slotPositionV2(lock, positions, target, revision, shown) {
   const {frameNumber,activeMs} = data.manifest
   return {frameNumber,activeMs,snapshot:generationSnapshot(data,data.ref),
     source:data.source,destination:data.destination,loader:data.loader}
+}
+
+// Installed workers never receive this owner. A menu receipt belongs to
+// the exact two copies displayed under this lock, including slot metadata.
+export function slotServiceV2({lock, writer, positions, verify}) {
+  const unavailable = {status:'unavailable'}, uncertain = {status:'uncertain'}
+  let shown, choice, pending
+
+  async function edit(request, state, pair) {
+    const command = {...request}
+    if (command.snapshot) command.snapshot = ownCapture(command.snapshot, pair.current.game)
+    let barrier, answer, expected = pair
+    async function finish() {
+      // A failed drain admitted no edit. Retry only the failed barrier.
+      if (!barrier) {
+        barrier = await writer.retry()
+        answer = unavailable
+      }
+      if (!answer) {
+        const current = retryPublication(lock)
+        expected = {current, previous:pair.current}
+        answer = {status:'committed', revision:current.revision}
+      }
+      if (!isDeepStrictEqual(ownedIndexesV2(lock), expected)) throw Error('Slot publication changed.')
+      writer.resumeBranch(barrier)
+      pending = undefined
+      return answer
+    }
+    pending = finish
+    barrier = await writer.submit({...state, kind:'barrier', sequence:state.sequence + 1})
+    try {
+      if (!isDeepStrictEqual(ownedIndexesV2(lock), pair)) throw Error('Save slots changed.')
+      const {index, ...result} = editSlotV2(lock, positions, pair.current, command)
+      if (index) expected = {current:index, previous:pair.current}
+      answer = result
+    } catch {
+      if (publicationPending(lock)) return uncertain
+      answer = unavailable
+    }
+    return finish()
+  }
+
+  async function run(request) {
+    const {action, number, revision, confirmed, stamp} = request ?? {}
+    try {
+      if (pending) return action === 'retry' ? await pending() : uncertain
+      choice = undefined
+      const state = writer.status()
+      if (state.paused || state.failed || state.active || state.closed) return unavailable
+      const pair = ownedIndexesV2(lock)
+      if (!pair || pair.current.revision !== state.revision || !pair.current.automatic.ref) return unavailable
+      if (action === 'read') {
+        const list = readSlotsV2(lock, positions)
+        if (!isDeepStrictEqual(ownedIndexesV2(lock), pair)) return {status:'stale'}
+        shown = {pair, stamp:randomUUID()}
+        return {status:'ready', ...list, stamp:shown.stamp}
+      }
+      if (!shown || shown.stamp !== stamp || revision !== state.revision || !isDeepStrictEqual(shown.pair, pair))
+        return {status:'stale'}
+      if (action === 'load' || action === 'undo') {
+        if (action === 'load' ? !Number.isInteger(number) : number !== undefined) return unavailable
+        if (!positions.read(lock.dir, pair.current)) return unavailable
+        const target = action === 'load' ? number : 'undo'
+        const data = positions.read(lock.dir, pair.current, target)
+        if (!data) return unavailable
+        if (confirmed !== action) return {status:'confirm', action, number, revision}
+        choice = {action, target, state, index:pair.current, rom:request.rom, stamp}
+        return {status:'prepared'}
+      }
+      if (!['save','replace','delete','rename','lock','unlock','dismiss'].includes(action)) return unavailable
+      return await edit(request, state, pair)
+    } catch { return pending ? uncertain : unavailable }
+  }
+
+  // Only a confirmed selection followed by the runner's manual save and
+  // its barrier can transfer this branch. The worker chooses both refs.
+  async function prepare({operation, base, branch, sequence, input}) {
+    const selected = choice
+    choice = undefined
+    if (!selected || selected.action !== operation || selected.stamp !== input?.stamp ||
+        branch !== selected.state.branch || sequence !== selected.state.sequence + 2 ||
+        !isDeepStrictEqual(ownedIndexesV2(lock).previous, selected.index))
+      throw Error('Stale slot confirmation.')
+    const source = positions.read(lock.dir, base)
+    const {manifest, ref} = source
+    const frozen = generationSnapshot(source, ref)
+    if (source.source !== positions.destination || manifest.parent !== selected.index.automatic.ref.id ||
+        !isDeepStrictEqual(base, checkpointIndex(selected.index, manifest.build, ref)) ||
+        manifest.frameNumber !== input.frameNumber || manifest.activeMs !== input.activeMs ||
+        !isDeepStrictEqual(frozen.hashes, input.hashes)) throw Error('Frozen position changed.')
+    const target = positions.read(lock.dir, base, selected.target)
+    async function check(kind,snapshot) {
+      const result = await verify(lock, selected.rom, kind, snapshot)
+      const proof = kind === 'upgrade' ? result?.snapshot : result?.verified && result
+      if (!proof || ['frame','battery','clock'].some(part =>
+          proof.hashes?.[part] !== snapshot.hashes[part])) throw Error('Slot trial failed.')
+      return proof
+    }
+    await check('source',frozen)
+    const convert = target.source !== positions.destination
+    const proof = await check(convert ? 'upgrade' : operation,generationSnapshot(target,target.ref))
+    let next
+    if (convert) {
+      const capture = timedCapture(proof,target.manifest)
+      const converted = prepareGenerationV2(capture,true,base.game,positions)(lock,target.ref.id)
+      next = checkpointIndex(base,capture.build,converted)
+    } else next = checkpointIndex(base,target.manifest.build,target.ref)
+    next.undo = operation === 'load' ? ref : null
+    return next
+  }
+  return {run, prepare, pending:() => !!pending}
 }
 
 function currentPosition(lock,build) {

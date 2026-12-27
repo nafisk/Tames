@@ -18,9 +18,9 @@ import {recoveryMenu as recoveryPage} from '../ui/screens/recovery.mjs'
 
 const choosePath = options => pathField({...options, parse:pastedPath})
 
-export function slotsMenu(play, options) {
+export function slotsMenu(play, options, page = slots) {
   const support = capability(play.info, 'slots')
-  return slots({title:play.title, support, slots:command => play.slots(command)},
+  return page({title:play.title, support, slots:command => play.slots(command)},
     {...options, pathField:choosePath})
 }
 
@@ -174,7 +174,7 @@ export function navigation({root = home, flags, context, open, changed, refresh,
       case 'console':
         if (action.system) selection.choose(action.system)
         return consoleMenu({...options(), selectedSystem:selection.system, back: parent()})
-      case 'slots': return slotsMenu(play)
+      case 'slots': return slotsMenu(play, {recover:pages.recoverSlot}, pages.slotsMenu)
       case 'settings': {
         const frame = play && (await play.pause()).model.aside?.frame
         const openSettings = pages.settingsMenu ?? settingsMenu
