@@ -12,7 +12,7 @@ import {reconcileLibrary} from '../../src/app/reconcile.mjs'
 import {hideGame} from '../../src/data/library/activity.mjs'
 import {browse} from '../../src/data/library/query.mjs'
 import {peekCatalog, gameKey} from '../../src/data/library/catalog.mjs'
-import {lockGame} from '../../src/data/lock.mjs'
+import {lockGame, lockGuard} from '../../src/data/lock.mjs'
 import {readGba} from '../../src/systems/identity.mjs'
 import {parseCommand} from '../../src/app/cli.mjs'
 
@@ -1099,7 +1099,7 @@ function launchHome(t) {
         assert.equal(data.type,'presented')
         const reply = await send('present',info.launch.initial ? snapshot : undefined)
         if (reply.error) throw Object.assign(Error('Cannot publish.'),{code:reply.error})
-        return {activity:reply.result}
+        return {activity:reply.result,status:reply.status}
       }}, delivery, {pane:{epoch:1}})
     }
     return {index,show,send,info,close,game,key:gameKey(game)}
@@ -1110,6 +1110,37 @@ function launchHome(t) {
   }
   return {...f,root,other,start,edit,catalog:() => peekCatalogV2(root)}
 }
+
+for (const destination of ['home','detach']) test('v2 owns the game until the ' + destination + ' decision', async t => {
+  const f = launchHome(t)
+  const active = await f.start()
+  const {status} = await active.show()
+  const before = f.catalog()
+  const contender = await openWriter(f.root)
+  t.after(() => contender.close())
+  const guard = lockGuard(contender,'catalog')
+  let answered = false
+  const snapshot = {...savedMoment(expectedBuild,42),game:active.game}
+  const answer = active.send('submit',{...status,sequence:1,kind:'detach',destination,snapshot})
+    .then(reply => { answered = true; return reply })
+  try {
+    // Observe the new checkpoint while the catalog lock still blocks the reply.
+    const deadline = performance.now() + 2500
+    while (active.index().revision === status.revision && performance.now() < deadline)
+      await new Promise(resolve => setTimeout(resolve,10))
+    assert.equal(active.index().revision,status.revision + 1)
+    assert.equal(answered,false)
+    assert.throws(() => contender.claim({games:[active.game]}),{code:'EBUSY'})
+  } finally { guard.close() }
+  const {result} = await answer
+  assert.equal(result.outcome,'committed')
+  assert.equal(result.shortcut.status,destination === 'home' ? 'cleared' : 'kept')
+  assert.deepEqual(f.catalog().target,destination === 'home' ? null : before.target)
+  assert.equal(f.catalog().nextOrder,before.nextOrder)
+  await active.close()
+  const reopened = await f.start(f.path,{direct:false,resume:true})
+  assert.equal(reopened.info.resume.frameNumber,42)
+})
 
 test('v2 launch records the exact first position only after a complete matching picture', async t => {
   const f = launchHome(t)

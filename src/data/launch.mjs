@@ -4,7 +4,7 @@ import {openSettingsV2} from './settings-writer.mjs'
 import {openSettings} from './settings.mjs'
 import {gameKey, peekCatalog, peekCatalogV2, readCatalog} from './library/catalog.mjs'
 import {verifyUnmigratedFence, verifyBarrier, checkLegacyInputs, legacyInputs} from './upgrade/legacy.mjs'
-import {reserveOrder, recordActivity, reserveOrderV2, recordActivityV2} from './library/activity.mjs'
+import {reserveOrder, recordActivity, reserveOrderV2, recordActivityV2, finishTargetV1, finishTargetV2} from './library/activity.mjs'
 import {repairLibrary as repair, rebuildRecents as rebuild} from './library/repair.mjs'
 import {readActivity, recordOpen, recordOpenV2} from './storage/activity.mjs'
 import {classifyIndexes, retryPublication} from './storage/index.mjs'
@@ -184,7 +184,7 @@ export async function prepareLaunch(lock, build, route, verify) {
       explanation:'Game saved. Recent games need repair. Reopen by file path.'}
     return result
   }
-  return {details, preferences, publish}
+  return {details, preferences, publish, finish:destination => finishTargetV1(lock, ticket, destination)}
 }
 
 // Called only by the v2 worker, after it owns this game. The host checks the
@@ -264,5 +264,5 @@ export async function prepareLaunchV2(lease, lock, positions, route, report) {
         explanation:'Game saved. Recent games need repair. Reopen by file path.'}
     }
   }
-  return {details,preferences,publish,ticket}
+  return {details, preferences, publish, finish:destination => finishTargetV2(lease, lock, ticket, destination)}
 }

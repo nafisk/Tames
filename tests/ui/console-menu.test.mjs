@@ -18,7 +18,7 @@ import {stageGeneration} from '../../src/data/storage/generation.mjs'
 import {checkpointIndex, initializeIndex, publishIndex} from '../../src/data/storage/index.mjs'
 import {gameKey, libraryEntry, peekCatalog, updateCatalog} from '../../src/data/library/catalog.mjs'
 import {isManagedCopy, managedRomPath, removeManagedRom, verifyManagedCopy} from '../../src/data/library/managed.mjs'
-import {clearTarget, removeGame, setTarget} from '../../src/data/library/activity.mjs'
+import {removeGame} from '../../src/data/library/activity.mjs'
 import {pastedPath} from '../../src/data/library/import.mjs'
 import {previewAdd} from '../../src/data/preview.mjs'
 import {browse} from '../../src/data/library/query.mjs'
@@ -386,12 +386,13 @@ test('Per-game sessions stay independent and Save & return home vs Save & detach
   }}
   const opts = {root: f.dir, pane: {epoch: 1}, view, audioSink: 'silent', scripted: true}
 
-  // Launch Riverbend, advance, close, and clearTarget (Save & return home behavior).
+  // Save and return home before the game owner releases its lock.
   const r1 = await openVerified({kind: 'play', id: 'gba:' + river.digest, flags: {}}, opts)
   assert.equal(r1.screen, 'game')
   const r1Step = await r1.runner.request('advance', {}, 120)
-  assert.equal((await r1.runner.close()).code, 0)
-  await clearTarget(f.dir, river.game)
+  const firstOrder = peekCatalog(f.dir).target.order
+  assert.equal((await r1.runner.close({destination:'home'})).code, 0)
+  assert.equal(peekCatalog(f.dir).cleared, firstOrder)
   assert.equal(peekCatalog(f.dir).target, null)
 
   // Plain auto-launch opens Home after Save & return home, while explicit --resume resumes Riverbend!
@@ -400,12 +401,13 @@ test('Per-game sessions stay independent and Save & return home vs Save & detach
   assert.equal(explicitResume.screen, 'ready')
   assert.equal(explicitResume.entry.game.digest, river.digest)
 
-  // Launch Night Circuit, advance, close, and setTarget (Save & detach behavior).
+  // Detaching keeps the original launch order.
   const n1 = await openVerified({kind: 'play', id: 'gba:' + night.digest, flags: {}}, opts)
   assert.equal(n1.screen, 'game')
   const n1Step = await n1.runner.request('advance', {}, 240)
+  const order = peekCatalog(f.dir).nextOrder
   assert.equal((await n1.runner.close()).code, 0)
-  await setTarget(f.dir, night.game)
+  assert.equal(peekCatalog(f.dir).nextOrder,order)
   assert.equal(peekCatalog(f.dir).target.key, gameKey(night.game))
 
   // Plain auto-launch reattaches directly to Night Circuit at its exact frame!

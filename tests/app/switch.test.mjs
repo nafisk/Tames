@@ -48,6 +48,19 @@ function fixture(t) {
     busy: game => assert.throws(() => lockGame(game,f.dir),{code:'EBUSY'})}
 }
 
+for (const destination of ['home','detach']) test('older exit on ' + destination + ' preserves the newer game', async t => {
+  const f = fixture(t)
+  const first = await f.open()
+  const second = await f.open(f.b)
+  const before = peekCatalog(f.dir)
+  assert.equal(before.target.key,gameKey(second.game))
+  assert.equal((await first.runner.close({destination})).code,0)
+  assert.equal(first.runner.receipt.shortcut.status,'stale')
+  assert.deepEqual(peekCatalog(f.dir),before)
+  await second.runner.close()
+  assert.deepEqual(peekCatalog(f.dir),before)
+})
+
 test('switch keeps both locks until presentation, commits the source and releases its core first', async t => {
   const f = fixture(t)
   const a = await f.open()

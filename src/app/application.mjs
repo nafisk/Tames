@@ -1,7 +1,6 @@
 import {home} from '../data/root.mjs'
 import {inspectAudio} from './probe.mjs'
 import {openMeasuredTerminal} from '../terminal/session.mjs'
-import {clearTarget, setTarget} from '../data/library/activity.mjs'
 import {openRunner as productionRunner,openVerified} from './controller.mjs'
 import {resolveLaunch,launchResolved} from './launch.mjs'
 import {switchGame} from './switch.mjs'
@@ -181,13 +180,10 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     if (next.screen==='recovery') return recover()
     show(undefined)
   }
-  async function finishReturnHome(current, {leaveWithoutSaving = false} = {}) {
+  async function finishReturnHome(current) {
     current.delivery.close()
-    let warning
-    if (!leaveWithoutSaving && !current.demo) {
-      try { await clearTarget(root, current.game) }
-      catch { warning = 'Game saved, but the launch shortcut could not be cleared.' }
-    }
+    const warning = current.runner.receipt?.shortcut?.status === 'library-failed'
+      ? 'Game saved, but the launch shortcut could not be cleared.' : undefined
     game = play = undefined
     returningHome = false
     focus = inputFocus({owner:'menu', resolve:() => undefined, source:pane.source})
@@ -206,11 +202,11 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     returningHome = true
     owner.setRunner(undefined)
     try {
-      const exit = await current.runner.close({leaveWithoutSaving})
+      const exit = await current.runner.close({leaveWithoutSaving, destination:'home'})
       if (exit.code !== 0 || (!leaveWithoutSaving && !current.runner.receipt)) {
         throw Object.assign(Error('Unconfirmed save.'), {type:'failure', action:'close'})
       }
-      await finishReturnHome(current, {leaveWithoutSaving})
+      await finishReturnHome(current)
     } catch (error) {
       if (!closing && error.type === 'failure' && error.action === 'close') {
         owner.setRunner(current.runner)
@@ -225,17 +221,12 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
   async function close({discard=false,leaveWithoutSaving=false}={}) {
     if (closing) return
     feedback?.cancel()
-    const current = game
     closing=true
     if (discard) owner.setRunner(undefined)
     const result=await owner.close({leaveWithoutSaving})
     if (!result.closed) {
       closing=false
       if (result.reason==='storage') await recover(await game.runner.request('status'))
-    } else if (result.saved && current && !current.demo && !discard && !leaveWithoutSaving) {
-      // Latest verified detach wins the automatic launch shortcut.
-      try { await setTarget(root, current.game) }
-      catch {}
     }
   }
   async function action(next) {

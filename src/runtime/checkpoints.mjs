@@ -54,7 +54,7 @@ export async function checkpointService(player, {root, game, session, onFailure,
     active = job
     const request = job.op === 'submit' ?
       {session, branch: state.branch, revision: state.revision, kind: job.kind,
-        sequence: job.sequence, snapshot: job.snapshot} : job.receipt
+        sequence: job.sequence, snapshot: job.snapshot, destination:job.destination} : job.receipt
     const transfer = new Set()
     for (const bytes of Object.values(job.keep ? {} : (job.snapshot?.payloads ?? {}))) {
       const buffer = bytes.buffer
@@ -190,7 +190,7 @@ export async function checkpointService(player, {root, game, session, onFailure,
     return result
   }
 
-  function save(kind, timing, keep = false) {
+  function save(kind, timing, keep = false, destination) {
     if (!['autosave', 'manual', 'barrier', 'switch', 'detach'].includes(kind) ||
         !presented || closing || failed || state.closed || state.paused ||
         (active && active.kind !== 'autosave') || (queued && queued.kind !== 'autosave'))
@@ -208,7 +208,7 @@ export async function checkpointService(player, {root, game, session, onFailure,
       onFailure?.(error)
       return Promise.reject(error)
     }
-    const job = {op: 'submit', id: ++serial, sequence: ++sequence, kind, snapshot, started, keep,
+    const job = {op: 'submit', id: ++serial, sequence: ++sequence, kind, snapshot, started, keep, destination,
       moment: snapshot && {frameNumber:timing.frameNumber, activeMs:timing.activeMs},
       reply: Promise.withResolvers()}
     if (active) {
@@ -336,6 +336,7 @@ export async function checkpointService(player, {root, game, session, onFailure,
   return Object.freeze({status, takeResume, save:(kind,timing) => save(kind,timing), automatic, close,
     get preparation() { return preparation },
     attach, activate, publish, preference, drain:() => whenIdle(), slots, recover, park: timing => save('manual',timing,true),
+    detach:(timing,destination) => save('detach', timing, false, destination),
     releaseCore() { player=undefined },
     retry: () => operation('retry'),
     resumeBranch: (receipt, timing) => operation('resume', receipt, timing?.activeMs)})

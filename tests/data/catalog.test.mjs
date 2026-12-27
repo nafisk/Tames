@@ -2,20 +2,22 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import {join} from 'node:path'
 import {test} from 'node:test'
+import {setImmediate as nextTurn} from 'node:timers/promises'
 import {storageFixture} from '../fixtures/storage.mjs'
 import {randomUUID} from 'node:crypto'
 import {consoleSorts, convertCatalogV1ToV2, decodeCatalogV1, decodeCatalogV2, emptyCatalogV2,
   encodeCatalogV1, encodeCatalogV2, libraryEntryV2, nextOrdinal, validateCatalogV2} from '../../src/data/library/catalog-records.mjs'
-import {gameKey, libraryEntry, peekCatalog, peekCatalogV2, readCatalog, readCatalogV2, repairCatalog,
-  repairCatalogV2, updateCatalog, updateCatalogV2} from '../../src/data/library/catalog.mjs'
+import {editCatalogV2, gameKey, guardedCatalogV2, libraryEntry, peekCatalog, peekCatalogV2, readCatalog,
+  readCatalogV2, repairCatalog, repairCatalogV2, updateCatalog, updateCatalogV2} from '../../src/data/library/catalog.mjs'
 import {rememberConsoleView, rememberLastPlayableSystem, resolveLastPlayableSystem} from '../../src/data/library/query.mjs'
 import {captureManagedProof, copyManagedRom, verifyManagedOwnership} from '../../src/data/library/managed.mjs'
 import {checksum} from '../../src/contracts/records.mjs'
 import {systemProfile} from '../../src/systems/profile.mjs'
 import {createRegistry, gbaDescriptor, systemDescriptor} from '../../src/systems/registry.mjs'
 import {expectedBuild} from '../../src/systems/mgba/compat.mjs'
-import {lockGame} from '../../src/data/lock.mjs'
-import {hideGame} from '../../src/data/library/activity.mjs'
+import {lockGame, lockGuard} from '../../src/data/lock.mjs'
+import {openWriter} from '../../src/data/upgrade/replay.mjs'
+import {finishTargetV2, hideGame, recordActivityV2, reserveOrderV2} from '../../src/data/library/activity.mjs'
 import {reserveLaunch, finishLaunch, reservePath, repairLibrary, rebuildRecents} from '../../src/data/launch.mjs'
 import {capture} from '../fixtures/records.mjs'
 import {checkpointIndex, initializeIndex, publishIndex} from '../../src/data/storage/index.mjs'
@@ -510,6 +512,100 @@ function gbaRom(variant = 0) {
 function gbaIdentity(rom) {
   return {system: 'gba', digest: checksum(rom)}
 }
+
+async function targetFixture(t, nextOrder = 10) {
+  const root = fs.realpathSync(storageFixture(t).dir)
+  fs.chmodSync(root, 0o700)
+  const lease = await openWriter(root)
+  t.after(() => lease.close())
+  const games = ['a', 'b', 'c'].map(game)
+  const {sessions} = lease.claim({games})
+  const path = identity => '/fixtures/' + identity.digest + '.gba'
+  await editCatalogV2(lease, catalog => {
+    catalog.nextOrder = nextOrder
+    catalog.entries = games.map((identity, i) =>
+      libraryEntryV2(identity, path(identity), catalog.revision + 1, {ordinal: i + 1}))
+  })
+  return {
+    lease, catalog: () => peekCatalogV2(root),
+    reserve(letter) {
+      const identity = game(letter)
+      return reserveOrderV2(lease, sessions.get(gameKey(identity)), {path: path(identity), direct: false})
+    },
+    publish: ticket => recordActivityV2(lease, sessions.get(ticket.key), ticket, 100),
+    finish: (ticket, destination) => finishTargetV2(lease, sessions.get(ticket.key), ticket, destination)
+  }
+}
+
+test('Home on A10 suppresses late order 9 but admits the already reserved B11', async t => {
+  const f = await targetFixture(t, 9)
+  const slow = await f.reserve('c')
+  const a = await f.reserve('a')
+  await f.publish(a)
+  const b = await f.reserve('b')
+  assert.deepEqual(f.catalog().target, {key: a.key, order: 10})
+  await f.finish(a, 'home')
+  assert.equal(f.catalog().cleared, 10)
+  assert.equal(f.catalog().target, null)
+  await f.finish(a, 'detach')
+  assert.equal(f.catalog().target, null)
+  await f.publish(slow)
+  assert.equal(f.catalog().entries.find(row => gameKey(row.game) === slow.key).activity.order, 9)
+  assert.equal(f.catalog().target, null)
+  await f.publish(b)
+  assert.deepEqual(f.catalog().target, {key: b.key, order: 11})
+})
+
+for (const newer of ['a', 'b']) {
+  test('late Home and detach from A10 preserve ' + newer.toUpperCase() + '11', async t => {
+    const f = await targetFixture(t)
+    const a = await f.reserve('a')
+    await f.publish(a)
+    const next = await f.reserve(newer)
+    await f.publish(next)
+    for (const destination of ['home', 'detach']) {
+      await f.finish(a, destination)
+      const {target, cleared, nextOrder} = f.catalog()
+      assert.deepEqual(target, {key: next.key, order: 11})
+      assert.equal(cleared, 0)
+      assert.equal(nextOrder, 12)
+    }
+  })
+}
+
+test('detach keeps or restores the original target without recording another play', async t => {
+  const f = await targetFixture(t)
+  const a = await f.reserve('a')
+  await f.publish(a)
+  const before = f.catalog()
+  for (const missing of [false, true]) {
+    if (missing) await editCatalogV2(f.lease, catalog => { catalog.target = null })
+    await f.finish(a, 'detach')
+    const after = f.catalog()
+    assert.deepEqual(after.target, {key: a.key, order: 10})
+    assert.equal(after.nextOrder, 11)
+    assert.deepEqual(after.entries, before.entries)
+  }
+})
+
+test('detach waiting for the catalog guard rechecks visibility after hide and re-add', async t => {
+  const f = await targetFixture(t)
+  const a = await f.reserve('a')
+  await f.publish(a)
+  await editCatalogV2(f.lease, catalog => { catalog.target = null })
+  const guard = lockGuard(f.lease, 'catalog')
+  const pending = f.finish(a, 'detach')
+  try {
+    assert.equal(await Promise.race([pending.then(() => 'finished'), nextTurn('waiting')]), 'waiting')
+    for (const hidden of [true, false]) guardedCatalogV2(guard, catalog => {
+      catalog.entries[0].hidden = hidden
+      catalog.entries[0].visibility = catalog.revision + 1
+    })
+  } finally { guard.close() }
+  await pending
+  assert.equal(f.catalog().target, null)
+  assert.equal(f.catalog().nextOrder, 11)
+})
 
 test('v2 catalog envelope round-trips all fields across revisions and keeps v1 format unchanged', async t => {
   const f = storageFixture(t)
