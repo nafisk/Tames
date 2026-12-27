@@ -3,7 +3,7 @@ import {dirname, join} from 'node:path'
 import {ownedGame} from '../lock.mjs'
 import {checkPrivateDirectory, readPrivate, renameExclusive, syncDirectory} from '../files.mjs'
 import {classifyIndexes, classifyIndexesV2, verifyReferences, verifyPositionsV2} from './index.mjs'
-import {decodePart, readerIds, verifyGeneration} from './read.mjs'
+import {decodePart, readerIds, retirementName, verifyGeneration} from './read.mjs'
 import {checksum, filenames, limits} from '../../contracts/records.mjs'
 import {decodeRecord} from './schema.mjs'
 
@@ -109,7 +109,7 @@ function prune(lock, classify) {
   for (const {name, id, hash, retired} of candidates) {
     if (!unchanged(lock, state, classify) || protectedIds(lock, state).has(id)) return result
     let dir = join(root, name)
-    const proof = '.retired-' + id + '-' + hash
+    const proof = retirementName({id,hash})
     if (!retired) {
       const destination = join(root, proof)
       renameExclusive(dir, destination)

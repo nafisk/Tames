@@ -27,14 +27,20 @@ export function readerIds(lock) {
   return new Set(Array.from(readers.get(lock) ?? [], pin => pin.id))
 }
 
+export function retirementName({id,hash}) {
+  return '.retired-' + id + '-' + hash
+}
+
 // Only bounded, privately owned pieces are recoverable. A changed manifest
 // can describe a different save, so its identity must still match if present.
-export function slotEvidence(lock, ref) {
+export function slotEvidence(lock, ref, mirrored = false) {
   ownedGame(lock)
   checkRef(ref)
   const root = join(lock.dir, 'generations')
   checkPrivateDirectory(root)
-  const dir = join(root, ref.id)
+  let dir = join(root, ref.id)
+  if (mirrored && !fs.lstatSync(dir, {throwIfNoEntry:false}))
+    dir = join(root, retirementName(ref))
   const files = new Map()
   if (!fs.lstatSync(dir, {throwIfNoEntry:false})) return files
   checkPrivateDirectory(dir)

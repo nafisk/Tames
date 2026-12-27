@@ -991,12 +991,32 @@ test('candidate adopts an orphan on a copy, saves in-game and reopens with the n
           const writer = saveWriterV2(lock,{positions})
           const result = await writer.submit({...writer.status(),kind:'manual',sequence:1,snapshot:changed})
           assert.equal(result.outcome,'committed')
+          assert.equal(result.cleanup,'complete')
         }
       } finally { player.close() }
     } finally { lease.close() }
   }
   assert.deepEqual(fs.readFileSync(original),f.moment.payloads.battery)
-  assert.deepEqual(fs.readFileSync(f.file('battery.srm')),f.moment.payloads.battery)
+  assert.deepEqual(readBackup(join(done.backup,'incoming')).battery,f.moment.payloads.battery)
+  assert.equal(fs.existsSync(f.file('battery.srm')),false)
+})
+
+test('v2 export reads the active save after resolving conflicting histories',async t => {
+  const f = await portableFixture(t)
+  const prior = join(f.lock.dir,'game.previous.json')
+  const previous = classifyIndexesV2(f.lock).previous.index
+  const newer = positionReader(v2NewerBuild,v2Compat)
+  const current = prepareGenerationV2({...f.moment,build:v2NewerBuild},false,f.game,newer)(f.lock)
+  const row = {fingerprint:fingerprintId(v2NewerBuild),current,previous:null}
+  const histories = [...previous.histories,row]
+  fs.writeFileSync(prior,indexV2Codec.encode({...previous,histories,automatic:'unresolved'}))
+  const owner = f.owner()
+  const {report,portable} = owner.inspect()
+  assert.equal(report.reason,'ready')
+  assert.equal(portable.kind,'checkpoint')
+  const copy = owner.exportSave({choice:portable,kind:'cartridge',destination:f.dest('copy'),confirmed:'export'})
+  assert.deepEqual(readBackup(copy.destination).battery,f.moment.payloads.battery)
+  assert.equal(classifyIndexesV2(f.lock).cleanable,false)
 })
 
 test('v2 a separate damaged manual slot leaves the complete clock checkpoint exportable',async t => {
@@ -1193,6 +1213,94 @@ test('v2 rejects a false first picture and a changed backup during paint',async 
     assert.deepEqual(classifyIndexesV2(f.lock).current.index,f.index)
     assert.equal(fs.existsSync(join(f.lock.dir,'transition.json')),false)
   }
+})
+
+for (const [operation,build] of [['adopt',expectedBuild],['import',expectedBuild],['adopt',candidateBuild]]) {
+  test(`v2 interrupted ${operation} from ABI ${build.abi} replays only on compatible builds`,async t => {
+    const f = await portableFixture(t)
+    if (operation === 'adopt') fs.unlinkSync(f.file('state.bin'))
+    const positions = positionReader(candidateBuild)
+    const owner = build === expectedBuild ? f.owner() : f.owner({positions,
+      trial:trialService(candidateTrial,undefined,undefined,createRegistry([loadCandidateAdapter().descriptor]))})
+    const choice = owner.inspect().portable
+    let input
+    if (operation === 'import') {
+      const copy = owner.exportSave({choice,kind:'cartridge',destination:f.dest('source'),confirmed:'export'})
+      input = owner.incoming(choice,copy.destination)
+    }
+    await owner.prepare({choice,input,destination:f.dest('copy'),confirmed:'trial'})
+    const fault = failSyncAfterPrimaryRename(t,f.lock)
+    try { assert.equal((await owner.adopt('adopt')).outcome,'uncertain') }
+    finally { fault.restore() }
+    assert.equal(fault.state.failed,true)
+    f.lease.close({abandon:true})
+    const lease = await openWriter(f.root)
+    try {
+      const [lock] = lease.claim({games:[f.game]}).sessions.values()
+      const committed = classifyIndexesV2(lock).current.index
+      assert.equal(committed.automatic.fingerprint,fingerprintId(build))
+      if (build === candidateBuild) {
+        const before = snapshot(lock.dir)
+        assert.throws(() => resolveTransitionV2(lock,undefined,f.positions),{code:'EINCOMPATIBLE'})
+        assert.deepEqual(snapshot(lock.dir),before)
+      }
+      const result = resolveTransitionV2(lock,undefined,positions)
+      assert.equal(result.operation,operation)
+      assert.equal(result.outcome,'completed')
+      assert.deepEqual(result.index,committed)
+      assert.deepEqual(classifyIndexesV2(lock).previous.index,operation === 'adopt' ? committed : f.index)
+      assert.equal(resolveTransitionV2(lock,undefined,positions).outcome,'none')
+    } finally { lease.close({abandon:true}) }
+  })
+}
+
+test('v2 adoption resumes after retiring the orphan with a damaged independent slot',async t => {
+  const f = await portableFixture(t)
+  const slot = prepareGenerationV2(f.moment,false,f.game,f.positions)(f.lock)
+  const other = positionReader(v2NewerBuild,v2Compat)
+  const legacy = prepareGenerationV2({...f.moment,build:v2NewerBuild},false,f.game,other)(f.lock)
+  const slots = f.index.slots.with(0,{ref:slot,name:'Damaged',locked:true})
+    .with(1,{ref:legacy,name:'Other build',locked:true})
+  publishIndexV2(f.lock,f.index,{...f.index,revision:f.index.revision+1,slots})
+  const damaged = join(f.lock.dir,'generations',slot.id,'state.bin')
+  fs.writeFileSync(damaged,'damaged')
+  fs.unlinkSync(f.file('state.bin'))
+  const owner = f.owner()
+  const choice = owner.inspect().portable
+  assert.equal(choice.orphan,true)
+  const destination = f.dest('archived')
+  await owner.prepare({choice,destination,confirmed:'trial'})
+  const journal = join(f.lock.dir,'transition.json')
+  const unlink = fs.unlinkSync
+  const cut = t.mock.method(fs,'unlinkSync',path => {
+    if (path === journal) throw Error('Interrupted before journal removal')
+    return unlink(path)
+  })
+  try { assert.equal((await owner.adopt('adopt')).outcome,'uncertain') }
+  finally { cut.mock.restore() }
+  const {id,hash} = f.index.automatic.ref
+  const battery = join(f.lock.dir,'generations','.retired-'+id+'-'+hash,'battery.srm')
+  assert.deepEqual(fs.readFileSync(battery),f.moment.payloads.battery)
+  f.lease.close({abandon:true})
+  const lease = await openWriter(f.root)
+  try {
+    const [lock] = lease.claim({games:[f.game]}).sessions.values()
+    const replay = () => resolveTransitionV2(lock,undefined,f.positions)
+    fs.writeFileSync(damaged,'different')
+    assert.throws(replay,/Damaged slot changed/)
+    fs.writeFileSync(damaged,'damaged')
+    fs.writeFileSync(battery,'changed')
+    assert.throws(replay)
+    assert.ok(fs.existsSync(journal))
+    fs.writeFileSync(battery,f.moment.payloads.battery)
+    const result = replay()
+    assert.equal(result.outcome,'completed')
+    assert.deepEqual(result.index.slots,slots)
+    assert.equal(fs.readFileSync(damaged,'utf8'),'damaged')
+    assert.deepEqual(readGeneration(lock,legacy).manifest.build,v2NewerBuild)
+    assert.deepEqual(readBackup(join(destination,'incoming')).battery,f.moment.payloads.battery)
+    assert.equal(replay().outcome,'none')
+  } finally { lease.close({abandon:true}) }
 })
 
 test('v2 interrupted adoption checks the orphan and the journal, then reopens exactly once',async t => {

@@ -323,14 +323,15 @@ export function portableSavesV2(lock, {positions, readRom, trial, aspect, presen
   function checked(shown, changing = false) {
     const state = classifyIndexesV2(lock)
     const index = state.current.index
-    if (!state.cleanable || !index.automatic.ref) throw Error('Inspect both save indexes.')
+    if (!state.writable || !index.automatic.ref) throw Error('Inspect both save indexes.')
     const rom = readRom()
     checkGame(profileFor(game.system).identify(rom), game)
     const romId = crc32(rom)
     const {ref} = index.automatic
     const orphan = !exists(join(lock.dir, 'generations', ref.id, filenames.state))
+    if ((orphan || changing) && !state.cleanable) throw Error('Inspect both save indexes.')
     if (orphan || changing)
-      verifyPortablePositionsV2(lock, positions, [index,state.previous.index], romId, orphan ? ref : undefined)
+      verifyPortablePositionsV2(lock, state, positions, {romId, orphan:orphan ? ref : undefined})
     const data = orphan ? adoptionSourceV2(lock,positions,ref) : positions.read(lock.dir,index)
     if (!data?.manifest) throw Error('Unknown cartridge evidence.')
     if (!orphan) {

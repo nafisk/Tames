@@ -313,38 +313,28 @@ export function checkSavePicture(frame) {
     if (frame[i] !== 255) throw Error('Invalid checkpoint picture.')
 }
 
-// A portable operation checks every use, including pins found only in the
-// previous copy. Only the active history may lack its exact state file.
-export function verifyPortablePositionsV2(lock, positions, indexes, romId, orphan) {
-  const checked = new Map()
-  for (const index of indexes) if (index) references(index, (ref, fingerprint, slot, current) => {
-    if (!ref) return
-    if (orphan && ref.id === orphan.id) {
-      if (!current || !isDeepStrictEqual(index.automatic.ref, orphan) ||
-          ref.hash !== orphan.hash || readerIds(lock).has(ref.id))
-        throw Error('The missing checkpoint is still protected.')
-      const files = slotEvidence(lock, ref)
-      if (files.has('state.bin') || files.has('clock.bin')) throw Error('Unexpected cartridge contents.')
-      const manifest = decodeRecord(files.get('manifest.json'), 'manifest', ownedGame(lock), ref.id)
-      positions.route(index, manifest, fingerprint)
-      if (manifest.clock !== 'none' || !['sram','eeprom','flash'].includes(manifest.cartridge))
-        throw Error('Unverified cartridge.')
-      decodePart(files.get('battery.srm'), manifest, 'battery')
-      if (files.has('frame.bin')) checkSavePicture(decodePart(files.get('frame.bin'), manifest, 'frame'))
-      return
-    }
-    if (!checked.has(ref.id)) {
-      const data = readGeneration(lock, ref)
-      const {source} = positions.check(index, data, fingerprint)
-      if (data.payloads.state.readUInt32LE(8) !== romId) throw Error('Wrong checkpoint game.')
-      checkSavePicture(data.payloads.frame)
-      checked.set(ref.id, {source, hash:ref.hash})
-    }
-    const item = checked.get(ref.id)
-    if (item.hash !== ref.hash || (fingerprint && item.source !== fingerprint))
-      throw Error('Conflicting portable save references.')
-  })
-  lock.assertHeld()
+// Only the active cartridge may be missing its state. Never relax the
+// checks for another use of its bytes, even in the previous index.
+function verifyOrphan(lock, index, ref, fingerprint, current, {positions,orphan,mirrored}) {
+  if (!current || !isDeepStrictEqual(index.automatic.ref, orphan) ||
+      ref.hash !== orphan.hash || readerIds(lock).has(ref.id))
+    throw Error('The missing checkpoint is still protected.')
+  const files = slotEvidence(lock, ref, mirrored)
+  if (files.has('state.bin') || files.has('clock.bin')) throw Error('Unexpected cartridge contents.')
+  const manifest = decodeRecord(files.get('manifest.json'), 'manifest', ownedGame(lock), ref.id)
+  positions.route(index, manifest, fingerprint)
+  if (manifest.clock !== 'none' || !['sram','eeprom','flash'].includes(manifest.cartridge))
+    throw Error('Unverified cartridge.')
+  decodePart(files.get('battery.srm'), manifest, 'battery')
+  if (files.has('frame.bin')) checkSavePicture(decodePart(files.get('frame.bin'), manifest, 'frame'))
+}
+
+export function verifyPortablePositionsV2(lock, state, positions, {romId, orphan},
+    before = state.current.index, after = before, expected) {
+  const mirrored = !!orphan && before.revision + 1 === after.revision &&
+    isDeepStrictEqual(state.current.index,after) && isDeepStrictEqual(state.previous.index,after)
+  return verifyUses(lock, state, before, after, state.previous.index, expected, undefined,
+    {positions,romId,orphan,mirrored})
 }
 
 export function verifyReferences(lock, index) {
@@ -367,12 +357,18 @@ export function verifyReferences(lock, index) {
 // shared use, unverified new reference or a change to its saved metadata.
 export function verifyPositionsV2(lock, state, before = state.current.index, after = before,
     previous = state.previous.index, expected, recovery) {
+  return verifyUses(lock, state, before, after, previous, expected, recovery)
+}
+
+function verifyUses(lock, state, before, after, previous, expected, recovery, portable) {
   const uses = new Map()
   const leased = readerIds(lock)
   for (const index of new Set([previous, before, after])) {
     if (!index) continue
-    references(index, (ref, fingerprint, slot) => {
+    references(index, (ref, fingerprint, slot, current) => {
       if (!ref) return
+      if (ref.id === portable?.orphan?.id)
+        return verifyOrphan(lock, index, ref, fingerprint, current, portable)
       const use = uses.get(ref.id) ?? {ref, slot}
       if (use.ref.hash !== ref.hash || (fingerprint && use.fingerprint && fingerprint !== use.fingerprint))
         throw Error('Conflicting save references.')
@@ -383,9 +379,10 @@ export function verifyPositionsV2(lock, state, before = state.current.index, aft
   }
   const damaged = new Map()
   for (const {ref, fingerprint, slot} of uses.values()) {
+    let data
     try {
-      const {manifest} = readGeneration(lock, ref)
-      if (fingerprint && fingerprintId(manifest.build) !== fingerprint)
+      data = readGeneration(lock, ref)
+      if (fingerprint && fingerprintId(data.manifest.build) !== fingerprint)
         throw Error('Checkpoint belongs to another emulator build')
     } catch (error) {
       if (slot === undefined || leased.has(ref.id) || before.version !== 2 || !before.revision ||
@@ -395,6 +392,11 @@ export function verifyPositionsV2(lock, state, before = state.current.index, aft
           (error.code && error.code !== 'ENOENT' && !error.code.startsWith('Z_'))) throw error
       const files = slotEvidence(lock, ref)
       damaged.set(ref.id, Array.from(files, ([name,bytes]) => [name,checksum(bytes)]))
+      continue
+    }
+    if (portable) {
+      if (data.payloads.state.readUInt32LE(8) !== portable.romId) throw Error('Wrong checkpoint game.')
+      checkSavePicture(data.payloads.frame)
     }
   }
   if (expected && !isDeepStrictEqual(expected, damaged)) throw Error('Damaged slot changed during publication.')
