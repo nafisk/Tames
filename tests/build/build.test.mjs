@@ -267,3 +267,15 @@ test('build-core.sh --candidate stages ABI 4 in .native/candidate while preservi
   fs.chmodSync(stage, 0o700)
   await assert.rejects(inspectCandidateStage(stage.split('/').at(-1)), /incompatible/)
 })
+
+test('only the live ABI 3 bridge keeps the original sound and volume API', () => {
+  const inspect = file => execFileSync('nm',['-gU',join(import.meta.dirname,'../../.native',file)],
+    {encoding:'utf8'})
+  const live = inspect('bridge.dylib'), sound = inspect('candidate/audio.dylib')
+  assert.match(live,/ _gba_volume$/m)
+  assert.match(live,/ _sound_start$/m)
+  assert.doesNotMatch(live,/ _sound_build$/m)
+  assert.doesNotMatch(inspect('candidate/bridge.dylib'),/ _(sound_|gba_volume)/)
+  assert.match(sound,/ _sound_build$/m)
+  assert.doesNotMatch(sound,/ _gba_/)
+})

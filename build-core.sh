@@ -8,7 +8,7 @@ mkdir -p .native
 export SDKROOT="${SDKROOT:-$(xcrun --sdk macosx --show-sdk-path)}"
 if [ "${1-}" = --candidate ]; then
   test ! -L .native/candidate || { echo 'Use a local .native/candidate directory.' >&2; exit 1; }
-  mkdir -p .native/candidate
+  node scripts/build.mjs --audio
   stage=$(mktemp -d "$PWD/.native/candidate/build.XXXXXXXX")
   trap 'rm -rf -- "$stage"' EXIT
   trap 'exit 1' INT TERM HUP

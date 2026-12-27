@@ -1,3 +1,4 @@
+import {audioFiles, audioOptions, expectedAudioBuild} from '../src/systems/audio-compat.mjs'
 import {createHash} from 'node:crypto'
 import {lstatSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
@@ -48,6 +49,15 @@ function checked(files, expectedPin = abi3Inputs, frameworks = bridgeFrameworks,
 function readSource(path) {
   if (!lstatSync(path).isFile()) throw Error('Expected a regular native source file')
   return readFileSync(path)
+}
+
+export function audioInputs(stage) {
+  const files = {}
+  for (const [name, path] of Object.entries(audioFiles))
+    files[name] = readSource(stage ? join(stage, name) : join(root, path))
+  if (inputDigest({...files, 'audio.options': JSON.stringify(audioOptions)}) !== expectedAudioBuild.inputs)
+    throw Error('Unexpected audio fingerprint.')
+  return files
 }
 
 export function verifyNativeInputs(source = root, paths = abi3Files) {
@@ -109,8 +119,10 @@ export function verifyInputs(root) {
 }
 
 if (import.meta.main) {
-  if (process.argv[2] === '--candidate' && process.argv.length === 3) verifyCandidateInputs()
-  else if (process.argv.length === 2) {
+  if (process.argv[2] === '--candidate' && process.argv.length === 3) {
+    audioInputs()
+    verifyCandidateInputs()
+  } else if (process.argv.length === 2) {
     verifyNativeInputs()
     verifyCandidateInputs()
   } else throw Error('Unexpected inputs check argument.')

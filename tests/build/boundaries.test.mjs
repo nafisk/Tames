@@ -21,6 +21,15 @@ test('the product has exactly three entry points into native code', () => {
   assert.ok(graph.get('src/app/view-channel.mjs').some(edge =>
     edge.kind === 'fork' && edge.to === 'src/terminal/view/view.mjs'))
   assert.ok(graph.get('terminal.mjs').some(edge => edge.kind === 'exec'))
+  const sound = 'src/systems/audio.mjs'
+  assert.deepEqual([...graph].filter(([,edges]) => edges.some(e => e.to === sound))
+    .map(([file]) => file), ['src/app/probe.mjs'])
+  for (const [file,source] of [
+    ['src/app/probe.mjs',"import '../systems/audio.mjs'"],
+    ['src/app/app.mjs',"await import('../systems/audio.mjs')"],
+    ['src/runtime/trial.mjs',"await import('../systems/audio.mjs')"],
+    ['src/runtime/runner-entry.mjs',"await import('../systems/audio.mjs')"]
+  ]) assert.throws(() => check({[file]:source,[sound]:''}),/sound loader/)
   const starterImports = [...graph].filter(([,edges]) => edges.some(e => e.to === 'starters/registry.mjs'))
   assert.equal(starterImports.length,recordedStep < 101 ? 4 : 0)
 })

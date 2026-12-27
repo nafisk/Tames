@@ -1,10 +1,11 @@
+import {audioOptions, expectedAudioBuild} from '../src/systems/audio-compat.mjs'
 import fs from 'node:fs'
 import {execFileSync} from 'node:child_process'
-import {join} from 'node:path'
+import {basename, join} from 'node:path'
 import {checksum, fingerprintId} from '../src/contracts/records.mjs'
 import {bridgeFlags, bridgeFrameworks, candidateBuild, candidateFrameworks, cmakeOptions,
   expectedBuild, patchBattery, patchRestore} from '../src/systems/mgba/compat.mjs'
-import {stageCandidateInputs, stageNativeInputs, verifyCandidateInputs, verifyNativeInputs,
+import {audioInputs, stageCandidateInputs, stageNativeInputs, verifyCandidateInputs, verifyNativeInputs,
   verifyStagedCandidateInputs, verifyStagedInputs} from './inputs.mjs'
 
 const targets = Object.freeze({
@@ -102,7 +103,62 @@ export function prepareCandidateCore(source, stage, native) {
   prepareTarget('candidate', source, stage, native)
 }
 
+// Build and check sound independently of any emulator archive or output device.
+export function prepareAudio() {
+  const native = join(import.meta.dirname, '../.native')
+  if (!fs.lstatSync(native, {throwIfNoEntry: false})) fs.mkdirSync(native, {mode: 0o700})
+  const parent = fs.lstatSync(native)
+  if (!parent.isDirectory() || parent.uid !== process.getuid() || (parent.mode & 0o022) ||
+      fs.realpathSync(native) !== native) throw Error('Unsafe native directory.')
+  const candidate = join(native, 'candidate')
+  if (!fs.lstatSync(candidate, {throwIfNoEntry: false})) fs.mkdirSync(candidate, {mode: 0o700})
+  const st = fs.lstatSync(candidate)
+  if (!st.isDirectory() || st.uid !== process.getuid() || (st.mode & 0o077) ||
+      fs.realpathSync(candidate) !== candidate) throw Error('Unsafe audio directory.')
+  const stage = fs.mkdtempSync(join(candidate, 'build.ab'))
+  try {
+    for (const [name, bytes] of Object.entries(audioInputs()))
+      fs.writeFileSync(join(stage, name), bytes, {flag: 'wx'})
+    const cc = args => execFileSync('cc', args, {cwd: stage, stdio: 'inherit'})
+    cc([...audioOptions.probe, 'audio-probe.c', '-o', 'audio-probe'])
+    cc([...audioOptions.library, '-DTAMES_AUDIO_INPUTS=' + JSON.stringify(expectedAudioBuild.inputs),
+      'audio-build.c', 'sound.c', '-o', 'audio.dylib'])
+    audioInputs(stage)
+    const probe = join(stage, 'audio-probe')
+    const stat = fs.lstatSync(probe)
+    if (!stat.isFile() || stat.uid !== process.getuid() || stat.nlink !== 1 ||
+        (stat.mode & 0o022) || !(stat.mode & 0o100) || fs.realpathSync(probe) !== probe)
+      throw Error('Invalid staged audio probe.')
+    // A Core Audio query can fail even for a good build. Inspect the binary offline.
+    const symbols = execFileSync('nm', ['-arch', 'arm64', '-g', probe], {encoding: 'utf8'})
+    if (!/ T _main$/m.test(symbols) || !/ U _AudioObjectGetPropertyData$/m.test(symbols))
+      throw Error('Invalid staged audio probe.')
+    const result = execFileSync(process.execPath, ['--experimental-ffi', '--input-type=module', '-e',
+      "import {inspectAudioStage} from './src/app/probe.mjs'; " +
+      "process.stdout.write(JSON.stringify(await inspectAudioStage(process.argv[1])))",
+      basename(stage)], {cwd: join(import.meta.dirname, '..'), timeout: 5000, encoding: 'utf8'})
+    if (result !== JSON.stringify(expectedAudioBuild)) throw Error('Invalid audio build report.')
+
+    // On a failed library rename restore the old probe or undo its first install.
+    const target = join(candidate, 'audio-probe')
+    const backup = join(stage, 'previous-probe')
+    const previous = fs.lstatSync(target, {throwIfNoEntry: false})
+    if (previous) fs.linkSync(target, backup)
+    fs.renameSync(probe, target)
+    try {
+      fs.renameSync(join(stage, 'audio.dylib'), join(candidate, 'audio.dylib'))
+    } catch (error) {
+      if (previous) fs.renameSync(backup, target)
+      else fs.unlinkSync(target)
+      throw error
+    }
+  } finally {
+    fs.rmSync(stage, {force: true, recursive: true})
+  }
+}
+
 if (import.meta.main) {
-  if (process.argv[2] === '--candidate') prepareCandidateCore(...process.argv.slice(3))
+  if (process.argv[2] === '--audio') prepareAudio()
+  else if (process.argv[2] === '--candidate') prepareCandidateCore(...process.argv.slice(3))
   else prepareCore(...process.argv.slice(2))
 }
