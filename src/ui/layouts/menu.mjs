@@ -129,7 +129,11 @@ export function menuLayout(model, surface, footer) {
 
   for (const {label, action, meter, disabled, accent, room, current, y} of visible) {
     if (current) {
-      if (model.compactAction) {
+      if (model.catalog && disabled) {
+        put(left + 1, y, '▸', 'selected')
+        put(left + 3, y, label, 'selected', room)
+        put(left + size - 1 - width(action), y, action, 'muted')
+      } else if (model.compactAction) {
         put(left, y, '▸', 'selected', 2)
         put(left + 2, y, label, 'selected', size - 2)
       } else {

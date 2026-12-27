@@ -1,3 +1,5 @@
+import {consoleDrawings} from './console-art.mjs'
+
 // The original Tames pixel artwork, drawn into native-size pixel buffers.
 // Keep all artwork local and independent of game files and emulation.
 const BG = 0xff0e171e
@@ -74,7 +76,6 @@ function vista(){
   pine(9,59,36,'#12162c');pine(24,64,24,'#12162c');pine(89,63,34,'#12162c')
   return canvas
 }
-const mountain=vista()
 
 function handheld(){
   const {canvas,rect,dot,rnd,oval,line,bevel,gleam}=drawing(230,164)
@@ -130,7 +131,6 @@ function handheld(){
   for(let j=0;j<2;j++){let y=91+j*7;bevel(44,y,10,5,2,'#c8bdff');bevel(44,y-1,10,5,2,'#514884');bevel(45,y-1,8,3,1,'#30304e');rect(46,y-1,6,1,'#8279b7')}
   return canvas
 }
-const consoleArt=handheld()
 
 function riverbend(){
   const {canvas,rect:box,dot,rnd,oval,line,sprite,bevel,gleam}=drawing(240,160,33712)
@@ -296,11 +296,10 @@ function riverbend(){
   bush(74,160);bush(115,159);flowers(90,123,4)
   return canvas
 }
-const ground=riverbend()
 
 function traveler(x=116,y=97,alone=false){
   const {canvas,blit,oval,sprite}=drawing(240,160)
-  if(!alone)blit(ground,0,0)
+  if(!alone)blit(riverbend(),0,0)
   if(!alone)oval(x,y+1,10,2,'#c58e61')
   sprite(x-11,y-22,{
     k:'#242638',h:'#703b3b',r:'#e34636',o:'#ff7b32',a:'#ffb947',s:'#ffe47a',w:'#fff8da',n:'#fe995a',
@@ -332,12 +331,13 @@ function traveler(x=116,y=97,alone=false){
   '.....kkkkkk.kkkkkk.....'])
   return canvas
 }
-const field=traveler()
-const hero=drawing(23,24)
-hero.blit(traveler(11,22,true),0,0)
-const unit=drawing(230,164)
-unit.blit(consoleArt,0,0)
-unit.blit(field,67,43,96,64)
+
+function gba(){
+  const unit=drawing(230,164)
+  unit.blit(handheld(),0,0)
+  unit.blit(homeArt.river,67,43,96,64)
+  return unit.canvas
+}
 
 function beacon(){
   const {canvas,rnd,rect,oval,dot,line,gleam}=drawing(160,144,531)
@@ -375,7 +375,7 @@ function highPass(){
   const {canvas,blit,rect,line,oval,dot,rnd}=drawing(160,144)
   rect(0,0,160,144,'#2f2f76')
   for(let j=0;j<24;j++)dot(rnd(160),rnd(23),'#e0b8e5')
-  blit(mountain,0,18,160,107);rect(0,125,160,19,'#181933')
+  blit(vista(),0,18,160,107);rect(0,125,160,19,'#181933')
   for(let x=0;x<160;x++)rect(x,131+Math.sin(x*.08)*7+rnd(3),1,25,'#101528')
   for(let i=0;i<7;i++){rect(1+i*6,62-Math.floor(i*.6),4,1,'#ecd5b1');dot(i*6,63-Math.floor(i*.6),'#f9dfbb')}
   oval(61,54,14,5,'#322249');oval(63,53,12,4,'#e2464b')
@@ -548,25 +548,27 @@ function brandLockup(wordmark, tag) {
   return lockup.canvas
 }
 
-const wordmark = logo()
-const tagline = subtitleArt()
-const banner = brandLockup(wordmark, tagline)
-const gbcUnit = upright(true, highPass())
-const gbUnit = upright(false, beacon())
-const nightArt = night()
-const cartGba = cart('GBA')
+// Fetching the banner or the three visible cards never draws the rest of
+// the catalog. Keep a stable bitmap identity when a card comes back.
+const painters = {
+  logo, tagline:subtitleArt, banner:() => brandLockup(homeArt.logo, homeArt.tagline),
+  gba, gbc:() => upright(true,highPass()), gb:() => upright(false,beacon()),
+  river:traveler, night, cartGBA:() => cart('GBA'),
+  traveler() {
+    const hero = drawing(23,24)
+    hero.blit(traveler(11,22,true),0,0)
+    return hero.canvas
+  }
+}
 
 export const homeArt = {
-  logo: Object.assign(wordmark, {id: 'logo'}),
-  tagline: Object.assign(tagline, {id: 'tagline'}),
-  banner: Object.assign(banner, {id: 'banner'}),
-  handheld: Object.assign(unit.canvas, {id: 'gba'}),
-  gba: Object.assign(unit.canvas, {id: 'gba'}),
-  gbc: Object.assign(gbcUnit, {id: 'gbc'}),
-  gb: Object.assign(gbUnit, {id: 'gb'}),
-  traveler: Object.assign(hero.canvas, {id: 'traveler'}),
-  river: Object.assign(field, {id: 'river'}),
-  night: Object.assign(nightArt, {id: 'night'}),
-  cartridge: Object.assign(cartGba, {id: 'cartGBA'}),
-  cartGBA: Object.assign(cartGba, {id: 'cartGBA'})
+  get handheld() { return this.gba },
+  get cartridge() { return this.cartGBA }
 }
+for (const [id,paint] of Object.entries({...painters,...consoleDrawings})) {
+  let image
+  Object.defineProperty(homeArt,id,{enumerable:true, get() {
+    return image ??= Object.assign(consoleDrawings[id] ? paint(drawing) : paint(), {id})
+  }})
+}
+Object.freeze(homeArt)

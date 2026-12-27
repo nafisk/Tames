@@ -10,6 +10,7 @@ import {loadPreview, previewSelection as preview, previewTag} from '../data/prev
 import {repairLibrary as repair} from '../data/launch.mjs'
 import {resolveLaunch} from './launch.mjs'
 import {inspectBuild} from './probe.mjs'
+import {systems} from '../systems/registry.mjs'
 import {reconcileLibrary} from './reconcile.mjs'
 import {openVerified} from './controller.mjs'
 import {homeMenu, homeShortcuts, repairMenu} from '../ui/screens/home.mjs'
@@ -104,8 +105,21 @@ export function libraryActions({resolve = resolveLaunch, exists = existsSync, pe
   function consoleMenu({root = home, ...options} = {}) {
     let catalog
     try { catalog = peekCatalog(root) } catch { catalog = null }
+    if (guidance) return consolePicker(catalog, options)
     const gbaCount = catalog ? rows(catalog, {system:'gba', includeStarters:true, root}).rows.length : 2
     return consoles({...options, gbaCount})
+  }
+
+  async function consolePicker(catalog, options) {
+    const profiles = new Map()
+    for (const {id} of systems) {
+      let status
+      try { status = options.runner ? 'ready' : (await inspectCore({system:id})).status }
+      catch { status = 'failed' }
+      const count = catalog?.entries.filter(row => !row.hidden && row.game.system === id).length ?? 0
+      profiles.set(id,{count, repair:status === 'ready' ? undefined : guidance.emulator(status)})
+    }
+    return consoles({...options, profiles})
   }
 
   function picker(mode, options = {}) {

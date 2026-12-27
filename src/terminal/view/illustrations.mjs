@@ -4,18 +4,26 @@ import {imageBudget, imageBytes} from '../video.mjs'
 
 // Preserve the bitmap's physical aspect, including at fractional zoom.
 // Supports optional horizontal/vertical alignment so brand lockups stay flush.
-export function imageBox(image,area,pane) {
+export function imageBox(image,area,pane,limit = Infinity) {
   const cw = pane.pixels.width/pane.columns, ch = pane.pixels.height/pane.rows
   const ratio = (image.aspect ?? image.width/image.height)*ch/cw
-  const width = Math.min(area.width,Math.max(1,Math.round(area.height*ratio)))
-  const height = Math.min(area.height,Math.max(1,Math.round(width/ratio)))
+  let width, height, size
+  // Each card keeps the same budget as its neighbors change. Sixel can
+  // require a smaller cell rectangle even when the pane has ample room.
+  for (let rows = area.height; ; rows = height - 1) {
+    width = Math.min(area.width,Math.max(1,Math.round(rows*ratio)))
+    height = Math.min(rows,Math.max(1,Math.round(width/ratio)))
+    size = {width:Math.round(width*cw),height:Math.round(height*ch)}
+    if (limit === Infinity || imageBytes(pane.protocol,size.width,size.height) <= limit) break
+    if (height <= 3 || !Number.isSafeInteger(height)) return null
+  }
   const left = area.align === 'left' ? area.x
     : area.align === 'right' ? area.x + (area.width - width)
     : area.x + Math.floor((area.width - width) / 2)
   const top = area.valign === 'top' ? area.y
     : area.valign === 'bottom' ? area.y + (area.height - height)
     : area.y + Math.floor((area.height - height) / 2)
-  return {left,top,width,height,size:{width:Math.round(width*cw),height:Math.round(height*ch)}}
+  return {left,top,width,height,size}
 }
 
 function createImage(renderer, image, bounds, size, smooth, protocol) {
@@ -82,7 +90,9 @@ export function illustrations(renderer) {
       const key = area.image ?? id
       const image = key === 'frame' ? frame : catalog[key]
       if (!image) return false
-      const {size, ...bounds} = imageBox(image, area, pane)
+      const box = imageBox(image, area, pane, area.card ? budget.available / art.length : Infinity)
+      if (!box) return false
+      const {size, ...bounds} = box
       bytes += imageBytes(protocol, size.width, size.height)
       if (bytes > budget.available) return false
       const smooth = !!(area.smooth ?? image.smooth) && size.width > image.width && size.height > image.height
