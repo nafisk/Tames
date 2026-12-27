@@ -7,6 +7,9 @@ import {openDiagnosticGame} from '../../src/runtime/runner-entry.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
 
 const settings = process.argv.includes('--settings')
+const candidate = process.argv.includes('--candidate')
+if (candidate && (!process.argv.includes('--play') || settings || process.argv.includes('--stall')))
+  throw Error('Use --candidate with --play.')
 if (settings || process.argv.includes('--stall')) {
   const {execFileSync}=await import('node:child_process')
   const {fileURLToPath}=await import('node:url')
@@ -18,7 +21,7 @@ if (settings || process.argv.includes('--stall')) {
   execFileSync('python3',args,{stdio:'inherit'})
 } else if (process.argv.includes('--play')) {
   const {measurePlay}=await import('./timing.mjs')
-  await measurePlay()
+  await measurePlay({candidate})
 } else await preparation()
 
 async function preparation() {

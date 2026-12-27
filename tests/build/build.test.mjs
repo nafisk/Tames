@@ -12,6 +12,64 @@ import {verifyCache} from '../../scripts/build.mjs'
 import {boundaryIdentity, checksum, fingerprintId} from '../../src/contracts/records.mjs'
 import {cartridgeRom, cartridges, clockRom} from '../fixtures/cartridges.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
+import {countResults, suiteInventory} from '../../scripts/suites.mjs'
+import {hardware, installed, playWindows, staged} from '../../scripts/acceptance.mjs'
+
+test('release counts require every selected file and a matching complete total', t => {
+  const {root,env} = storageFixture(t)
+  const source = join(import.meta.dirname,'../..')
+  const run = (...files) => execFileSync(process.execPath,
+    ['--test','--test-reporter=./scripts/suites.mjs',...files],
+    {cwd:source,env,encoding:'utf8'}).trim()
+  const paths = ['one','two'].map(name => join(fs.realpathSync(root), name+'.mjs'))
+  const script = "import {test} from 'node:test'\ntest('ok',()=>{})\n"
+  for (const path of paths) fs.writeFileSync(path,script)
+  const output = run(...paths)
+  const files = output.split('\n').map(line => JSON.parse(line).file).filter(Boolean)
+  assert.equal(files.length,2)
+  assert.equal(countResults(files,output),2)
+  assert.throws(()=>countResults(files,run(paths[0])),/Incomplete/)
+  assert.throws(()=>countResults(files,output+'\n'+output),/Incomplete/)
+  assert.throws(()=>countResults(files,output.slice(0,output.lastIndexOf('\n'))),/Incomplete/)
+  fs.appendFileSync(paths[1],"test.skip('not exercised',()=>{})\n")
+  assert.throws(()=>countResults(files,run(...paths)),/Incomplete/)
+})
+
+test('new runner homes cannot race the legacy player in a parallel test', () => {
+  const {serial} = suiteInventory()
+  for (const path of ['tests/build/boundaries.test.mjs','tests/runtime/sound.test.mjs'])
+    assert.ok(serial.includes(path))
+})
+
+test('release selects every terminal variant and keeps hardware manual', () => {
+  const commands = group => group.map(args => args.slice(2).join(' ').split('/').at(-1)).sort()
+  assert.deepEqual(commands(installed),[
+    'kitty-pty.py','host-pty.py','pane-pty.py','pane-pty.py --home','pane-pty.py --library',
+    'matrix-pty.py','library-pty.py','candidate-pty.py','upgrade-pty.py','settings-pty.py',
+    'measure.mjs --stall','measure.mjs --play'
+  ].sort())
+  assert.deepEqual(commands(staged),[
+    'pane-pty.py --candidate-focus','matrix-pty.py --candidate-focus','candidate-pty.py --menus',
+    'library-pty.py --picker','settings-pty.py --candidate','import-pty.py','phase-0.mjs',
+    'measure.mjs --play --candidate'
+  ].sort())
+  assert.deepEqual(hardware.map(args => args.join(' ')).sort(),[
+    'python3 -B tests/fixtures/matrix-pty.py --live','node --experimental-ffi tools/checks/measure.mjs --stall --device',
+    '.native/check-pcm --device','npm run test:audio','caffeinate -i npm run test:audio -- --endurance'
+  ].sort())
+})
+
+test('release timing checks both speeds against a separate clock', () => {
+  const samples = fps => [1,4].map(speed => JSON.stringify({abi:4,speed,elapsed:60000,active:60000,
+    frames:Math.round(60*speed*fps)})).join('\n')
+  assert.equal(playWindows(samples(59.73),121000,4).length,2)
+  assert.throws(()=>playWindows(samples(59.73),121000,3),/ABI/)
+  assert.throws(()=>playWindows(samples(50),121000,4),/rate/)
+  const drifting = samples(59.2).replaceAll('"elapsed":60000','"elapsed":60500')
+  assert.throws(()=>playWindows(drifting,122000,4),/rate/)
+  assert.throws(()=>playWindows(samples(59.73),119000,4),/wall time/)
+  assert.throws(()=>playWindows(samples(59.73).split('\n')[0],121000,4),/window/)
+})
 
 function checkpoint() {
   const instance = openGame(testRom())

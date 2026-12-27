@@ -11,6 +11,18 @@ import {keypadRom, keypadLog} from '../fixtures/keypad.mjs'
 import {lockGame} from '../../src/data/lock.mjs'
 import {initializeIndex} from '../../src/data/storage/index.mjs'
 import {readGeneration} from '../../src/data/storage/generation.mjs'
+import {candidateBuild,expectedBuild} from '../../src/systems/mgba/compat.mjs'
+import {verifyReportedTiming} from '../../tools/checks/timing.mjs'
+
+test('a core reporting a wrong video mode, audio rate or build fails before timing begins', () => {
+  for (const build of [expectedBuild,candidateBuild]) {
+    const info = {system:'gba',build,width:240,height:160,aspect:1.5,fps:59.7275,sampleRate:65536,channels:2}
+    verifyReportedTiming(info,build)
+    for (const fault of [{fps:50},{aspect:4/3},{width:160},{height:144},{sampleRate:48000},{channels:1},
+      {build:build===candidateBuild ? expectedBuild : candidateBuild}])
+      assert.throws(()=>verifyReportedTiming({...info,...fault},build))
+  }
+})
 
 test('the native writer agrees with all bytes read from a physical PTY including teardown', t => {
   const f = storageFixture(t)

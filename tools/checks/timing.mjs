@@ -5,12 +5,24 @@ import fs from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
-import {openRunner,openView} from '../../src/app/controller.mjs'
+import {openRunner as installedRunner,openView} from '../../src/app/controller.mjs'
+import {candidateBuild,expectedBuild} from '../../src/systems/mgba/compat.mjs'
 import {frameDelivery} from '../../src/runtime/frames.mjs'
 import {presentFirst} from '../../src/app/startup.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
 
-export async function measurePlay() {
+// Keep the reference independent of the registry and the core under test.
+export function verifyReportedTiming(info, build) {
+  assert.equal(info.system,'gba')
+  assert.deepEqual(info.build,build)
+  assert.deepEqual([info.width,info.height,info.sampleRate,info.channels],[240,160,65536,2])
+  assert.ok(Math.abs(info.aspect/(3/2)-1)<=.0001)
+  assert.ok(Math.abs(info.fps/(16777216/280896)-1)<=.0001)
+}
+
+export async function measurePlay({candidate=false}={}) {
+  const openRunner=candidate ? (await import('../../tests/fixtures/candidate-runner.mjs')).openRunner : installedRunner
+  const build=candidate ? candidateBuild : expectedBuild
   const root=fs.mkdtempSync(join(tmpdir(),'tames-timing-'))
   let view,runner,delivery
   try {
@@ -18,14 +30,15 @@ export async function measurePlay() {
     try { view=await openView({fd,width:100,height:32,measure:true}) }
     finally {fs.closeSync(fd)}
     runner=await openRunner({rom:testRom(),root,measure:true,audioSink:'silent'})
+    verifyReportedTiming(runner.ready.info,build)
     const options={pane:{epoch:1,protocol:'blocks',state:view.ready},video:'Blocks',label:'Timing'}
     delivery=frameDelivery(view)
     assert.equal((await presentFirst(runner,delivery,options)).presented,true)
     const edge=(action,down)=>runner.request('key',{action,down,source:'kitty'})
     const sample=async()=>{
-      const start=Date.now()
+      const start=performance.now()
       const {status,result}=await runner.request('metrics')
-      return {at:(start+Date.now())/2,status,...result}
+      return {at:(start+performance.now())/2,status,...result}
     }
     for (const speed of [1,4]) {
       if (speed===4) await edge('fastForward',true)
@@ -33,7 +46,7 @@ export async function measurePlay() {
       const first=await sample()
       assert.equal(first.status.speed,speed)
       let draws=0,presses=0,next=performance.now(),tap=next+500
-      while(Date.now()-first.at<60100) {
+      while(performance.now()-first.at<60100) {
         if (presses<10 && performance.now()>=tap) {
           await edge('a',true)
           await delay(5)
@@ -54,7 +67,7 @@ export async function measurePlay() {
       const expected=elapsed*speed*16777216/280896000
       const error=100*(frames/expected-1)
       const input=end.input.sample.count-first.input.sample.count
-      console.log(JSON.stringify({speed,elapsed,active,fast,frames,expected,error,draws,input,
+      console.log(JSON.stringify({abi:build.abi,speed,elapsed,active,fast,frames,expected,error,draws,input,
         late:end.input.late-first.input.late,saveFailures:end.saves.failed,
         autosaves:end.saves.committed.count-first.saves.committed.count}))
       assert.equal(end.status.speed,speed)

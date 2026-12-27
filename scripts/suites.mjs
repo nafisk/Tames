@@ -2,7 +2,7 @@
 // never decides which tests to run or which processes can run together.
 import {spawnSync} from 'node:child_process'
 import {readdirSync} from 'node:fs'
-import {join} from 'node:path'
+import {join, relative} from 'node:path'
 
 const root = join(import.meta.dirname, '..')
 const smoke = 'tests/diagnostics/test.mjs'
@@ -30,6 +30,8 @@ const serial = [
   'tests/data/upgrade/migration.test.mjs',
   // These create a fresh guarded home or run its archived writer. A v1
   // process in another test is visible even when the homes are separate.
+  'tests/build/boundaries.test.mjs',
+  'tests/runtime/sound.test.mjs',
   'tests/app/cli.test.mjs',
   'tests/data/catalog.test.mjs',
   'tests/data/storage/recovery.test.mjs',
@@ -56,7 +58,6 @@ const parallel = [
   'tests/terminal/view.test.mjs',
   'tests/app/menu-audio.test.mjs',
   'tests/build/audio.test.mjs',
-  'tests/build/boundaries.test.mjs',
   'tests/systems/adapter.test.mjs',
   'tests/ui/bindings.test.mjs',
   'tests/systems/cartridge.test.mjs',
@@ -83,7 +84,6 @@ const parallel = [
   'tests/data/storage/schema.test.mjs',
   'tests/data/settings.test.mjs',
   'tests/data/storage/slots.test.mjs',
-  'tests/runtime/sound.test.mjs',
   'tests/app/startup.test.mjs',
   'tests/data/storage/storage.test.mjs',
   'tests/data/storage/transition.test.mjs',
@@ -113,6 +113,37 @@ export function suiteInventory(source = root) {
   return {smoke, install, build, serial, parallel}
 }
 
+// Node reports a summary for each test process, then one for the run.
+// Never infer suite coverage from a successful exit or a single pass count.
+export default async function* report(events) {
+  for await (const {type,data} of events) if (type === 'test:summary') {
+    const file = data.file ? relative(root,data.file) : null
+    yield JSON.stringify({file,success:data.success,...data.counts})+'\n'
+  }
+}
+
+export function countResults(paths, output) {
+  const missing = new Set(paths)
+  const fail = () => { throw Error('Incomplete test run') }
+  if (!paths.length || missing.size !== paths.length) fail()
+  let total = 0, complete = false
+  for (const line of output.trim().split('\n')) {
+    const row = JSON.parse(line)
+    if (complete || row.success !== true || !Number.isSafeInteger(row.tests) || row.tests <= 0 ||
+        row.passed !== row.tests || row.skipped !== 0 || row.cancelled !== 0 ||
+        row.failed !== 0 || row.todo !== 0) fail()
+    if (row.file === null) {
+      if (missing.size || row.tests !== total) fail()
+      complete = true
+    } else {
+      if (!missing.delete(row.file)) fail()
+      total += row.tests
+    }
+  }
+  if (!complete) fail()
+  return total
+}
+
 function run(...args) {
   const result = spawnSync(process.execPath, ['--experimental-ffi', ...args], {cwd:root, stdio:'inherit'})
   if (result.error) throw result.error
@@ -122,7 +153,7 @@ function run(...args) {
 if (import.meta.main) {
   suiteInventory()
   if (process.argv[2] === 'install') {
-    run('--test', install)
+    run('--test', ...(process.argv[3] === '--report' ? ['--test-reporter=./scripts/suites.mjs'] : []), install)
   } else {
     run(smoke)
     run('--test', build)

@@ -9,6 +9,7 @@ import {join} from 'node:path'
 import {storageFixture} from '../fixtures/storage.mjs'
 import {expectedBuild} from '../../src/systems/mgba/compat.mjs'
 import {fingerprintId, checksum} from '../../src/contracts/records.mjs'
+import {inventory} from '../../scripts/acceptance.mjs'
 
 test('source install keeps both launchers usable through bad inputs and an interrupted update',t=>{
   const {root,env,snapshot}=storageFixture(t)
@@ -22,6 +23,17 @@ test('source install keeps both launchers usable through bad inputs and an inter
   fs.symlinkSync(source,join(root,'Developer','termgba-mgba'))
   execFileSync('git',['archive','HEAD','-o',join(root,'source.tar')])
   execFileSync('tar',['xf',join(root,'source.tar'),'-C',cwd])
+  const originalPlan=inventory()
+  assert.deepEqual(inventory(cwd),originalPlan)
+  const driver=file('tests/fixtures/import-pty.py')
+  fs.renameSync(driver,driver+'.missing')
+  assert.throws(()=>inventory(cwd),{code:'ENOENT'})
+  fs.renameSync(driver+'.missing',driver)
+  const contents=fs.readFileSync(driver)
+  fs.appendFileSync(driver,'\n')
+  assert.notEqual(inventory(cwd).sha256,originalPlan.sha256)
+  fs.writeFileSync(driver,contents)
+  assert.deepEqual(inventory(cwd),originalPlan)
   const cache=process.env.npm_config_cache ?? join(homedir(),'.npm')
   const settings={...env,npm_config_cache:cache,npm_config_offline:'true',npm_config_update_notifier:'false'}
   function run(command,args,options={}) {
