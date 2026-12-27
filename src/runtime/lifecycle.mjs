@@ -7,10 +7,12 @@ export function lifecycle(runner, {resumePaused = false, resetAudio = () => {}, 
   function status() {
     return {...runner.status(), reasons: [...reasons]}
   }
-  function sync(at) {
+  function sync(at, resize = false) {
     if (reasons.size) runner.pause(undefined, at)
     else runner.resume(undefined, at)
-    resetAudio(reasons.size > 0)
+    // Playable resizes clear old key edges. Keep the primed output unless
+    // play pauses or the runner itself changes speed.
+    if (!resize || reasons.size) resetAudio(reasons.size > 0)
   }
   sync()
 
@@ -57,7 +59,7 @@ export function lifecycle(runner, {resumePaused = false, resetAudio = () => {}, 
       case 'cancelDetach': changed = change('shutdown', false); break
       default: throw RangeError('Unknown session event.')
     }
-    if (changed) sync(details.at)
+    if (changed) sync(details.at, type === 'resize')
     return status()
   }
 

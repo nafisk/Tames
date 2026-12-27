@@ -171,6 +171,124 @@ import {keypadRom} from '../fixtures/keypad.mjs'
 import {openRunner} from '../../src/app/controller.mjs'
 import {supervise} from '../../src/app/supervisor.mjs'
 
+import {Worker} from 'node:worker_threads'
+import {gameAudio, stereoOutput} from '../../src/runtime/audio.mjs'
+import {checkpointService} from '../../src/runtime/checkpoints.mjs'
+import {frameDelivery} from '../../src/runtime/frames.mjs'
+import {lockGame} from '../../src/data/lock.mjs'
+import {loadSound, mgba} from '../fixtures/mgba.mjs'
+import {memoryPaint} from '../fixtures/presentation.mjs'
+import {fixturePosition} from '../fixtures/records.mjs'
+import {audioRom} from '../../tools/checks/audio-fixture.mjs'
+
+test('a stalled redraw and autosave keep taps, stereo and frame timing live across resize',
+  {timeout: 15000}, async t => {
+    const rom = audioRom(), game = gba.identify(rom), player = mgba.open(rom)
+    const gate = new Int32Array(new SharedArrayBuffer(8)), paint = Promise.withResolvers()
+    function releaseSave() {
+      Atomics.store(gate, 1, 2)
+      Atomics.notify(gate, 1)
+    }
+    let now = 0, audio, saves, token, latest
+    t.after(async () => {
+      paint.resolve()
+      releaseSave()
+      audio?.close()
+      player.close()
+      await saves?.close({abandon: true})
+    })
+    const {dir} = storageFixture(t)
+    saves = await checkpointService(player, {session: 'stall', root: dir, game,
+      launch: data => new Worker(new URL('../fixtures/slow-checkpoint.mjs', import.meta.url),
+        {workerData: {...data, gate: gate.buffer}})})
+    const writes = [], applied = [], autosaves = []
+    const delivery = frameDelivery({async request(type, message) {
+      writes.push(message)
+      await paint.promise
+      return memoryPaint(message)
+    }})
+    const bind = geometry => delivery.bind({session: 'stall', branch: 'play', geometry})
+    const input = inputTimeline(gba, {onApplied: edge => applied.push([edge.down, edge.frameNumber])})
+    const output = stereoOutput('offline', loadSound)
+    audio = gameAudio(player, {output, now: () => now})
+    const {fps} = player.describe()
+    const runner = gameRunner(player, {now: () => now, input, canStep: audio.canStep,
+      onFrame(frame, {frameNumber}) {
+        audio.write(frame.samples)
+        // Leave four bursts in the recorder to cover its 50 ms prefill.
+        if (frameNumber <= 4) return
+        const pairs = frame.samples.length / 2
+        const {frames, pcm} = output.read(pairs)
+        assert.equal(frames, pairs)
+        if (!token) return
+        assert.ok(pcm.some(sample => sample !== 0))
+        latest = delivery.offer(token, {frame, frameNumber, ticket: frameNumber, pane: {epoch: token.geometry}})
+        assert.ok(delivery.depth <= 2)
+      }})
+    const life = lifecycle(runner, {resetAudio: audio.pause})
+    await runner.advance(now = 6000)
+    life.event('presented')
+    async function play(ms) {
+      const timing = await runner.advance(now = 6000 + ms)
+      assert.equal(timing.activeMs, ms)
+      assert.equal(timing.frameNumber, Math.floor(ms * fps / 1000))
+      const save = saves.automatic(timing)
+      if (save) autosaves.push(save)
+      return timing.frameNumber
+    }
+
+    for (const ms of [1000, 2000, 3000, 4000, 4999]) await play(ms)
+    assert.equal(autosaves.length, 0)
+    const stream = audio.status().stream
+    await play(5000)
+    assert.equal(saves.status().active, 'autosave')
+    await Atomics.waitAsync(gate, 0, 0, 5000).value
+    assert.equal(Atomics.load(gate, 0), 1)
+    token = bind(1)
+    const blocked = await play(5020)
+    life.event('resize', normal)
+    token = bind(2)
+    assert.equal((await latest).outcome, 'stale')
+    assert.equal(audio.status().stream, stream)
+    life.key({action: 'a', down: true, at: now})
+    life.key({action: 'a', down: false, at: now + 5})
+    await play(5060)
+    assert.deepEqual(applied, [[true, blocked + 1], [false, blocked + 2]])
+    for (const ms of [6000, 7000, 8000, 9000, 9999]) await play(ms)
+    assert.equal(autosaves.length, 1)
+    await play(10000)
+    assert.equal(saves.status().pending, 'autosave')
+    const last = await play(10050)
+    assert.equal(autosaves.length, 2)
+    assert.equal(audio.status().stream, stream)
+    assert.equal(delivery.depth, 2)
+    assert.equal(writes.length, 1)
+
+    const blur = saves.automatic(life.event('blur'), true)
+    assert.equal((await autosaves[1]).outcome, 'superseded')
+    assert.equal(saves.status().nextSave, 15000)
+    assert.equal(saves.status().active, 'autosave')
+    assert.equal(saves.status().pending, 'autosave')
+    assert.equal(audio.status().running, false)
+    assert.equal((await runner.advance(now += 6000)).frameNumber, last)
+    assert.equal(life.status().activeMs, 10050)
+    paint.resolve()
+    assert.ok((await latest).submitted)
+    assert.deepEqual(writes.map(m => [m.geometry, m.frameNumber]), [[1, blocked], [2, last]])
+    assert.equal(delivery.depth, 0)
+    releaseSave()
+    assert.equal((await autosaves[0]).revision, 1)
+    assert.equal((await blur).revision, 2)
+    assert.equal(await saves.close(), 0)
+    const lock = lockGame(game, dir)
+    try {
+      const {manifest, payloads} = fixturePosition(lock)
+      assert.equal(manifest.activeMs, 10050)
+      assert.equal(manifest.frameNumber, last)
+      assert.deepEqual(payloads.frame, Buffer.from(writes[1].frame.pixels.buffer))
+    } finally { lock.close() }
+  })
+
 function terminalCase(f, scenario) {
   const fixture = name => join(import.meta.dirname, '../fixtures', name)
   const result = spawnSync('python3', [fixture('shutdown-pty.py'), process.execPath,
