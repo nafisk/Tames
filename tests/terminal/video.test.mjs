@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {imageBytes, preflight, rendererLimit, submitPicture} from '../../src/terminal/video.mjs'
+import {createTestRenderer} from '@opentui/core/testing'
+import {illustrations} from '../../src/terminal/view/illustrations.mjs'
 import {graphicsProbe} from '../../src/terminal/probes.mjs'
 
 const base = Object.freeze({columns: 209, rows: 56, width: 1320, height: 880,
@@ -63,4 +65,111 @@ test('presentation waits for uploads and fails closed on drops, errors, no progr
   assert.equal(await live, true)
   await Promise.resolve()
   assert.equal(attempts, calls)
+})
+
+test('the entire group must fit before the first image allocation', async () => {
+  const page = {art:{first:{image:'frame', x:0, y:0, width:10, height:5},
+    second:{image:'frame', x:10, y:0, width:10, height:5}}}
+  const pane = {columns:40, rows:20, pixels:{width:320, height:320}}
+  const frame = {width:2, height:2, get pixels() { assert.fail('Rasterized before budget check') }}
+  const art = illustrations({get nativeScene() { assert.fail('Allocated before budget check') }})
+  for (const protocol of ['kitty','sixel']) {
+    const capacity = 65536 + 64 * 40 * 20 + 2 * imageBytes(protocol, 80, 80) - 1
+    assert.equal(await art.place(page, {...pane, protocol, capacity}, frame), false)
+    assert.equal(await art.place(page, {...pane, protocol, capacity:NaN}, frame), false)
+  }
+})
+
+test('a failed placement restores the submitted group and releases the pending surfaces', async t => {
+  const view = await createTestRenderer({width:40, height:20})
+  t.after(() => view.dispose())
+  const {renderer} = view
+  const pane = {columns:40, rows:20, pixels:{width:320, height:320}, capacity:rendererLimit, protocol:'kitty'}
+  const card = x => ({image:'frame', x, y:0, width:10, height:5})
+  const frame = {id:'one', width:2, height:2, pixels:new Uint32Array(4).fill(0xff117733)}
+  const art = illustrations(renderer)
+  const page = {art:{first:card(0), second:card(10)}}
+  assert.ok(await art.place(page, pane, frame))
+  await view.renderOnce()
+  art.finish(true)
+  const children = () => renderer.root.getChildren()
+  const [first, second] = children()
+  for (let i=0; i<4; i++) {
+    const target = {art:{a:card(20), b:card(10), c:{...card(30), smooth:true}}}
+    assert.ok(await art.place(target, pane, frame))
+    await assert.rejects(art.place(target, pane, frame), /previous image/)
+    assert.equal(children().length, 3)
+    assert.equal(first.left, 20)
+    assert.equal(second.left, 10)
+    art.finish(false)
+    assert.equal(children().length, 2)
+    assert.equal(first.left, 0)
+    assert.equal(second.left, 10)
+  }
+  assert.ok(await art.place({}, pane))
+  assert.ok(!first.visible && !second.visible)
+  art.finish(false)
+  assert.ok(first.visible && second.visible)
+  art.clear()
+  assert.equal(children().length, 0)
+})
+
+test('console illustrations reuse surfaces by image identity across kitty and sixel', async () => {
+  const pixels = {width: 640, height: 384}
+  const slot = (image, x, y) => ({image, x, y, width: 11, height: 4})
+  const pos = list => list.flatMap(s => [s.left, s.top, s.x, s.y])
+  for (const protocol of ['kitty', 'sixel']) {
+    const view = await createTestRenderer({width: 80, height: 24})
+    const {renderer} = view
+    const caps = protocol === 'kitty'
+      ? {kitty_graphics: true, multiplexer: 'none', terminal: {name: 'rex'}}
+      : {kitty_graphics: false, sixel: true, multiplexer: 'none', terminal: {name: 'rex'}}
+    Object.defineProperty(renderer, 'resolution', {get: () => pixels})
+    Object.defineProperty(renderer, 'capabilities', {get: () => caps})
+    const pane = {columns: 80, rows: 24, pixels, protocol, capacity: rendererLimit}
+    const art = illustrations(renderer)
+    const children = () => renderer.root.getChildren()
+    try {
+      const first = {art: {'console-0': slot('gba', 2, 2), 'console-1': slot('gbc', 20, 2),
+        'console-2': slot('gb', 38, 2)}}
+      assert.equal(await art.place(first, pane), true)
+      await view.renderOnce()
+      art.finish(true)
+      const [gba, gbc, gb] = children()
+      assert.equal(children().length, 3)
+      const images = [gba.image, gbc.image, gb.image]
+      assert.ok(images.every(Boolean) && new Set(images).size === 3)
+      assert.ok([gba, gbc, gb].every(s => s.visible && !s.isDestroyed && s.effectiveProtocol === protocol))
+      assert.deepEqual(pos([gba, gbc, gb]), [2, 2, 2, 2, 20, 2, 20, 2, 38, 2, 38, 2])
+
+      const second = {art: {fixed: slot('gba', 2, 2), shifted: slot('gbc', 26, 8),
+        'console-2': slot('cartGBA', 44, 4)}}
+      assert.equal(await art.place(second, pane), true)
+      const staged = children()
+      const added = staged.find(s => s !== gba && s !== gbc && s !== gb)
+      assert.equal(staged.length, 4)
+      assert.ok(added && [gba, gbc, added].every(s => s.visible && !s.isDestroyed))
+      assert.ok(!gb.visible && !gb.isDestroyed)
+      assert.deepEqual([gba.left, gba.top, gbc.left, gbc.top, added.left, added.top], [2, 2, 26, 8, 44, 4])
+
+      await view.renderOnce()
+      assert.ok(!gb.visible && !gb.isDestroyed)
+      assert.equal(gba.image, images[0])
+      assert.equal(gbc.image, images[1])
+      assert.ok(added.image && !images.includes(added.image) && added.effectiveProtocol === protocol)
+      assert.equal(art.failed, false)
+
+      art.finish(true)
+      assert.equal(gb.isDestroyed, true)
+      assert.equal(children().length, 3)
+      assert.deepEqual(new Set(children()), new Set([gba, gbc, added]))
+      assert.equal(gba.image, images[0])
+      assert.equal(gbc.image, images[1])
+      assert.deepEqual(pos([gba, gbc, added]), [2, 2, 2, 2, 26, 8, 26, 8, 44, 4, 44, 4])
+      assert.ok([gba, gbc, added].every(s => s.visible && !s.isDestroyed))
+    } finally {
+      art.clear()
+      await view.dispose()
+    }
+  }
 })

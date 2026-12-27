@@ -29,14 +29,21 @@ export function imageBytes(protocol, width, height) {
   return Infinity
 }
 
+// One reserve for the entire terminal submission, even with several images.
+export function imageBudget({columns, rows, capacity, limit = rendererLimit}) {
+  if (![capacity, limit, columns, rows].every(positive)) return null
+  const reserve = 65536 + 64 * columns * rows
+  return {reserve, available:Math.min(capacity, limit, rendererLimit) - reserve}
+}
+
 export function preflight({protocol, video, columns, rows, capacity, limit = rendererLimit,
   width, height, sourceWidth, sourceHeight, reason}) {
   const blocks = reason => ({protocol: 'blocks', video: 'Blocks', reason, bytes: 0})
   if (video === 'Blocks') return blocks('')
   if (protocol !== 'kitty' && protocol !== 'sixel') return blocks(reason || 'Graphics unavailable')
-  if (![capacity, limit, columns, rows].every(positive)) return blocks('Unknown output limit')
-  const reserve = 65536 + 64 * columns * rows
-  const available = Math.min(capacity, limit, rendererLimit) - reserve
+  const budget = imageBudget({columns, rows, capacity, limit})
+  if (!budget) return blocks('Unknown output limit')
+  const {reserve, available} = budget
   const sharp = imageBytes(protocol, width, height)
   const native = imageBytes(protocol, sourceWidth, sourceHeight)
   if (video === 'Sharp' && sharp <= available)

@@ -153,15 +153,18 @@ export async function createView({width, height, measure}) {
         async function draw() {
           const start = state()
           if (!await art.place(page,pane,model.aside?.frame)) return false
-          menu.draw(page,color)
-          return submitPicture({renderer,state,before:start,
-            failed:() => art.failed || renderer.width !== columns || renderer.height !== rows})
+          let complete = false
+          try {
+            menu.draw(page,color)
+            complete = await submitPicture({renderer,state,before:start,
+              failed:() => art.failed || renderer.width !== columns || renderer.height !== rows})
+            return complete
+          } finally { art.finish(complete) }
         }
         let submitted
         try { submitted = await draw() }
         catch (error) { if (!page.art) throw error }
         if (!submitted && page.art) {
-          art.clear()
           page = layout(plain,dimensions)
           submitted = await draw()
         }
