@@ -481,6 +481,54 @@ test('Pause Settings uses the frozen image and respects flags while saving a sco
   assert.equal((await owner.command({op:'read'})).actual.video,'fast')
 })
 
+test('Menu audio edits and resets All games while Pause stays on This game', async t => {
+  const {root} = settingsHome(t)
+  const lease = await openWriter(root)
+  try {
+    const lock = lease.claim({games:[game]}).sessions.get(gameKey(game))
+    const owner = openSettingsV2({root,lease,lock})
+    try {
+      await owner.command(edit('volume',80))
+      await owner.command({op:'edit',scope:'game',field:'volume',value:25})
+      const page = await candidateSettings({root,pane:denied,play:{preferences:owner.command}})
+      const row = page.model.items.find(item => item.id === 'menuAudio')
+      assert.equal(page.scope,'game')
+      assert.equal(row.label,'Menu audio · All games')
+      assert.equal(row.action,'On')
+
+      const toggle = select(page,'menuAudio','right')
+      assert.equal(row.action,'Off')
+      assert.equal(page.report.actual.menuAudio,false)
+      assert.equal(owner.review().actual.menuAudio,true)
+      assert.equal(await toggle,page)
+      await page.drain()
+      assert.equal(page.report.source.menuAudio,'user')
+      assertPair(root,'config',{volume:80,menuAudio:false})
+      assertPair(lock.dir,'settings',{volume:25})
+
+      await key(page,'backspace')
+      assert.equal(row.action,'On')
+      await page.close()
+      assert.equal(page.scope,'game')
+      assert.equal(page.report.source.menuAudio,'built-in')
+      assert.equal(page.report.actual.volume,25)
+      assertPair(root,'config',{volume:80})
+      assertPair(lock.dir,'settings',{volume:25})
+    } finally { await owner.close() }
+  } finally { lease.close() }
+})
+
+test('installed Home and Pause keep the original Settings order and Pause opens Controls', async t => {
+  const {root} = settingsHome(t)
+  const rows = ['layout','video','smooth','statusRow','volume','muted','speedMode','muteFastForward',
+    'controls','setup','reload']
+  const home = await settingsMenu({root})
+  const pause = await settingsMenu({play:{preferences:openSettings({root,game}).command}})
+  assert.deepEqual(home.model.items.map(item => item.id),rows)
+  assert.deepEqual(pause.model.items.map(item => item.id),['scope',...rows])
+  assert.equal(select(pause,'controls').screen,'controls')
+})
+
 function checkPad(list, first, second) {
   const pad = select(list,'pad')
   const focus = inputFocus({owner:'pad', source:'kitty', resolve:bindings(resolveSettings()).resolve})

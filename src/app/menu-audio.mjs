@@ -1,6 +1,66 @@
 import {Worker, parentPort, workerData} from 'node:worker_threads'
+import {openSettingsV2} from '../data/settings-writer.mjs'
 
 const cues = ['move','accept','back','error']
+
+// The menu owns its output. Read the existing preferences passively at
+// startup, then follow the menu or session owner's accepted changes.
+export function menuFeedback({root, open = warmMenuAudio}) {
+  let user, stream, volume = 0, generation = 0
+  try {
+    const initial = openSettingsV2({root}).review()
+    if (!initial.needsChoice) user = initial.choices.user.values
+  }
+  catch { /* The settings screen owns recovery. Keep navigation silent. */ }
+
+  function cancel() {
+    generation++
+    volume = 0
+    stream?.cancel()
+  }
+  function update(page, play, focused) {
+    const report = page?.report?.choices ? page.report : play?.settings
+    if (report?.choices?.user?.values) user = report.choices.user.values
+    const values = play ? report?.actual : user
+    const enabled = values?.menuAudio ?? user?.menuAudio
+    if (!page || !focused || report?.needsChoice || !enabled || values?.muted || !values?.volume) {
+      if (volume) cancel()
+      return
+    }
+    volume = values.volume
+    if (stream === undefined) {
+      try { stream = open() }
+      catch { stream = null }
+    }
+  }
+
+  function begin(page, command, accepted) {
+    const key = command.key?.name
+    const back = command.type === 'cancel'
+    if (!back && (command.type !== 'ui' || ['capture','pad'].includes(command.owner) ||
+        (command.owner === 'field' && !['return','up','down','pageup','pagedown'].includes(key)) ||
+        key === '/')) return
+    const before = page.model
+    const selected = before.selected
+    const action = before.items?.[selected]?.action
+    const token = generation
+    // The handler may change selection in place, fail validation or await
+    // a route. Never replay a command after leaving this focus generation.
+    return (intent, next) => {
+      if (intent == null || !next || !volume || token !== generation || intent.error) return
+      const after = next.model
+      let cue
+      if (back || intent === false) cue = 'back'
+      else if (after.warning && after.warning !== before.warning ||
+          intent.kind === 'paint' && after.notice && after.notice !== before.notice) cue = 'error'
+      else if (page !== next || typeof intent === 'boolean') cue = 'accept'
+      else if (selected !== after.selected || before.itemOffset !== after.itemOffset ||
+          action !== after.items?.[after.selected]?.action) cue = 'move'
+      if (cue) stream?.play(cue, volume, accepted)
+    }
+  }
+  return {update, begin, cancel, close() { cancel(); return stream?.close() }}
+}
 
 // Never improve the percentile by silently ignoring an eligible but inaudible cue.
 export function menuTiming(events) {
