@@ -77,6 +77,14 @@ test('staged and promoted audio load without an emulator and accept offline ster
       assert.deepEqual([output.readInt16LE(), output.readInt16LE(2)], [600, -300])
       assert.equal(s.sound_played(), 1)
       assert.equal(s.sound_device_changed(), 0)
+      // Start the menu in an installation that contains no emulator at all.
+      assert.equal(s.sound_menu_start(1), 0)
+      assert.equal(s.sound_read(output, 1), 0)
+      assert.equal(output.readInt32LE(), 0)
+      assert.equal(s.sound_menu_command(1, 2, 60), 0)
+      assert.equal(s.sound_read(output, 1), 1)
+      assert.notEqual(output.readInt16LE(), 0)
+      assert.deepEqual(seen, [process.argv[2]])
     } finally {
       s.sound_close()
       lib.close()

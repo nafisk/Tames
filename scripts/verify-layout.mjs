@@ -5,8 +5,8 @@ import {lstatSync} from 'node:fs'
 import {basename, join} from 'node:path'
 import {writerHistory} from './history.mjs'
 
-export const recordedStep = 50
-const steps = [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, 32, 37, 38, 39, 40, 41, 42, 43, 46, 47, 49, 50, 101]
+export const recordedStep = 51
+const steps = [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, 32, 37, 38, 39, 40, 41, 42, 43, 46, 47, 49, 50, 51, 101]
 
 // Step, destination directory, original paths. Zero keeps the entire path.
 const originals = [
@@ -153,7 +153,8 @@ const additions = [
   [0, '', `
     native/audio/v2/audio-build.c native/audio/v2/sound.c native/audio/v2/sound.h
     src/systems/audio-compat.mjs src/systems/audio.mjs tests/build/audio.test.mjs`, 49],
-  [0, '', 'tests/native/sound-v2-test.c', 50]
+  [0, '', 'tests/native/sound-v2-test.c', 50],
+  [0, '', 'src/app/menu-audio.mjs tests/app/menu-audio.test.mjs', 51]
 ]
 
 export function sourcePath(file) {

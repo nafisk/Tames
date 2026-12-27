@@ -11,7 +11,7 @@ import {storageFixture} from '../fixtures/storage.mjs'
 const root = resolve(import.meta.dirname,'../..')
 const loader = 'src/systems/mgba/load.mjs'
 
-test('the product has exactly three entry points into native code', () => {
+test('the product has exactly three core entry points and an independent sound loader', () => {
   const graph = checkProject()
   const callers = [...graph].filter(([,edges]) => edges.some(e => e.to === loader))
   assert.deepEqual(callers.map(([file]) => file).sort(),
@@ -23,9 +23,10 @@ test('the product has exactly three entry points into native code', () => {
   assert.ok(graph.get('terminal.mjs').some(edge => edge.kind === 'exec'))
   const sound = 'src/systems/audio.mjs'
   assert.deepEqual([...graph].filter(([,edges]) => edges.some(e => e.to === sound))
-    .map(([file]) => file), ['src/app/probe.mjs'])
+    .map(([file]) => file).sort(), ['src/app/menu-audio.mjs','src/app/probe.mjs'])
   for (const [file,source] of [
     ['src/app/probe.mjs',"import '../systems/audio.mjs'"],
+    ['src/app/menu-audio.mjs',"import '../systems/audio.mjs'"],
     ['src/app/app.mjs',"await import('../systems/audio.mjs')"],
     ['src/runtime/trial.mjs',"await import('../systems/audio.mjs')"],
     ['src/runtime/runner-entry.mjs',"await import('../systems/audio.mjs')"]
