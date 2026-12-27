@@ -219,3 +219,19 @@ test('the order on disk need not be central directory order', () => {
   const bytes = Buffer.concat([file.bytes.subarray(0, file.directory), second, first, file.bytes.subarray(file.eocd)])
   assert.deepEqual(inspect({bytes}).map(e => e.offset), [b.offset, a.offset])
 })
+
+test('reject extra ZIP64 descriptor words even when the ZIP32 prefix matches', () => {
+  for (const descriptor of ['signed', 'unsigned']) {
+    const {bytes, directory, eocd} = archive([{name:'empty', descriptor}])
+    bytes.writeUInt32LE(directory + 8, eocd + 16)
+    invalid({bytes:Buffer.concat([bytes.subarray(0,directory),Buffer.alloc(8),bytes.subarray(directory)])})
+  }
+})
+
+test('ZIP32 version hints can differ between writers without accepting ZIP64', () => {
+  const file = archive([game])
+  file.bytes.writeUInt16LE(10, 4)
+  assert.equal(inspect(file).length, 1)
+  file.bytes.writeUInt16LE(45, 4)
+  invalid(file)
+})

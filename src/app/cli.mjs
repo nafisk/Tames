@@ -4,19 +4,29 @@ function usage(message) {
   throw Object.assign(Error(message + ' Run tames --help for usage.'), {code: 'EUSAGE'})
 }
 
-function gamePath(value) {
+function gamePath(value, extensions) {
   let path = value
   if (path.startsWith('"') || path.startsWith("'")) {
     if (path.length < 2 || path.at(-1) !== path[0]) usage('Finish quoting the path.')
     path = path.slice(1, -1)
   }
-  if (extname(path).toLowerCase() !== '.gba') usage('Choose one uncompressed .gba file.')
+  const suffix = extname(path).toLowerCase()
+  if (extensions ? !extensions.includes(suffix) : suffix !== '.gba')
+    usage(extensions ? 'Choose one game file (' + extensions.join(', ') + ').' : 'Choose one uncompressed .gba file.')
   return path
 }
 
 // Parse argv before importing the emulator, reading a file or using the TTY.
 // The shell already split arguments. Never join, expand or evaluate them.
 export function parseCommand(args, launcher = 'tames') {
+  return parse(args, launcher)
+}
+
+export function parseCandidateCommand(args, launcher, registry) {
+  return parse(args, launcher, [...registry.systems.map(profile => profile.extension), '.zip'])
+}
+
+function parse(args, launcher, extensions) {
   if (!['tames', 'termgba', 'terminal.mjs'].includes(basename(launcher)))
     usage('Use tames or termgba.')
   if (!Array.isArray(args) || args.some(a => typeof a !== 'string' || !a ||
@@ -57,7 +67,7 @@ export function parseCommand(args, launcher = 'tames') {
     return {kind: 'resume', id: second, paused: false, flags}
   }
   if (words.length > 1) usage('Choose one command or game path. Quote paths with spaces.')
-  if (literal) return {kind: 'open', path: gamePath(first), flags}
+  if (literal) return {kind: 'open', path: gamePath(first, extensions), flags}
   switch (first) {
     case undefined: return {kind: 'auto', flags}
     case '-h': case '--help':
@@ -71,7 +81,7 @@ export function parseCommand(args, launcher = 'tames') {
     case '--preview': return {kind: 'demo', demo: 'preview', flags}
     default:
       if (first.startsWith('-')) usage('Unknown option. Put -- before a path beginning with a dash.')
-      return {kind: 'open', path: gamePath(first), flags}
+      return {kind: 'open', path: gamePath(first, extensions), flags}
   }
 }
 

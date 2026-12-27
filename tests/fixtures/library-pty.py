@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 from candidate import command, environment, ROOT, Terminal
 
 SEED = """
@@ -127,12 +128,15 @@ def picker(home):
     (caller/'Incoming').mkdir(parents=True)
     games=home/'Games'
     (games/'sub').mkdir(parents=True)
-    (games/'Bundle.zip').touch()
     (games/'Unsupported.gb').touch()
     rom=games/'sub'/'plain.gba'
     original=subprocess.check_output(['node','--input-type=module','-e',
         "import {testRom} from './src/diagnostics/test-rom.mjs'; process.stdout.write(testRom())"],cwd=ROOT,env=env)
     rom.write_bytes(original)
+    with zipfile.ZipFile(games/'Bundle.zip','w',compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr('First.gba',original)
+        archive.writestr('__MACOSX/._First.gba',b'metadata')
+        archive.writestr('sub/Second.gba',original)
     stamp=rom.stat().st_ctime_ns
 
     def unchanged():
@@ -200,6 +204,15 @@ def picker(home):
         expect('sub/plain.gba|')
         unchanged()
         press('esc','|',gone='sub/plain.gba')
+        p.send(b'\x1b[200~Bundle.zip\x1b[201~')
+        expect('Bundle.zip|')
+        press('enter','First.gba')
+        press('down','▸ sub/Second.gba')
+        press('enter','Ready')
+        expect('sub/Second.gba',gone='First.gba')
+        unchanged()
+        press('esc','Bundle.zip|')
+        press('esc','|Path',gone='Bundle.zip|')
         for back in ('/','esc'):
             press('down','▸ ..')
             press(back)
@@ -212,7 +225,38 @@ def picker(home):
         p.key('q')
         p.exit()
     unchanged()
-    print('Candidate · Add game navigation and completion left the ROM and library untouched',flush=True)
+    direct=args[:-1]+['archive',games/'Bundle.zip']
+    with Terminal(env,direct,checkout=caller,executable='node',graphics=False,size=(100,30)) as p:
+        screen=replay['Screen'](p.cols,p.rows)
+        screen.touched=set()
+        screen.clears=screen.switches=0
+        expect('First.gba')
+        press('down','▸ sub/Second.gba')
+        press('enter','Ready')
+        expect('sub/Second.gba',gone='First.gba')
+        p.key('esc')
+        p.exit()
+    empty=games/'Empty.zip'
+    invalid=games/'Invalid.zip'
+    with zipfile.ZipFile(invalid,'w') as archive:
+        archive.writestr('Broken.gba',b'invalid')
+        archive.writestr('Valid.gba',original)
+    with Terminal(env,[*direct[:-1],invalid],checkout=caller,executable='node',graphics=False,size=(100,30)) as p:
+        screen=replay['Screen'](p.cols,p.rows)
+        screen.touched=set()
+        screen.clears=screen.switches=0
+        expect('Broken.gba')
+        press('enter','Skipped')
+        p.key('esc')
+        p.exit(1)
+    with zipfile.ZipFile(empty,'w') as archive:
+        archive.writestr('not-a-game.nes',original)
+    for path,reason in [(empty,b'.gba'),(games/'Bundle.zip',b'interactive')]:
+        result=subprocess.run(['node',*direct[:-1],path],cwd=caller,env=env,
+            input=b'',capture_output=True,timeout=10)
+        assert result.returncode==1 and reason in result.stderr and not result.stdout, result
+    unchanged()
+    print('Candidate · Browsing, completion, ZIP selection and redirected CLI left data untouched',flush=True)
 
 if sys.argv[1:]==['--picker']:
     with tempfile.TemporaryDirectory() as tmp:

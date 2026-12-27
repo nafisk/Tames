@@ -1,11 +1,13 @@
 import test from 'node:test'
 import {directoryPicker} from '../../src/ui/screens/picker.mjs'
+import {chooseMember} from '../../src/ui/screens/import.mjs'
 import {candidatePages,libraryPages} from '../../src/app/library.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import {join} from 'node:path'
 import {storageFixture,snapshot} from '../fixtures/storage.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
+import {archive} from '../fixtures/archive.mjs'
 import {keypadRom} from '../fixtures/keypad.mjs'
 import {peekCatalog,gameKey} from '../../src/data/library/catalog.mjs'
 import {isManagedCopy} from '../../src/data/library/managed.mjs'
@@ -16,6 +18,28 @@ import {inputFocus} from '../../src/ui/controls/focus.mjs'
 import {readGba} from '../../src/systems/identity.mjs'
 
 const {picker} = libraryPages
+
+test('Esc aborts a pending member read and suppresses a stale folder result', async () => {
+  const choices = ['one.gba','two.gba'].map((end,index) => ({index, name:'Long/'.repeat(18) + end}))
+  let finish, active
+  const updates = []
+  const page = chooseMember({file:'Long.zip', choices,
+    choose(index,signal) {
+      active = signal
+      return new Promise(resolve => { finish = resolve })
+    },
+    cancel:() => ({kind:'edit'}), changed:(_,next) => updates.push(next)})
+  assert.match(page.model.description,/one\.gba$/)
+  hit(page,'down')
+  assert.match(page.model.description,/two\.gba$/)
+  assert.equal(hit(page,'return').kind,'paint')
+  assert.equal(active.aborted,false)
+  assert.equal(esc(page).kind,'edit')
+  assert.equal(active.aborted,true)
+  finish({kind:'late'})
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(updates,[])
+})
 
 const hit = (screen,name,options={}) => screen.handle({type:'ui',key:{name,...options}})
 const paste = (screen,text) => screen.handle({type:'paste',text})
@@ -222,12 +246,12 @@ function paint(page,columns=80,rows=22) {
   return view
 }
 
-async function candidate(t,options={}) {
+async function candidate(t,options={},files={}) {
   const f = folder(t)
   const cwd = fs.realpathSync.native(f.cwd)
   fs.mkdirSync(join(cwd,'sub'))
   fs.mkdirSync(join(cwd,'Images'))
-  for (const file of ['sub/plain.gba','Ignore.gb','Game.gba','Next.ZIP']) f.write(file,'')
+  for (const file of ['sub/plain.gba','Ignore.gb','Game.gba','Next.ZIP']) f.write(file,files[file] ?? '')
   const before = snapshot(f.root)
   const pages = candidatePages({settingsMenu:() => assert.fail(),...options})
   const page = pages.addGameScreen(f.options)
@@ -365,4 +389,30 @@ test('a late Tab reply cannot overwrite typing',async () => {
   await completion
   assert.equal(page.value,'pa')
   page.close()
+})
+
+test('choose or explicitly skip an ambiguous archive in a folder without importing anything', async t => {
+  const {page,cwd,unchanged} = await candidate(t,{},{
+    'Game.gba':testRom(),
+    'Next.ZIP':archive([{name:'one.gba', data:testRom()},
+      {name:'two.gba', data:keypadRom()}, {name:'other.gb'}]).bytes
+  })
+  hit(page,'down')
+  const choose = await hit(page,'i')
+  assert.deepEqual(choose.model.items.map(row => row.label),['one.gba','two.gba','Skip this archive'])
+  hit(choose,'down')
+  const review = await hit(choose,'return')
+  assert.equal(review.model.items[2].reason,'two.gba')
+  assert.equal(review.model.items[2].action,'Ready')
+  assert.equal(esc(review).cwd,cwd)
+  const skip = await hit(page,'i')
+  hit(skip,'end')
+  const skipped = await hit(skip,'return')
+  assert.deepEqual(skipped.model.items.slice(1).map(row => row.action),['Ready','Skipped'])
+  assert.equal(esc(skipped).kind,'edit')
+  hit(page,'end')
+  const single = await hit(page,'return')
+  assert.equal(single.model.items.length,2)
+  assert.equal(esc(single).kind,'edit')
+  unchanged()
 })

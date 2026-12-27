@@ -13,7 +13,9 @@ import {editCatalogV2,gameKey, libraryEntry, peekCatalogV2,updateCatalog, update
 import {inspectCandidateConfig, inspectCommand} from '../../src/app/inspection.mjs'
 import {openRunner} from '../../src/app/controller.mjs'
 import {keypadRom} from '../fixtures/keypad.mjs'
-import {parseCommand} from '../../src/app/cli.mjs'
+import {parseCommand,parseCandidateCommand} from '../../src/app/cli.mjs'
+import {registry} from '../../src/systems/registry.mjs'
+import {archive} from '../fixtures/archive.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
 
 import {crc32} from 'node:zlib'
@@ -618,4 +620,72 @@ test('candidate Library rechecks Play and the exact verified automatic reference
   }})
   assert.equal(changed.error,true)
   assert.equal((await f.resolve(verified)).error,true)
+})
+
+test('candidate commands accept only enabled game suffixes and ZIP while installed aliases stay on v1', () => {
+  for (const launcher of ['tames','termgba']) {
+    const parse = (...args) => parseCandidateCommand(args, launcher, registry)
+    assert.deepEqual(parse('--video','blocks','--','-A Game.ZIP'),
+      {kind:'open',path:'-A Game.ZIP',flags:{video:'blocks'}})
+    assert.equal(parse('"My game.GBA"').path,'My game.GBA')
+    assert.equal(parseCandidateCommand(['a.sim'],launcher,testRegistry).path,'a.sim')
+    for (const ext of ['.nes','.7z','.gb','.gbc','.sim','.gba.txt',''])
+      assert.throws(() => parse('game' + ext), {code:'EUSAGE'})
+    assert.throws(() => parseCommand(['file.zip'],launcher), {code:'EUSAGE'})
+    assert.deepEqual(parse('library'),parseCommand(['library'],launcher))
+  }
+})
+
+test('direct ZIP selection never guesses or gives the archive path to a player', async t => {
+  const f = candidateLaunch(t)
+  const path = join(f.root,'Two games.zip')
+  const before = f.snapshot()
+  const request = parseCandidateCommand([path],'tames',registry)
+  const resolve = interactive => f.resolve(request, {interactive})
+  const enter = page => page.handle({type:'ui',key:{name:'return'}})
+  const one = {name:'a.gba', data:testRom()}
+  const two = {name:'sub/b.gba', data:keypadRom(), method:8, descriptor:'signed'}
+  const write = entries => writeFileSync(path,archive(entries).bytes)
+  for (const interactive of [false,true]) {
+    write([{name:'a.gb'}, {name:'z.nes'}])
+    const empty = await resolve(interactive)
+    assert.equal(empty.error,true)
+    assert.match(empty.message,/\.gba/)
+    write([{name:'readme.txt'}, one])
+    const single = await resolve(interactive)
+    assert.equal(single.screen,'import')
+    assert.equal(single.model.items[1].label,'a.gba')
+    assert.equal(single.model.items[1].action,'Ready')
+    assert.equal(single.handle({type:'cancel'}).kind,'quit')
+  }
+  write([one,{name:'ignore'},two])
+  const redirected = await resolve(false)
+  assert.equal(redirected.error,true)
+  assert.match(redirected.message,/choose|interactiv/i)
+  const prompt = await resolve(true)
+  assert.deepEqual(prompt.model.items.map(item => item.label),['a.gba','sub/b.gba'])
+  prompt.handle({type:'ui', key:{name:'down'}})
+  const picked = await enter(prompt)
+  assert.equal(picked.model.items[1].label,'sub/b.gba')
+  assert.equal(picked.model.items[1].action,'Ready')
+  const stale = await resolve(true)
+  write([two,one])
+  const conflict = await enter(stale)
+  assert.equal(conflict.model.items[1].action,'Skipped')
+  assert.equal(conflict.error,true)
+  assert.deepEqual(f.probes,[])
+  assert.deepEqual(f.snapshot(),before)
+})
+
+test('a direct parent traversal resolves through directory links before worker handoff', async t => {
+  const f = candidateLaunch(t)
+  const folder = join(f.root,'real')
+  mkdirSync(join(folder,'child'),{recursive:true})
+  symlinkSync(join(folder,'child'),join(f.root,'link'))
+  const expected = join(folder,'game.gba')
+  writeFileSync(expected,testRom())
+  writeFileSync(join(f.root,'game.gba'),keypadRom())
+  const result = await f.resolve({kind:'open',path:f.root + '/link/../game.gba'})
+  assert.equal(result.route.path,realpathSync(expected))
+  assert.deepEqual(result.rom,testRom())
 })

@@ -33,7 +33,7 @@ function special(mode) {
   return type && type !== 0x8000 && type !== 0x4000
 }
 
-function checkExtra(fields, offset) {
+function checkExtra(fields, offset, directory) {
   let unicode
   for (let i = 0; i < fields.length;) {
     if (i + 4 > fields.length) invalid()
@@ -42,8 +42,12 @@ function checkExtra(fields, offset) {
     i += 4
     // ZIP64, encryption, and Unix extensions encoding links or devices.
     if (i + length > fields.length || id === 1 || id === 0x9901 || id === 0x0017 ||
-        (id === 0x000d && length > 12) ||
-        (id === 0x756e && (length !== 14 || special(fields.readUInt16LE(i + 4))))) invalid()
+        (id === 0x000d && length !== 12)) invalid()
+    if (id === 0x756e) {
+      if (length !== 14 || fields.readUInt32LE(i + 6)) invalid()
+      const mode = fields.readUInt16LE(i + 4)
+      if (special(mode) || ((mode & 0xf000) && !!(mode & 0x4000) !== directory)) invalid()
+    }
     if (id === 0x7075) {
       if (unicode || !length) invalid()
       unicode = {offset: offset + i, length}
@@ -60,8 +64,8 @@ function checkDescriptor(source, entry, limit) {
   const second = bytes.readUInt32LE(4)
   const third = bytes.readUInt32LE(8)
   // The optional signature is also a possible CRC.
-  if (first === crc && second === compressed && third === size) return
-  if (first !== 0x08074b50 || second !== crc || third !== compressed ||
+  if (limit === end + 12 && first === crc && second === compressed && third === size) return
+  if (limit !== end + 16 || first !== 0x08074b50 || second !== crc || third !== compressed ||
       range(source, end + 12, 4, limit).readUInt32LE(0) !== size) invalid()
 }
 
@@ -79,14 +83,14 @@ function member(source, header, nameOffset, limit) {
   // Permit UTF-8, data descriptors and the two DEFLATE option bits.
   const allowedFlags = 0x0808 | (method === 8 ? 6 : 0)
   const specialAttributes = 0x0008 | 0x0040 | 0x0400 // volume, device, reparse point
-  if (header.readUInt16LE(34) || !nameLength || header.readUInt16LE(6) >= 45 ||
+  if (header.readUInt16LE(34) || !nameLength || header[6] >= 45 ||
       compressed === sentinel || size === sentinel || (method !== 0 && method !== 8) ||
       (flags & ~allowedFlags) || (!method && compressed !== size) ||
       (attributes & specialAttributes) || special(mode)) invalid()
 
   const local = range(source, offset, 30, limit)
-  if (local.readUInt32LE(0) !== 0x04034b50 ||
-      !local.subarray(4, 10).equals(header.subarray(6, 12)) ||
+  if (local.readUInt32LE(0) !== 0x04034b50 || local[4] >= 45 ||
+      !local.subarray(6, 10).equals(header.subarray(8, 12)) ||
       local.readUInt16LE(26) !== nameLength) invalid()
   for (const field of [14, 18, 22]) {
     const value = local.readUInt32LE(field)
@@ -99,12 +103,13 @@ function member(source, header, nameOffset, limit) {
   if (end > limit) invalid()
   const name = source.read(nameOffset, nameLength)
   if (!name.equals(source.read(offset + 30, nameLength))) invalid()
-  const extraOffset = nameOffset + nameLength
-  const unicode = checkExtra(source.read(extraOffset, extraLength), extraOffset)
-  const localUnicode = checkExtra(source.read(localExtraOffset, localExtraLength), localExtraOffset)
   const directory = name.at(-1) === 47 || name.at(-1) === 92
+  const extraOffset = nameOffset + nameLength
+  const unicode = extraLength ? checkExtra(source.read(extraOffset, extraLength), extraOffset, directory) : undefined
+  const localUnicode = localExtraLength
+    ? checkExtra(source.read(localExtraOffset, localExtraLength), localExtraOffset, directory) : undefined
   if (directory ? (size || crc || (mode & 0xf000) === 0x8000)
-    : ((attributes & 16) || (mode & 0xf000) === 0x4000 || /\.zip$/i.test(name.toString('latin1')))) invalid()
+    : ((attributes & 16) || (mode & 0xf000) === 0x4000 || /\.zip$/i.test(name.subarray(-4).toString('latin1')))) invalid()
 
   return {offset, start, end, flags, method, crc, compressed, size, directory,
     nameOffset, nameLength, unicode, localUnicode}
@@ -128,13 +133,10 @@ export function zipDirectory(source) {
   // and optional descriptors in the overlap check, even for ignored entries.
   let next = start
   for (const entry of entries.toSorted((a, b) => b.offset - a.offset)) {
-    if (entry.end > next) invalid()
     if (entry.flags & 8) checkDescriptor(source, entry, next)
+    else if (entry.end !== next) invalid()
     next = entry.offset
   }
-  if (next >= 4) {
-    const prefix = source.read(0, 4).readUInt32LE(0)
-    if (prefix === 0x08074b50 || prefix === 0x30304b50) invalid()
-  }
+  if (next !== 0) invalid()
   return entries
 }

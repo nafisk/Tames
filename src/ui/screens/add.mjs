@@ -169,19 +169,3 @@ export function addGameScreen({system = 'gba', parse, inspect, previewAt, value 
     }
   }
 }
-
-// The candidate can review the selected names before the verified importer
-// is connected. This screen never calls the installed catalog writer.
-export function selectionPreview({system,directory,input,folder,path,entries}) {
-  const back = {kind:'edit',system,cwd:directory,value:input}
-  const names = folder ? entries.filter(item => !item.directory).map(item => item.name) : [path.split('/').at(-1)]
-  const page = menu('import',{
-    title:folder ? 'Preview folder' : 'Preview game',
-    subtitle:folder ? names.length+' matching files · This folder only' : directory,
-    items:[{id:'edit',label:'Back to files'},...names.map(label => ({id:'file',label}))],
-    footer:[{key:'Esc',label:'Back'}]
-  },{select:item => item.id === 'edit' ? back : undefined})
-  const handle = page.handle
-  page.handle = command => command?.type === 'cancel' ? back : handle(command)
-  return page
-}

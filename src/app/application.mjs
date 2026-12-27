@@ -21,7 +21,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
   scripted=false,pages=libraryPages,resolve=pages.resolve ?? resolveLaunch,openRunner=productionRunner,openFeedback}={}) {
   const {openMenu} = pages
   const explicit=['resume','open','demo'].includes(request.kind)
-  const initial=await resolve(request,{root})
+  const initial=await resolve(request,{root,changed})
   if (explicit && initial.error && ['open','library','home','setup'].includes(initial.screen))
     usage(initial.message ?? 'Run tames doctor and check the game path.')
   let owner,game,play,pane,page,interrupted,question,closing=false,focused=true,checking=true,returningHome=false
@@ -30,13 +30,13 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
   let focus=inputFocus({owner:'menu',resolve:()=>undefined})
   const context=()=>({pane,runner:game?.runner,play})
   const refresh=()=>owner.pane.refresh('retry')
-  const nav=navigation({pages,root,flags:request.flags,context,open,refresh,
-    changed(current,next) {
-      if (!current || page!==current) return
-      feedback?.update(next ?? current,play,focused)
-      if (!next || current===next) return redraw()
-      enqueue(()=>{ if (page===current) return action(next) })
-    }})
+  const nav=navigation({pages,root,flags:request.flags,context,open,refresh,changed})
+  function changed(current,next) {
+    if (!current || page!==current) return
+    feedback?.update(next ?? current,play,focused)
+    if (!next || current===next) return redraw()
+    enqueue(()=>{ if (page===current) return action(next) })
+  }
 
   function problem(error) {
     if (closing || fatal) return
@@ -72,7 +72,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     if (next && !feedback) feedback=openFeedback?.({root})
     feedback?.update(next,play,focused)
     if (page!==next) {
-      if ((page?.screen==='library' || page?.screen==='add') && page!==interrupted) page.close?.()
+      if (['library','add','import'].includes(page?.screen) && page!==interrupted) page.close?.()
       clearInterval(padTimer)
       page=next
       // Never let the expiry timer supersede an unacknowledged first
@@ -240,6 +240,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     if (closing || !next) return
     if (next.runner) return adopt(next)
     if (next.handle) {
+      if (explicit && next.screen==='import' && next.error) failed=true
       if (next.screen==='settings' || next.screen==='settings-choice') await nav.route(next,page)
       return show(next)
     }
@@ -380,7 +381,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     clearInterval(timer)
     clearInterval(padTimer)
     game?.delivery.close()
-    if ((page?.screen==='library' || page?.screen==='add')) page.close?.()
+    if (['library','add','import'].includes(page?.screen)) page.close?.()
     if (interrupted?.screen==='library') interrupted.close?.()
     try { await nav.dispose() }
     finally { await feedback?.close() }
