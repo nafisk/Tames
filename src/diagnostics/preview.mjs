@@ -15,7 +15,7 @@ export function previewPlayback(player, {present, detach, live = false}) {
     const {width, height, pixels} = pane
     const hide = ui.hideHud && fits && focused && !saveError
     let box = fits ? viewport(width, height, pixels, ui.layout, hide) : null
-    if (box?.layout === 'Integer') box = viewport(width, height, pixels, ui.layout, hide, {}, false)
+    if (box?.layout === 'Integer') box = viewport(width, height, pixels, ui.layout, hide, undefined, false)
     const info = box && {box, method:'Blocks', output:box.width+'×'+box.height+' cells'}
     const footer = hide ? null : previewFooter({width, fits, ui, info, focused, saveError,
       frames:clock.frames, fps:normalFps, rate:clock.speed()})

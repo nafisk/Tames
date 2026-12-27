@@ -48,7 +48,7 @@ export function illustrations(renderer) {
     for (const {id,box,image} of entries) {
       const {size,...bounds} = box
       const old = current.get(id)
-      if (old?.size.width === size.width && old.size.height === size.height && old.key === image.id) {
+      if (image.id != null && old?.size.width === size.width && old.size.height === size.height && old.key === image.id) {
         Object.assign(old.surface,bounds)
         continue
       }

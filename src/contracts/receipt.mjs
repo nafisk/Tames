@@ -1,6 +1,17 @@
 const positive = value => Number.isSafeInteger(value) && value > 0
 const revision = value => Number.isSafeInteger(value) && value >= 0
 
+// Adapters resolve row padding and repeats before IPC. The view receives
+// one complete, packed picture with its own display aspect.
+export function isPackedPicture(frame) {
+  const {width, height, aspect, pixels, stride = width} = frame ?? {}
+  return positive(width) && width <= 4096 && positive(height) && height <= 4096 &&
+    width * height <= 4194304 && stride === width &&
+    Number.isFinite(aspect) && aspect > 0 && aspect <= 64 &&
+    pixels instanceof Uint32Array && !(pixels.buffer instanceof SharedArrayBuffer) &&
+    pixels.length === width * height
+}
+
 // Completion is independent of how many bytes changed. Even an identical
 // surface needs a fresh receipt for the operation that owns input now.
 function completed(pending, receipt, action) {

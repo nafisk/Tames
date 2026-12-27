@@ -44,7 +44,7 @@ test('OpenTUI switches Scale2x on static frames and bypasses non-Sharp modes',as
   const pixels=new Uint32Array(240*160)
   pixels[1]=pixels[240]=0xffffff
   const before=pixels.slice()
-  const screen=display(renderer,{pixels})
+  const screen=display(renderer,{pixels,width:240,height:160})
   t.after(async()=>{screen.dispose();await view.dispose()})
   const ui={}
   async function draw(method) {

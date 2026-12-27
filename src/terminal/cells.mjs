@@ -1,7 +1,7 @@
 const two = (a,b) => a===b ? [' ',a,b] : ['▀',a,b]
 
 // Pack the original upper and lower pixels into each half-block cell.
-export function gameCells(pixels, width=240, height=160) {
+export function gameCells(pixels, width, height) {
   if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) ||
       width <= 0 || height <= 0 || pixels.length !== width * height)
     throw RangeError('Invalid game pixels.')
