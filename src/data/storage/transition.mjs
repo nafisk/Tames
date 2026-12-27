@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import {isDeepStrictEqual} from 'node:util'
 import {acceptsPresentation, isPackedPicture} from '../../contracts/receipt.mjs'
 import {generationSnapshot} from '../../contracts/snapshot.mjs'
-import {decodePart, readGeneration} from './read.mjs'
+import {decodePart, readGeneration, retirementName} from './read.mjs'
 import {randomBytes, randomUUID} from 'node:crypto'
 import {join} from 'node:path'
 import {ownedGame, protectPublication} from '../lock.mjs'
@@ -172,7 +172,8 @@ function verifyAdoption(lock, positions, prior, candidate, operation, adoption) 
   const {manifest} = data
   const original = orphan ? source : positions.read(lock.dir,prior).manifest
   const expected = (orphan ? adoptionIndexV2 : checkpointIndex)(prior, manifest.build, target)
-  if (data.source !== positions.destination || manifest.parent !== active.id || manifest.activeMs !== 0 ||
+  // presentBranch requires the writing build. Replay can read a compatible older checkpoint.
+  if (manifest.parent !== active.id || manifest.activeMs !== 0 ||
       manifest.frameNumber !== Math.ceil(profileFor(prior.game.system).fps * 2) ||
       [original,manifest].some(item => item.cartridge !== source.cartridge || item.clock !== 'none' ||
         item.payloads.battery?.decoded !== source.payloads.battery.decoded) ||
@@ -217,17 +218,16 @@ function verifyBranch(lock, positions, {prior, candidate, operation, adoption}) 
   return data
 }
 
+function cartridgeEvidence({adoption,operation}) {
+  return {romId:adoption.romId, orphan:operation === 'adopt' ? adoption.ref : undefined}
+}
+
 function verifyImages(lock, state, change, expected, positions) {
-  if (change.adoption) {
-    verifyBranch(lock, positions, change)
-    verifyPortablePositionsV2(lock, positions, [state.previous.index,change.prior,change.candidate],
-      change.adoption.romId, change.operation === 'adopt' ? change.adoption.ref : undefined)
-    const intact = new Map()
-    if (change.damage !== damageStamp(intact)) throw Error('Unexpected cartridge damage.')
-    return intact
-  }
   const checked = {...state, journal:false, sideFiles:state.sideFiles.filter(name => name !== journal)}
-  const damaged = verifyPositionsV2(lock, checked, change.prior, change.candidate, state.previous.index, expected)
+  if (change.adoption) verifyBranch(lock, positions, change)
+  const damaged = change.adoption
+    ? verifyPortablePositionsV2(lock,checked,positions,cartridgeEvidence(change),change.prior,change.candidate,expected)
+    : verifyPositionsV2(lock,checked,change.prior,change.candidate,state.previous.index,expected)
   if (change.damage && damageStamp(damaged) !== change.damage) throw Error('Damaged slot changed.')
   return damaged
 }
@@ -289,6 +289,17 @@ export function resolveTransitionV2(lock, expected, positions) {
   if (mirror && state.previous.bytes.equals(before)) {
     changePair(entry,{previous:after},() => mirrorAdoptionV2(lock,before,after))
     syncDirectory(lock.dir)
+    verify(classifyIndexesV2(lock))
+  }
+  if (mirror) {
+    // Both indexes now protect the new position. Mark only the verified
+    // orphan for normal retirement while replay can still finish the move.
+    const {ref} = change.adoption
+    const root = join(lock.dir,'generations')
+    const source = join(root,ref.id)
+    if (fs.lstatSync(source,{throwIfNoEntry:false}))
+      renameExclusive(source,join(root,retirementName(ref)))
+    syncDirectory(root)
     verify(classifyIndexesV2(lock))
   }
   if (state.journal) {
@@ -406,7 +417,9 @@ export async function recoverHistoryV2(lock, positions, state, candidate, option
   const ticket = {session:randomUUID(), id:randomBytes(16).toString('hex'),
     operation:options.adoption ? options.operation : 'recover', revision:state.current.index.revision}
   const job = {ticket, state, adoption:options.adoption,
-    damaged:options.adoption ? new Map() : verifyPositionsV2(lock,state)}
+    damaged:options.adoption
+      ? verifyPortablePositionsV2(lock,state,positions,cartridgeEvidence(options))
+      : verifyPositionsV2(lock,state)}
   function finish() {
     try {
       const {outcome,index} = decision(lock,positions,job)
