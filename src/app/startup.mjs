@@ -1,3 +1,5 @@
+import {checksum} from '../contracts/records.mjs'
+
 const failure = () => Object.assign(Error('No complete first picture. Retry with --video blocks.'), {code: 'EPICTURE'})
 
 // Run the watchdog in the controller, independent of both native child
@@ -5,6 +7,15 @@ const failure = () => Object.assign(Error('No complete first picture. Retry with
 export async function presentFirst(runner, delivery, settings, {timeout = 4500} = {}) {
   let deadline
   const {session, branch} = runner.ready
+  const slot = runner.ready.preparation?.slot
+  if (slot) {
+    const {observe} = settings
+    settings = {...settings,observe(response) {
+      if (!runner.ready.resumed || response.status.frameNumber !== slot.frameNumber ||
+          checksum(response.result.pixels) !== slot.hash) throw failure()
+      observe?.(response)
+    }}
+  }
   const geometry = settings.pane.epoch
   const token = delivery.bind({session, branch, geometry})
   let ack

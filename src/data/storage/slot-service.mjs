@@ -2,7 +2,7 @@ import {randomUUID} from 'node:crypto'
 import {readSlots,editSlot,loadSlot,undoLoad,dismissUndo,editSlotV2,readSlotsV2} from './slots.mjs'
 import {archiveSlot,backupGame,exportFrozen,readBackup,prepareAdoption,restoreSlotFiles} from './portable.mjs'
 import {initializeIndex,ownedIndexesV2,retryPublication,classifyIndexesV2,
-  checkpointIndex,verifyPositionsV2,publishSlotRecovery} from './index.mjs'
+  checkpointIndex,verifyPositionsV2,publishSlotRecovery,publishSlotOpenV2} from './index.mjs'
 import fs from 'node:fs'
 import {join} from 'node:path'
 import {isDeepStrictEqual} from 'node:util'
@@ -11,7 +11,7 @@ import {resolveTransition} from './transition.mjs'
 import {ownedGame,publicationPending} from '../lock.mjs'
 import {ownCapture,prepareGenerationV2,readGeneration} from './generation.mjs'
 import {generationSnapshot,timedCapture} from '../../contracts/snapshot.mjs'
-import {checkGame, fingerprintId} from '../../contracts/records.mjs'
+import {checkGame, checksum, fingerprintId} from '../../contracts/records.mjs'
 
 export function recoverSlotV2(lock, positions, {number, revision, ref}) {
   const base = ownedIndexesV2(lock)?.current
@@ -59,6 +59,41 @@ export function recoverSlotV2(lock, positions, {number, revision, ref}) {
       }}
     }
   }
+}
+
+// A missing automatic checkpoint must never become a manual-only game.
+// Keep both exact index images under this owner until the picture is shown.
+export function prepareSlotOpenV2(lock, positions, {key,slot,expectedRevision,confirmed}) {
+  const pair = ownedIndexesV2(lock)
+  const base = pair?.current
+  if (!base || base.automatic !== 'empty' || base.revision !== expectedRevision ||
+      key !== base.game.system + '/' + base.game.digest || confirmed !== 'load' ||
+      !Number.isInteger(slot) || !base.slots[slot-1]) throw Error('Review the selected slot.')
+  const state = classifyIndexesV2(lock)
+  if (!state.writable) throw Error('Save in progress.')
+  const damage = verifyPositionsV2(lock,state)
+  const data = positions.read(lock.dir,base,slot)
+  const {manifest,ref} = data
+  const snapshot = generationSnapshot(data,ref)
+  const {frameNumber,activeMs} = manifest
+  let staged
+  function publish(ticket, activity, capture) {
+    if (!isDeepStrictEqual(ownedIndexesV2(lock),pair)) throw Error('Save slots changed.')
+    verifyPositionsV2(lock,classifyIndexesV2(lock),base,base,pair.previous,damage)
+    const current = ownCapture(capture,base.game)
+    positions.check(base,{manifest:current,payloads:current.payloads},positions.destination)
+    if (current.frameNumber !== frameNumber || current.activeMs !== activeMs ||
+        current.cartridge !== manifest.cartridge || current.clock !== manifest.clock ||
+        ['frame','battery','clock'].some(part => current.payloads[part]
+          ? checksum(current.payloads[part]) !== snapshot.hashes[part] : !!snapshot.hashes[part]))
+      throw Error('Slot readback changed.')
+    if (data.source !== positions.destination && !staged) {
+      current.capturedAt = manifest.capturedAt
+      staged = prepareGenerationV2(current,true,base.game,positions)(lock,ref.id)
+    }
+    publishSlotOpenV2(lock,base,slot,staged ?? ref,ticket,activity)
+  }
+  return {resume:{frameNumber,activeMs,snapshot},picture:{frameNumber,hash:snapshot.hashes.frame},publish}
 }
 
 export function slotPositionV2(lock, positions, target, revision, shown) {

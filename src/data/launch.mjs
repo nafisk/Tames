@@ -8,6 +8,7 @@ import {verifyUnmigratedFence, verifyBarrier, checkLegacyInputs, legacyInputs} f
 import {reserveOrder, recordActivity, reserveOrderV2, recordActivityV2, finishTargetV1, finishTargetV2} from './library/activity.mjs'
 import {repairLibrary as repair, rebuildRecents as rebuild, repairPlayedGame} from './library/repair.mjs'
 import {readActivity, recordOpen, recordOpenV2} from './storage/activity.mjs'
+import {prepareSlotOpenV2} from './storage/slot-service.mjs'
 import {activityForVisibility, classifyIndexes, ownedIndexesV2, retryPublication} from './storage/index.mjs'
 import {resolveTransition} from './storage/transition.mjs'
 import {inspectRecovery, recoveryFailure} from './storage/recovery.mjs'
@@ -211,6 +212,12 @@ export async function prepareLaunchV2(lease, lock, positions, route, report) {
   const file = route.demo ? null : profileFor(game.system).probe(route.path)
   if (file) checkGame(file.identity, game)
   if (route.resume && report.reason !== 'ready') refuse(recoveryFailure('missing-checkpoint'))
+  let slot
+  if (route.launchSlot) {
+    if (!file || route.direct || report.reason !== 'missing-checkpoint') refuse(recoveryFailure('conflict'))
+    try { slot = prepareSlotOpenV2(lock,positions,route.launchSlot) }
+    catch { refuse(report) }
+  }
   const preferences = openSettingsV2({root:lease.dir, lease, lock, flags:route.flags})
   let settings = preferences.review()
   if (settings.needsChoice && route.choice) {
@@ -236,8 +243,8 @@ export async function prepareLaunchV2(lease, lock, positions, route, report) {
         explanation:'Library updates and automatic resume are unavailable. Reopen by file path.'})
     }
   }
-  const initial = !!ticket && !ticket.unlisted && report.reason === 'new'
-  const details = {settings, initial, warning:ticket?.explanation}
+  const initial = !!slot || !!ticket && !ticket.unlisted && report.reason === 'new'
+  const details = {settings, initial, warning:ticket?.explanation, ...(slot && {slot:slot.picture})}
   let consumed = false, pending = false, playedAt
   async function publish(snapshot) {
     lock.assertHeld()
@@ -263,7 +270,8 @@ export async function prepareLaunchV2(lease, lock, positions, route, report) {
       }
       playedAt ??= Date.now()
       try {
-        if (!recordOpenV2(lock, ticket, {path:ticket.path, playedAt, initial:snapshot}, positions)) {
+        if (slot) slot.publish(ticket,{path:ticket.path,playedAt},snapshot)
+        else if (!recordOpenV2(lock, ticket, {path:ticket.path, playedAt, initial:snapshot}, positions)) {
           consumed = true
           return {status:'stale'}
         }
@@ -280,6 +288,7 @@ export async function prepareLaunchV2(lease, lock, positions, route, report) {
         explanation:'Game saved. Recent games need repair. Reopen by file path.'}
     }
   }
-  return {details, preferences, publish, canReturn:() => playedAt !== undefined && !pending && !consumed,
+  return {details, preferences, publish, resume:slot?.resume,
+    canReturn:() => !slot && playedAt !== undefined && !pending && !consumed,
     finish:destination => finishTargetV2(lease, lock, ticket, destination)}
 }

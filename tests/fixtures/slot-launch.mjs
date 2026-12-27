@@ -1,0 +1,16 @@
+// The installed runner and worker do not accept manual launch requests.
+import {isMainThread, parentPort, workerData, Worker} from 'node:worker_threads'
+import {createRegistry} from '../../src/systems/registry.mjs'
+import {loadCandidateAdapter} from '../../src/systems/mgba/load.mjs'
+
+const systems = createRegistry([loadCandidateAdapter().descriptor])
+if (isMainThread) {
+  const {runChild} = await import('../../src/runtime/child.mjs')
+  runChild(systems,loadCandidateAdapter,undefined,undefined,
+    workerData => new Worker(new URL(import.meta.url),{workerData}))
+} else {
+  const {runStorageWorkerV2} = await import('../../src/data/storage/worker.mjs')
+  const {openWriter} = await import('../../src/data/upgrade/replay.mjs')
+  const {prepareLaunchV2} = await import('../../src/data/launch.mjs')
+  await runStorageWorkerV2(parentPort,workerData,systems,{openWriter,prepareLaunchV2})
+}

@@ -16,7 +16,7 @@ const [role, session, branch, extra] = process.argv.slice(2)
 if (import.meta.main || role !== 'runner' || !process.send || !session || !branch || extra !== undefined)
   throw Error('Private game channel required.')
 
-let systems, loadAdapter, bindSound, readStats
+let systems, loadAdapter, bindSound, readStats, launchWorker
 const trials = trialOwner()
 let player, lock, runner, life, timer, frame, audio, saves, input, memoryFlush
 let metrics, restored = false, pendingPicture, activity, finalReceipt
@@ -70,7 +70,7 @@ async function open(data) {
   if (!Buffer.isBuffer(data.rom))
     data.rom = Buffer.from(data.rom.buffer,data.rom.byteOffset,data.rom.byteLength)
   scripted = data.scripted === true
-  checkRunnerFields(data)
+  checkRunnerFields(data,!!launchWorker)
   const {game, descriptor} = systems.verifyBoundary(data.identity, {rom:data.rom})
   if (game.system !== data.system) throw Error('Wrong system for the selected game.')
   const adapter = await loadAdapter(game.system)
@@ -90,7 +90,7 @@ async function open(data) {
     if (!adapter.probeBuild) throw Error('This system cannot open a cartridge route.')
     const {build} = adapter.probeBuild()
     systems.verifyBoundary(data.identity, {build})
-    saves = await checkpointService(null, {...storage, build, route:data.route, standby:data.standby})
+    saves = await checkpointService(null, {...storage, build, route:data.route, standby:data.standby, launch:launchWorker})
     if (ended) return release(true)
   } else if (data.standby) {
     if (adapter.probeBuild) throw Error('A verified route is required for a game reservation.')
@@ -184,6 +184,7 @@ async function open(data) {
 }
 
 function start(data, adapter, game, resume) {
+  if (data.route?.launchSlot && !resume) throw Error('Missing manual save.')
   if (resume) {
     restored = true
     frame = player.restore(resume.snapshot)
@@ -194,7 +195,9 @@ function start(data, adapter, game, resume) {
     runnerOrigin: scripted ? 0 : origin, speedMode: settings?.speedMode ?? data.speedMode})
   const output = stereoOutput(data.audioSink ?? (scripted ? 'silent' : 'device'), bindSound)
   try {
-    audio = gameAudio(player, {output, preferences: settings ?? data.preferences, now})
+    const preferences = settings ? {volume:settings.volume, muted:settings.muted,
+      muteFastForward:settings.muteFastForward} : data.preferences
+    audio = gameAudio(player, {output, preferences, now})
   } catch (error) { output?.close(); throw error }
   runner = gameRunner(player, {input, now, paused: true, canStep: audio.canStep, metrics,
     frameNumber: resume?.frameNumber, activeMs: resume?.activeMs,
@@ -445,12 +448,13 @@ async function shortcut(action) {
 
 // Only the process entry point provides these bindings. No command can
 // replace them or name a file to import.
-export function runChild(registry, load, sound, stats) {
+export function runChild(registry, load, sound, stats, storageWorker) {
   if (systems) throw Error('Runner already started.')
   systems = registry
   loadAdapter = load
   bindSound = sound
   readStats = stats
+  launchWorker = storageWorker
   process.once('disconnect', () => stop())
   // The foreground controller owns the final save for process-group signals.
   for (const signal of ['SIGHUP', 'SIGINT', 'SIGQUIT']) process.on(signal, () => {})

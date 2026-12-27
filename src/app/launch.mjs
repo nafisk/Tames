@@ -3,7 +3,7 @@ import {extname, join} from 'node:path'
 import {home} from '../data/root.mjs'
 import {descriptorForExtension, resolveSystem} from '../systems/registry.mjs'
 import {testRom} from '../diagnostics/test-rom.mjs'
-import {gameKey, peekCatalog, readCatalog} from '../data/library/catalog.mjs'
+import {gameKey, peekCatalog, peekCatalogV2, readCatalog} from '../data/library/catalog.mjs'
 import {ensureStarterRom} from '../data/library/managed.mjs'
 import {resolveId} from '../data/library/query.mjs'
 import {starterForGame} from '../../starters/registry.mjs'
@@ -117,6 +117,23 @@ const capital = value => value[0].toUpperCase() + value.slice(1)
 export function videoOptions(settings, pane) {
   const {video, layout, smooth, statusRow} = settings.requested
   return {video:capital(video), layout:capital(layout), smooth, hideHud:!statusRow, pane}
+}
+
+// The library supplies an identity and revision, never a generation path.
+// Confirm before probing the file or claiming a session.
+export function launchSlot(key, slot, expectedRevision, {confirmed,root = home,systems,flags} = {}) {
+  if (confirmed !== 'load') return {screen:'library'}
+  let entry
+  try {
+    entry = peekCatalogV2(root).entries.find(item => !item.hidden && gameKey(item.game) === key)
+    if (!entry) return {screen:'library'}
+    const {system} = entry.game
+    const {profile,defaultBuildId} = systems.resolve(system)
+    const file = profile.probe(entry.path)
+    checkGame(file.identity,entry.game)
+    return {screen:'ready',entry,root,system,identity:boundaryIdentity(entry.game,defaultBuildId),
+      rom:file.rom,route:{path:file.location,flags,direct:false,launchSlot:{key,slot,expectedRevision,confirmed}}}
+  } catch (error) { return recovery(error,entry) }
 }
 
 export async function launchSession(openRunner, request, options) {
