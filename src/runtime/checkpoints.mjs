@@ -86,6 +86,24 @@ export async function checkpointService(player, {root, game, session, onFailure,
     }
   }
 
+  // Validate both halves before a queued operation inherits the writer's state.
+  function confirms(job, {status:next, result, error}) {
+    if (!Number.isSafeInteger(next.branch) || next.branch < state.branch ||
+        !Number.isSafeInteger(next.revision) || next.revision < state.revision) return false
+    if (job.op === 'slots') return true // Slot edits have their own branch barrier.
+    const resume = job.op === 'resume' && !error
+    if (next.branch !== state.branch + (resume ? 1 : 0)) return false
+    if (error || !['submit','retry','resume'].includes(job.op)) return true
+    const order = job.op === 'submit' ? job.sequence : state.sequence
+    if (result?.session !== session || result.branch !== next.branch ||
+        result.sequence !== order || next.sequence !== order || result.revision !== next.revision)
+      return false
+    if (resume) return !next.paused
+    const barrier = job.op === 'retry' ? next.paused : job.kind === 'barrier'
+    return next.revision === state.revision + (barrier ? 0 : 1) &&
+      result.outcome === (barrier ? 'drained' : 'committed')
+  }
+
   worker.on('message', message => {
     if (message.op === 'trial') return void verify(message)
     if (!state) {
@@ -108,15 +126,13 @@ export async function checkpointService(player, {root, game, session, onFailure,
       return
     }
     if (!active || message.id !== active.id || message.status?.session !== session) return
-    if (message.error) {
-      state = message.status
-      return fail(storageError(message.error))
-    }
     const job = active
-    if (job.op === 'submit' && (message.result?.branch !== state.branch ||
-        message.result?.sequence !== job.sequence || message.result?.session !== session))
+    if (!confirms(job, message)) {
+      state = {...state, uncertain:true}
       return fail(storageError('ESTALE'))
+    }
     state = message.status
+    if (message.error) return fail(storageError(message.error))
     if (job.op==='slots') {
       sequence = Math.max(sequence,state.sequence)
       if (message.result?.position) nextSave=message.result.position.activeMs+5000
@@ -234,15 +250,19 @@ export async function checkpointService(player, {root, game, session, onFailure,
     return result
   }
 
-  async function drain() {
+  // Claim the worker in the same turn as the final idle check. Awaiting
+  // drain() first lets two waiters overwrite each other's active command.
+  async function whenIdle(start) {
     while (active) await active.reply.promise
     if (!presented || closing || exited || failed || state.closed) throw storageError('EORDER')
+    return start?.()
   }
-  async function slots(receipt) {
-    await drain()
-    const job={op:'slots',id:++serial,kind:'slots',receipt,reply:Promise.withResolvers()}
-    send(job)
-    return job.reply.promise
+  function slots(receipt) {
+    return whenIdle(() => {
+      const job={op:'slots',id:++serial,kind:'slots',receipt,reply:Promise.withResolvers()}
+      send(job)
+      return job.reply.promise
+    })
   }
 
   function operation(op, receipt, activeMs) {
@@ -315,7 +335,7 @@ export async function checkpointService(player, {root, game, session, onFailure,
   }
   return Object.freeze({status, takeResume, save:(kind,timing) => save(kind,timing), automatic, close,
     get preparation() { return preparation },
-    attach, activate, publish, preference, drain, slots, recover, park: timing => save('manual',timing,true),
+    attach, activate, publish, preference, drain:() => whenIdle(), slots, recover, park: timing => save('manual',timing,true),
     releaseCore() { player=undefined },
     retry: () => operation('retry'),
     resumeBranch: (receipt, timing) => operation('resume', receipt, timing?.activeMs)})

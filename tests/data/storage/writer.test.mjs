@@ -15,7 +15,7 @@ import {inspectRecoveryV2} from '../../../src/data/storage/recovery.mjs'
 import {boundaryIdentity, checksum, filenames, fingerprintId} from '../../../src/contracts/records.mjs'
 import {runStorageWorkerV2} from '../../../src/data/storage/worker.mjs'
 import {MessageChannel, Worker} from 'node:worker_threads'
-import {once} from 'node:events'
+import {EventEmitter, once} from 'node:events'
 
 test('v2 interrupts every sync and rename on the first three saves', checkV2Crashes)
 
@@ -557,4 +557,80 @@ test('v2 a retry cannot acknowledge an unrelated publication on the same lock', 
   await assert.rejects(writer.retry(), /Different save pending/)
   assert.equal(writer.status().closed, false)
   assert.equal(classifyIndexesV2(lock).uncertain, true)
+})
+
+// Keep the command IDs real and vary just the worker receipt.
+async function delayedWorker(t) {
+  const session = 'scripted', sent = [], errors = []
+  const worker = new EventEmitter()
+  const initial = {session, branch:0, revision:4, sequence:0}
+  const send = message => worker.emit('message',message)
+  worker.postMessage = job => {
+    if (job.op === 'release') worker.emit('exit',0)
+    else sent.push(job)
+  }
+  worker.terminate = () => worker.emit('exit',1)
+  const player = {describe:() => ({snapshots:true,build}), capture}
+  const service = await checkpointService(player,{session,game,onFailure:error => errors.push(error),
+    launch({identity}) {
+      queueMicrotask(() => send({ready:true,identity,status:initial}))
+      return worker
+    }})
+  t.after(() => service.close({abandon:true}))
+  return {service,initial,send,sent,errors}
+}
+
+test('queued manual work cannot inherit the branch of a stale autosave reply', async t => {
+  for (const problem of ['branch','revision','sequence','error']) {
+    const {service,initial,send,sent,errors} = await delayedWorker(t)
+    const timing = {activeMs:5000,frameNumber:299}
+    const auto = service.automatic(timing)
+    const later = service.save('manual',timing)
+    assert.equal(sent.length,1)
+    const status = {...initial,revision:5,sequence:1}
+    const result = {...status,outcome:'committed'}
+    const failures = Promise.all([auto,later].map(job => assert.rejects(job,{code:'ESTALE'})))
+    if (problem === 'error') send({id:sent[0].id,status:{...initial,branch:3},error:'ENOSPC'})
+    else send({id:sent[0].id,result,status:{...status,[problem]:7}})
+    await failures
+    assert.equal(service.status().branch,0)
+    assert.equal(service.status().revision,4)
+    assert.equal(service.status().recovery.reason,'uncertain')
+    assert.equal(service.status().pending,null)
+    assert.equal(sent.length,1)
+    assert.equal(errors.length,1)
+  }
+})
+
+test('an old branch cannot reopen the writer after a barrier', async t => {
+  const {service,initial,send,sent} = await delayedWorker(t)
+  const waiting = service.save('barrier')
+  const status = {...initial,sequence:1,paused:true}
+  send({id:sent[0].id,status,result:{...status,outcome:'drained'}})
+  const resume = service.resumeBranch(await waiting,{activeMs:200})
+  const old = {...status,paused:false}
+  send({id:sent[1].id,status:old,result:old})
+  await assert.rejects(resume,{code:'ESTALE'})
+  assert.equal(service.status().paused,true)
+  assert.equal(service.status().nextSave,5000)
+})
+
+test('two slot commands waiting for the same manual save acquire the worker in order', async t => {
+  const {service,initial,send,sent} = await delayedWorker(t)
+  const first = service.save('manual',{activeMs:200,frameNumber:12})
+  const one = service.slots({action:'read'})
+  const two = service.slots({action:'read'})
+  assert.deepEqual(sent.map(job => job.op),['submit'])
+  const status = {...initial,revision:5,sequence:1}
+  send({id:sent[0].id,result:{...status,outcome:'committed'},status})
+  await first
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(sent.map(job => job.op),['submit','slots'])
+  send({id:sent[1].id,status,result:1})
+  assert.equal(await one,1)
+  assert.equal(sent.length,3)
+  send({id:sent[1].id,status,result:'duplicate'})
+  send({id:sent[2].id,status,result:2})
+  assert.equal(await two,2)
+  assert.equal(service.status().active,null)
 })
