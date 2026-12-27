@@ -18,13 +18,31 @@ function trimPrompt(text) {
   return text.slice(start, end < text.length && escaped(text, end) ? end + 1 : end)
 }
 
+const finderCharacter = /[ \\'"#&$;()|<>!?*\[\]{}~`^]/g
+const finderEscape = new RegExp('\\\\(' + finderCharacter.source + ')', 'g')
+
 function decode(text) {
   if (text[0] === '"' || text[0] === "'") {
     if (text.length < 2 || text.at(-1) !== text[0] || escaped(text, text.length - 1)) return
     text = text.slice(1, -1)
   }
   // One pass over Finder escapes. Keep other backslashes in the filename.
-  return text.replace(/\\([ \\'"#&$;()|<>!?*\[\]{}~`^])/g, '$1')
+  return text.replace(finderEscape, '$1')
+}
+
+function safeText(text) {
+  return typeof text === 'string' && text.isWellFormed() &&
+    !/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/u.test(text)
+}
+
+function prompt(input, directory, home) {
+  if (!isAbsolute(directory) || !isAbsolute(home)) throw TypeError('Expected absolute browser paths.')
+  if (!safeText(input)) return
+  const line = trimPrompt(input)
+  const cd = /^cd(?: |$)/.test(line)
+  const operand = cd ? line.slice(2).replace(/^ +/, '') : line
+  const name = decode(operand)
+  if (name !== undefined) return {line, cd, operand, name}
 }
 
 // Keep trailing slashes and inner ".." for the filesystem. Resolving them
@@ -33,9 +51,14 @@ function under(directory, name) {
   return directory.endsWith('/') ? directory + name : directory + '/' + name
 }
 
-async function lookup(stat, path) {
+function absolute(name, directory, home) {
+  return name === '~' ? home : name.startsWith('~/') ? under(home, name.slice(2))
+    : isAbsolute(name) ? name : under(directory, name)
+}
+
+async function lookup(read, path) {
   try {
-    return await stat(path)
+    return await read(path)
   } catch (error) {
     if (error?.code !== 'ENOENT' && error?.code !== 'ENOTDIR' && error?.code !== 'ENAMETOOLONG') throw error
   }
@@ -44,20 +67,14 @@ async function lookup(stat, path) {
 // The caller supplies absolute browser locations, accepted extensions and
 // a metadata lookup. An intent never changes the browser or opens a game.
 export async function parsePathPrompt(input, {directory, home, extensions, stat}) {
-  if (!isAbsolute(directory) || !isAbsolute(home)) throw TypeError('Expected absolute browser paths.')
-  if (typeof input !== 'string' || !input.isWellFormed() ||
-      /[\p{Cc}\p{Bidi_Control}\u2028\u2029]/u.test(input)) return unsupported
-
-  const line = trimPrompt(input)
+  const parsed = prompt(input, directory, home)
+  if (!parsed) return unsupported
+  const {line, cd} = parsed
   if (line === 'ls') return {kind: 'ls', path: directory}
-  const cd = /^cd(?: |$)/.test(line)
-  const operand = cd ? line.slice(2).replace(/^ +/, '') : line
-  const name = decode(line === 'cd' ? '~' : operand)
+  const name = line === 'cd' ? '~' : parsed.name
   if (!name) return unsupported
 
-  const first = name.split('/', 1)[0]
-  const path = name === '~' ? home : first === '~' ? under(home, name.slice(2))
-    : isAbsolute(name) ? name : under(directory, name)
+  const path = absolute(name, directory, home)
   const info = await lookup(stat, path)
   if (info?.isDirectory()) return {kind: 'cd', path}
   if (cd) return missing
@@ -65,9 +82,66 @@ export async function parsePathPrompt(input, {directory, home, extensions, stat}
 
   // A missing bare word is ambiguous. Ask the filesystem about its first
   // component only when neither the spelling nor the suffix settles it.
+  const first = name.split('/', 1)[0]
   const suffix = extname(name).toLowerCase()
   if (isAbsolute(name) || first === '~' || first === '.' || first === '..' ||
       (suffix && extensions.some(ext => ext.toLowerCase() === suffix))) return missing
   if (first !== name && await lookup(stat, under(directory, first))) return missing
   return unsupported
+}
+
+const fold = text => text.normalize().toUpperCase()
+const graphemes = new Intl.Segmenter('en', {granularity: 'grapheme'})
+
+// Folded offsets need not be offsets in the original directory entry.
+function commonPrefix(name, key) {
+  if (key.startsWith(fold(name))) return name
+  let prefix = ''
+  for (const {segment} of graphemes.segment(name)) {
+    if (!key.startsWith(fold(prefix + segment))) break
+    prefix += segment
+  }
+  return prefix
+}
+
+function encode(name, operand) {
+  // A literal completion must survive Enter, including command-like names.
+  const quote = /^['"]/.test(operand) ? operand[0] : ''
+  if (!quote && operand.includes('\\')) return name.replace(finderCharacter, '\\$&')
+  const literal = name.replaceAll('\\', '\\\\')
+  if (quote) return quote + literal.replaceAll(quote, '\\' + quote) + quote
+  return /^(?:cd(?: |$)|ls$|['" ])| $/.test(name) ? '"' + literal + '"' : literal
+}
+
+// Tab only lists the parent of the final component. The caller owns navigation.
+export async function completePathPrompt(input, {directory, home, list}) {
+  const parsed = prompt(input, directory, home)
+  if (!parsed) return input
+  const {line, cd, operand, name} = parsed
+  if (line === 'ls' || (line === 'cd' && !input.endsWith(' '))) return input
+  const command = cd ? 'cd ' : ''
+  if (name === '~') return command + encode('~/', operand)
+
+  const slash = name.lastIndexOf('/')
+  const parent = slash < 0 ? directory : absolute(name.slice(0, slash) || '/', directory, home)
+  const needle = fold(name.slice(slash + 1))
+  const entries = await lookup(list, parent)
+  let match
+  for (const entry of entries ?? []) {
+    const candidate = entry.name
+    if ((cd && !entry.directory) || !safeText(candidate) || !candidate ||
+        candidate.includes('/') || candidate === '.' || candidate === '..') continue
+    const key = fold(candidate)
+    if (!key.startsWith(needle)) continue
+    if (match === undefined) match = candidate + (entry.directory ? '/' : '')
+    else {
+      match = commonPrefix(match, key)
+      if (fold(match).length <= needle.length) return input
+    }
+  }
+  if (match === undefined) return input
+  const completed = name.slice(0, slash + 1) + match
+  if (completed === name) return input
+  const literal = completed === '~/' || completed === '~' ? './' + completed : completed
+  return command + encode(literal, operand)
 }

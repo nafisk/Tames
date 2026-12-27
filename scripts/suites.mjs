@@ -29,6 +29,7 @@ const serial = [
   'tests/ui/console-menu.test.mjs'
 ]
 const parallel = [
+  'tests/data/directory.test.mjs',
   'tests/data/paths.test.mjs',
   'tests/ui/library.test.mjs',
   'tests/data/storage/reset.test.mjs',

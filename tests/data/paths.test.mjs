@@ -5,7 +5,7 @@ import {stat} from 'node:fs/promises'
 import {syncBuiltinESMExports} from 'node:module'
 import {join} from 'node:path'
 import test from 'node:test'
-import {parsePathPrompt} from '../../src/data/library/paths.mjs'
+import {completePathPrompt, parsePathPrompt} from '../../src/data/library/paths.mjs'
 import {registry} from '../../src/systems/registry.mjs'
 import {textField} from '../../src/ui/field.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
@@ -257,4 +257,67 @@ test('pasted shell syntax is literal and rejected input stays editable without c
   assert.deepEqual(await parse(field.value), edited)
   assert.deepEqual(await parse('rm -rf /'), unsupported)
   assert.equal(process.cwd(), cwd)
+})
+
+const locations = {directory: '/browser', home: '/home'}
+
+function complete(input, entries, parent = locations.directory) {
+  return completePathPrompt(input, {...locations, list: async path => {
+    assert.equal(path, parent)
+    return entries
+  }})
+}
+
+test('Tab lists the literal parent and completes one component without navigating', async () => {
+  const files = [{name: 'plain.gba', directory: false}]
+  for (const [prefix, parent] of [['sub/', '/browser/sub'], ['~/', '/home'], ['/Volumes/', '/Volumes'],
+    ['/', '/'], ['link/../', '/browser/link/..'], ['A\\ \\&\\ B/', '/browser/A & B']]) {
+    assert.equal(await complete(prefix + 'PL', files, parent), prefix + 'plain.gba')
+  }
+  assert.equal(await complete('sub/', files, '/browser/sub'), 'sub/plain.gba')
+  assert.equal(await complete('cd sub/pl', files, '/browser/sub'), 'cd sub/pl')
+  assert.equal(await complete('cdro', [{name: 'cdrom', directory: true}]), 'cdrom/')
+  assert.equal(await complete('plain.gba   ', files), 'plain.gba   ')
+  assert.equal(await complete('  missing   ', files), '  missing   ')
+})
+
+test('Tab keeps cd operands editable and Enter decodes the completed text once', async () => {
+  const entries = [{name: 'A & B', directory: true}, {name: 'A & B.gba', directory: false}]
+  for (const [input, expected] of [["cd 'a &'", "cd 'A & B/'"], ['cd "a"', 'cd "A & B/"'],
+    ['cd A\\ \\&   ', 'cd A\\ \\&\\ B/'], ['cd ', 'cd A & B/']]) {
+    const result = await complete(input, entries)
+    assert.equal(result, expected)
+    assert.deepEqual(await parsePathPrompt(result, {...locations, stat: async () => ({isDirectory: () => true})}),
+      {kind: 'cd', path: '/browser/A & B/'})
+  }
+  for (const [input, name] of [['cd\\ s', 'cd sub.gba'], ['one\\\\ s', 'one\\ space.gba'],
+    ['$(pwd); *', '$(pwd); * ? | $HOME.gba'], ['"\'a"', "'a & \"b\".gba"]]) {
+    const result = await complete(input, [{name, directory: false}])
+    assert.deepEqual(await parsePathPrompt(result, {...locations, stat: async () => ({isDirectory: () => false})}),
+      {kind: 'path', path: '/browser/' + name})
+  }
+})
+
+test('Tab folds case and canonical equivalents but returns the spelling on disk', async () => {
+  for (const [prefix, name] of [['café', 'Cafe\u0301.GBA'], ['CAFE\u0301', 'Café.zip']])
+    assert.equal(await complete(prefix, [{name, directory: false}]), name)
+  const entries = [{name: 'Cafe\u0301🎮', directory: true}, {name: 'CAFÉ🎲.gba', directory: false}]
+  assert.equal(await complete('ca', entries), 'Cafe\u0301')
+  assert.equal(await complete('CAFÉ', entries), 'CAFÉ')
+  assert.equal(await complete('cd ca', entries), 'cd Cafe\u0301🎮/')
+  assert.equal(await complete('p', [{name: 'Play', directory: true}, {name: 'player.gba', directory: false}]), 'Play')
+})
+
+test('Tab rejects unsafe text, skips unsafe entries and preserves listing failures', async () => {
+  const options = {...locations, list: () => assert.fail('unexpected listing')}
+  for (const input of ['cd', ' ls ', '"unfinished', 'cd a\nb', 'a\u202e', 'a\ud800'])
+    assert.equal(await completePathPrompt(input, options), input)
+  assert.equal(await completePathPrompt('cd ~', options), 'cd ~/')
+  const bad = ['a\n', 'a\x1b[2J', 'a\u2066', 'a\u2028', 'a\ud800', 'a/b']
+  assert.equal(await complete('a', bad.map(name => ({name, directory: true}))), 'a')
+  const fail = code => completePathPrompt('sub/p', {...locations, list: async () => {
+    throw Object.assign(Error(code), {code})
+  }})
+  assert.equal(await fail('ENOENT'), 'sub/p')
+  for (const code of ['EACCES', 'ELOOP', 'ABORT_ERR']) await assert.rejects(fail(code), {code})
 })
