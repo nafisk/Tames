@@ -1,11 +1,12 @@
 import fs from 'node:fs'
+import {isDeepStrictEqual} from 'node:util'
 import {randomUUID} from 'node:crypto'
 import {dirname, join} from 'node:path'
 import {ownedGame, protectPublication, publicationPending} from '../lock.mjs'
 import {checkPrivateDirectory, readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
 import {checkGame, checksum, expect, fingerprintId, gbaSave, limits, number} from '../../contracts/records.mjs'
 import {emptyIndex, emptyIndexV2, indexV1Codec, indexV2Codec, requireHistoryRoom} from './schema.mjs'
-import {readGeneration} from './read.mjs'
+import {readerIds, readGeneration, slotEvidence} from './read.mjs'
 
 const pending = new WeakMap()
 const primary = 'game.json'
@@ -273,6 +274,21 @@ export function checkpointIndex(index, build, ref) {
   return next
 }
 
+function references(index, verify) {
+  for (const history of index.histories) {
+    verify(history.current, history.fingerprint)
+    verify(history.previous, history.fingerprint)
+  }
+  for (const [i,slot] of index.slots.entries()) if (slot) verify(slot.ref, null, i)
+  verify(index.undo)
+  if (index.version === 2) {
+    verify(index.preReset)
+    if (index.fallback) verify(index.fallback.ref, index.fallback.fingerprint)
+  }
+  for (const pin of index.pins) verify(pin)
+  if (index.migration) verify(index.migration.ref)
+}
+
 export function verifyReferences(lock, index) {
   const verified = new Map()
   function verify(ref, fingerprint) {
@@ -284,19 +300,47 @@ export function verifyReferences(lock, index) {
     if (fingerprint && verified.get(ref.id) !== fingerprint)
       throw Error('Checkpoint belongs to another emulator build')
   }
-  for (const history of index.histories) {
-    verify(history.current, history.fingerprint)
-    verify(history.previous, history.fingerprint)
-  }
-  for (const slot of index.slots) if (slot) verify(slot.ref)
-  verify(index.undo)
-  if (index.version === 2) {
-    verify(index.preReset)
-    if (index.fallback) verify(index.fallback.ref, index.fallback.fingerprint)
-  }
-  for (const pin of index.pins) verify(pin)
-  if (index.migration) verify(index.migration.ref)
+  references(index, verify)
   return verified
+}
+
+// Compare uses across both durable indexes and the proposed successor.
+// A slot can survive its own bad payload, never a conflicting identity,
+// shared use, unverified new reference or a change to its saved metadata.
+export function verifyPositionsV2(lock, state, before = state.current.index, after = before,
+    previous = state.previous.index, expected) {
+  const uses = new Map()
+  const leased = readerIds(lock)
+  for (const index of new Set([previous, before, after])) {
+    if (!index) continue
+    references(index, (ref, fingerprint, slot) => {
+      if (!ref) return
+      const use = uses.get(ref.id) ?? {ref, slot}
+      if (use.ref.hash !== ref.hash || (fingerprint && use.fingerprint && fingerprint !== use.fingerprint))
+        throw Error('Conflicting save references.')
+      if (slot !== use.slot) use.slot = undefined
+      if (fingerprint) use.fingerprint = fingerprint
+      uses.set(ref.id, use)
+    })
+  }
+  const damaged = new Map()
+  for (const {ref, fingerprint, slot} of uses.values()) {
+    try {
+      const {manifest} = readGeneration(lock, ref)
+      if (fingerprint && fingerprintId(manifest.build) !== fingerprint)
+        throw Error('Checkpoint belongs to another emulator build')
+    } catch (error) {
+      if (slot === undefined || leased.has(ref.id) || before.version !== 2 || !before.revision ||
+          !state.traceable || state.journal || !knownCopies(lock.dir, state) ||
+          before.slots[slot]?.ref.id !== ref.id || !isDeepStrictEqual(before.slots[slot], after.slots[slot]) ||
+          (error.code && error.code !== 'ENOENT' && !error.code.startsWith('Z_'))) throw error
+      const files = slotEvidence(lock, ref)
+      damaged.set(ref.id, Array.from(files, ([name,bytes]) => [name,checksum(bytes)]))
+    }
+  }
+  if (expected && !isDeepStrictEqual(expected, damaged)) throw Error('Damaged slot changed during publication.')
+  lock.assertHeld()
+  return damaged
 }
 
 function matches(copy, bytes) {
@@ -355,10 +399,13 @@ function publish(lock, base, candidate, codec) {
       candidate.revision !== base.revision + 1) throw Error('Pending or stale save revision')
   const next = codec.encode(candidate)
   const decoded = codec.decode(next, ownedGame(lock))
-  if (codec === indexV2Codec && state.previous.index) verifyReferences(lock, state.previous.index)
-  verifyReferences(lock, state.current.index)
-  verifyReferences(lock, decoded)
-  pending.set(lock, {base: state.current.bytes, prior: state.previous.bytes,
+  let damaged
+  if (codec === indexV2Codec) damaged = verifyPositionsV2(lock, state, state.current.index, decoded)
+  else {
+    verifyReferences(lock, state.current.index)
+    verifyReferences(lock, decoded)
+  }
+  pending.set(lock, {base: state.current.bytes, prior: state.previous.bytes, damaged,
     next, codec, release: protectPublication(lock)})
   return retryPublication(lock)
 }
@@ -377,14 +424,20 @@ export function retryPublication(lock, expected) {
   const visible = matches(state.current, next)
   if (state.journal || (!visible && !matches(state.current, base)))
     throw Error('Save index changed. Inspect both copies before continuing.')
-  verifyReferences(lock, before)
-  verifyReferences(lock, after)
+  const verify = copies => {
+    if (codec === indexV2Codec)
+      verifyPositionsV2(lock, copies, before, after, prior ? codec.decode(prior, game) : null, change.damaged)
+    else {
+      verifyReferences(lock, before)
+      verifyReferences(lock, after)
+    }
+  }
+  verify(state)
   // A rolled-back first import can leave two identical revision-zero indexes.
   const expectedFallback = before.revision > 0 || prior ? base : undefined
   if (!matches(state.previous, expectedFallback)) {
     if (visible || !expectedFallback || !matches(state.previous, prior))
       throw Error('Previous save changed. Preserve both copies.')
-    if (codec === indexV2Codec && prior) verifyReferences(lock, state.previous.index)
     replace(lock, fallback, prior, base, codec)
   }
   if (expectedFallback) syncDirectory(lock.dir)
@@ -394,8 +447,7 @@ export function retryPublication(lock, expected) {
   const confirmed = classify(lock, codec)
   if (confirmed.journal || !matches(confirmed.current, next) || !matches(confirmed.previous, expectedFallback))
     throw Error('Could not confirm the published indexes')
-  verifyReferences(lock, before)
-  verifyReferences(lock, after)
+  verify(confirmed)
   lock.assertHeld()
   pending.delete(lock)
   change.release()
