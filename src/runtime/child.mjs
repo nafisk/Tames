@@ -390,7 +390,7 @@ async function dispatch(command) {
         // A parked source already committed play. It can detach at its
         // frozen position while its replacement picture awaits a pane.
         if (!receipt && saves && frame?.pixels && (rollback || !life.status().reasons.includes('present'))) {
-          receipt = await saves.save('detach', life.status())
+          receipt = await saves.detach(life.status(), data.destination)
           if (receipt.outcome !== 'committed' || !saves.status().closed) throw Error('Unconfirmed detach.')
         }
         await release()

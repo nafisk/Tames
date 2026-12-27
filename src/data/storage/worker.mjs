@@ -28,6 +28,7 @@ export async function runStorageWorkerV2(port, workerData, systems = registry, l
 async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner) {
   const {game, build, identity, root = home, session, route} = workerData
   let lease, lock, writer, launch, published, preferences, slots, positions
+  let finish, destination
   const createWriter = () => v2 ? saveWriterV2(lock, {session, compress:true, positions})
     : saveWriter(lock, {session, compress:true})
   async function release(abandon) {
@@ -130,6 +131,7 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner) 
           published ??= await launch.publish(request)
           writer = createWriter()
           result = published
+          if (['target','recorded'].includes(result.status)) finish = launch.finish
           published = undefined
           launch = undefined
         } else if (launch && v2) throw Error('Present the first picture before saving.')
@@ -153,8 +155,22 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner) 
           result = {outcome:'unsaved'}
         } else if (op === 'retry') result = await writer.retry()
         else if (op === 'resume') result = writer.resumeBranch(request)
-        else if (op === 'submit') result = await writer.submit(request)
+        else if (op === 'submit') {
+          const submitted = writer.submit(request)
+          if (request.kind === 'detach') destination = request.destination === 'home' ? 'home' : 'detach'
+          result = await submitted
+        }
         else throw Error('Invalid storage operation.')
+        // Retry can complete the original detach. Keep the owner until its
+        // shortcut decision finishes, even if the catalog is busy or damaged.
+        if (finish && destination && result?.outcome === 'committed' && writer.status().closed) {
+          try { result.shortcut = await finish(destination) }
+          catch {
+            lock.assertHeld()
+            result.shortcut = {status:'library-failed'}
+          }
+          finish = undefined
+        }
         port.postMessage({id, result, status: status()})
       } catch (error) {
         port.postMessage({id, error: error.code ?? 'ESAVE', status: status()})

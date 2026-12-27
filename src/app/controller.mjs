@@ -106,10 +106,10 @@ async function connect(systems, spawn, {purpose = 'play', scripted = false, onSa
   }
 
   let closingResult, receipt, measurements
-  function close({leaveWithoutSaving = false} = {}) {
+  function close({leaveWithoutSaving = false, destination = 'detach'} = {}) {
     if (closingResult) return closingResult
     if (closing) return closed
-    const ack = request('close', {leaveWithoutSaving:leaveWithoutSaving === true})
+    const ack = request('close', {leaveWithoutSaving:leaveWithoutSaving === true, destination})
     closing = true
     // A clean close waits for durable publication. Only an abandoned
     // parent channel has a forced shutdown deadline.

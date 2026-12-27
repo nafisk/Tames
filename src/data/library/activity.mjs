@@ -52,6 +52,7 @@ export async function recordActivity(lock, ticket, {path, playedAt}) {
       if (!existingManaged || isManagedCopy(rootOf(lock), game, path)) entry.path = path
       const starter = starterForGame(game)
       if (starter && !entry.title) entry.title = starter.title
+      publishedVisibility.set(ticket, entry.visibility)
       entry.activity = {order, playedAt}
       status = 'recorded'
       if (order > catalog.cleared && order > (catalog.target?.order ?? 0)) {
@@ -65,30 +66,45 @@ export async function recordActivity(lock, ticket, {path, playedAt}) {
   }
 }
 
-// Explicitly publish this game as the detach launch shortcut after verified detach.
-// A later successful detach wins the shortcut without altering other saves.
-export function setTarget(root, game) {
-  checkGame(game)
-  const key = gameKey(game)
-  return updateCatalog(root, catalog => {
-    const entry = lookup(catalog, key)
-    if (!entry || entry.hidden) return false
-    const order = catalog.nextOrder++
-    entry.activity = {order, playedAt: Date.now()}
-    catalog.target = {key, order}
+// A successful direct open can create a row. Remember its published visibility
+// locally, without changing the immutable reservation stored with the save.
+const publishedVisibility = new WeakMap()
+
+async function finishTarget(lock, ticket, destination, edit) {
+  if (!['home','detach'].includes(destination) || ticket.key !== gameKey(ownedGame(lock)))
+    throw Error('Invalid save destination.')
+  const {key, order} = ticket
+  let status = 'stale'
+  await edit(catalog => {
+    lock.assertHeld()
+    const row = lookup(catalog, key)
+    if (!row || row.hidden || row.activity?.order !== order || order <= catalog.cleared ||
+        row.visibility !== (publishedVisibility.get(ticket) ?? ticket.visibility)) return false
+    const current = catalog.target?.key === key && catalog.target.order === order
+    if (destination === 'home') {
+      if (!current) return false
+      catalog.target = null
+      catalog.cleared = Math.max(catalog.cleared, order)
+      status = 'cleared'
+    } else {
+      if (current) {
+        status = 'kept'
+        return false
+      }
+      if (catalog.target || catalog.entries.some(entry => entry.activity?.order > order)) return false
+      catalog.target = {key, order}
+      status = 'restored'
+    }
   })
+  return {status}
 }
 
-// Save & return home saves the game's checkpoint and activity, then clears
-// the detach shortcut so the next ordinary `tames` launch opens Home.
-export function clearTarget(root, game) {
-  checkGame(game)
-  const key = gameKey(game)
-  return updateCatalog(root, catalog => {
-    if (catalog.target?.key !== key) return false
-    catalog.target = null
-    catalog.cleared = Math.max(catalog.cleared, catalog.nextOrder - 1)
-  })
+export function finishTargetV1(lock, ticket, destination) {
+  return finishTarget(lock, ticket, destination, edit => updateCatalog(rootOf(lock), edit))
+}
+
+export function finishTargetV2(lease, lock, ticket, destination) {
+  return finishTarget(lock, ticket, destination, edit => editCatalogV2(lease, edit))
 }
 
 export function hideGame(root, game) {
@@ -187,6 +203,7 @@ export async function recordActivityV2(lease, lock, ticket, playedAt) {
       catalog.entries.push(entry)
     }
     if (!entry.managedCopy) entry.path = path
+    publishedVisibility.set(ticket, entry.visibility)
     entry.activity = {order, playedAt}
     status = 'recorded'
     if (order > catalog.cleared && order > (catalog.target?.order ?? 0)) {
