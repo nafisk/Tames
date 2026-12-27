@@ -11,6 +11,9 @@ import {attach} from '../fixtures/v1-attach.mjs'
 import {display, pictureSize, viewport, uploadSize} from '../../src/terminal/display.mjs'
 import {gameCells} from '../../src/terminal/cells.mjs'
 import {fitCells} from '../../src/terminal/fallback.mjs'
+import {illustrations} from '../../src/terminal/view/illustrations.mjs'
+import {resolveSettings} from '../../src/data/settings.mjs'
+import {previewSettings} from '../../src/app/preferences.mjs'
 
 const rex={width:1672,height:896}
 const dimensions=({pixelWidth,pixelHeight})=>[pixelWidth,pixelHeight]
@@ -207,7 +210,7 @@ test('Integer keeps the entire raster and names the reason for a fallback', () =
   assert.equal(box.gridAdjusted,true)
   for (const [cols,rows,geometry,canPad] of [[80,24,null,true],[20,10,{width:160,height:160},true],
     [120,34,pixels,false],[120,34,{width:1199,height:714},true]]) {
-    const fallback = viewport(cols,rows,geometry,'Integer',false,{},canPad)
+    const fallback = viewport(cols,rows,geometry,'Integer',false,undefined,canPad)
     assert.equal(fallback.layout,'Fit')
     assert.ok(fallback.reason)
     assert.deepEqual(dimensions(fallback), dimensions(viewport(cols,rows,geometry,'Fit')))
@@ -242,6 +245,49 @@ function verifyNearest({data, width, height}, pixels, w, h) {
     }
   }
 }
+
+test('Sharp and Settings agree at integer and fractional sizes for each native geometry', async t => {
+  const {view,renderer,image,setPixels} = await fixture(t)
+  const state = {columns:100, rows:36, pixels:{width:800,height:576},capacity:8323072}
+  view.resize(state.columns,state.rows)
+  setPixels(state.pixels)
+  const pane = {state,pixels:state.pixels,protocol:'kitty'}
+  for (const [width,height] of [[240,160],[160,144],[320,240]]) {
+    const pixels = Uint32Array.from({length:width*height},(_,i)=>0xff000000 | (i*177 & 0xffffff))
+    const frame = {width,height,aspect:width/height,pixels}
+    const screen = display(renderer,frame)
+    for (const layout of ['Integer','Fit']) {
+      const report = resolveSettings({game:{layout:layout.toLowerCase(),statusRow:true}})
+      const preview = previewSettings(report,pane,frame)
+      const output = screen.draw({layout,video:'Sharp'},1,false,true,pane)
+      assert.equal(output.video,'Sharp')
+      assert.equal(output.box.layout,layout)
+      assert.deepEqual(output.box,preview.box)
+      assert.ok(preview.caption.startsWith(width+'×'+height+' → '))
+      await view.renderOnce()
+      const raw = image().raw()
+      assert.equal(raw.height%height===0,layout==='Integer')
+      verifyNearest(raw,pixels,width,height)
+    }
+    screen.remove()
+  }
+  assert.throws(()=>pictureSize(800,576,'Fit',{width:160}))
+  assert.throws(()=>gameCells(new Uint32Array(240*160)))
+})
+
+test('two previews without IDs can share bounds but never stale colors', async t => {
+  const {view,renderer,image} = await fixture(t)
+  const art = illustrations(renderer)
+  const pane = {columns:209,rows:56,pixels:rex,protocol:'kitty',capacity:8323072}
+  const page = {art:{frame:{x:0,y:0,width:40,height:20}}}
+  for (const color of [0xff345678,0xffabcdef]) {
+    const pixels = new Uint32Array(160*144).fill(color)
+    assert.ok(await art.place(page,pane,{width:160,height:144,pixels}))
+    await view.renderOnce()
+    verifyNearest(image().raw(),pixels,160,144)
+  }
+  art.clear()
+})
 
 test('every Sharp output pixel samples its source center for reduced, fractional and 4× sizes', async t => {
   const {view,player,image,start,setPixels} = await fixture(t)

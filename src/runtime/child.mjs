@@ -6,7 +6,7 @@ import {lifecycle} from './lifecycle.mjs'
 import {gameAudio, stereoOutput} from './audio.mjs'
 import {checkpointService} from './checkpoints.mjs'
 import {measurements} from './metrics.mjs'
-import {acceptsPresentation} from '../contracts/receipt.mjs'
+import {acceptsPresentation, isPackedPicture} from '../contracts/receipt.mjs'
 import {requireCapability} from '../systems/adapter.mjs'
 import {sealSnapshot} from '../contracts/snapshot.mjs'
 import {captureMoment} from './snapshot.mjs'
@@ -293,19 +293,23 @@ async function dispatch(command) {
       }
       case 'picture': {
         if (!Number.isSafeInteger(data.geometry) || data.geometry < 0) throw Error('Invalid geometry.')
+        const {epoch, paneRevision, sequence} = data
         if (data.first) {
           const {reasons} = life.status()
-          const {epoch, paneRevision, sequence} = data
           if (!reasons.includes('present') || reasons.includes('tiny') || reasons.includes('blur') ||
               !Number.isSafeInteger(epoch) || epoch <= 0 || paneRevision !== data.geometry ||
               !Number.isSafeInteger(sequence) || sequence <= 0) throw Error('Invalid first presentation.')
           if (!restored && !frame) frame = await runner.boot()
-          if (!frame?.pixels) throw Error('Missing picture.')
+        }
+        if (!isPackedPicture(frame)) {
+          if (data.first || frame?.pixels) throw Error('Missing or invalid picture.')
+          return reply(command, 'result', {result: null, geometry: data.geometry})
+        }
+        if (data.first) {
           pendingPicture = {action: 'frame', kind: 'first', session, branch, geometry: data.geometry,
             ticket: command.sequence, epoch, paneRevision, sequence}
         }
-        const result = frame?.pixels ? {width: frame.width, height: frame.height,
-          aspect: frame.aspect, pixels: frame.pixels} : null
+        const result = {width: frame.width, height: frame.height, aspect: frame.aspect, pixels: frame.pixels}
         return reply(command, 'result', {result, geometry: data.geometry})
       }
       case 'metrics': result = metrics?.report(audio.status().metrics); break

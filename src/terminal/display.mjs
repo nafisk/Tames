@@ -21,7 +21,7 @@ export function uploadSize({pixelWidth:w, pixelHeight:h}, mode, width=W, height=
 export function display(renderer, game) {
   const source = Buffer.from(game.pixels.buffer, game.pixels.byteOffset, game.pixels.byteLength)
   const previous = Buffer.alloc(source.length)
-  const nativeWidth = game.width ?? W, nativeHeight = game.height ?? H
+  const {width: nativeWidth, height: nativeHeight} = game
   if (game.pixels.length !== nativeWidth * nativeHeight) throw RangeError('Invalid frame size.')
   let surface, pool, raster, planKey, last, skipped=false, failed=false, mode=0
 

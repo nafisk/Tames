@@ -3,6 +3,7 @@ import {display, videoModes, layouts} from '../display.mjs'
 import {submitPicture} from '../video.mjs'
 import {cellTools} from '../../ui/layouts/layout.mjs'
 import {overlay} from '../../ui/feedback.mjs'
+import {isPackedPicture} from '../../contracts/receipt.mjs'
 
 export function pictures(renderer, state, metrics) {
   const footer = new TextRenderable(renderer, {
@@ -17,12 +18,9 @@ export function pictures(renderer, state, metrics) {
   }
   async function show({frame, kind, pane, video = 'Sharp', layout = 'Fit', hideHud, smooth,
     label = '', shortLabel, force, frameNumber, toast, retryKey='G'}) {
-    const {width, height, pixels, aspect} = frame
-    if (!(pixels instanceof Uint32Array) || width * height !== pixels.length ||
-        ![width, height].every(n => Number.isSafeInteger(n) && n > 0 && n <= 4096) ||
-        pixels.length > 4194304 || !Number.isFinite(aspect) || aspect <= 0 || aspect > 64 ||
-        !videoModes.includes(video) || !layouts.includes(layout) || !pane)
+    if (!isPackedPicture(frame) || !videoModes.includes(video) || !layouts.includes(layout) || !pane)
       throw Error('Invalid picture.')
+    const {width, height, pixels, aspect} = frame
     if (width !== game?.width || height !== game?.height || aspect !== game?.aspect) {
       clear()
       game = {width, height, pixels:pixels.slice(), aspect}

@@ -1,4 +1,4 @@
-import {acceptsPresentation} from '../contracts/receipt.mjs'
+import {acceptsPresentation, isPackedPicture} from '../contracts/receipt.mjs'
 
 const sameTarget = (a, b) => a && b && a.session === b.session && a.branch === b.branch &&
   a.geometry === b.geometry
@@ -7,7 +7,7 @@ function samePicture(a, b) {
   if (!a || a.kind !== 'ordinary' || b.kind !== 'ordinary' || b.force) return false
   const x = a.frame, y = b.frame
   return a.epoch === b.epoch && a.layout === b.layout && a.hideHud === b.hideHud && a.video === b.video &&
-    a.toast === b.toast && a.retryKey === b.retryKey &&
+    a.toast === b.toast && a.retryKey === b.retryKey && a.shortLabel === b.shortLabel &&
     a.smooth === b.smooth && a.label === b.label && x.width === y.width && x.height === y.height &&
     x.aspect === y.aspect && bytes(x.pixels).equals(bytes(y.pixels))
 }
@@ -81,8 +81,7 @@ export function frameDelivery(view, metrics) {
     if (!['ordinary', 'first', 'error'].includes(kind)) throw Error('Unknown presentation kind.')
     const {frame, frameNumber, pane} = picture
     if (!Number.isSafeInteger(frameNumber) || frameNumber < 0 ||
-        !(frame?.pixels instanceof Uint32Array) || !frame.pixels.length ||
-        frame.pixels.length > 4194304 || pane?.epoch !== token.geometry ||
+        !isPackedPicture(frame) || pane?.epoch !== token.geometry ||
         frameNumber < newest && kind === 'ordinary') return Promise.resolve(skip('stale'))
     if (pending && pending.data.kind !== 'ordinary') {
       if (kind !== 'ordinary') return Promise.reject(Error('Finish the previous protected picture first.'))
@@ -116,6 +115,7 @@ export function frameDelivery(view, metrics) {
       if (!current(token) || !sameTarget(token, response) || response.action !== 'picture' ||
           response.type !== 'result') return skip('stale')
       if (!response.result) return skip('empty')
+      if (!isPackedPicture(response.result)) throw Error('Invalid runner picture.')
       const {observe,...options}=settings
       observe?.(response)
       return enqueue(token, {...options, epoch, frame: response.result, ticket: response.sequence,

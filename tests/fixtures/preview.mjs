@@ -29,7 +29,7 @@ export function showPreview(renderer, player = {ui:{scene:0}, clock:playback()},
 const defaultVolume = 60
 function showGame(renderer,player,live,waitForKey) {
   const {clock,ui,game}=player
-  const screen=display(renderer,game)
+  const screen=display(renderer,{width:240,height:160,pixels:game.pixels})
   if (player.video === 'fast' || player.video === 'blocks') screen.nextMode()
   if (player.video === 'blocks') screen.nextMode()
   const caption=cellPicture(renderer)

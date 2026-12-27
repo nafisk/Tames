@@ -1,12 +1,12 @@
-const W = 240, H = 160
+const calibration = {width:240, height:160}
 export const layouts = ['Fit', 'Fill', 'Integer']
 export const videoModes = ['Sharp', 'Fast', 'Blocks']
 
 // Aspect is the adapter's display width / height. For a non-square
 // pixel system, Fit uses that ratio and Integer needs whole pixels on
 // both axes. Keep the ideal rectangle distinct from the cell allocation.
-export function pictureSize(w, h, layout = 'Fit', source = {}) {
-  const {width = W, height = H, aspect = width / height} = source
+export function pictureSize(w, h, layout = 'Fit', source = calibration) {
+  const {width, height, aspect = width / height} = source
   if (![w, h, width, height, aspect].every(n => Number.isFinite(n) && n > 0) ||
       !Number.isInteger(width) || !Number.isInteger(height) || !layouts.includes(layout))
     throw RangeError('Invalid picture geometry.')
@@ -24,7 +24,7 @@ export function pictureSize(w, h, layout = 'Fit', source = {}) {
   return {layout: 'Fit', width: fitted * aspect, height: fitted, reason}
 }
 
-export function viewport(cols, rows, resolution, layout='Fit', hideHud=false, source={}, canPad=true) {
+export function viewport(cols, rows, resolution, layout='Fit', hideHud=false, source, canPad=true) {
   if (![cols, rows].every(n => Number.isSafeInteger(n) && n > 0)) throw RangeError('Invalid pane.')
   const available = Math.max(1, rows - (hideHud ? 0 : 1))
   const measured = Number.isSafeInteger(resolution?.width) && resolution.width >= cols &&

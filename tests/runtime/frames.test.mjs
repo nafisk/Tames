@@ -3,6 +3,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {openSync, closeSync, readFileSync} from 'node:fs'
 import {join} from 'node:path'
+import {serialize, deserialize} from 'node:v8'
+import {frameStream} from '../../src/runtime/frame.mjs'
+import {viewport} from '../../src/terminal/geometry.mjs'
 import {frameDelivery} from '../../src/runtime/frames.mjs'
 import {measurements} from '../../src/runtime/metrics.mjs'
 import {openRunner, openView} from '../../src/app/controller.mjs'
@@ -91,9 +94,10 @@ test('compare actual pixels, aspect, overlays and geometry before suppressing du
   wide.frame.aspect = 1.5
   await submit(wide)
   await submit({...wide, label: 'Paused'})
+  await submit({...wide, label: 'Paused', shortLabel: 'Hold'})
   token = queue.bind({...identity, geometry: 2})
   await submit({...wide, label: 'Paused', pane: {epoch: 2}})
-  assert.equal(calls.length, 4)
+  assert.equal(calls.length, 5)
   queue.close()
   assert.equal((await queue.offer(token, picture(5,2))).outcome, 'stale')
 })
@@ -142,4 +146,64 @@ test('a failed first write still submits a queued save error', async () => {
   assert.equal(calls[1].data.label, 'Save failed')
   calls[1].finish()
   assert.equal((await error).submitted, true)
+})
+
+test('malformed pictures cannot advance the queue or reach a preview observer', async () => {
+  const {queue, calls} = slow()
+  const id = queue.bind(identity)
+  const good = picture(1)
+  for (const invalid of [{width:2}, {width:-1,height:-1}, {aspect:NaN}, {aspect:0},
+    {stride:2}, {pixels:new Uint32Array(new SharedArrayBuffer(4))}]) {
+    const frame = {...good.frame,...invalid}
+    assert.equal((await queue.offer(id,{...good,frame,frameNumber:99})).submitted,false)
+    const runner = {ready:identity, request:async () => ({...identity,action:'picture',type:'result',result:frame})}
+    await assert.rejects(queue.pull(runner,{pane:good.pane,observe:assert.fail}), /Invalid runner picture/)
+  }
+  const pending = queue.offer(id,good)
+  assert.equal(calls.length,1)
+  calls[0].finish()
+  assert.ok((await pending).submitted)
+})
+
+test('padded adapter rows, aspect-only repeats and restored pictures cross real view IPC', async t => {
+  const {root} = storageFixture(t)
+  const fd = openSync(join(root,'frames'),'w')
+  const view = await openView({fd})
+  closeSync(fd)
+  t.after(() => view.disconnect())
+  const stream = frameStream(), queue = frameDelivery(view)
+  const token = queue.bind(identity)
+  const pane = {epoch:1, protocol:'blocks', state:view.ready}
+  let n = 0
+  async function send(frame, kind) {
+    const result = await queue.offer(token,{ticket:++n, frameNumber:n, pane, frame, video:'Blocks'},kind)
+    assert.ok(result.submitted)
+    const box = viewport(view.ready.columns,view.ready.rows,undefined,'Fit',false,frame)
+    assert.deepEqual([result.box.width,result.box.height],[box.width,box.height])
+  }
+  for (const [width,height] of [[240,160],[160,144],[320,240]]) {
+    const shape = {width,height,aspect:width/height}
+    assert.equal(stream.push({...shape,pixels:null}).pixels,null)
+    const stride = width+3, raw = new Uint32Array(stride*height).fill(0xdeadbeef)
+    for (let y=0;y<height;y++) raw.fill(y+1,y*stride,y*stride+width)
+    const frame = stream.push({...shape,stride,pixels:raw})
+    raw.fill(0)
+    assert.equal(frame.pixels.length,width*height)
+    for (let y=0;y<height;y++) assert.equal(frame.pixels[y*width+width-1],0xff000001+y)
+    await send(frame)
+    const repeat = stream.push({...shape,pixels:null})
+    assert.equal((await queue.offer(token,{ticket:++n,frameNumber:n,pane,frame:repeat,video:'Blocks'})).outcome,'duplicate')
+    const wide = stream.push({...shape,pixels:null,aspect:16/9})
+    assert.ok(wide.duplicate && wide.geometryChanged)
+    await send(wide)
+    // Capture the simulated picture in memory, without enabling a save format for a new system.
+    const saved = serialize(wide)
+    wide.pixels.fill(0)
+    stream.reset()
+    const restored = stream.push(deserialize(saved))
+    assert.deepEqual(restored.pixels,frame.pixels)
+    assert.equal(restored.aspect,16/9)
+    await send(restored,'first')
+  }
+  assert.equal((await view.close()).code,0)
 })
