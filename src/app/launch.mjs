@@ -1,17 +1,22 @@
 import {existsSync} from 'node:fs'
 import {extname, join} from 'node:path'
+import {isDeepStrictEqual} from 'node:util'
+import {candidateBuild} from '../systems/mgba/compat.mjs'
+import {libraryPreviewV2} from '../data/library/preview.mjs'
+import {inspectIndexesV2} from '../data/storage/index.mjs'
+import {positionReader} from '../data/storage/read.mjs'
 import {home} from '../data/root.mjs'
-import {descriptorForExtension, resolveSystem} from '../systems/registry.mjs'
+import {descriptorForExtension, registry, resolveSystem} from '../systems/registry.mjs'
 import {testRom} from '../diagnostics/test-rom.mjs'
 import {gameKey, peekCatalog, peekCatalogV2, readCatalog} from '../data/library/catalog.mjs'
 import {ensureStarterRom} from '../data/library/managed.mjs'
-import {resolveId} from '../data/library/query.mjs'
+import {resolveId, resolveLastPlayableSystem} from '../data/library/query.mjs'
 import {starterForGame} from '../../starters/registry.mjs'
 import {privateDirectory} from '../data/lock.mjs'
 import {boundaryIdentity, checkGame, checksum} from '../contracts/records.mjs'
 import {openFailure, recoveryFailure} from '../data/storage/recovery.mjs'
 import {reconcileLibrary} from './reconcile.mjs'
-import {inspectBuild} from './probe.mjs'
+import {inspectBuild, inspectCandidateBuild} from './probe.mjs'
 import {frameDelivery} from '../runtime/frames.mjs'
 import {presentFirst} from './startup.mjs'
 
@@ -113,6 +118,108 @@ export async function resolveLaunch(request, {root = home, inspect = inspectBuil
   } catch (error) { return recovery(error, entry, request) }
 }
 
+// Resolve a single target. The worker owns reservations and the final
+// checkpoint verification under the game lock.
+export async function resolveLaunchV2(request, {
+  root = home, systems = registry, inspect = inspectCandidateBuild, choice
+} = {}) {
+  const {kind, flags = {}} = request
+  if (kind === 'slot') return launchSlot(request.key,request.slot,request.expectedRevision,
+    {root,systems,confirmed:request.confirmed,flags,choice})
+  const direct = kind === 'open', demo = kind === 'demo'
+  if (demo && request.demo === 'preview') return {screen:'preview', flags}
+  if (demo && request.demo !== 'stripe-v1') throw Error('Unknown demo.')
+  if (!['home','library','search','auto','resume','play','open','demo'].includes(kind))
+    throw Error('Not a launch command.')
+
+  const peek = () => peekCatalogV2(root, {registry:systems})
+  const changed = () => ({screen:'library', error:true, message:'Selection changed. Choose the game again.'})
+  let catalog, entry, file, descriptor
+  try {
+    if (!direct && !demo) {
+      catalog = peek()
+      if (kind === 'home' || (kind === 'auto' && !catalog.target)) return {screen:'home', catalog}
+      if (kind === 'library' || kind === 'search') {
+        const system = request.system ?? resolveLastPlayableSystem(catalog, {registry:systems})
+        if (!systems.has(system)) return {screen:'console', system, error:true,
+          message:'This console is coming soon. Choose another console.'}
+        return {screen:'library', catalog, system, search:kind === 'search' || request.search === true}
+      }
+      if (kind === 'play' || (kind === 'resume' && request.id !== undefined)) {
+        try { entry = resolveId(catalog, request.id) }
+        catch (error) {
+          return {screen:'library', error:true, message:error.code === 'EAMBIGUOUS'
+            ? 'Ambiguous ID. Use more digits from tames list.' : 'Use one visible ID from tames list.'}
+        }
+      } else if (catalog.target) {
+        entry = catalog.entries.find(row => !row.hidden && gameKey(row.game) === catalog.target.key)
+        if (!entry) return changed()
+      } else {
+        for (const row of catalog.entries)
+          if (!row.hidden && row.activity?.order > (entry?.activity?.order ?? 0)) entry = row
+        if (!entry) return noHistory()
+      }
+      descriptor = systems.resolve(entry.game.system)
+      if (!entry.path) return recovery({code:'ENOENT'}, entry, request)
+    } else descriptor = demo ? systems.resolve('gba') : systems.forExtension(request.path)
+
+    if (!demo) {
+      try {
+        if (!descriptor) throw Error('Unsupported game.')
+        file = descriptor.profile.probe(direct ? request.path : entry.path, {noFollow:!direct})
+        if (entry) checkGame(file.identity, entry.game)
+      } catch (error) {
+        if (entry) return recovery({code:error.code === 'ENOENT' ? 'ENOENT' : 'EIDENTITY'}, entry, request)
+        return {screen:'open', error:true, message:'Choose a readable, uncompressed .gba game up to 32 MiB.'}
+      }
+    }
+    const {system} = descriptor
+    let report
+    try { report = await inspect({system}) }
+    catch { report = {status:'failed'} }
+    if (report.status !== 'ready') return {...unavailable(request, report),
+      message:'Emulator unavailable. Run npm run core -- --candidate from the Tames checkout.'}
+
+    if (direct) {
+      // S7 permits an unlisted open with a damaged catalog, never a hidden game.
+      try {
+        const key = gameKey(file.identity)
+        if (peek().entries.some(row => row.hidden && gameKey(row.game) === key))
+          return {screen:'open', error:true, message:'Add this game again before opening it.'}
+      } catch (error) { if (error.code !== 'ECATALOG') throw error }
+    }
+    if (catalog && peek().revision !== catalog.revision) return changed()
+    // The public registry supplies the GBA profile but pins the installed v1 build.
+    const build = systems === registry ? candidateBuild : descriptor.defaultBuild
+    if (kind === 'play' || (kind === 'resume' && !entry.activity)) {
+      const reader = libraryPreviewV2(inspectIndexesV2, positionReader(build))
+      const current = reader.read({root, row:entry})
+      if (kind === 'resume') {
+        if (current.action === 'Play') return noHistory()
+        if (current.action !== 'Resume') return recovery({report:recoveryFailure('damaged-checkpoint')}, entry)
+      } else if (request.ref === undefined && request.revision === undefined) {
+        if (current.action !== 'Play') return changed()
+      } else if (current.action !== 'Resume' || current.revision !== request.revision ||
+          !isDeepStrictEqual(current.ref, request.ref)) return changed()
+    }
+    const rom = demo ? testRom() : file.rom
+    const identity = boundaryIdentity(demo ? descriptor.profile.identify(rom) : file.identity, build)
+    return {screen:'ready', entry, system, identity, rom, resumePaused:!!request.paused,
+      root:demo ? privateDirectory(root, 'demos', 'stripe-v2') : root,
+      route:{direct, demo, resume:kind === 'resume' || kind === 'auto' || (kind === 'play' && !!request.ref),
+        ...(kind === 'play' && request.ref && {expectedPosition:{revision:request.revision,ref:request.ref}}),
+        path:file?.location, choice, flags}}
+  } catch (error) {
+    if (kind === 'home' && error.code === 'ECATALOG') return {screen:'home', damaged:true}
+    return recovery(error, entry, request)
+  }
+}
+
+function noHistory() {
+  const report = recoveryFailure('no-history', {operation:'resume', durability:'none'})
+  return {screen:'home', error:true, report, message:report.explanation}
+}
+
 const capital = value => value[0].toUpperCase() + value.slice(1)
 export function videoOptions(settings, pane) {
   const {video, layout, smooth, statusRow} = settings.requested
@@ -121,7 +228,7 @@ export function videoOptions(settings, pane) {
 
 // The library supplies an identity and revision, never a generation path.
 // Confirm before probing the file or claiming a session.
-export function launchSlot(key, slot, expectedRevision, {confirmed,root = home,systems,flags} = {}) {
+export function launchSlot(key, slot, expectedRevision, {confirmed,root = home,systems,flags,choice} = {}) {
   if (confirmed !== 'load') return {screen:'library'}
   let entry
   try {
@@ -129,15 +236,16 @@ export function launchSlot(key, slot, expectedRevision, {confirmed,root = home,s
     if (!entry) return {screen:'library'}
     const {system} = entry.game
     const {profile,defaultBuildId} = systems.resolve(system)
-    const file = profile.probe(entry.path)
+    const file = profile.probe(entry.path,{noFollow:true})
     checkGame(file.identity,entry.game)
-    return {screen:'ready',entry,root,system,identity:boundaryIdentity(entry.game,defaultBuildId),
-      rom:file.rom,route:{path:file.location,flags,direct:false,launchSlot:{key,slot,expectedRevision,confirmed}}}
+    const identity = boundaryIdentity(entry.game,systems === registry ? candidateBuild : defaultBuildId)
+    return {screen:'ready',entry,root,system,identity,
+      rom:file.rom,route:{path:file.location,flags,choice,direct:false,launchSlot:{key,slot,expectedRevision,confirmed}}}
   } catch (error) { return recovery(error,entry) }
 }
 
 export async function launchSession(openRunner, request, options) {
-  const destination = await resolveLaunch(request, options)
+  const destination = await (options.resolve ?? resolveLaunch)(request, options)
   return launchResolved(openRunner, destination, options)
 }
 

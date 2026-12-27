@@ -1,7 +1,16 @@
 import {fork} from 'node:child_process'
 import {trialService} from '../data/storage/trial.mjs'
 import {trialOwner} from '../runtime/trial.mjs'
+import {openWriter} from '../data/upgrade/replay.mjs'
+import {repairGuardedCatalogV2} from '../data/library/catalog.mjs'
 import {staleSession} from '../data/storage/offline.mjs'
+
+// Only confirmed repair and deliberate menu edits enter the writer path.
+export async function withCatalogWriter(root, edit = repairGuardedCatalogV2) {
+  const lease = await openWriter(root)
+  try { return await edit(lease) }
+  finally { lease.close() }
+}
 
 // The candidate controller offers a copy only after a positive stale-PID
 // check. The action rechecks the source and never removes a session marker.

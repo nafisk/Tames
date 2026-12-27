@@ -1,17 +1,32 @@
 import {test} from 'node:test'
 import {pathToFileURL} from 'node:url'
 import {runApplication} from '../../src/app/application.mjs'
-import {resolveLaunch} from '../../src/app/launch.mjs'
+import {launchPagesV2} from '../../src/app/library.mjs'
+import {navigation} from '../../src/app/routes.mjs'
+import {withCatalogWriter} from '../../src/app/reconcile.mjs'
+import {resolveLaunch, resolveLaunchV2} from '../../src/app/launch.mjs'
 import assert from 'node:assert/strict'
 import {spawnSync} from 'node:child_process'
 import {join} from 'node:path'
-import {chmodSync, existsSync, mkdirSync, symlinkSync, writeFileSync} from 'node:fs'
-import {libraryEntry, updateCatalog} from '../../src/data/library/catalog.mjs'
+import {chmodSync, existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync} from 'node:fs'
+import {editCatalogV2,gameKey, libraryEntry, peekCatalogV2,updateCatalog, updateCatalogV2} from '../../src/data/library/catalog.mjs'
 import {inspectCandidateConfig, inspectCommand} from '../../src/app/inspection.mjs'
 import {openRunner} from '../../src/app/controller.mjs'
 import {keypadRom} from '../fixtures/keypad.mjs'
 import {parseCommand} from '../../src/app/cli.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
+
+import {crc32} from 'node:zlib'
+import {candidateBuild} from '../../src/systems/mgba/compat.mjs'
+import {readGba} from '../../src/systems/identity.mjs'
+import {testRom} from '../../src/diagnostics/test-rom.mjs'
+import {libraryEntryV2} from '../../src/data/library/catalog-records.mjs'
+import {lockGame} from '../../src/data/lock.mjs'
+import {prepareGenerationV2} from '../../src/data/storage/generation.mjs'
+import {positionReader} from '../../src/data/storage/read.mjs'
+import {checkpointIndex, initializeIndexV2, publishIndexV2} from '../../src/data/storage/index.mjs'
+import {testRegistry} from '../fixtures/console.mjs'
+import {savedMoment} from '../fixtures/records.mjs'
 
 const flags = {}
 for (const name of ['tames', 'termgba']) {
@@ -375,4 +390,232 @@ test('explicit launch failures exit before terminal, audio or player startup', a
     }
   }
   assert.deepEqual(f.snapshot(),before)
+})
+
+function candidateLaunch(t) {
+  const f = storageFixture(t)
+  const path = join(f.root, 'game $HOME.GBA')
+  writeFileSync(path, keypadRom())
+  const {identity:game, rom} = readGba(path)
+  const probes = []
+  function resolve(request, options) {
+    return resolveLaunchV2(request, {root:f.dir, inspect:input => {
+      probes.push(input)
+      return {status:'ready'}
+    }, ...options})
+  }
+  return {...f, path, game, rom, probes, resolve, id:'gba:' + game.digest,
+    edit:change => updateCatalogV2(f.dir, change)}
+}
+
+test('candidate menus select a playable console without probing, repair or history writes', async t => {
+  const f = candidateLaunch(t)
+  for (const name of ['tames','termgba']) {
+    for (const args of [[],['--menu']]) assert.equal((await f.resolve(parseCommand(args,name))).screen,'home')
+    const empty = await f.resolve(parseCommand(['library'],name))
+    assert.equal(empty.system,'gba')
+    assert.equal(empty.search,false)
+    assert.deepEqual(empty.catalog.entries,[])
+    const absent = await f.resolve(parseCommand(['--resume'],name))
+    assert.equal(absent.error,true)
+    assert.equal(absent.report.reason,'no-history')
+  }
+  assert.deepEqual(f.snapshot(),[])
+  await f.edit(data => { data.lastPlayableSystem = 'simulated' })
+  const before = f.snapshot()
+  const search = await f.resolve({kind:'search'},{systems:testRegistry})
+  assert.equal(search.system,'simulated')
+  assert.equal(search.search,true)
+  assert.equal((await f.resolve({kind:'search'})).system,'gba')
+  assert.equal((await f.resolve({kind:'search',system:'simulated'})).screen,'console')
+  assert.deepEqual(f.snapshot(),before)
+  writeFileSync(join(f.dir,'library.json'),'SECRET')
+  const damaged = f.snapshot()
+  assert.equal((await f.resolve(parseCommand(['--menu']))).damaged,true)
+  assert.equal((await f.resolve(parseCommand([]))).screen,'repair')
+  assert.equal((await f.resolve(parseCommand(['library']))).screen,'repair')
+  assert.deepEqual(f.probes,[])
+  assert.deepEqual(f.snapshot(),damaged)
+})
+
+test('candidate Home search uses the launch resolver and repair stays passive until confirmation',async t => {
+  const f = candidateLaunch(t)
+  const root = realpathSync(f.dir)
+  const pages = launchPagesV2({settingsMenu:() => assert.fail(),inspectCore:async () => ({status:'ready'})})
+  const nav = navigation({pages,root,context:() => ({}),changed() {},open:() => assert.fail()})
+  t.after(() => nav.dispose())
+  const press = (page,name) => page.handle({type:'ui',key:{name}})
+  const before = f.snapshot()
+  const home = await pages.openMenu(parseCommand(['--menu']),{root})
+  assert.deepEqual(home.model.items.map(item => item.id),['console','settings','quit'])
+  const field = await nav.route(await press(home,'/'),home)
+  assert.equal(field.system,'gba')
+  assert.equal(field.owner,'field')
+  assert.equal((await field.handle({type:'cancel'})).kind,'paint')
+  assert.equal(field.model.items[0].label,'+ Add game')
+  assert.equal((await nav.route({kind:'search',system:'gbc'},home)).screen,'console')
+  assert.deepEqual(f.snapshot(),before)
+  field.close()
+
+  await withCatalogWriter(root,lease => editCatalogV2(lease,catalog => {
+    catalog.entries.push(libraryEntryV2(f.game,f.path,1,{ordinal:1}))
+  }))
+  const visible = await nav.route({kind:'library',system:'gba'})
+  await visible.ready
+  assert.equal(visible.model.items[0].action,'Play')
+  assert.equal(peekCatalogV2(root).lastPlayableSystem,'gba')
+  visible.close()
+  writeFileSync(join(root,'library.json'),'damaged')
+  const damaged = f.snapshot()
+  const damagedHome = await pages.openMenu({kind:'home'},{root})
+  assert.equal(damagedHome.model.items[1].id,'repair')
+  const repair = await nav.route({kind:'repair'},damagedHome)
+  assert.equal(repair.model.items[repair.model.selected].label,'Cancel')
+  assert.deepEqual(f.snapshot(),damaged)
+  await press(repair,'down')
+  const fixed = await nav.route(await press(repair,'return'),repair)
+  assert.equal(fixed.screen,'home')
+  assert.deepEqual(peekCatalogV2(root).entries[0].game,f.game)
+})
+
+test('candidate resume honors visible IDs and launch order without replacing a broken target', async t => {
+  const f = candidateLaunch(t)
+  const other = {...f.game,digest:f.game.digest.slice(0,8) + (f.game.digest[8] === '0' ? '1' : '0').repeat(56)}
+  const hidden = {...f.game,digest:'f'.repeat(64)}
+  const missing = join(f.root,'missing.gba')
+  await f.edit(data => {
+    data.entries = [
+      libraryEntryV2(f.game,f.path,1,{ordinal:1,activity:{order:2,playedAt:1}}),
+      libraryEntryV2(other,missing,1,{ordinal:2,activity:{order:1,playedAt:70}}),
+      libraryEntryV2(hidden,f.path,1,{ordinal:3,hidden:true,activity:{order:3,playedAt:100}})
+    ]
+    data.target = {key:gameKey(other),order:1}
+    data.nextOrder = 4
+  })
+  const before = f.snapshot()
+  for (const args of [[],['--resume'],['--resume-paused']]) {
+    const failure = await f.resolve(parseCommand(args))
+    assert.equal(failure.screen,'locate')
+    assert.equal(failure.report.reason,'missing-game')
+    assert.deepEqual(failure.entry.game,other)
+  }
+  const ambiguous = await f.resolve(parseCommand(['resume',f.id.slice(0,12)]))
+  assert.equal(ambiguous.error,true)
+  assert.match(ambiguous.message,/ambiguous/i)
+  assert.equal((await f.resolve(parseCommand(['resume','gba:' + hidden.digest]))).error,true)
+  assert.deepEqual(f.probes,[])
+  const chosen = await f.resolve(parseCommand(['resume',f.id.slice(0,13)]))
+  assert.equal(chosen.screen,'ready')
+  assert.equal(chosen.identity.digest,f.game.digest)
+  assert.equal(chosen.route.resume,true)
+  writeFileSync(missing,f.rom)
+  assert.equal((await f.resolve(parseCommand([]))).report.reason,'wrong-game')
+  assert.deepEqual(f.snapshot(),before)
+  await f.edit(data => { data.target = null; data.cleared = 3 })
+  assert.equal((await f.resolve(parseCommand([]))).screen,'home')
+  for (const name of ['tames','termgba']) {
+    const resumed = await f.resolve(parseCommand(['--video','blocks','--resume-paused'],name),{choice:'defaults'})
+    assert.equal(resumed.resumePaused,true)
+    assert.equal(resumed.identity.digest,f.game.digest)
+    assert.deepEqual(resumed.route,{path:f.path,direct:false,demo:false,resume:true,flags:{video:'blocks'},choice:'defaults'})
+  }
+  assert.deepEqual(f.probes,[{system:'gba'},{system:'gba'},{system:'gba'}])
+})
+
+test('candidate unavailable systems and build failures leave the selected game untouched', async t => {
+  const f = candidateLaunch(t)
+  const other = {...f.game,system:'unknown'}
+  await f.edit(data => {
+    data.entries = [libraryEntryV2(f.game,f.path,1,{ordinal:1,activity:{order:1,playedAt:1}}),
+      libraryEntryV2(other,f.path,1,{ordinal:2,activity:{order:2,playedAt:2}})]
+    data.target = {key:gameKey(f.game),order:1}
+    data.nextOrder = 3
+  })
+  const before = f.snapshot()
+  assert.equal((await f.resolve({kind:'resume',id:'unknown:'+other.digest})).screen,'setup')
+  assert.deepEqual(f.probes,[])
+  for (const name of ['tames','termgba']) {
+    const target = await f.resolve(parseCommand([],name))
+    assert.equal(target.identity.digest,f.game.digest)
+    assert.equal(target.resumePaused,false)
+    assert.equal(target.route.resume,true)
+    assert.equal((await f.resolve(parseCommand(['--menu'],name))).screen,'home')
+  }
+  for (const args of [[],['--resume'],['--test-rom'],[f.path]]) {
+    const result = await f.resolve(parseCommand(args),{inspect:() => ({status:'missing'})})
+    assert.equal(result.screen,'setup')
+    assert.equal(result.error,args.length > 0)
+    assert.match(result.message,/npm run core/)
+  }
+  assert.deepEqual(f.snapshot(),before)
+  await f.edit(data => { data.target = {key:gameKey(other),order:2} })
+  for (const args of [[],['--resume']]) {
+    const result = await f.resolve(parseCommand(args))
+    assert.equal(result.screen,'setup')
+    assert.equal(result.error,args.length > 0)
+  }
+})
+
+test('candidate direct opens and diagnostics keep identical bytes and hidden history separate', async t => {
+  const f = candidateLaunch(t)
+  writeFileSync(f.path,testRom())
+  const {identity:game} = readGba(f.path)
+  const command = parseCommand(['--video','fast','--',f.path])
+  const direct = await f.resolve(command)
+  assert.equal(direct.route.direct,true)
+  assert.equal(direct.route.path,f.path)
+  assert.deepEqual(direct.route.flags,{video:'fast'})
+  assert.equal(direct.root,f.dir)
+  await f.edit(data => { data.entries.push(libraryEntryV2(game,f.path,1,{ordinal:1,hidden:true})) })
+  const before = f.snapshot()
+  assert.equal((await f.resolve(command)).error,true)
+  assert.equal((await f.resolve(parseCommand(['--preview']))).screen,'preview')
+  assert.deepEqual(f.snapshot(),before)
+  const demo = await f.resolve(parseCommand(['--test-rom']))
+  assert.deepEqual(demo.identity,direct.identity)
+  assert.equal(demo.route.demo,true)
+  assert.equal(demo.route.direct,false)
+  assert.equal(demo.route.path,undefined)
+  assert.equal(demo.root,join(realpathSync(f.dir),'demos','stripe-v2'))
+  assert.deepEqual(f.snapshot().filter(([path]) => !path.startsWith('demos/')),before)
+  writeFileSync(f.path,'SECRET')
+  const invalid = await f.resolve(command)
+  assert.equal(invalid.screen,'open')
+  assert.equal(invalid.error,true)
+  assert.doesNotMatch(invalid.message,/SECRET|HOME/)
+})
+
+test('candidate Library rechecks Play and the exact verified automatic reference and revision', async t => {
+  const f = candidateLaunch(t)
+  await f.edit(data => { data.entries.push(libraryEntryV2(f.game,f.path,1,{ordinal:1})) })
+  const request = {kind:'play',id:f.id,ref:undefined,revision:undefined}
+  assert.equal((await f.resolve(request)).route.resume,false)
+  const lock = lockGame(f.game,f.dir)
+  let ref
+  try {
+    const base = initializeIndexV2(lock)
+    const moment = savedMoment(candidateBuild,1)
+    moment.payloads.state.writeUInt32LE(crc32(f.rom),8)
+    moment.payloads.frame.fill(255)
+    ref = prepareGenerationV2(moment,false,f.game,positionReader(candidateBuild))(lock)
+    publishIndexV2(lock,base,checkpointIndex(base,candidateBuild,ref))
+  } finally { lock.close() }
+  const before = f.snapshot()
+  const verified = {...request,ref,revision:1}
+  assert.equal((await f.resolve(verified)).route.resume,true)
+  assert.deepEqual((await f.resolve(verified)).route.expectedPosition,{revision:1,ref})
+  assert.equal((await f.resolve(parseCommand(['resume',f.id]))).route.resume,true)
+  for (const stale of [request,{...verified,revision:2},{...verified,ref:undefined},
+    {...verified,ref:{...ref,hash:'0'.repeat(64)}},{...verified,revision:undefined}]) {
+    const result = await f.resolve(stale)
+    assert.equal(result.screen,'library')
+    assert.equal(result.error,true)
+  }
+  assert.deepEqual(f.snapshot(),before)
+  const changed = await f.resolve(verified,{inspect:async () => {
+    await f.edit(data => { data.entries[0].hidden = true })
+    return {status:'ready'}
+  }})
+  assert.equal(changed.error,true)
+  assert.equal((await f.resolve(verified)).error,true)
 })

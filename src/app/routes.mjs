@@ -102,6 +102,7 @@ export function navigation({root = home, flags, context, open, changed, refresh,
   }
   async function browse(result = {}, args = {}) {
     if (result.handle) return result
+    if (result.system) selection.choose(result.system)
     const system = selection.system
     const selected = args.selected ?? selection.selected
     const back = context().play ? 'pause' : 'console'
@@ -110,8 +111,8 @@ export function navigation({root = home, flags, context, open, changed, refresh,
       ...options(),
       system,
       selected,
-      search: args.search,
-      notice: args.notice,
+      search: args.search ?? result.search,
+      notice: args.notice ?? result.notice ?? (pages.resolve ? args.warning : undefined),
       back,
       catalog: result.catalog,
       warning: args.warning ?? result.warning,
@@ -137,6 +138,7 @@ export function navigation({root = home, flags, context, open, changed, refresh,
   async function destination(result) {
     if (result.handle || result.runner) return result
     switch (result.screen) {
+      case 'console': return consoleMenu({...options(),selectedSystem:selection.system,back:parent()})
       case 'library':
         if (guidance && result.error) return route({kind:'library', warning:guidance.missing})
         return browse(result)
@@ -199,7 +201,8 @@ export function navigation({root = home, flags, context, open, changed, refresh,
       case 'search': {
         if (owner?.close) await dispose()
         if (action.system) selection.choose(action.system)
-        const result = await openMenu({kind:'library'}, options())
+        const result = await openMenu(pages.resolve ? action : {kind:'library'}, options())
+        if (pages.resolve && result.screen !== 'library') return destination(result)
         selection.remember(action.selected)
         return browse(result, {
           selected: action.selected,
@@ -219,6 +222,7 @@ export function navigation({root = home, flags, context, open, changed, refresh,
           back: 'library'
         })
       case 'open': return picker('open', {...options(), back: from?.screen === 'library' ? 'library' : parent(), launch: request => launch(request)})
+      case 'locate': return findGame(action.entry,root)
       case 'position': {
         if (play || !pages.positions) return browse({}, {notice:'Return home before changing positions.'})
         await dispose()

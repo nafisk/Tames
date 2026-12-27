@@ -169,7 +169,7 @@ function catalogStore({emptyRecord, encode, decode, strictMarker = false}) {
 
   // Explicit repair only. Never promote a lone primary or guess between
   // two conflicting revisions. Preserve damaged bytes before replacement.
-  function repair(root, options = {}) {
+  function repair(root, options = {}, acquire = lockCatalog) {
     return locked(root, lock => {
       const {dir} = lock
       const p = inspectCopy(dir, pending, options)
@@ -199,7 +199,7 @@ function catalogStore({emptyRecord, encode, decode, strictMarker = false}) {
         syncDirectory(dir)
       }
       return complete(lock, candidate, options, true).record
-    })
+    }, acquire)
   }
 
   return {current, read, peek, update, updateHeld, repair}
@@ -231,6 +231,8 @@ export const readCatalogV2 = (root, options) => v2Store.read(root, options)
 export const peekCatalogV2 = (root = home, options) => v2Store.peek(root, options)
 export const updateCatalogV2 = (root, edit, options) => v2Store.update(root, edit, options)
 export const repairCatalogV2 = (root, options) => v2Store.repair(root, options)
+export const repairGuardedCatalogV2 = (lease, options) =>
+  v2Store.repair(lease, options, owner => lockGuard(owner,'catalog',true))
 
 // This is a disposable projection. Even a stale writer must not leak a
 // hidden row or change the authoritative target. No game reads here.
