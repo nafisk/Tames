@@ -82,7 +82,7 @@ export function picker(mode,options={}) {
 // The prompt keeps its edit buffer when the player moves into the listing.
 // Only the visible window crosses the controller/view boundary.
 export function directoryPicker({browser,extensions,resolve,display,review,changed,
-  value='',warning,back='library',system}) {
+  value='',warning,back='library',system,locating=false}) {
   let field = textField(value), listing = false, selected = 0, top = 0, count = 24
   let entries = [], directory, pending, inspection, started = false, closed = false
   const paint = {kind:'paint'}
@@ -115,8 +115,9 @@ export function directoryPicker({browser,extensions,resolve,display,review,chang
       if (pending !== job || !result) return
       if (result.kind === 'path') {
         inspection = new AbortController()
-        return await review({path:result.path,directory,signal:inspection.signal,
+        const next = await review({path:result.path,directory,signal:inspection.signal,
           input:field.value,system,folder:!!result.folder,entries:browser.current?.entries})
+        return next?.kind === 'error' ? show(next) : next
       }
       if (result.kind === 'listing') field = textField()
       return show(result)
@@ -164,7 +165,7 @@ export function directoryPicker({browser,extensions,resolve,display,review,chang
         cancel()
         listing = false
       } else if (pending) return
-      else if (name === 'i') {
+      else if (!locating && name === 'i') {
         return begin(Promise.resolve({kind:'path',path:directory,folder:true}))
       } else if (name === 'return' && entries[selected]) {
         const item = entries[selected], path = resolve(directory,item.name)
@@ -195,7 +196,7 @@ export function directoryPicker({browser,extensions,resolve,display,review,chang
     warning = edited ? undefined : 'Enter one path without control characters.'
     return paint
   }
-  const page = {screen:'add',owner:'field',system,handle,close,
+  const page = {screen:locating ? 'locate' : 'add',owner:'field',system,handle,close,
     painted(view) {
       if (!view?.count) return
       count = view.count
@@ -210,14 +211,14 @@ export function directoryPicker({browser,extensions,resolve,display,review,chang
         label:item.name+(item.directory ? '/' : ''), id:item.directory ? 'folder' : 'file'
       }))
       const exit = {key:'Esc',label:listing ? 'Prompt' : field.value ? 'Clear' : 'Back'}
-      const enter = {key:'Enter',label:listing && !entries[selected]?.directory ? 'Preview' : 'Open'}
+      const enter = {key:'Enter',label:listing && !entries[selected]?.directory ? (locating ? 'Locate' : 'Preview') : 'Open'}
       const folder = {key:'I',label:'Preview folder'}
       const tab = {key:'Tab',label:'Complete'}
-      const full = listing ? [enter,folder,exit] : [enter,tab,{key:'↓',label:'Browse'},exit]
-      return {mode:'picker',title:'Add game',directory:directory ? display(directory) : '',extensions,
+      const full = listing ? (locating ? [enter,exit] : [enter,folder,exit]) : [enter,tab,{key:'↓',label:'Browse'},exit]
+      return {mode:'picker',title:locating ? 'Locate game' : 'Add game',directory:directory ? display(directory) : '',extensions,
         field:listing ? field.value : field.cursor,listing,warning,busy:!started || !!pending,
         items,total:entries.length,itemOffset:start,selected,top,
-        shortcuts:{full,short:[listing ? folder : tab,exit]}}
+        shortcuts:{full,short:[listing ? (locating ? enter : folder) : tab,exit]}}
     }}
   page.ready = browser.start().then(result => {
     started = true

@@ -3,7 +3,7 @@ import {dirname, extname, join, resolve as absolute} from 'node:path'
 import {directoryBrowser} from '../data/library/directory.mjs'
 import {home} from '../data/root.mjs'
 import {editCatalogV2, gameKey, peekCatalog as peek, peekCatalogV2} from '../data/library/catalog.mjs'
-import {removeGame} from '../data/library/activity.mjs'
+import {locateGameV2, removeGame, removeGameV2} from '../data/library/activity.mjs'
 import {displayNameForPath} from '../data/library/managed.mjs'
 import {browse, consoleQuery, locate as locateGame, rememberView, rememberConsoleView, saveConsoleView} from '../data/library/query.mjs'
 import {pastedPath} from '../data/library/import.mjs'
@@ -185,6 +185,7 @@ export const libraryPages = libraryActions()
 export function candidateLibrary({catalog, system, root = home, lease, build, available, systems = registry, ...options}) {
   const config = {registry:systems}
   return libraryV2({system, query:consoleQuery(catalog,system,config),
+    remove:row => withCatalogWriter(root,owner => removeGameV2(owner,row)),
     rememberView:view => lease ? saveConsoleView(lease,system,view,config) : rememberConsoleView(root,system,view,config),
     ...previewServiceV2(root,{build,available}), ...options})
 }
@@ -234,6 +235,30 @@ export function launchPagesV2({systems = registry, inspectCore = inspectCandidat
     return result
   }
   return {...pages,resolve,openMenu,
+    findGame(entry,root = home,changed) {
+      const {system} = entry.game
+      const extensions = [systems.profile(system).extension]
+      const browser = directoryBrowser({extensions})
+      return directoryPicker({browser,extensions,system,resolve:absolute,display:browser.display,changed,
+        locating:true,warning:'Choose the original ' + extensions[0] + ' file for ' +
+          (entry.label ?? entry.title ?? entry.game.digest.slice(0,8)) + '.',
+        async review({path,signal}) {
+          try {
+            const result = await withCatalogWriter(root,lease => {
+              signal.throwIfAborted()
+              return locateGameV2(lease,entry,path)
+            })
+            if (result.status === 'located')
+              return {kind:'library',system,selected:result.key,notice:'Game located'}
+            return {kind:'error',message:'Different game. Choose the matching file or add it separately.'}
+          } catch (error) {
+            const message = error.code === 'EBUSY' ? 'Game or library busy. Try again.'
+              : error.code === 'ESTALE' ? 'Selection changed. Choose the game again.'
+              : 'Could not verify this file. Choose the original game.'
+            return {kind:'error',message}
+          }
+        }})
+    },
     async library(options) {
       const {root,system} = options
       let status

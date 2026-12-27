@@ -16,6 +16,14 @@ function candidateReader(build) {
   return libraryPreviewV2(inspectIndexesV2,positionReader(build),{inspectCartridge:inspectOrphanV2})
 }
 
+// Import still owns the game. Use the same full reads as the library,
+// without starting a preview worker that would see our own session as busy.
+export function verifiedProgress(root,row,build = candidateBuild) {
+  const result = candidateReader(build).read({root,row})
+  return (result.action === 'Resume' || result.action === 'Saves') && !!result.frame &&
+    [...result.slots,result.undo,result.preReset].every(slot => !slot?.damaged && !slot?.incompatible)
+}
+
 export function previewServiceV2(root,{build = candidateBuild,available = true} = {}) {
   const reader = candidateReader(build)
   return {

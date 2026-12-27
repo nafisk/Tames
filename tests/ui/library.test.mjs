@@ -252,3 +252,87 @@ test('Right cannot invent a branch for a new, missing or unverified game', async
     assert.doesNotMatch(draw(page),/→ Saves|Start fresh/)
   }
 })
+
+test('Remove is confined to a ready parent and cancellation keeps its saves open', async () => {
+  const page = library({read:() => saved,remove:assert.fail},['Map','Map'])
+  const repeat = name => page.handle({type:'ui',key:{name},repeated:true})
+  const blocked = async () => {
+    assert.ok(!page.model.footer.some(item => item.key === 'R'))
+    assert.equal(await press(page,'r'),undefined)
+  }
+  await blocked()
+  await page.ready
+  assert.match(draw(page),/R Remove/)
+  await repeat('r')
+  assert.equal(page.owner,'menu')
+  await press(page,'right')
+  await press(page,'r')
+  assert.equal(page.owner,'confirm')
+  assert.match(draw(page),/Remove Map\?[\s\S]*Enter Cancel · Esc Cancel/)
+  assert.ok(page.model.consequence.includes(page.selected.replace('/',':')))
+  assert.match(page.model.consequence,/original file, saved progress and settings/)
+  await repeat('down')
+  assert.equal(page.model.selected,0)
+  await press(page,'return')
+  assert.match(draw(page),/← Close/)
+  await press(page,'r')
+  await press(page,'down')
+  await cancel(page)
+  assert.equal(page.model.selected,0)
+  await press(page,'down')
+  await blocked()
+  await press(page,'down')
+  await blocked()
+  await press(page,'/')
+  await press(page,'r')
+  assert.equal(page.model.field.before,'r')
+  assert.equal(page.owner,'field')
+  for (const action of ['Busy','Unavailable']) {
+    const other = library({read:() => ({action}),remove:assert.fail})
+    await other.ready
+    assert.doesNotMatch(draw(other),/R Remove/)
+    assert.equal(await press(other,'r'),undefined)
+  }
+})
+
+test('Remove submits the displayed managed row once and reports retained copies', async () => {
+  const catalog = emptyCatalogV2(), path = '/path/Map.gba'
+  const managedCopy = {path,owner:1,device:'2',inode:'3',digest:game.digest}
+  catalog.entries = [libraryEntryV2(game,path,1,{ordinal:1,managedCopy})]
+  const result = Promise.withResolvers(), calls = []
+  const page = library({catalog,read:() => ({action:'Locate'}),
+    remove(row) { calls.push(row); return result.promise }})
+  await page.ready
+  await press(page,'r')
+  assert.match(page.model.consequence,/verified Tames copy/)
+  await press(page,'down')
+  assert.match(draw(page),/Enter Remove copy · Esc Cancel/)
+  await page.handle({type:'ui',key:{name:'return'},repeated:true})
+  assert.equal(calls.length,0)
+  const first = press(page,'return'), second = press(page,'return')
+  result.resolve({removed:true,deletedCopy:false,retainedCopy:true})
+  const intent = await first
+  assert.deepEqual(await second,intent)
+  assert.equal(calls.length,1)
+  assert.deepEqual(calls[0].managedCopy,managedCopy)
+  assert.equal(calls[0].key,page.selected)
+  assert.equal(intent.kind,'library')
+  assert.match(intent.notice,/Hidden · Copy retained · Saves kept/)
+})
+
+test('Remove distinguishes a busy game, busy catalog and stale selection', async () => {
+  for (const [code,lock,message] of [
+    ['EBUSY','game',/game is in use/], ['EBUSY','catalog',/Library is busy/],
+    ['ESTALE',undefined,/entry changed/], ['EIO',undefined,/Could not remove/]
+  ]) {
+    const page = library({read:() => ({action:'Play'}),
+      async remove() { throw Object.assign(Error(),{code,lock}) }})
+    await page.ready
+    await press(page,'r')
+    await press(page,'down')
+    const intent = await press(page,'return')
+    assert.equal(intent.kind,'library')
+    assert.equal(intent.selected,page.selected)
+    assert.match(intent.notice,message)
+  }
+})

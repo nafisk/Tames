@@ -280,6 +280,7 @@ def picker(home):
                 press('end','▸ Add 1 game')
                 press('enter','Game added')
             expect('Second',gone='Bundle.zip')
+            expect('Enter Play · R Remove')
             assert target.read_bytes()==original and rom.read_bytes()==original
             record=(data/'library.json').read_bytes()
             assert record==(data/'library.backup.json').read_bytes()
@@ -320,6 +321,57 @@ def picker(home):
         p.press('ctrl+d')
         p.exit()
     print('Candidate · Picked a ZIP member, detached, removed the ZIP and resumed',flush=True)
+
+    saved=base/'games'/'gba'/digest/'game.json'
+    before=saved.read_bytes()
+    copy=Path(row['path'])
+    with Terminal(directEnv,args[:-1]+['import'],checkout=caller,executable='node',graphics=False,size=(120,36)) as p:
+        screen=replay['Screen'](p.cols,p.rows)
+        screen.touched=set()
+        screen.clears=screen.switches=0
+        expect('R Remove')
+        press('r','Remove Second?')
+        press('enter','R Remove')
+        assert copy.read_bytes()==original and saved.read_bytes()==before
+        press('r','Remove Second?')
+        press('down','Enter Remove copy')
+        press('enter','+ Add game')
+        assert not copy.exists() and saved.read_bytes()==before
+        assert json.loads((base/'library.json').read_bytes())['record']['target'] is None
+        press('enter','Incoming/')
+        p.send(b'\x1b[200~~/../Games/sub/plain.gba\x1b[201~')
+        expect('plain.gba|')
+        press('enter','Add 1 game')
+        press('end','▸ Add 1 game')
+        press('enter','Save restored')
+        expect('Resume')
+        assert copy.read_bytes()==rom.read_bytes()==original and saved.read_bytes()==before
+        assert json.loads((base/'library.json').read_bytes())['record']['target'] is None
+        press('esc','Select console')
+        press('esc','Settings')
+        p.key('q')
+        p.exit()
+    print('Candidate · Cancelled removal, removed the private copy and re-added the saved game',flush=True)
+
+    copy.write_bytes(b'changed')
+    with Terminal(directEnv,args[:-1]+['import'],checkout=caller,executable='node',graphics=False,size=(100,30)) as p:
+        screen=replay['Screen'](p.cols,p.rows)
+        screen.touched=set()
+        screen.clears=screen.switches=0
+        expect('Enter Locate')
+        press('enter','Choose the original .gba file for Second.')
+        p.send(b'\x1b[200~~/../Games/sub/plain.gba\x1b[201~')
+        expect('plain.gba|')
+        press('enter','Game located')
+        expect('Resume')
+        entry,=json.loads((base/'library.json').read_bytes())['record']['entries']
+        assert Path(entry['path']).samefile(rom) and entry['managedCopy'] is None
+        assert saved.read_bytes()==before and copy.read_bytes()==b'changed' and rom.stat().st_ctime_ns==stamp
+        press('esc','Select console')
+        press('esc','Settings')
+        p.key('q')
+        p.exit()
+    print('Candidate · Located the original game without replacing a damaged copy or losing the save',flush=True)
 
 if sys.argv[1:]==['--picker']:
     with tempfile.TemporaryDirectory() as tmp:

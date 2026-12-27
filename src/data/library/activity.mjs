@@ -1,9 +1,12 @@
-import {dirname} from 'node:path'
+import {dirname, extname} from 'node:path'
+import {isDeepStrictEqual} from 'node:util'
+import {profileFor} from '../../systems/registry.mjs'
+import {sourceGuard} from './source.mjs'
 import {libraryEntryV2, nextOrdinal} from './catalog-records.mjs'
-import {editCatalogV2, gameKey, libraryEntry, peekCatalog, updateCatalog} from './catalog.mjs'
-import {isManagedCopy, managedRomPath, removeManagedRom, verifyManagedCopy} from './managed.mjs'
+import {editCatalogV2, gameKey, guardedCatalogV2, libraryEntry, peekCatalog, updateCatalog} from './catalog.mjs'
+import {isManagedCopy, managedRomPath, removeManagedRom, removeOwnedCopy, verifyManagedCopy} from './managed.mjs'
 import {starterForGame} from '../../../starters/registry.mjs'
-import {lockGame, ownedGame} from '../lock.mjs'
+import {lockGame, lockGuard, ownedGame} from '../lock.mjs'
 import {checkGame} from '../../contracts/records.mjs'
 
 const rootOf = lock => dirname(dirname(dirname(lock.dir)))
@@ -169,6 +172,73 @@ export async function removeGame(root, game) {
   } finally {
     lock.close()
   }
+}
+
+// A confirmation belongs to the row that was shown, even if another
+// terminal removes and re-adds the same bytes before Enter is pressed.
+function selectedEntry(catalog, key, selected) {
+  const entry = lookup(catalog,key)
+  if (!entry || entry.hidden || selected.hidden || entry.visibility !== selected.visibility ||
+      entry.path !== selected.path || entry.importId !== selected.importId ||
+      entry.activity?.order !== selected.activity?.order ||
+      !isDeepStrictEqual(entry.managedCopy,selected.managedCopy))
+    throw Object.assign(Error('Game changed. Choose it again.'),{code:'ESTALE'})
+  return entry
+}
+
+export async function removeGameV2(lease,selected) {
+  const {game} = selected
+  const key = gameKey(game)
+  const lock = lease.claim({games:[game]}).sessions.get(key)
+  let guard, prior
+  try { guard = lockGuard(lease,'catalog',true) }
+  catch (error) {
+    if (error.code === 'EBUSY') error.lock = 'catalog'
+    throw error
+  }
+  try {
+    const catalog = guardedCatalogV2(guard,data => {
+      lock.assertHeld()
+      const entry = selectedEntry(data,key,selected)
+      prior = {...entry}
+      entry.hidden = true
+      entry.visibility = data.revision + 1
+      entry.managedCopy = entry.importId = null
+      if (data.target?.key === key) {
+        data.cleared = Math.max(data.cleared,data.target.order)
+        data.target = null
+      }
+      const view = data.views[game.system]
+      if (view?.selectedKey === key) view.selectedKey = null
+    })
+    // The hide is durable. Failure here must leave the saved game hidden
+    // and report the remaining file, never retry using an old proof.
+    try { return {removed:true,...removeOwnedCopy(guard,lock,prior,catalog.revision)} }
+    catch { return {removed:true,deletedCopy:false,retainedCopy:true} }
+  } finally { guard.close() }
+}
+
+export async function locateGameV2(lease,selected,path) {
+  const {game} = selected
+  const key = gameKey(game)
+  const profile = profileFor(game.system)
+  if (extname(path).toLowerCase() !== profile.extension) return {status:'mismatch'}
+  const check = sourceGuard(path)
+  const file = profile.probe(path,{noFollow:true})
+  if (gameKey(file.identity) !== key) return {status:'mismatch'}
+  const lock = lease.claim({games:[game]}).sessions.get(key)
+  await editCatalogV2(lease,data => {
+    lock.assertHeld()
+    const entry = selectedEntry(data,key,selected)
+    // Never replace a working private copy with an external link.
+    const keep = entry.path === file.location || entry.path === managedRomPath(lease.dir,game) &&
+      verifyManagedCopy(lease.dir,game,entry.path)
+    check()
+    if (keep) return false
+    entry.path = file.location
+    entry.managedCopy = entry.importId = null
+  })
+  return {status:'located',key}
 }
 
 export function reserveInCatalog(catalog, key, {path, direct, fresh}) {

@@ -150,7 +150,7 @@ export function navigation({root = home, flags, context, open, changed, refresh,
       case 'setup':
         if (guidance) return guidance.launch(result.report, pending?.kind === 'play' ? 'library' : parent())
         return checkSetup({...options(), back: setupBack = parent()})
-      case 'locate': return findGame(result.entry, root)
+      case 'locate': return findGame(result.entry, root, changed)
       case 'home': return openMenu({kind:'home'}, options())
       case 'recovery': return recovery(result.entry, result.report)
       default: throw Error('Unknown launch destination.')
@@ -226,7 +226,7 @@ export function navigation({root = home, flags, context, open, changed, refresh,
           back: 'library'
         })
       case 'open': return picker('open', {...options(), back: from?.screen === 'library' ? 'library' : parent(), launch: request => launch(request)})
-      case 'locate': return findGame(action.entry,root)
+      case 'locate': return findGame(action.entry,root,changed)
       case 'position': {
         if (play || !pages.positions) return browse({}, {notice:'Return home before changing positions.'})
         await dispose()
