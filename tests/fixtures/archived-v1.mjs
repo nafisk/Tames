@@ -55,6 +55,7 @@ export async function archivedPlayer(t) {
     writer:await load('storage/writer.mjs'),
     generations:await load('storage/generation.mjs'), locks:await load('storage/lock.mjs'),
     migration:await load('storage/migrate.mjs'), snapshot:await load('host/snapshot.mjs'),
+    launch:await load('storage/launch.mjs'), imports:await load('library/import.mjs'),
     settings:await load('settings.mjs'), catalog:await load('library/catalog.mjs'),
     activity:await load('library/activity.mjs'), cartridges:await load('fixtures/cartridges.mjs'),
     starters:await load('starters/registry.mjs'), testRom:(await load('test-rom.mjs')).testRom
