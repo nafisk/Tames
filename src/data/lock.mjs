@@ -7,6 +7,7 @@ import {sessionParts} from './session.mjs'
 // Darwin's <sys/fcntl.h>. Node forwards numeric open flags to libuv but
 // does not expose O_EXLOCK or O_NOFOLLOW_ANY in fs.constants.
 const O_EXLOCK = 0x20
+const O_SHLOCK = 0x10
 export const O_NOFOLLOW_ANY = 0x20000000
 // Darwin rejects combining O_NOFOLLOW_ANY with the final-component flag.
 const safe = constants.O_NONBLOCK | O_NOFOLLOW_ANY
@@ -59,7 +60,7 @@ function advisoryOwner(path) {
   }
 }
 
-function acquire(dir, name, inspect = false) {
+function acquire(dir, name, inspect = false, options = {}) {
   if (process.platform !== 'darwin') throw Error('Tames storage requires macOS')
   const path = join(dir, name)
   const populated = () => name === 'session.lock' && readdirSync(dir).some(entry => entry !== name)
@@ -70,13 +71,16 @@ function acquire(dir, name, inspect = false) {
   try {
     // A missing stable lock in a populated store could still be held on
     // another inode. Do not fabricate a replacement or touch the saves.
-    fd = openSync(path, safe | O_EXLOCK | (existing ? 0 : constants.O_CREAT) | constants.O_RDWR, 0o600)
+    const flags = (options.shared ? O_SHLOCK : O_EXLOCK) |
+      (options.readOnly ? constants.O_RDONLY : constants.O_RDWR)
+    fd = openSync(path, safe | flags | (existing ? 0 : constants.O_CREAT), 0o600)
   } catch (error) {
     if (existing && error.code === 'ENOENT')
       throw name === 'catalog.lock'
         ? Object.assign(Error('Missing library lock. Keep both copies.'), {code: 'ECATALOG'})
         : Object.assign(Error('Missing game lock. Inspect or copy the game elsewhere.'), {code: 'ERECOVERY'})
     if (error.code !== 'EAGAIN' && error.code !== 'EWOULDBLOCK') throw error
+    if (options.silent) throw Object.assign(Error('Another writer holds a required lock.'), {code:'EBUSY'})
     const owner = advisoryOwner(path)
     throw Object.assign(Error('Session already open' + (owner ? ' (reported PID ' + owner + ')' : '') +
       '. Detach it first.'), {code: 'EBUSY', owner})
@@ -92,7 +96,7 @@ function acquire(dir, name, inspect = false) {
   try {
     checkFile(fd, path)
     // An inspection-only restart must leave even the PID bytes untouched.
-    if (!inspect && name !== 'catalog.lock' && !populated()) writeOwner()
+    if (!inspect && !options.silent && name !== 'catalog.lock' && !populated()) writeOwner()
   } catch (error) {
     closeSync(fd)
     throw error
@@ -100,24 +104,33 @@ function acquire(dir, name, inspect = false) {
   let closed = false
   return {
     dir,
+    ...(options.upgrade && {identity() {
+      this.assertHeld()
+      const stat = fstatSync(fd,{bigint:true})
+      return stat.dev + ':' + stat.ino
+    }}),
+    ...(options.prepare && {descriptor() { this.assertHeld(); return fd }}),
     // A permanent mark distinguishes a brand new library from loss of
     // both copies, without consulting any private game folders.
     ...(name === 'catalog.lock' && {
       initialized() { this.assertHeld(); return fstatSync(fd).size !== 0 },
       initialize() {
         this.assertHeld()
+        if (options.readOnly) throw Error('Guarded catalog marker is read-only.')
         if (!fstatSync(fd).size && writeSync(fd, '1') !== 1) throw Error('Incomplete catalog marker')
         fsyncSync(fd)
       }
     }),
     recordOwner() {
       this.assertHeld()
+      if (options.silent) return
       writeOwner()
     },
     // Recheck at publication boundaries in case an external tool has
     // replaced the pathname while the kernel still locks the original inode.
     assertHeld() {
       if (closed) throw Error('Lock already closed')
+      options.check?.()
       checkFile(fd, path)
     },
     close() {
@@ -141,6 +154,37 @@ export function lockSettings(root = home) {
   return acquire(privateDirectory(root), 'settings.lock')
 }
 
+// The old launchers never open upgrade.lock. The v2 owner holds it from
+// admission through the last directory sync, independently in each process.
+export function lockUpgrade(root, exclusive, reopening = false) {
+  const dir = privateDirectory(root)
+  const established = ['format.json','upgrade.json'].some(name =>
+    lstatSync(join(dir,name), {throwIfNoEntry:false}))
+  return acquire(dir, 'upgrade.lock', established || reopening, {shared:!exclusive, silent:true, upgrade:true})
+}
+
+export function lockGuard(lease, name) {
+  lease.assertHeld()
+  if (!['migration','settings','catalog'].includes(name)) throw Error('Unknown writer lock.')
+  const file = name + '.lock'
+  const stat = lstatSync(join(lease.dir,file), {throwIfNoEntry:false})
+  const mode = stat && (stat.mode & 0o7777)
+  if ((!lease.exclusive || stat) && mode !== 0o400 && !(lease.exclusive && mode === 0o600))
+    throw Error('Missing or unsafe writer guard.')
+  const guard = acquire(lease.dir,file,!!stat,{readOnly:mode === 0o400, silent:true,
+    check:lease.assertHeld, prepare:lease.exclusive})
+  try {
+    const after = lstatSync(join(lease.dir,file))
+    if (stat && (after.dev !== stat.dev || after.ino !== stat.ino || after.mode !== stat.mode))
+      throw Error('Writer guard changed.')
+    guard.assertHeld()
+    return guard
+  } catch (error) {
+    guard.close()
+    throw error
+  }
+}
+
 const games = new WeakMap()
 const protectedGames = new WeakSet()
 
@@ -160,9 +204,18 @@ export function ownedGame(lock) {
   return game
 }
 
-export function lockGame({system, digest}, root = home) {
+export function lockGame({system, digest}, root = home, lease) {
   const parts = sessionParts({system, digest})
-  const owner = acquire(privateDirectory(root, ...parts), 'session.lock')
+  if (lease) {
+    lease.assertHeld()
+    if (root !== lease.dir) throw Error('Wrong writer root.')
+    if (lease.exclusive) {
+      for (let i=1;i<=parts.length;i++) checkDirectory(join(root,...parts.slice(0,i)),true)
+    }
+  }
+  const dir = lease?.exclusive ? join(root,...parts) : privateDirectory(root,...parts)
+  const owner = acquire(dir,'session.lock',false,lease ?
+    {check:lease.assertHeld,silent:true,prepare:lease.exclusive} : {})
   const lock = Object.freeze({...owner, close({abandon = false} = {}) {
     if (protectedGames.has(lock) && abandon !== true)
       throw Error('Retry the pending save or confirm exit without saving.')

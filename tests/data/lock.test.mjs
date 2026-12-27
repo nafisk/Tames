@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
-import {execFileSync, fork} from 'node:child_process'
+import {execFileSync, fork, spawn} from 'node:child_process'
 import {chmodSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, statSync, symlinkSync,
   unlinkSync, writeFileSync} from 'node:fs'
+import {once} from 'node:events'
 import {homedir} from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
@@ -9,7 +10,8 @@ import {pathToFileURL} from 'node:url'
 import {writerHistory} from '../../scripts/history.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
 import {storageRoot} from '../../src/data/root.mjs'
-import {lockGame} from '../../src/data/lock.mjs'
+import {preparationLease, writerLease} from '../../src/data/upgrade/lease.mjs'
+import {lockGame, protectPublication} from '../../src/data/lock.mjs'
 
 const game = {system: 'gba', digest: 'a'.repeat(64)}
 const other = {...game, digest: 'b'.repeat(64)}
@@ -183,4 +185,120 @@ test('reject unsafe identities, links, loose permissions and replaced lock files
   assert.throws(() => lockGame(game, dir), /Unsafe/)
   symlinkSync(dir, join(root, 'redirect'))
   assert.throws(() => lockGame(other, join(root, 'redirect')), /Unsafe/)
+})
+
+const verify = dir => readFileSync(join(dir,'format.json'),'utf8') === 'ready'
+function prepare(lease) {
+  const {guards} = lease.claim()
+  guards.catalog.initialize()
+  for (const name of Object.keys(guards)) chmodSync(join(lease.dir,name+'.lock'),0o400)
+  writeFileSync(join(lease.dir,'format.json'),'ready',{mode:0o600})
+}
+
+test('v2 rechecks between exclusive setup and shared admission, including publishing', async t => {
+  const {dir} = storageFixture(t)
+  const first = await writerLease(dir,{verify, prepare(lease) {
+    assert.equal(lease.exclusive,true)
+    assert.throws(() => preparationLease(dir),{code:'EBUSY'})
+    prepare(lease)
+  }})
+  const {sessions,guards} = first.claim({games:[game],locks:['catalog','migration','settings']})
+  assert.deepEqual(Object.keys(guards),['migration','settings','catalog'])
+  assert.throws(() => guards.catalog.initialize(), /read-only/)
+  const second = await writerLease(dir,{verify,prepare:assert.fail})
+  second.claim({games:[other]})
+  const third = await writerLease(dir,{verify})
+  assert.throws(() => third.claim({games:[game]}),{code:'EBUSY'})
+  const session = sessions.get('gba/'+game.digest)
+  const done = protectPublication(session)
+  assert.throws(() => first.close(), /pending/)
+  done()
+  const pending = join(dir,'upgrade.json')
+  writeFileSync(pending,'intent')
+  assert.throws(() => session.assertHeld(), /preparation required/)
+  await assert.rejects(writerLease(dir,{verify,prepare:assert.fail}),{code:'EBUSY'})
+  unlinkSync(pending)
+  first.close()
+  assert.throws(() => preparationLease(dir),{code:'EBUSY'})
+  second.close()
+  const upgrade = preparationLease(dir)
+  const ordered = upgrade.claim({games:[other,game]})
+  assert.deepEqual([...ordered.sessions.keys()],['gba/'+game.digest,'gba/'+other.digest])
+  assert.equal(ordered.guards.catalog.initialized(),true)
+  await assert.rejects(writerLease(dir,{verify}),{code:'EBUSY'})
+  upgrade.close()
+})
+
+test('v2 preparation unwinds a partial claim and keeps all stable lock bytes', t => {
+  const {dir,snapshot} = storageFixture(t)
+  lockGame(game,dir).close()
+  const busy = lockGame(other,dir)
+  const lease = preparationLease(dir)
+  const before = snapshot()
+  assert.throws(() => lease.claim({games:[other,game]}),{code:'EBUSY'})
+  assert.deepEqual(snapshot(),before)
+  busy.close()
+  const retry = preparationLease(dir)
+  const {sessions} = retry.claim({games:[game,other]})
+  assert.equal(sessions.size,2)
+  retry.close()
+  for (const [file,data] of before) if (data) assert.deepEqual(readFileSync(join(dir,file)),data)
+})
+
+test('v2 surviving child keeps its own lease after its launcher exits', async t => {
+  const {dir,env} = storageFixture(t)
+  const lease = await writerLease(dir,{verify,prepare})
+  const script = `
+    import {writerLease} from ${JSON.stringify(new URL('../../src/data/upgrade/lease.mjs',import.meta.url))}
+    const child = await writerLease(process.env.TAMES_HOME,{verify:() => true})
+    child.claim({games:[${JSON.stringify(game)}]})
+    process.stdin.resume().once('end', () => child.close())
+    process.stdout.write('held')
+  `
+  const parent = spawn(process.execPath,['--input-type=module','-e',`
+    import {spawn} from 'node:child_process'
+    spawn(process.execPath,['--input-type=module','-e',process.argv[1]],{stdio:'inherit'}).unref()
+  `,script],{env,stdio:['pipe','pipe','inherit']})
+  t.after(() => parent.stdin.destroy())
+  const exit = once(parent,'exit')
+  const eof = once(parent.stdout,'end')
+  const ready = await Promise.race([once(parent.stdout,'data'),eof])
+  assert.equal(ready[0]?.toString(),'held')
+  assert.deepEqual(await exit,[0,null])
+  lease.close()
+  assert.throws(() => preparationLease(dir),{code:'EBUSY'})
+  parent.stdin.end()
+  await eof
+  preparationLease(dir).close()
+})
+
+test('v2 descriptor exhaustion releases every partial lock in the same process', t => {
+  const {dir,env} = storageFixture(t)
+  const games = Array.from({length:70}, (_,i) => ({system:'gba',digest:i.toString(16).padStart(64,'0')}))
+  for (const key of games) lockGame(key,dir).close()
+  const script = `
+    import assert from 'node:assert/strict'
+    import {preparationLease} from ${JSON.stringify(new URL('../../src/data/upgrade/lease.mjs',import.meta.url))}
+    const games = ${JSON.stringify(games)}
+    const acquire = () => preparationLease(process.env.TAMES_HOME)
+    assert.throws(() => acquire().claim({games}),{code:'EMFILE'})
+    const retry = acquire()
+    retry.claim({games:games.slice(0,4)})
+    retry.close()
+  `
+  execFileSync('/bin/sh',['-c','ulimit -n 48 && exec "$@"','test',process.execPath,
+    '--input-type=module','-e',script],{env,timeout:10000})
+})
+
+test('v2 stops on replaced, missing or unsafe upgrade locks without recreating them', async t => {
+  const {dir} = storageFixture(t)
+  const lease = await writerLease(dir,{verify,prepare})
+  const file = join(dir,'upgrade.lock')
+  renameSync(file,file+'.original')
+  assert.throws(() => lease.assertHeld())
+  await assert.rejects(writerLease(dir,{verify}),{code:'ERECOVERY'})
+  assert.equal(existsSync(file),false)
+  symlinkSync(file+'.original',file)
+  await assert.rejects(writerLease(dir,{verify}))
+  lease.close()
 })
