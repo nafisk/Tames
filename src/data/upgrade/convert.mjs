@@ -1,7 +1,10 @@
-import {lstatSync} from 'node:fs'
+import {fsyncSync, lstatSync, renameSync, unlinkSync} from 'node:fs'
+import {randomUUID} from 'node:crypto'
+import {isDeepStrictEqual} from 'node:util'
 import {join} from 'node:path'
 import {checksum} from '../../contracts/records.mjs'
-import {readPrivate} from '../files.mjs'
+import {readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
+import {assertPreparing, claimInventory, inventoryHome, inventoryTree} from './inventory.mjs'
 import {peekCatalog} from '../library/catalog.mjs'
 import {stageOffline as stage} from '../storage/offline.mjs'
 
@@ -23,4 +26,48 @@ function catalogFiles(dir, digest, inputs) {
 
 export function stageOffline(game, root, destination) {
   return stage(game, root, destination, catalogFiles)
+}
+
+const journalLimit = 128 << 20
+const encode = intent => Buffer.from(JSON.stringify(intent))
+
+// Publish a new intent exclusively or advance the exact record just observed.
+// A failed sync leaves the visible record in place for inspection on restart.
+export function writeIntent(lease, before, after) {
+  assertPreparing(lease)
+  const dest = join(lease.dir,'upgrade.json')
+  const temp = join(lease.dir,'.upgrade-'+randomUUID())
+  const bytes = encode(after)
+  if (bytes.length > journalLimit) throw Error('Storage inventory is too large.')
+  writeNew(temp,bytes)
+  let installed = false
+  try {
+    if (!readPrivate(temp,journalLimit).equals(bytes)) throw Error('Incomplete upgrade intent.')
+    lease.assertHeld()
+    if (before) {
+      if (after.operation !== before.operation || !readPrivate(dest,journalLimit).equals(encode(before)))
+        throw Error('Upgrade intent changed.')
+      renameSync(temp,dest)
+    } else renameExclusive(temp,dest)
+    installed = true
+    syncDirectory(lease.dir)
+    if (!readPrivate(dest,journalLimit).equals(bytes)) throw Error('Upgrade intent changed.')
+    lease.assertHeld()
+    return after
+  } finally { if (!installed) unlinkSync(temp) }
+}
+
+export function beginUpgrade(lease) {
+  const inventory = inventoryHome(lease)
+  const {entries,sessions,guards} = claimInventory(lease,inventory)
+  for (const lock of [...sessions.values(),...Object.values(guards)]) {
+    fsyncSync(lock.descriptor())
+    syncDirectory(lock.dir)
+  }
+  if (!isDeepStrictEqual(entries,inventoryTree(lease.dir))) throw Error('Storage changed before setup.')
+  const prior = new Set(inventory.entries.map(item => item.name))
+  const created = entries.filter(item => !prior.has(item.name)).map(item => item.name)
+  const intent = writeIntent(lease,null,{version:1,operation:randomUUID(),phase:'setup',
+    ...inventory,entries,created})
+  return {lease,intent,sessions,guards}
 }

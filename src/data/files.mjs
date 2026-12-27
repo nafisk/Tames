@@ -70,6 +70,18 @@ export function readPrivate(path, limit, {sync = false} = {}) {
   return inspectPrivate(path, limit, (fd, size) => readInto(fd, Buffer.alloc(size)), sync)
 }
 
+// Inventory can include many generations and managed ROMs. Hash each file
+// through the same bounded, non-following descriptor used by private reads.
+export function hashPrivate(path, limit) {
+  return inspectPrivate(path, limit, (fd, size) => {
+    const hash = createHash('sha256')
+    const block = Buffer.alloc(Math.min(size, 64 * 1024))
+    for (let at = 0; at < size; at += block.length)
+      hash.update(readInto(fd, block.subarray(0, size - at), at))
+    return hash.digest('hex')
+  })
+}
+
 // A raw backup may contain damaged files. Never decode them, use their
 // contents as paths, or allocate a payload-sized buffer for the transfer.
 export function archivePrivate(source, target, limit, verify = false) {
