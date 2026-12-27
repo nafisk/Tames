@@ -141,7 +141,7 @@ export async function createView({width, height, measure}) {
         const pane = info()
         const {columns,rows} = pane
         const color = model.color !== false && !process.env.NO_COLOR
-        const dimensions = {columns,rows,widthMethod:renderer.widthMethod}
+        const dimensions = {columns,rows,widthMethod:renderer.widthMethod,protocol:pane.protocol}
         if (!showingMenu) {
           picture.clear()
           body.content = ''

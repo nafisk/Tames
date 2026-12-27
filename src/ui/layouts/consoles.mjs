@@ -5,10 +5,12 @@ import {menuLayout} from './menu.mjs'
 export function consoleLayout(model, surface) {
   const {columns, rows, width, wrap, put, finish, selected} = surface
   const {items} = model
-  const hasArt = !!model.aside && model.aside.art === 'deck' && columns >= 94 && rows >= 22
+  const graphics = !model.catalog || (model.color !== false &&
+    ['kitty','sixel'].includes(surface.protocol ?? model.aside?.protocol))
+  const hasArt = graphics && model.aside?.art === 'deck' && columns >= 94 && rows >= 22
   if (!hasArt || !items.length) {
     const footer = [{key:'↑ ↓', label:'Move'}, {key:'Enter', label:'Choose'}, {key:'Esc', label:'Back'}]
-    return menuLayout(model, surface, footer)
+    return menuLayout({...model,aside:undefined}, surface, footer)
   }
   const count = Math.min(3,items.length)
   const top = Math.max(0,Math.min(selected - 1,items.length - count))
@@ -21,7 +23,13 @@ export function consoleLayout(model, surface) {
   const totalH = 2 + artH + 1 + 2 + noticeH + 3 + 1
   const topY = Math.max(1, Math.floor((rows - totalH) / 2))
   const title = clean(model.title)
-  put(left + Math.floor((stageW - width(title)) / 2), topY, title, 'title', stageW)
+  if (model.catalog) {
+    put(left, topY, title, 'title')
+    put(left + stageW - width(model.kickerRight), topY, model.kickerRight, 'quiet')
+    const middle = topY + 2 + Math.floor(artH / 2)
+    if (top) put(left - 2, middle, '‹', 'quiet')
+    if (top + count < items.length) put(left + stageW + 1, middle, '›', 'quiet')
+  } else put(left + Math.floor((stageW - width(title)) / 2), topY, title, 'title', stageW)
 
   const artTop = topY + 2
   const nameRow = artTop + artH + 1

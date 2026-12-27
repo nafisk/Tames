@@ -9,6 +9,55 @@ import {textField} from '../../src/ui/field.mjs'
 import {createTestRenderer} from '@opentui/core/testing'
 import {screenRows} from '../../src/terminal/view/view.mjs'
 import {paintScreen} from '../../src/ui/screen.mjs'
+import {consoleMenu} from '../../src/ui/screens/console.mjs'
+
+test('picker drops superseded paints without clearing the screen or restarting the view',async t => {
+  const path = join(storageFixture(t).root,'picker')
+  const fd = openSync(path,'w')
+  const view = await openView({fd}).finally(() => closeSync(fd))
+  t.after(() => view.disconnect())
+  const {pid} = view
+  const focus = inputFocus({owner:'menu',resolve:()=>undefined})
+  const page = consoleMenu({profiles:new Map([['gba',{count:0}]])})
+  const pending = Promise.withResolvers()
+  const sent = []
+  const output = {async request(type,data) {
+    sent.push(data.model.selected)
+    if (sent.length === 2) await pending.promise
+    return view.request(type,data)
+  }}
+  async function draw() {
+    const result = await paintScreen(output,focus,{...page.model,color:false})
+    page.painted(result)
+    return result
+  }
+  assert.equal((await draw()).visible,true)
+  const start = statSync(path).size
+  const burst = Array.from({length:16},(_,i) => {
+    assert.equal(page.handle({type:'ui',key:{name:'down'},repeated:i>0}).kind,'paint')
+    return draw()
+  })
+  assert.deepEqual(sent,[0,1])
+  assert.equal(focus.route({type:'key',key:{name:'return'}},1),undefined)
+  pending.resolve()
+  const replies = await Promise.all(burst)
+  assert.deepEqual(sent,[0,1,16])
+  assert.deepEqual(replies.filter(r => r.visible),[replies.at(-1)])
+  // A matching letter in the prior row is not sent again. Replay cursor
+  // writes to check the actual label after the last acknowledged paint.
+  const bytes = readFileSync(path)
+  const changes = bytes.subarray(start).toString()
+  const row = []
+  let y, x
+  for (const [part,r,c] of bytes.toString().matchAll(/\x1b\[(?:(\d+);(\d+)H|[0-?]*[ -/]*[@-~])|[^\x00-\x1f]/gu)) {
+    if (r) { y = Number(r)-1; x = Number(c)-1 }
+    else if (y === replies.at(-1).selectedRow && part.length === 1) row[x++] = part
+  }
+  assert.match(row.join(''),/▸ Wii/)
+  assert.doesNotMatch(changes,/\x1b\[(?:[23]J|\?(?:47|1047|1049)[hl])/)
+  assert.equal(view.pid,pid)
+  assert.equal((await view.close()).code,0)
+})
 
 test('one view preserves accepted edits and acknowledges an unchanged field',async t => {
   const path = join(storageFixture(t).root,'capture')

@@ -314,6 +314,66 @@ test('only three console images are placed, proportional and centered over their
   assert.equal(layout(page.model,{columns:80,rows:24}).art,undefined)
 })
 
+test('the console window clamps, slides once and keeps count and focus across resize',async () => {
+  const page = await candidatePicker(undefined,{pane:{protocol:'blocks'}})
+  const wide = {columns:94,rows:22,protocol:'kitty'}
+  function check(i) {
+    assert.equal(page.model.selected,i)
+    const start = Math.max(0,Math.min(14,i-1))
+    const window = layout(page.model,wide)
+    assert.equal(window.top,start)
+    const line = window.plain.join('\n')
+    assert.equal(line.includes('‹'),start>0)
+    assert.equal(line.includes('›'),start<14)
+    assert.ok(line.includes((i+1)+' / 17'))
+    assert.ok(window.plain[window.selectedRow].includes('▸ '+catalogLabels[i]))
+    assert.deepEqual(Object.values(window.art).map(card => card.image),
+      page.model.items.slice(start,start+3).map(item => item.id))
+    assert.ok(layout(page.model,{...wide,protocol:'sixel'}).art)
+    for (const [columns,rows,protocol='kitty'] of [[93,22],[94,21],[120,36,'blocks'],[80,24],[64,20]]) {
+      const list = layout(page.model,{columns,rows,protocol})
+      assert.equal(list.art,undefined)
+      assert.ok(list.plain[list.selectedRow].includes('▸ '+catalogLabels[i]))
+      const head = list.plain.find(text => text.includes('Select console'))
+      assert.equal(head.trim().length,columns >= 74 ? 50 : 46)
+      assert.ok(head.endsWith((i+1)+' / 17'))
+      assert.equal(list.plain.filter(text => text.includes('/ 17')).length,1)
+      page.painted({...list,visible:true})
+    }
+    assert.equal(page.model.selected,i)
+    assert.deepEqual(layout(page.model,wide).art,window.art)
+  }
+  assert.equal(hit(page,'left'),undefined)
+  check(0)
+  for (let i=1; i<17; i++) { hit(page,'right'); check(i) }
+  assert.equal(hit(page,'down',{repeated:true}),undefined)
+  assert.equal(hit(page,'right'),undefined)
+  for (let i=15; i>=0; i--) { hit(page,'up'); check(i) }
+  hit(page,'end')
+  check(16)
+  const top = page.model.top
+  page.painted({visible:false,accepts:true,top:0})
+  assert.equal(page.model.top,top)
+  hit(page,'home')
+  check(0)
+})
+
+test('disabled notices stay complete and keep the selected row and count',async () => {
+  const page = await candidatePicker()
+  for (const name of catalogLabels.slice(1)) {
+    hit(page,'down')
+    hit(page,'return')
+    for (const [columns,rows] of [[94,22],[64,20],[40,18]]) {
+      const screen = layout(page.model,{columns,rows})
+      const text = screen.plain.join(' ').replace(/\s+/g,' ')
+      assert.ok(text.includes(page.model.notice),text)
+      assert.ok(screen.plain[screen.selectedRow].includes('▸ '+name))
+      assert.ok(text.includes(page.model.kickerRight))
+      assert.ok(text.includes('Esc Back'))
+    }
+  }
+})
+
 for (const protocol of ['kitty','sixel']) {
   test('the candidate picker keeps three visible OpenTUI surfaces on '+protocol, async () => {
     const pane = {columns:94,rows:22,pixels:{width:846,height:396},protocol,capacity:rendererLimit}
@@ -328,15 +388,29 @@ for (const protocol of ['kitty','sixel']) {
     try {
       assert.equal(await art.place(layout(page.model,pane),{...pane,capacity:200_000}),false)
       assert.equal(renderer.root.getChildren().length,0)
+      let previous = new Map()
       for (const label of catalogLabels) {
         const model = page.model
         assert.equal(model.items[model.selected].label,label)
-        assert.ok(await art.place(layout(model,pane),pane))
+        const screen = layout(model,pane)
+        assert.ok(await art.place(screen,pane))
         await view.renderOnce()
         art.finish(true)
         const surfaces = renderer.root.getChildren()
         assert.equal(surfaces.length,3)
         assert.ok(surfaces.every(s => s.visible && s.image && s.effectiveProtocol === protocol))
+        const current = new Map()
+        const cards = Object.values(screen.art)
+        for (const [i,surface] of [...surfaces].sort((a,b) => a.left-b.left).entries()) {
+          const id = cards[i].image
+          const prior = previous.get(id)
+          if (prior) {
+            assert.equal(surface,prior.surface)
+            assert.equal(surface.image,prior.image)
+          }
+          current.set(id,{surface,image:surface.image})
+        }
+        previous = current
         assert.equal(art.failed,false)
         hit(page,'right')
       }
