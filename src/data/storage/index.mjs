@@ -4,7 +4,7 @@ import {dirname, join} from 'node:path'
 import {ownedGame, protectPublication, publicationPending} from '../lock.mjs'
 import {checkPrivateDirectory, readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
 import {checkGame, expect, fingerprintId, limits, number} from '../../contracts/records.mjs'
-import {decodeRecord, emptyIndex, encodeRecord, indexV1Codec, indexV2Codec} from './schema.mjs'
+import {emptyIndex, emptyIndexV2, indexV1Codec, indexV2Codec} from './schema.mjs'
 import {readGeneration} from './read.mjs'
 
 const pending = new WeakMap()
@@ -94,12 +94,12 @@ export function activityForVisibility(index, visibility) {
   return {...index.activity}
 }
 
-function inspect(dir, game, name) {
+function inspect(dir, game, name, codec) {
   const path = join(dir, name)
   if (!fs.lstatSync(path, {throwIfNoEntry: false})) return {status: 'missing'}
   try {
     const bytes = readPrivate(path, limits.index)
-    return {status: 'valid', bytes, index: decodeRecord(bytes, 'index', game)}
+    return {status: 'valid', bytes, index: codec.decode(bytes, game)}
   } catch (error) {
     return {status: 'invalid', error}
   }
@@ -107,7 +107,15 @@ function inspect(dir, game, name) {
 
 // Do not parse or replay a journal to decide whether any index survives.
 export function classifyIndexes(lock) {
-  const state = inspectIndexes(lock.dir,ownedGame(lock))
+  return classify(lock, indexV1Codec)
+}
+
+export function classifyIndexesV2(lock) {
+  return classify(lock, indexV2Codec)
+}
+
+function classify(lock, codec) {
+  const state = inspectCopies(lock.dir, ownedGame(lock), codec)
   const uncertain = publicationPending(lock)
   const writable = state.paired && !state.journal && !uncertain
   lock.assertHeld()
@@ -117,14 +125,20 @@ export function classifyIndexes(lock) {
 // A browser can observe the two indexes without acquiring a write lock.
 // Only classifyIndexes can grant permission to publish or reclaim data.
 export function inspectIndexes(dir,game) {
-  const current = inspect(dir,game,primary)
-  const previous = inspect(dir,game,fallback)
+  return inspectCopies(dir, game, indexV1Codec)
+}
+
+function inspectCopies(dir, game, codec) {
+  const current = inspect(dir,game,primary,codec)
+  const previous = inspect(dir,game,fallback,codec)
   const names = fs.readdirSync(dir)
   const empty = names.every(name => name === 'session.lock')
   const journal = names.includes('transition.json')
   const usable = current.status === 'valid' || previous.status === 'valid'
   const paired = current.status === 'valid' && (previous.status === 'valid' || previous.status === 'missing') &&
-    pairedRevisions(current.index, previous.index, current.bytes, previous.bytes)
+    pairedRevisions(current.index, previous.index, current.bytes, previous.bytes) &&
+    (codec !== indexV2Codec || (current.index.migration?.phase !== 'staged' &&
+      (!!current.index.histories.length || !previous.index?.histories.length)))
   return {current,previous,empty,journal,usable,paired,readOnly:!empty && !usable}
 }
 
@@ -134,12 +148,12 @@ function requireEmpty(lock) {
     throw Error('Save data exists without a usable index. Inspect it or copy it elsewhere.')
 }
 
-function bootstrap(lock, game) {
+function bootstrap(lock, game, codec) {
   requireEmpty(lock)
   // Stage beside the game, on its volume. After a crash an unpublished
   // bootstrap cannot be confused with data from a previously played game.
   const file = join(dirname(lock.dir), '.initial-' + randomUUID())
-  const bytes = encodeRecord(emptyIndex(game))
+  const bytes = codec.encode(codec === indexV2Codec ? emptyIndexV2(game) : emptyIndex(game))
   try {
     writeNew(file, bytes)
     if (!readPrivate(file, limits.index).equals(bytes)) throw Error('Initial index verification failed')
@@ -152,15 +166,34 @@ function bootstrap(lock, game) {
 }
 
 export function initializeIndex(lock) {
+  return initialize(lock, indexV1Codec)
+}
+
+export function initializeIndexV2(lock, staged) {
+  return initialize(lock, indexV2Codec, staged)
+}
+
+function initialize(lock, codec, staged) {
   const game = ownedGame(lock)
-  let state = classifyIndexes(lock)
+  let state = classify(lock, codec)
   if (state.empty) {
-    bootstrap(lock, game)
-    state = classifyIndexes(lock)
+    bootstrap(lock, game, codec)
+    state = classify(lock, codec)
   }
   if (!state.writable) throw Error('Resolve the pending save or inspect the indexes before saving.')
-  lock.recordOwner()
   const index = state.current.index
+  if (codec === indexV2Codec) {
+    if (index.automatic === 'unresolved') throw Error('Resolve conflicting saves before writing.')
+    if (!index.revision) {
+      const folder = join(lock.dir, 'generations')
+      if (fs.lstatSync(folder, {throwIfNoEntry:false})) {
+        checkPrivateDirectory(folder)
+        if (fs.readdirSync(folder).some(name => name !== staged?.id))
+          throw Error('Inspect unreferenced progress before saving.')
+      }
+    }
+  }
+  lock.recordOwner()
   if (index.revision === 0) {
     // Redo every required sync on retry, even if the rename is visible.
     // Include the newly created digest, system and games directories.
@@ -185,6 +218,11 @@ export function checkpointIndex(index, build, ref) {
     entry.previous = entry.current
     entry.current = {...ref}
   } else next.histories.push({fingerprint: key, current: {...ref}, previous: null})
+  if (index.version === 2) {
+    if (index.automatic === 'unresolved') throw Error('Resolve conflicting saves first.')
+    if (index.automatic !== 'empty') next.fallback = structuredClone(index.automatic)
+    next.automatic = {fingerprint: key, ref: {...ref}}
+  }
   next.revision++
   return next
 }
@@ -206,7 +244,10 @@ export function verifyReferences(lock, index) {
   }
   for (const slot of index.slots) if (slot) verify(slot.ref)
   verify(index.undo)
-  if (index.version === 2) verify(index.preReset)
+  if (index.version === 2) {
+    verify(index.preReset)
+    if (index.fallback) verify(index.fallback.ref, index.fallback.fingerprint)
+  }
   for (const pin of index.pins) verify(pin)
   if (index.migration) verify(index.migration.ref)
   return verified
@@ -217,15 +258,19 @@ function matches(copy, bytes) {
 }
 
 export function replaceIndex(lock, name, expected, bytes) {
+  return replace(lock, name, expected, bytes, indexV1Codec)
+}
+
+function replace(lock, name, expected, bytes, codec) {
   if (!publicationPending(lock) || ![primary, fallback].includes(name))
     throw Error('Expected an active index publication')
-  decodeRecord(bytes, 'index', ownedGame(lock))
+  codec.decode(bytes, ownedGame(lock))
   const dest = join(lock.dir, name)
   const temp = join(lock.dir, '.index-' + randomUUID())
   try {
     writeNew(temp, bytes)
     if (!readPrivate(temp, limits.index).equals(bytes)) throw Error('Index staging verification failed')
-    if (!matches(inspect(lock.dir, ownedGame(lock), name), expected)) throw Error('Save index changed during publication')
+    if (!matches(inspect(lock.dir, ownedGame(lock), name, codec), expected)) throw Error('Save index changed during publication')
     lock.assertHeld()
     if (expected) fs.renameSync(temp, dest)
     else renameExclusive(temp, dest)
@@ -238,26 +283,51 @@ export function replaceIndex(lock, name, expected, bytes) {
 // Keep byte copies, not references supplied by the caller. Until confirmation
 // no second publication, staging operation, cleanup or normal close is allowed.
 export function publishIndex(lock, base, candidate) {
-  const state = classifyIndexes(lock)
-  if (!state.writable || !state.current.bytes.equals(encodeRecord(base)) ||
+  return publish(lock, base, candidate, indexV1Codec)
+}
+
+export function publishIndexV2(lock, base, candidate) {
+  if (base.automatic === 'unresolved' || candidate.migration?.phase === 'staged')
+    throw Error('Resolve the pending save before publication.')
+  const changed = JSON.stringify(base.automatic) !== JSON.stringify(candidate.automatic)
+  if (changed) {
+    const {ref} = candidate.automatic
+    const {manifest} = readGeneration(lock, ref)
+    const expected = checkpointIndex(base, manifest.build, ref)
+    if (manifest.parent !== (base.automatic?.ref?.id ?? null) ||
+        !indexV2Codec.encode(expected).equals(indexV2Codec.encode(candidate)))
+      throw Error('Unexpected checkpoint successor.')
+  } else if (JSON.stringify(base.histories) !== JSON.stringify(candidate.histories) ||
+      JSON.stringify(base.fallback) !== JSON.stringify(candidate.fallback))
+    throw Error('Metadata edits must preserve the automatic save.')
+  return publish(lock, base, candidate, indexV2Codec)
+}
+
+function publish(lock, base, candidate, codec) {
+  const state = classify(lock, codec)
+  if (!state.writable || !state.current.bytes.equals(codec.encode(base)) ||
       candidate.revision !== base.revision + 1) throw Error('Pending or stale save revision')
-  const next = encodeRecord(candidate)
-  const decoded = decodeRecord(next, 'index', ownedGame(lock))
+  const next = codec.encode(candidate)
+  const decoded = codec.decode(next, ownedGame(lock))
+  if (codec === indexV2Codec && state.previous.index) verifyReferences(lock, state.previous.index)
   verifyReferences(lock, state.current.index)
   verifyReferences(lock, decoded)
   pending.set(lock, {base: state.current.bytes, prior: state.previous.bytes,
-    next, release: protectPublication(lock)})
+    next, codec, release: protectPublication(lock)})
   return retryPublication(lock)
 }
 
-export function retryPublication(lock) {
+export function retryPublication(lock, expected) {
   const game = ownedGame(lock)
   const change = pending.get(lock)
   if (!change) throw Error('No pending save to retry')
-  const {base, prior, next} = change
-  const before = decodeRecord(base, 'index', game)
-  const after = decodeRecord(next, 'index', game)
-  const state = classifyIndexes(lock)
+  const {base, prior, next, codec} = change
+  // A lock can outlive many writes. A stale queue job must never finish
+  // a different in-flight publication, even one on the same revision.
+  if (expected && !next.equals(codec.encode(expected))) throw Error('Different save pending.')
+  const before = codec.decode(base, game)
+  const after = codec.decode(next, game)
+  const state = classify(lock, codec)
   const visible = matches(state.current, next)
   if (state.journal || (!visible && !matches(state.current, base)))
     throw Error('Save index changed. Inspect both copies before continuing.')
@@ -268,13 +338,14 @@ export function retryPublication(lock) {
   if (!matches(state.previous, expectedFallback)) {
     if (visible || !expectedFallback || !matches(state.previous, prior))
       throw Error('Previous save changed. Preserve both copies.')
-    replaceIndex(lock, fallback, prior, base)
+    if (codec === indexV2Codec && prior) verifyReferences(lock, state.previous.index)
+    replace(lock, fallback, prior, base, codec)
   }
   if (expectedFallback) syncDirectory(lock.dir)
-  if (!visible) replaceIndex(lock, primary, base, next)
+  if (!visible) replace(lock, primary, base, next, codec)
   // Even if the rename is already visible on retry, this flush is mandatory.
   syncDirectory(lock.dir)
-  const confirmed = classifyIndexes(lock)
+  const confirmed = classify(lock, codec)
   if (confirmed.journal || !matches(confirmed.current, next) || !matches(confirmed.previous, expectedFallback))
     throw Error('Could not confirm the published indexes')
   verifyReferences(lock, before)

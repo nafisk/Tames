@@ -90,3 +90,37 @@ export function assertMarkerFrame(step, saved, visible) {
   assert.equal(checksum(Buffer.from(pixels.buffer, pixels.byteOffset, pixels.byteLength)), hash,
     'Wrong first picture')
 }
+
+export function savedMoment(build, seed, {clock = false, badMemory = false, badClock = false, noBattery = false} = {}) {
+  const moment = capture(seed)
+  moment.build = build
+  const {state, battery} = moment.payloads
+  state.fill(0)
+  state.writeUInt32LE(0x0100000b)
+  state[0x2e0] = 2
+  state.writeUInt32LE(2, 0x61000)
+  state.writeUInt32LE(battery.length, 0x61004)
+  state.writeBigUInt64LE(0x61030n, 0x61008)
+  state.writeUInt32LE(4, 0x61010)
+  state.writeUInt32LE(16, 0x61014)
+  state.writeBigUInt64LE(BigInt(state.length - 16), 0x61018)
+  if (!badMemory) battery.copy(state, 0x61030)
+  if (noBattery) {
+    moment.cartridge = 'none'
+    delete moment.payloads.battery
+    const raw = Buffer.alloc(0x61000 + 48)
+    moment.payloads.state = raw
+    raw.writeUInt32LE(0x0100000b)
+    raw.writeUInt32LE(4, 0x61000)
+    raw.writeUInt32LE(16, 0x61004)
+    raw.writeBigUInt64LE(0x61020n, 0x61008)
+  }
+  if (clock) {
+    state[0x2b7] = 1
+    moment.payloads.clock.fill(0).write(badClock ? 'RTC2' : 'RTC1')
+  } else {
+    moment.clock = 'none'
+    delete moment.payloads.clock
+  }
+  return moment
+}

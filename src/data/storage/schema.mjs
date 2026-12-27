@@ -42,7 +42,9 @@ function validateAutomatic(index) {
 
 function validateIndex(index) {
   const v2 = index.version === 2
-  fields(index, v2 ? [...indexFields, 'automatic', 'preReset'] : indexFields)
+  const hasFallback = v2 && Object.hasOwn(index, 'fallback')
+  const extra = hasFallback ? ['fallback'] : []
+  fields(index, v2 ? [...indexFields, 'automatic', 'preReset', ...extra] : indexFields)
   number(index.revision)
   const {activity, migration} = index
   if (activity !== null) {
@@ -97,6 +99,15 @@ function validateIndex(index) {
   if (v2) {
     if (index.preReset !== null) visit(index.preReset)
     validateAutomatic(index)
+    if (hasFallback) {
+      const prior = index.fallback
+      fields(prior, ['fingerprint', 'ref'])
+      hash(prior.fingerprint)
+      visit(prior.ref)
+      const row = index.histories.find(entry => entry.fingerprint === prior.fingerprint)
+      expect(index.automatic?.ref && prior.ref.id !== index.automatic.ref.id &&
+        row && (row.current.id === prior.ref.id || row.previous?.id === prior.ref.id), 'automatic fallback')
+    }
   }
   if (!index.revision) expect(!seen.size && activity === null, 'initial index')
 }

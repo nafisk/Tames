@@ -1,10 +1,11 @@
 import {randomUUID} from 'node:crypto'
 import {setImmediate as yieldTurn} from 'node:timers/promises'
 import {join} from 'node:path'
-import {prepareGeneration, readGeneration} from './generation.mjs'
+import {prepareGeneration, prepareGenerationV2, readGeneration} from './generation.mjs'
 import {ownedGame} from '../lock.mjs'
 import {syncDirectory} from '../files.mjs'
-import {checkpointIndex, classifyIndexes, initializeIndex, publishIndex, retryPublication} from './index.mjs'
+import {checkpointIndex, classifyIndexes, classifyIndexesV2, initializeIndex, initializeIndexV2,
+  publishIndex, publishIndexV2, retryPublication} from './index.mjs'
 import {fingerprintId, saveProfile} from '../../contracts/records.mjs'
 import {pruneGenerations, retainGeneration} from './retention.mjs'
 
@@ -12,10 +13,31 @@ const kinds = ['autosave', 'manual', 'detach', 'switch', 'barrier']
 
 // A barrier transfers the frozen position to Load, Undo or import. Only
 // resumeBranch can reopen admission, after the owner has resolved the change.
-export function saveWriter(lock, {schedule = yieldTurn, session = randomUUID(), compress = false} = {}) {
+export function saveWriter(lock, options = {}) {
+  return queueWriter(lock, options)
+}
+
+export function saveWriterV2(lock, options) {
+  if (!options?.positions?.destination) throw Error('Missing save destination.')
+  return queueWriter(lock, options, options.positions)
+}
+
+function queueWriter(lock, {schedule = yieldTurn, session = randomUUID(), compress = false}, positions) {
   const game = ownedGame(lock)
   saveProfile(game.system)
-  let revision = initializeIndex(lock).revision
+  const classify = positions ? classifyIndexesV2 : classifyIndexes
+  const initialize = positions ? initializeIndexV2 : initializeIndex
+  const prepare = positions ? prepareGenerationV2 : prepareGeneration
+  const publish = positions ? publishIndexV2 : publishIndex
+  // A v1 sweep cannot account for v2 pins.
+  const prune = positions ? () => ({status:'paused'}) : pruneGenerations
+  function validate(index) {
+    if (positions && index.revision && !positions.read(lock.dir, index))
+      throw Error('Select an existing position before saving.')
+    return index
+  }
+  let head = validate(initialize(lock))
+  let revision = head.revision
   let branch = 0, sequence = 0
   let active, queued, failed, paused, closed = false, cleanupDue = true
 
@@ -36,22 +58,24 @@ export function saveWriter(lock, {schedule = yieldTurn, session = randomUUID(), 
       confirm(job)
       let outcome, cleanup
       if (job.kind === 'barrier') {
-        if (initializeIndex(lock).revision !== job.expected) throw Error('Save revision changed')
+        if (initialize(lock).revision !== job.expected) throw Error('Save revision changed')
         paused = job.sequence
         outcome = 'drained'
       } else {
         let index
-        if (job.publishing && classifyIndexes(lock).uncertain) {
-          index = retryPublication(lock)
+        if (job.candidate && classify(lock).uncertain) {
+          index = retryPublication(lock, job.candidate)
         } else {
-          const base = initializeIndex(lock)
-          if (base.revision !== job.expected) throw Error('Save revision changed')
+          const base = initialize(lock, job.staged)
+          if (base.revision !== job.expected || (positions && positions.tag(base) !== positions.tag(head)))
+            throw Error('Save revision changed')
+          validate(base)
           if (cleanupDue && !job.staged) {
             // Reclaim a prior abandoned stage before retrying a full disk.
             // Cleanup failure cannot cancel a save that can still succeed.
-            try { pruneGenerations(lock) } catch {}
+            try { prune(lock) } catch {}
           }
-          const current = base.histories.find(h => h.fingerprint === job.key)?.current
+          const current = positions ? base.automatic.ref : base.histories.find(h => h.fingerprint === job.key)?.current
           if (job.staged) {
             // Repeat the failed durability barrier without needing a
             // second generation's worth of free disk space.
@@ -63,15 +87,18 @@ export function saveWriter(lock, {schedule = yieldTurn, session = randomUUID(), 
             job.release = retainGeneration(lock, ref)
           })
           confirm(job)
-          job.publishing = true
-          index = publishIndex(lock, base, checkpointIndex(base, job.build, job.staged))
+          const next = checkpointIndex(base, job.build, job.staged)
+          validate(next)
+          job.candidate = next
+          index = publish(lock, base, next)
         }
         confirm(job)
         job.release?.()
+        head = index
         revision = index.revision
         if (job.kind === 'detach' || job.kind === 'switch') closed = true
         outcome = 'committed'
-        try { cleanup = pruneGenerations(lock).status }
+        try { cleanup = prune(lock).status }
         catch { cleanup = 'paused' }
         cleanupDue = cleanup !== 'complete'
       }
@@ -107,7 +134,7 @@ export function saveWriter(lock, {schedule = yieldTurn, session = randomUUID(), 
     if (kind !== 'barrier') {
       job.build = {...snapshot.build}
       job.key = fingerprintId(job.build)
-      job.stage = prepareGeneration(snapshot, compress, game)
+      job.stage = prepare(snapshot, compress, game, positions)
     }
     sequence = order
     if (!active) run(job)
@@ -121,8 +148,9 @@ export function saveWriter(lock, {schedule = yieldTurn, session = randomUUID(), 
   function resumeBranch(receipt) {
     if (!paused || receipt?.session !== session || receipt.branch !== branch ||
         receipt.sequence !== paused || receipt.revision !== revision) throw Error('Stale branch barrier')
-    const next = initializeIndex(lock)
+    const next = validate(initialize(lock))
     if (next.revision < revision) throw Error('Branch revision went backwards')
+    head = next
     revision = next.revision
     branch++
     paused = undefined
@@ -139,8 +167,8 @@ export function saveWriter(lock, {schedule = yieldTurn, session = randomUUID(), 
   }
 
   function clearFailure() {
-    if (active || queued || paused || closed || !failed || !classifyIndexes(lock).writable ||
-        initializeIndex(lock).revision !== revision) throw Error('Unconfirmed save.')
+    if (active || queued || paused || closed || !failed || !classify(lock).writable ||
+        validate(initialize(lock)).revision !== revision) throw Error('Unconfirmed save.')
     failed.release?.()
     failed = undefined
   }

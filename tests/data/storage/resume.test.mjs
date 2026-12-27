@@ -28,7 +28,7 @@ import {readSlotsV2} from '../../../src/data/storage/slots.mjs'
 import {slotPositionV2} from '../../../src/data/storage/slot-service.mjs'
 import {adoptionSourceV2} from '../../../src/data/storage/portable.mjs'
 import {libraryPreviewV2} from '../../../src/data/library/preview.mjs'
-import {capture} from '../../fixtures/records.mjs'
+import {savedMoment} from '../../fixtures/records.mjs'
 
 const space={source:'kitty', name:'space'}
 function temp(t){
@@ -320,40 +320,6 @@ const tested = (system, destination) => {
   if (system !== 'gba') return []
   if ([original, thirdBuild].some(build => fingerprintId(build) === destination)) return [route(original), route(laterSource)]
   return []
-}
-
-function savedMoment(build, seed, {clock = false, badMemory = false, badClock = false, noBattery = false} = {}) {
-  const moment = capture(seed)
-  moment.build = build
-  const {state, battery} = moment.payloads
-  state.fill(0)
-  state.writeUInt32LE(0x0100000b)
-  state[0x2e0] = 2
-  state.writeUInt32LE(2, 0x61000)
-  state.writeUInt32LE(battery.length, 0x61004)
-  state.writeBigUInt64LE(0x61030n, 0x61008)
-  state.writeUInt32LE(4, 0x61010)
-  state.writeUInt32LE(16, 0x61014)
-  state.writeBigUInt64LE(BigInt(state.length - 16), 0x61018)
-  if (!badMemory) battery.copy(state, 0x61030)
-  if (noBattery) {
-    moment.cartridge = 'none'
-    delete moment.payloads.battery
-    const raw = Buffer.alloc(0x61000 + 48)
-    moment.payloads.state = raw
-    raw.writeUInt32LE(0x0100000b)
-    raw.writeUInt32LE(4, 0x61000)
-    raw.writeUInt32LE(16, 0x61004)
-    raw.writeBigUInt64LE(0x61020n, 0x61008)
-  }
-  if (clock) {
-    state[0x2b7] = 1
-    moment.payloads.clock.fill(0).write(badClock ? 'RTC2' : 'RTC1')
-  } else {
-    moment.clock = 'none'
-    delete moment.payloads.clock
-  }
-  return moment
 }
 
 function buildHistory(t, build = laterSource, options) {
