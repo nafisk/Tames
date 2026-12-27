@@ -4,8 +4,11 @@ import {extname, isAbsolute, join, resolve} from 'node:path'
 import {profileForExtension} from '../../systems/registry.mjs'
 import {home} from '../root.mjs'
 import {starterForGame} from '../../../starters/registry.mjs'
-import {gameKey, libraryEntry, peekCatalog, updateCatalog} from './catalog.mjs'
-import {copyManagedRom, displayNameForPath, isManagedCopy, managedRomPath} from './managed.mjs'
+import {additionTime, gameKey, libraryEntry, peekCatalog, peekCatalogV2, updateCatalog} from './catalog.mjs'
+import {libraryEntryV2, nextOrdinal} from './catalog-records.mjs'
+import {copyManagedRom, displayNameForPath, isManagedCopy, managedRomPath, stageManagedImport} from './managed.mjs'
+import {cancelSelection, confirmSelection} from './selection.mjs'
+import {sourceGuard} from './source.mjs'
 
 // A dropped path is text. Only strip a matching outer quote pair or
 // Finder's backslash escapes. Never evaluate variables or substitutions.
@@ -169,4 +172,109 @@ export function previewSelection(readPreview, path, input = path, root = home, {
   const files = paths.map(item => stage(item, system))
   const catalog = peekCatalog(root)
   return preview(root, input, folder, classify(files, catalog, root, options), options)
+}
+
+function describeImport(root, row, known, seen) {
+  const {token} = row
+  if (!token) return {...row, status:row.code === 'EUNSUPPORTED' ? 'unsupported' : 'skipped'}
+  const key = gameKey(token.game)
+  const prior = known.get(key)
+  const title = displayNameForPath(token.name) || token.game.digest.slice(0, 8)
+  const repeated = seen.has(key)
+  seen.add(key)
+  const duplicate = repeated || (prior && !prior.hidden && prior.path === managedRomPath(root,token.game))
+  const reason = repeated ? 'Same game in this selection.'
+    : duplicate ? 'Already in your library.'
+    : prior?.hidden ? 'Re-add removed game.'
+    : prior ? 'Copy linked game into Tames.'
+    : token.archive ? token.name : 'Copy into Tames.'
+  return {...row,key,title,reason,status:duplicate ? 'duplicate' : 'new'}
+}
+
+// Only the first committed addition changes the selection. Keep the original
+// play order, target and date when upgrading a live link to a private copy.
+export function addImportedGame(catalog, fields, title, select, now = Date.now()) {
+  const {game, path} = fields
+  const key = gameKey(game)
+  let entry = catalog.entries.find(row => gameKey(row.game) === key)
+  const addedAt = additionTime(entry,now)
+  if (!entry) {
+    entry = libraryEntryV2(game,path,catalog.revision + 1,{ordinal:nextOrdinal(catalog)})
+    catalog.entries.push(entry)
+  }
+  if (entry.hidden) entry.visibility = catalog.revision + 1
+  Object.assign(entry, fields, {hidden:false, addedAt, title:entry.title ?? title})
+  if (select) {
+    const sort = catalog.views[game.system]?.sort ?? 'last-played'
+    catalog.views[game.system] = {sort, selectedKey:key, scroll:0}
+  }
+  return entry
+}
+
+function importProblem(code) {
+  if (code === 'EBUSY') return 'Game or library busy. Try again.'
+  if (code === 'ESTALE' || code === 'ENOENT') return 'Selection changed. Choose it again.'
+  if (code === 'ECATALOG' || code === 'ERECOVERY') return 'Check library recovery before retrying.'
+  return 'Could not verify the copy. Check the files before retrying.'
+}
+
+// Keep descriptions only. Reopen one source at a time, under its own game
+// lock. The app supplies the writer so preview never needs to prepare a home.
+export function previewImports(root, rows, withWriter) {
+  const known = new Map(peekCatalogV2(root).entries.map(row => [gameKey(row.game),row]))
+  const seen = new Set()
+  const counts = {new:0,duplicate:0,unsupported:0,skipped:0}
+  const items = rows.map(row => {
+    const item = describeImport(root,row,known,seen)
+    counts[item.status]++
+    if (item.token && item.status !== 'new') cancelSelection(item.token)
+    return Object.freeze(item)
+  })
+  const controller = new AbortController()
+  let decision
+  async function commit(signal) {
+    let selected = null, count = 0
+    const failures = []
+    for (const item of items) {
+      if (item.status !== 'new') continue
+      const {token, key, title, label} = item
+      if (signal.aborted) {
+        cancelSelection(token)
+        if (count) failures.push({label,reason:'Cancelled.'})
+        continue
+      }
+      try {
+        await withWriter(root, async lease => {
+          signal.throwIfAborted()
+          const lock = lease.claim({games:[token.game]}).sessions.get(key)
+          const checkSource = sourceGuard(token.path)
+          const file = await confirmSelection(token,{signal})
+          const current = peekCatalogV2(lease.dir)
+          const entry = current.entries.find(row => gameKey(row.game) === key)
+          const prior = known.get(key)
+          if (entry?.visibility !== prior?.visibility || entry?.path !== prior?.path ||
+              entry?.importId !== prior?.importId || entry?.hidden !== prior?.hidden)
+            throw Object.assign(Error('Selection changed.'),{code:'ESTALE'})
+          const staged = stageManagedImport(lease,lock,file,{expectedRevision:current.revision,signal,checkSource})
+          staged.publish((catalog, fields) => {
+            addImportedGame(catalog,fields,title,!selected)
+          })
+        })
+        selected ??= key
+        count++
+      } catch (error) {
+        cancelSelection(token)
+        if (!signal.aborted || count) failures.push({label,reason:importProblem(error.code)})
+      }
+    }
+    const status = count ? 'added' : failures.length ? 'failed'
+      : !signal.aborted && counts.duplicate ? 'duplicate' : 'cancelled'
+    return {status,count,selected,failures}
+  }
+  function confirm({signal} = {}) {
+    const active = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal
+    return decision ??= commit(active)
+  }
+  return Object.freeze({items:Object.freeze(items),counts:Object.freeze(counts),confirm,
+    cancel() { controller.abort(); return confirm() }})
 }

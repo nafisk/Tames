@@ -201,7 +201,10 @@ export function navigation({root = home, flags, context, open, changed, refresh,
       case 'search': {
         if (owner?.close) await dispose()
         if (action.system) selection.choose(action.system)
-        const result = await openMenu(pages.resolve ? action : {kind:'library'}, options())
+        // Back from the file picker is not a new console choice. A cancelled
+        // import must not initialize an empty home or change a library.
+        const result = await openMenu(pages.resolve ? action : {kind:'library'},
+          {...options(),rememberConsole:from?.screen !== 'add'})
         if (pages.resolve && result.screen !== 'library') return destination(result)
         selection.remember(action.selected)
         return browse(result, {
