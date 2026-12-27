@@ -1,4 +1,5 @@
 import {spawn} from 'node:child_process'
+import {lstatSync} from 'node:fs'
 import {fileURLToPath} from 'node:url'
 import {expectedAudioBuild} from '../systems/audio-compat.mjs'
 import {v2Registry} from '../systems/registry.mjs'
@@ -56,6 +57,31 @@ export async function inspectBuild({system = 'gba', run = capture, ...extra} = {
 }
 
 export const inspectCandidateBuild = inspectBuild
+
+function menuRevision(system) {
+  const {bridge} = v2Registry.verifyProbeRequest(system)
+  const dir = lstatSync(local('../../.native'), {bigint:true})
+  const file = lstatSync(local('../../.native/' + bridge), {bigint:true})
+  if (!dir.isDirectory() || !file.isFile()) return
+  return [dir.dev,dir.ino,dir.ctimeNs,file.dev,file.ino,file.ctimeNs].join('/')
+}
+
+// One controller's display hints only. Launch and doctor always probe independently.
+export function menuBuildStatus(inspect = inspectBuild, revision = menuRevision) {
+  const hints = new Map()
+  return async ({system}) => {
+    let stamp
+    try { stamp = revision(system) } catch { /* The isolated probe diagnoses missing files. */ }
+    const last = hints.get(system)
+    if (stamp && last?.stamp === stamp) return last.pending
+    const pending = Promise.resolve().then(() => inspect({system})).catch(() => ({status:'failed'}))
+    const entry = {stamp,pending}
+    hints.set(system, entry)
+    const result = await pending
+    if (result?.status !== 'ready' && hints.get(system) === entry) hints.delete(system)
+    return result
+  }
+}
 
 export async function inspectAudio({audio = local('../../.native/audio-probe'), run = capture} = {}) {
   const library = await run(process.execPath, ['--experimental-ffi', local('../systems/audio.mjs')])
