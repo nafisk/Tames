@@ -6,19 +6,21 @@ import {join} from 'node:path'
 import {pathToFileURL} from 'node:url'
 import {writerHistory} from '../../../scripts/history.mjs'
 import {generationSnapshot, sealSnapshot, timedCapture, verifySnapshot} from '../../../src/contracts/snapshot.mjs'
-import {game, build, capture, manifest, populatedIndex} from '../../fixtures/records.mjs'
+import {game, build, capture, manifest, populatedIndex, savedMoment} from '../../fixtures/records.mjs'
 import {storageFixture} from '../../fixtures/storage.mjs'
 import {deflateRawSync} from 'node:zlib'
-import {describeGeneration, ownCapture, stageGeneration} from '../../../src/data/storage/generation.mjs'
-import {activityForVisibility, convertIndexesV1, decodeIndexesV2, initializeIndex,
-  launchActivityV2, verifyReferences} from '../../../src/data/storage/index.mjs'
+import {recordOpenV2} from '../../../src/data/storage/activity.mjs'
+import {describeGeneration, ownCapture, prepareGenerationV2, stageGeneration} from '../../../src/data/storage/generation.mjs'
+import {activityForVisibility, checkpointIndex, convertIndexesV1, decodeIndexesV2, initializeIndex,
+  launchActivityV2, ownedIndexesV2, publishIndexV2, retryPublication, verifyReferences}
+  from '../../../src/data/storage/index.mjs'
 import {decodeTransitionV2} from '../../../src/data/storage/transition.mjs'
-import {decodePart, readGeneration, verifyGeneration} from '../../../src/data/storage/read.mjs'
+import {decodePart, positionReader, readGeneration, verifyGeneration} from '../../../src/data/storage/read.mjs'
 import {saveWriter} from '../../../src/data/storage/writer.mjs'
 import {expectedBuild} from '../../../src/systems/mgba/compat.mjs'
 import {decodeCheckpoint, maxStateBytes} from '../../../src/systems/mgba/state.mjs'
 import {gbaDescriptor, prepareBoundary} from '../../../src/systems/registry.mjs'
-import {lockGame, privateDirectory} from '../../../src/data/lock.mjs'
+import {lockGame, privateDirectory, publicationPending} from '../../../src/data/lock.mjs'
 import {checkPayloadSize, checksum, filenames, fingerprintId, gbaSave, limits} from '../../../src/contracts/records.mjs'
 import {decodeRecord, emptyIndex, emptyIndexV2, encodeRecord, indexV1Codec, indexV2Codec,
   readGenerationPart} from '../../../src/data/storage/schema.mjs'
@@ -236,6 +238,79 @@ test('committed activity carries the original visibility and older activity supp
     committed.automatic = 'unresolved'
     assert.equal(activityForVisibility(indexV2Codec.decode(indexV2Codec.encode(committed), game), visibility), null)
   }
+})
+
+test('v2 commits the first launch in one revision and rechecks the active position on reopen', t => {
+  const {dir} = storageFixture(t)
+  const lock = lockGame(game, dir)
+  t.after(() => lock.close({abandon: true}))
+  const positions = positionReader(expectedBuild)
+  const ticket = {key: game.system + '/' + game.digest, order: 10, visibility: 0}
+  const launch = {path: '/fixtures/First.gba', playedAt: 100}
+  const initial = {...savedMoment(expectedBuild, 1), game}
+  const open = (request, data, reader = positions) => recordOpenV2(lock, request, data, reader)
+  assert.throws(() => open(ticket, launch), /Missing initial/)
+  assert.throws(() => open(ticket, {...launch, path: 'relative', initial}))
+  const other = {...initial, game: {...game, digest: checksum('other')}}
+  assert.throws(() => open(ticket, {...launch, initial: other}), {code: 'EIDENTITY'})
+  assert.equal(fs.existsSync(join(lock.dir, 'generations')), false)
+  assert.equal(open(ticket, {...launch, initial}), true)
+  const first = ownedIndexesV2(lock).current
+  assert.equal(first.revision, 1)
+  assert.deepEqual(first.activity, {...launch, order: 10, visibility: 0})
+  assert.deepEqual(positions.read(lock.dir, first).payloads, initial.payloads)
+  assert.equal(open(ticket, {...launch, initial}), false)
+
+  const stage = prepareGenerationV2(savedMoment(expectedBuild, 2), false, game, positions)
+  const ref = stage(lock, first.automatic.ref.id)
+  const next = checkpointIndex(first, expectedBuild, ref)
+  const later = {...ticket, order: 11, visibility: 7}
+  const moved = {path: '/fixtures/Moved.gba', playedAt: 200}
+  const activity = launchActivityV2(game, later, moved)
+  assert.throws(() => publishIndexV2(lock, first, {...next, activity}), /Unexpected checkpoint successor/)
+  publishIndexV2(lock, first, next)
+  assert.throws(() => open(later, moved, positionReader(expectedBuild, () => [])), {code: 'EINCOMPATIBLE'})
+  assert.equal(open(later, moved), true)
+  assert.equal(open(ticket, launch), false)
+  const copies = ownedIndexesV2(lock)
+  assert.deepEqual(copies.previous, next)
+  assert.deepEqual(copies.current, {...next, revision: 3, activity})
+  assert.deepEqual(copies.current.fallback, first.automatic)
+})
+
+test('v2 retries a renamed first generation and an unconfirmed index without changing the launch', t => {
+  const {dir} = storageFixture(t)
+  const lock = lockGame(game, dir)
+  t.after(() => lock.close({abandon: true}))
+  const positions = positionReader(expectedBuild)
+  const ticket = {key: game.system + '/' + game.digest, order: 1, visibility: 3}
+  const initial = {...savedMoment(expectedBuild, 5), game}
+  const launch = {path: '/fixtures/Game.gba', playedAt: 100, initial}
+  const folder = join(lock.dir, 'generations')
+  const {fsyncSync} = fs
+  const hook = t.mock.method(fs, 'fsyncSync', fd => {
+    if (fs.fstatSync(fd).isDirectory() && fs.existsSync(folder) &&
+        fs.readdirSync(folder).some(name => !name.startsWith('.'))) throw Error('Sync failed')
+    return fsyncSync(fd)
+  })
+  assert.throws(() => recordOpenV2(lock, ticket, launch, positions), /Sync failed/)
+  hook.mock.restore()
+  const [id] = fs.readdirSync(folder)
+  assert.throws(() => recordOpenV2(lock, {...ticket}, launch, positions), /unreferenced progress/)
+  assert.throws(() => recordOpenV2(lock, ticket, {...launch, path: '/other.gba'}, positions), /Different launch/)
+  initial.payloads.frame.fill(0)
+  const confirm = t.mock.method(fs, 'fsyncSync', fd => {
+    if (fs.fstatSync(fd).isDirectory() && publicationPending(lock)) throw Error('Unconfirmed launch')
+    return fsyncSync(fd)
+  })
+  assert.throws(() => recordOpenV2(lock, ticket, launch, positions), /Unconfirmed launch/)
+  confirm.mock.restore()
+  const committed = retryPublication(lock)
+  assert.equal(committed.revision, 1)
+  assert.equal(committed.automatic.ref.id, id)
+  assert.deepEqual(committed.activity, {path: launch.path, playedAt: 100, order: 1, visibility: 3})
+  assert.deepEqual(positions.read(lock.dir, committed).payloads, savedMoment(expectedBuild, 5).payloads)
+  assert.deepEqual(fs.readdirSync(folder), [id])
 })
 
 test('v2 transition decoding checks both embedded indexes and the complete journal without replay', () => {

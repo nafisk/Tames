@@ -21,13 +21,20 @@ export async function runStorageWorker(port, workerData, prepareLaunch, systems 
 }
 
 // Selected by the host, never by a request or an on-disk version flag.
-export async function runStorageWorkerV2(port, workerData, systems = registry) {
-  return serve(port, workerData, undefined, systems, true)
+export async function runStorageWorkerV2(port, workerData, systems = registry, launchOwner) {
+  return serve(port, workerData, undefined, systems, true, launchOwner)
 }
 
-async function serve(port, workerData, prepareLaunch, systems, v2) {
+async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner) {
   const {game, build, identity, root = home, session, route} = workerData
-  let lock, writer, launch, published, preferences, slots
+  let lease, lock, writer, launch, published, preferences, slots, positions
+  const createWriter = () => v2 ? saveWriterV2(lock, {session, compress:true, positions})
+    : saveWriter(lock, {session, compress:true})
+  async function release(abandon) {
+    if (v2) await preferences?.close()
+    const owner = lease ?? lock
+    owner?.close({abandon})
+  }
   // Replies use a dedicated port. They can never be interpreted as a save
   // command or satisfy a later request.
   const verify = trialService(request => new Promise((resolve,reject) => {
@@ -54,7 +61,6 @@ async function serve(port, workerData, prepareLaunch, systems, v2) {
     checkBoundary(identity,boundaryIdentity(game,build))
     checkWorkerFields(workerData)
     const {profile} = systems.verifyBoundary(identity,{build})
-    if (v2 && route) throw Error('Unsupported launch route.')
     // Refuse a different destination before asking the source to park.
     // Launch rechecks the file under the lock after activation.
     if (route?.demo) {
@@ -62,7 +68,11 @@ async function serve(port, workerData, prepareLaunch, systems, v2) {
       if (game.system !== 'gba') throw Error('Invalid diagnostic route.')
       checkGame(profile.identify(testRom()),game)
     } else if (route) checkGame(profile.probe(route.path).identity,game)
-    lock = lockGame(game, root)
+    if (v2 && route) {
+      if (!launchOwner) throw Error('Unsupported launch route.')
+      lease = await launchOwner.openWriter(root)
+      lock = lease.claim({games:[game]}).sessions.get(game.system + '/' + game.digest)
+    } else lock = lockGame(game, root)
     if (workerData.standby) {
       // Claim the destination without opening even a temporary migration core.
       port.postMessage({reserved:true, session, identity})
@@ -70,11 +80,11 @@ async function serve(port, workerData, prepareLaunch, systems, v2) {
       if (start?.op !== 'activate' || start.session !== session) throw Error('Reservation cancelled.')
       lock.assertHeld()
     }
-    if (route) {
+    if (route && !v2) {
       launch = await prepareLaunch(lock, build, route, verify)
       preferences = launch.preferences
     }
-    const positions = v2 && positionReader(build)
+    positions = v2 && positionReader(build)
     const report = v2 ? inspectRecoveryV2(lock, positions) : inspectRecovery(lock, build)
     if (!['new', 'ready'].includes(report.reason)) throw Object.assign(Error('Recovery required.'), {code: 'ERECOVERY'})
     if (report.reason === 'new' && ['.json', '.srm'].some(ext =>
@@ -86,13 +96,23 @@ async function serve(port, workerData, prepareLaunch, systems, v2) {
       const {frameNumber, activeMs} = current.manifest
       resume = {frameNumber, activeMs, snapshot: generationSnapshot(current, report.checkpoint.ref)}
     }
-    writer = v2 ? saveWriterV2(lock, {session, compress:true, positions}) : saveWriter(lock, {session, compress:true})
+    if (v2 && route) {
+      launch = await launchOwner.prepareLaunchV2(lease, lock, positions, route, report)
+      preferences = launch.preferences
+    }
+    writer = createWriter()
     port.postMessage({ready: true, identity, status: status(), resume, launch: launch?.details})
   }
 
   try {
     await open()
-    port.on('message', async ({id, op, request}) => {
+    let ordered = Promise.resolve(), closed = false
+    port.on('message', command => {
+      ordered = ordered.then(() => handle(command))
+    })
+    async function handle(command) {
+      const {id, op, request} = command ?? {}
+      if (closed) return
       try {
         let result
         const snapshot = op === 'present' ? request : request?.snapshot
@@ -100,24 +120,26 @@ async function serve(port, workerData, prepareLaunch, systems, v2) {
         if (op === 'slots' && request?.rom !== undefined)
           systems.verifyBoundary(identity,{rom:request.rom})
         if (op === 'release') {
-          lock.close({abandon: request.abandon})
+          await release(request.abandon)
+          closed = true
           port.close()
           return
         } else if (op === 'present' && launch) {
           // Publication consumes a single-use ticket. If reopening the
           // writer fails, retry just that step and keep the original receipt.
           published ??= await launch.publish(request)
-          writer = saveWriter(lock, {session, compress:true})
+          writer = createWriter()
           result = published
           published = undefined
           launch = undefined
-        } else if (op==='slots' && !launch && !v2) {
+        } else if (launch && v2) throw Error('Present the first picture before saving.')
+        else if (op==='slots' && !launch && !v2) {
           slots??=slotService(lock,writer,build,verify)
           result=await slots(request)
         } else if (op === 'preference' && preferences && !launch) {
           // Invalid input is a settings error, never a failed checkpoint.
           try {
-            result = preferences.command(request)
+            result = await preferences.command(request)
           } catch { result = {rejected:true} }
         } else if (op === 'copy' && !v2) {
           result = exportFrozen(lock, request.snapshot, request.destination)
@@ -137,9 +159,9 @@ async function serve(port, workerData, prepareLaunch, systems, v2) {
       } catch (error) {
         port.postMessage({id, error: error.code ?? 'ESAVE', status: status()})
       }
-    })
+    }
   } catch (error) {
-    lock?.close({abandon:true})
+    await release(true)
     port.postMessage({error: error.code ?? 'ESTORAGE', owner:error.owner, report:error.report, settings:error.settings})
     port.close()
   }
