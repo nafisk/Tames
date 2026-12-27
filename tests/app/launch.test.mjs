@@ -1100,7 +1100,8 @@ function launchHome(t) {
     if (route.launchSlot && info.resume)
       snapshot = timedCapture(snapshot,{...info.resume,capturedAt:info.resume.capturedAt ?? Date.now()})
     const target = {session,branch:'playing',resumed:!!info.resume,preparation:info.launch}
-    function show(paint = memoryPaint) {
+    function show(paint = memoryPaint, first) {
+      if (first) snapshot = first
       const delivery = frameDelivery({request:(_,picture) => paint(picture)})
       return presentFirst({ready:target,async request(action,data) {
         if (action === 'picture') return {...target,action,geometry:data.geometry,
@@ -1120,6 +1121,32 @@ function launchHome(t) {
   }
   return {...f,root,other,start,edit,catalog:() => peekCatalogV2(root)}
 }
+
+test('v2 checks the automatic revision and reference before reserving a launch', async t => {
+  const f = await slotLaunchHome(t,{automatic:true})
+  const {revision,automatic:{ref},slots} = f.before
+  const other = slots[0].ref
+  const route = {path:f.path,direct:false,resume:true,expectedPosition:{revision,ref}}
+  const before = f.snapshot()
+  const systems = createRegistry([loadCandidateAdapter().descriptor])
+  const open = runnerFactory(systems,(args,options) =>
+    fork(new URL('../fixtures/slot-launch.mjs',import.meta.url),args,options),{allowSlot:true})
+  const stale = {...route,expectedPosition:{revision:revision - 1,ref}}
+  const options = {root:f.root,route:stale,rom:fs.readFileSync(f.path),standby:true}
+  await assert.rejects(openRunner(options),/Unexpected launch option/)
+  await assert.rejects(open(options).then(runner => runner.disconnect()),{code:'ESTALE'})
+  assert.deepEqual(f.snapshot(),before)
+  for (const expectedPosition of [
+    {revision,ref:{...ref,id:other.id}},
+    {revision,ref:{...ref,hash:other.hash}}
+  ]) {
+    await assert.rejects(f.start(f.path,{...route,expectedPosition}),{code:'ESTALE'})
+    assert.deepEqual(f.snapshot(),before)
+  }
+  const resumed = await f.start(f.path,route)
+  assert.equal(resumed.info.resume.frameNumber,65)
+  assert.equal((await resumed.show()).activity.status,'target')
+})
 
 for (const destination of ['home','detach']) test('v2 owns the game until the ' + destination + ' decision', async t => {
   const f = launchHome(t)
@@ -1497,7 +1524,7 @@ test('v2 failed checkpoint preserves the frozen copy, ownership and Home intent 
   assert.equal(reopened.info.resume.frameNumber,55)
 })
 
-async function pendingActivity(t, {played = false} = {}) {
+async function pendingActivity(t, {played = false, first} = {}) {
   const f = launchHome(t)
   if (played) {
     const first = await f.start()
@@ -1512,7 +1539,7 @@ async function pendingActivity(t, {played = false} = {}) {
   const path = join(f.root,'library.json')
   const reserved = fs.readFileSync(path)
   fs.writeFileSync(path,'damaged')
-  const {activity} = await launch.show()
+  const {activity} = await launch.show(memoryPaint,first?.(f))
   assert.equal(activity.status,'library-failed')
   assert.equal(activity.durable,true)
   await launch.close()
@@ -1527,6 +1554,47 @@ async function pendingActivity(t, {played = false} = {}) {
   }
   return {...f,launch,repair}
 }
+
+test('both launcher names resume the exact first picture after a catalog repair and honor paused wake', async t => {
+  const {resolveLaunchV2} = await import('../../src/app/launch.mjs')
+  let saved
+  const f = await pendingActivity(t,{first({game,path}) {
+    const player = openAdapter(boundaryIdentity(game,expectedBuild),fs.readFileSync(path))
+    try {
+      for (let i=0;i<47;i++) player.step(['a'])
+      saved = timedCapture(player.capture(),{frameNumber:47,activeMs:735,capturedAt:1700000000000})
+      return saved
+    } finally { player.close() }
+  }})
+  const systems = createRegistry([loadCandidateAdapter().descriptor])
+  const openRunner = runnerFactory(systems,(args,options) =>
+    fork(new URL('../fixtures/slot-launch.mjs',import.meta.url),args,options),{allowSlot:true})
+  assert.equal((await f.repair()).status,'target')
+  const id = 'gba:'+f.game.digest.slice(0,8)
+  for (const name of ['tames','termgba']) for (const args of [['resume',id],['--resume-paused']]) {
+    const command = parseCommand(args,name)
+    let painted = 0
+    const result = await openVerified(command,{openRunner,resolve:(request,options) =>
+      resolveLaunchV2(request,{...options,systems,inspect:async () => ({status:'ready'})}),
+      root:f.root,pane:{epoch:1},scripted:true,audioSink:'silent',view:{
+        request(action,picture) {
+          assert.equal(action,'frame')
+          assert.equal(picture.frameNumber,47)
+          assert.deepEqual(Buffer.from(picture.frame.pixels.buffer),saved.payloads.frame)
+          painted++
+          return memoryPaint(picture)
+        }
+      }})
+    if (result.runner) t.after(() => result.runner.disconnect())
+    check(result)
+    assert.equal(painted,1)
+    if (command.paused) {
+      assert.deepEqual(result.first.status.reasons,['wake'])
+      assert.equal((await result.runner.request('advance',{},1000)).status.frameNumber,47)
+    }
+    await finish(result)
+  }
+})
 
 test('v2 repair publishes a visible first checkpoint once without another launch', async t => {
   const f = await pendingActivity(t)

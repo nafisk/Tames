@@ -1,17 +1,17 @@
 import {existsSync, lstatSync, readdirSync} from 'node:fs'
 import {dirname, extname, join, resolve as absolute} from 'node:path'
 import {home} from '../data/root.mjs'
-import {gameKey, peekCatalog as peek} from '../data/library/catalog.mjs'
+import {editCatalogV2, gameKey, peekCatalog as peek, peekCatalogV2} from '../data/library/catalog.mjs'
 import {removeGame} from '../data/library/activity.mjs'
 import {displayNameForPath} from '../data/library/managed.mjs'
 import {browse, consoleQuery, locate as locateGame, rememberView, rememberConsoleView, saveConsoleView} from '../data/library/query.mjs'
 import {pastedPath} from '../data/library/import.mjs'
 import {loadPreview, previewSelection as preview, previewTag, previewServiceV2} from '../data/preview.mjs'
 import {repairLibrary as repair} from '../data/launch.mjs'
-import {resolveLaunch} from './launch.mjs'
-import {inspectBuild} from './probe.mjs'
-import {systems} from '../systems/registry.mjs'
-import {reconcileLibrary} from './reconcile.mjs'
+import {resolveLaunch,resolveLaunchV2} from './launch.mjs'
+import {inspectBuild,inspectCandidateBuild} from './probe.mjs'
+import {registry,systems} from '../systems/registry.mjs'
+import {reconcileLibrary,withCatalogWriter} from './reconcile.mjs'
 import {openVerified} from './controller.mjs'
 import {homeMenu, homeShortcuts, repairMenu} from '../ui/screens/home.mjs'
 import {menuShortcuts} from '../ui/menu.mjs'
@@ -180,9 +180,10 @@ export function libraryActions({resolve = resolveLaunch, exists = existsSync, pe
 
 export const libraryPages = libraryActions()
 
-export function candidateLibrary({catalog, system, root = home, lease, build, available, ...options}) {
-  return libraryV2({system, query:consoleQuery(catalog,system),
-    rememberView:view => lease ? saveConsoleView(lease,system,view) : rememberConsoleView(root,system,view),
+export function candidateLibrary({catalog, system, root = home, lease, build, available, systems = registry, ...options}) {
+  const config = {registry:systems}
+  return libraryV2({system, query:consoleQuery(catalog,system,config),
+    rememberView:view => lease ? saveConsoleView(lease,system,view,config) : rememberConsoleView(root,system,view,config),
     ...previewServiceV2(root,{build,available}), ...options})
 }
 
@@ -197,4 +198,46 @@ export function candidatePages({settingsMenu:openSettings, positions, ...service
       catch { return menuGuidance.settings(options.back) }
     },
     slotsMenu:candidateSlotsMenu, restartMenu:candidateSlotsMenu}
+}
+
+// Private player composition. Never run the installed catalog reconciler
+// while deciding what to show in a v2 menu.
+export function launchPagesV2({systems = registry, inspectCore = inspectCandidateBuild, ...services}) {
+  const resolve = (request,options) => resolveLaunchV2(request,{systems,inspect:inspectCore,...options})
+  const pages = candidatePages({...services,resolve,inspectCore,peekCatalog:root => peekCatalogV2(root,{registry:systems})})
+  async function openMenu(request,{root = home,pane} = {}) {
+    const result = await resolve(request,{root})
+    if (result.screen === 'home') return homeMenu({damaged:result.damaged,
+      warning:result.damaged ? pages.guidance.catalog : undefined,
+      art:['kitty','sixel'].includes(pane?.protocol)},homeShortcuts)
+    if (result.screen === 'setup') return pages.guidance.launch(result.report)
+    if (result.screen !== 'library' || result.error) return result
+    const {system,catalog} = result
+    if (request.kind === 'library' && request.system && catalog.lastPlayableSystem !== system) {
+      try {
+        result.catalog = await withCatalogWriter(root,lease => editCatalogV2(lease,data => {
+          if (data.lastPlayableSystem === system) return false
+          data.lastPlayableSystem = system
+        },{registry:systems}))
+      } catch { result.notice = 'Could not remember this console.' }
+    }
+    return result
+  }
+  return {...pages,resolve,openMenu,
+    async library(options) {
+      const {root,system} = options
+      let status
+      try { status = (await inspectCore({system})).status }
+      catch { status = 'failed' }
+      if (status !== 'ready') return pages.consoleMenu({...options,selectedSystem:system})
+      return candidateLibrary({...options,systems,
+        build:systems === registry ? undefined : systems.resolve(system).defaultBuild,
+        rememberView:view => withCatalogWriter(root,lease => saveConsoleView(lease,system,view,{registry:systems}))})
+    },
+    async repairFromMenu({root = home,back = 'home',...options}) {
+      try {
+        await withCatalogWriter(root)
+        return openMenu({kind:back === 'library' ? 'library' : 'home'},{root,...options})
+      } catch (error) { return repairMenu(back,pages.guidance.repair(error.code)) }
+    }}
 }

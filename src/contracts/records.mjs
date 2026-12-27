@@ -79,28 +79,37 @@ const runnerFields = new Set(['root', 'rom', 'route', 'resumePaused', 'standby',
   'preferences', 'measure', 'speedMode', 'system', 'identity', 'purpose', 'origin', 'scripted'])
 
 const routeFields = new Set(['direct', 'demo', 'resume', 'path', 'choice', 'flags'])
+const v2RouteFields = new Set([...routeFields, 'launchSlot', 'expectedPosition'])
 const workerFields = new Set(['root','game','identity','session','build','route','standby'])
 
-export function checkWorkerFields(input, allowSlot = false) {
+export function checkWorkerFields(input, v2 = false) {
   if (!input || Object.getPrototypeOf(input) !== Object.prototype ||
       Object.keys(input).some(key => !workerFields.has(key)))
     throw TypeError('Unexpected storage option.')
-  checkLaunchRoute(input.route,allowSlot)
+  checkLaunchRoute(input.route,v2)
 }
 
-export function checkRunnerFields(input, allowSlot = false) {
+export function checkRunnerFields(input, v2 = false) {
   if (!input || Object.getPrototypeOf(input) !== Object.prototype ||
       Object.keys(input).some(key => !runnerFields.has(key)))
     throw TypeError('Unexpected runner option.')
-  checkLaunchRoute(input.route,allowSlot)
+  checkLaunchRoute(input.route,v2)
 }
 
-function checkLaunchRoute(route, allowSlot) {
+function checkLaunchRoute(route, v2) {
+  const allowed = v2 ? v2RouteFields : routeFields
   if (route !== undefined && (!route || Object.getPrototypeOf(route) !== Object.prototype ||
-      Object.keys(route).some(key => !routeFields.has(key) && !(allowSlot && key === 'launchSlot')) ||
+      Object.keys(route).some(key => !allowed.has(key)) ||
       ['direct','demo','resume'].some(key => route[key] !== undefined && typeof route[key] !== 'boolean') ||
       (route.demo ? route.path !== undefined : typeof route.path !== 'string')))
     throw TypeError('Unexpected launch option.')
+  if (route && Object.hasOwn(route,'expectedPosition')) {
+    const selection = route.expectedPosition
+    fields(selection,['revision','ref'])
+    number(selection.revision,1)
+    checkRef(selection.ref)
+    if (!route.resume || route.demo || route.direct) throw TypeError('Invalid automatic resume.')
+  }
   if (route && Object.hasOwn(route,'launchSlot')) {
     const selection = route.launchSlot
     fields(selection,['key','slot','expectedRevision','confirmed'])

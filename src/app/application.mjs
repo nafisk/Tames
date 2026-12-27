@@ -18,7 +18,7 @@ function usage(publicMessage) {
 // Only the controller reads the terminal. Game edges go straight to the
 // runner, independent of the view. Menus serialize their own decisions.
 export async function runApplication(request,{root=home,measure=false,audioSink,observe,openSession=openMeasuredTerminal,
-  scripted=false,resolve=resolveLaunch,pages=libraryPages,openRunner=productionRunner,openFeedback}={}) {
+  scripted=false,pages=libraryPages,resolve=pages.resolve ?? resolveLaunch,openRunner=productionRunner,openFeedback}={}) {
   const {openMenu} = pages
   const explicit=['resume','open','demo'].includes(request.kind)
   const initial=await resolve(request,{root})

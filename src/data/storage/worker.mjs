@@ -7,7 +7,7 @@ import {home} from '../root.mjs'
 import {lockGame, publicationPending} from '../lock.mjs'
 import {classifyIndexes, classifyIndexesV2, ownedIndexesV2, verifyPositionsV2, verifyReferences} from './index.mjs'
 import {exportFrozen} from './portable.mjs'
-import {inspectRecovery, inspectRecoveryV2, readRecoveryChoice, readResumeV2} from './recovery.mjs'
+import {inspectRecovery, inspectRecoveryV2, readRecoveryChoice, readResumeV2, recoveryFailure} from './recovery.mjs'
 import {positionReader} from './read.mjs'
 import {saveWriter, saveWriterV2} from './writer.mjs'
 import {generationSnapshot} from '../../contracts/snapshot.mjs'
@@ -75,11 +75,24 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner, 
       if (game.system !== 'gba') throw Error('Invalid diagnostic route.')
       checkGame(profile.identify(testRom()),game)
     } else if (route) checkGame(profile.probe(route.path).identity,game)
+    const expected = v2 && route?.expectedPosition
     if (v2 && route) {
       if (!launchOwner) throw Error('Unsupported launch route.')
       lease = await launchOwner.openWriter(root)
-      lock = lease.claim({games:[game],existing:!!route.launchSlot}).sessions.get(game.system + '/' + game.digest)
+      const existing = !!(route.launchSlot || expected)
+      lock = lease.claim({games:[game],existing}).sessions.get(game.system + '/' + game.digest)
     } else lock = lockGame(game, root)
+    positions = v2 && positionReader(build)
+    let report
+    if (expected) {
+      // Check before standby or journal replay. Activation rechecks this same report in readResumeV2.
+      report = inspectRecoveryV2(lock, positions)
+      if (report.reason !== 'ready') throw Object.assign(Error('Recovery required.'), {code:'ERECOVERY',
+        report:report.reason === 'new' ? recoveryFailure('missing-checkpoint') : report})
+      const {ref} = report.checkpoint
+      if (report.revision !== expected.revision || ref.id !== expected.ref.id || ref.hash !== expected.ref.hash)
+        throw Object.assign(Error('Review the changed save.'), {code:'ESTALE'})
+    }
     if (workerData.standby) {
       // Claim the destination without opening even a temporary migration core.
       port.postMessage({reserved:true, session, identity})
@@ -91,15 +104,14 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner, 
       launch = await prepareLaunch(lock, build, route, verify)
       preferences = launch.preferences
     }
-    positions = v2 && positionReader(build)
     const fromSlot = v2 && !!route?.launchSlot
     if (fromSlot && classifyIndexesV2(lock).journal)
       throw Object.assign(Error('Resolve the interrupted transition.'), {code:'ERECOVERY'})
-    if (v2) {
+    if (v2 && !expected) {
       try { resolveTransitionV2(lock, undefined, positions) }
       catch { throw Object.assign(Error('Resolve the interrupted transition.'), {code:'ERECOVERY'}) }
     }
-    const report = v2 ? inspectRecoveryV2(lock, positions) : inspectRecovery(lock, build)
+    report ??= v2 ? inspectRecoveryV2(lock, positions) : inspectRecovery(lock, build)
     if (fromSlot ? report.reason !== 'missing-checkpoint' : !['new', 'ready'].includes(report.reason))
       throw Object.assign(Error('Recovery required.'), {code:'ERECOVERY',report})
     if ((report.reason === 'new' || fromSlot) && ['.json', '.srm'].some(ext =>
