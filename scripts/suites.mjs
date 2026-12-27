@@ -9,6 +9,7 @@ const smoke = 'tests/diagnostics/test.mjs'
 const install = 'tests/build/install.test.mjs'
 // The old player detects running copies across homes. Run this group alone.
 const serial = [
+  'tests/data/lock.test.mjs',
   'tests/data/upgrade/legacy.test.mjs',
   'tests/data/upgrade/migration.test.mjs',
   'tests/app/launch.test.mjs',
@@ -37,7 +38,6 @@ const parallel = [
   'tests/terminal/input.test.mjs',
   'tests/data/library.test.mjs',
   'tests/runtime/lifecycle.test.mjs',
-  'tests/data/lock.test.mjs',
   'tests/runtime/metrics.test.mjs',
   'tests/terminal/pane.test.mjs',
   'tests/ui/picker.test.mjs',
