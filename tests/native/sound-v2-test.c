@@ -99,7 +99,81 @@ static void drift_test(unsigned hz, unsigned burst, unsigned speed, int ppm, boo
     sound_close();
 }
 
+static void menu_test(void) {
+    enum { PER_MS = 48, BLOCK = 60 * PER_MS };
+    const unsigned ms[] = {18, 35, 24, 44};
+    int16_t cues[4][2 * BLOCK], buf[2 * BLOCK];
+    unsigned onset[4];
+    double times[2];
+
+    assert(!sound_menu_start(SOUND_OFFLINE));
+    assert(sound_menu_command(0, 1, 100));
+    assert(sound_menu_command(1, 5, 100));
+    assert(sound_menu_command(1, 1, 101));
+    const double origin = sound_menu_now();
+    for (unsigned i = 0; i < 4; ++i) {
+        memset(buf, 1, sizeof buf);
+        assert(!sound_read(buf, BLOCK));
+        for (unsigned j = 0; j < 2 * BLOCK; ++j) assert(!buf[j]);
+
+        const unsigned seq = i + 1, frames = ms[i] * PER_MS;
+        const double start = sound_menu_now();
+        assert(fabs(start - origin - (2*i + 1) * 60.0) < 1e-6);
+        assert(!sound_menu_command(seq, seq, 100));
+        assert(!sound_menu_trace(seq, times, sizeof times));
+        memset(cues[i], 1, sizeof cues[i]);
+        assert(sound_read(cues[i], BLOCK) == frames);
+
+        onset[i] = frames;
+        unsigned last = 0;
+        for (unsigned j = 0; j < BLOCK; ++j) {
+            if (!cues[i][2*j] && !cues[i][2*j+1]) continue;
+            assert(j < frames);
+            if (onset[i] == frames) onset[i] = j;
+            last = j;
+        }
+        assert(onset[i] < last);
+        assert(sound_menu_trace(seq, times, sizeof times) == 2);
+        // Timestamps are quantized to nanoseconds. One sample spans 20833.33 ns.
+        assert(fabs(times[0] - start - (double)onset[i] / PER_MS) < 1e-6);
+        assert(fabs(times[1] - start - (double)last / PER_MS) < 1e-6);
+        for (unsigned j = 0; j < i; ++j) {
+            unsigned common = ms[j] < ms[i] ? ms[j] : ms[i];
+            assert(memcmp(cues[i], cues[j], 2 * common * PER_MS * sizeof(int16_t)));
+        }
+    }
+
+    // Replace a pending cue, then interrupt its replacement at the first audible frame.
+    assert(!sound_menu_command(5, 3, 100));
+    assert(!sound_menu_command(6, 4, 100));
+    assert(sound_menu_command(6, 0, 0));
+    assert(sound_menu_command(5, 0, 0));
+    const unsigned count = onset[3] + 1;
+    assert(sound_read(buf, count) == count);
+    assert(!memcmp(buf, cues[3], 2 * count * sizeof(int16_t)));
+    assert(sound_menu_trace(6, NULL, sizeof times) <= 0);
+    assert(sound_menu_trace(6, times, sizeof times - 1) <= 0);
+    assert(sound_menu_trace(6, times, sizeof times) == 1);
+    assert(times[0] == times[1]);
+    assert(!sound_menu_command(7, 1, 100));
+    assert(!sound_menu_trace(6, times, sizeof times));
+    assert(sound_read(buf, BLOCK) == ms[0] * PER_MS);
+    assert(!memcmp(buf, cues[0], sizeof buf));
+
+    assert(!sound_menu_command(8, 2, 100));
+    assert(sound_read(buf, onset[1] + 1) == onset[1] + 1);
+    assert(sound_menu_trace(8, times, sizeof times) == 1);
+    assert(!sound_menu_command(9, 0, 0));
+    assert(!sound_menu_trace(8, times, sizeof times));
+    memset(buf, 1, sizeof buf);
+    assert(!sound_read(buf, BLOCK));
+    for (unsigned j = 0; j < 2 * BLOCK; ++j) assert(!buf[j]);
+    assert(!sound_underruns());
+    sound_close();
+}
+
 int main(void) {
+    menu_test();
     for (int i = 0; i < CAPACITY; ++i) {
         input[2*i] = i + 1;
         input[2*i+1] = -(i + 1);

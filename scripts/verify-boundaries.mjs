@@ -63,7 +63,7 @@ function dependencies(file, code, step) {
     if (!/^\.{1,2}\//.test(spec) || !/\.m?js$/.test(spec)) fail('Unresolved module ' + spec)
     const to = join(dirname(file),spec)
     if (to.startsWith('../')) fail('Module outside source')
-    if (to === audioLoader && (file !== 'src/app/probe.mjs' || kind !== 'dynamic'))
+    if (to === audioLoader && (!['src/app/probe.mjs','src/app/menu-audio.mjs'].includes(file) || kind !== 'dynamic'))
       fail('Unauthorized sound loader caller')
     if (to === loader && (!callers.has(file) || kind !== 'dynamic')) fail('Unauthorized loader caller')
     if (to === 'src/runtime/runner-entry.mjs' && !runnerCallers.has(file))
@@ -122,7 +122,7 @@ function dependencies(file, code, step) {
 // These edges start a new process or worker on the same entry file. They
 // are still traversed for layer checks but cannot form an ESM import cycle.
 function reentry(from,{to,kind}) {
-  if (from === to) return (kind === 'worker' && from === 'src/data/preview.mjs') ||
+  if (from === to) return (kind === 'worker' && ['src/data/preview.mjs','src/app/menu-audio.mjs'].includes(from)) ||
     (kind === 'fork' && from === 'src/runtime/trial.mjs')
   return kind === 'fork' && to === 'src/app/v1-entry.mjs' &&
     ['src/app/controller.mjs','src/app/recovery.mjs','src/app/reconcile.mjs'].includes(from)

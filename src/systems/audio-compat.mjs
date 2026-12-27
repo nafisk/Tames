@@ -7,7 +7,7 @@ export const audioFiles = Object.freeze({
 })
 
 export const audioOptions = Object.freeze({
-  abi: 2,
+  abi: 3,
   capacity: 16384,
   library: Object.freeze(['-std=c11', '-dynamiclib', '-O3', '-Wall', '-Wextra', '-Werror',
     '-install_name', '@rpath/audio.dylib',
@@ -19,5 +19,5 @@ export const audioOptions = Object.freeze({
 // The digest itself is supplied to audio-build.c only after checking the staged bytes.
 export const expectedAudioBuild = Object.freeze({
   abi: audioOptions.abi,
-  inputs: '27b539a14291af1bd75f03edea803c31060b3cd7891befdc779aa737e18d1cd0'
+  inputs: '3acbce94a3cfd1fcf020837d12352f605a0cad14836ea1ba9892dc326120a360'
 })

@@ -5,13 +5,18 @@
 #include <stdint.h>
 
 // Return the audio ABI and copy the pinned SHA-256 hex digest including its terminator.
-enum { SOUND_ABI = 2 };
+enum { SOUND_ABI = 3 };
 int sound_build(uint8_t *dst, unsigned capacity);
 unsigned sound_capacity(void);
 unsigned sound_capacity_bytes(void);
 
 // The thread that owns the output device is the only producer.
 enum sound_sink { SOUND_SILENT, SOUND_OFFLINE, SOUND_DEVICE };
+// The controller owns a separate stream. Cue zero cancels the active sequence.
+int sound_menu_start(unsigned sink);
+int sound_menu_command(unsigned sequence, unsigned cue, unsigned percent);
+int sound_menu_trace(unsigned sequence, double *times, unsigned bytes);
+double sound_menu_now(void);
 int sound_configure(unsigned sink, double sample_rate, unsigned percent);
 int sound_start(unsigned sink, double sample_rate, unsigned percent, unsigned speed);
 unsigned sound_depth(void);

@@ -7,6 +7,7 @@
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
 #include <math.h>
+#include <mach/mach_time.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <sched.h>
@@ -45,6 +46,102 @@ static bool adaptive, have_prior;
 static unsigned phase, saturation, initial_played;
 static double filtered;
 static int correction, prior_l, prior_r;
+
+// The controller and game runner each load their own copy in separate processes.
+// Publish sequence, gain and cue in one lock-free store. Only the callback moves
+// the playhead. Diagnostics are read by the producer while it owns the sequence.
+_Static_assert(ATOMIC_LLONG_LOCK_FREE == 2, "Menu commands must be lock-free");
+enum { MENU_HZ = 48000, MENU_MS = MENU_HZ / 1000 };
+static const unsigned lengths[] = {0, 18*MENU_MS, 35*MENU_MS, 24*MENU_MS, 44*MENU_MS};
+static int16_t cues[5][44*MENU_MS];
+static _Atomic unsigned menu, observed, finished;
+static _Atomic uint64_t command, onset_ns, last_ns;
+static uint64_t active_command, offline_frames;
+static unsigned cursor;
+static double ns_per_tick;
+
+static uint64_t device_ns(void) {
+    return (uint64_t)(mach_absolute_time() * ns_per_tick);
+}
+
+double sound_menu_now(void) {
+    return sink == SOUND_OFFLINE ? (double)offline_frames / MENU_MS : device_ns() / 1e6;
+}
+
+int sound_menu_start(unsigned kind) {
+    if (kind != SOUND_OFFLINE && kind != SOUND_DEVICE) return kAudio_ParamError;
+    sound_close();
+    mach_timebase_info_data_t timebase;
+    mach_timebase_info(&timebase);
+    ns_per_tick = (double)timebase.numer / timebase.denom;
+    // Four brief, original button sounds. Generate the tapered sweeps once
+    // outside the callback, with a softer start than a full-scale impulse.
+    const double hz[] = {0, 910, 760, 810, 204};
+    const double sweep[] = {0, 180, 640, -390, -74};
+    for (unsigned cue = 1; cue <= 4; ++cue) {
+        for (unsigned i = 0; i < lengths[cue]; ++i) {
+            double t = (double)i / lengths[cue];
+            double phase = 6.283185307179586 * (hz[cue] + sweep[cue]*t*.5) * i / MENU_HZ;
+            double envelope = fmin(1, .08 + i / 48.0) * (1 - t) * (1 - t);
+            cues[cue][i] = (int16_t)(10000 * envelope * cos(phase));
+        }
+    }
+    int error = sound_configure(kind, MENU_HZ, 100);
+    if (error) return error;
+    sound_drift(0);
+    offline_frames = active_command = cursor = 0;
+    command = observed = finished = 0;
+    menu = 1;
+    return 0;
+}
+
+int sound_menu_command(unsigned sequence, unsigned cue, unsigned percent) {
+    if (!menu || sequence <= (command >> 16) || cue > 4 || percent > 100)
+        return kAudio_ParamError;
+    command = ((uint64_t)sequence << 16) | (percent << 8) | (percent ? cue : 0);
+    return 0;
+}
+
+int sound_menu_trace(unsigned sequence, double *times, unsigned bytes) {
+    if (!menu || !times || bytes != 2*sizeof(double) || !sequence ||
+        (command >> 16) != sequence || observed != sequence) return 0;
+    int status = finished == sequence ? 2 : 1;
+    double pair[] = {onset_ns / 1e6, last_ns / 1e6};
+    memcpy(times, pair, sizeof pair);
+    return status;
+}
+
+static unsigned menu_pull(int16_t *dst, unsigned frames, uint64_t now) {
+    uint64_t next = command;
+    if (next != active_command) {
+        active_command = next;
+        cursor = 0;
+    }
+    unsigned cue = next & 255, gain = (next >> 8) & 255, seq = next >> 16;
+    unsigned count = lengths[cue] - cursor;
+    if (count > frames) count = frames;
+    unsigned first_at = count, last_at = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        int sample = cues[cue][cursor++] * (int)gain / 100;
+        dst[2*i] = dst[2*i+1] = (int16_t)sample;
+        if (sample) {
+            if (first_at == count) first_at = i;
+            last_at = i;
+        }
+    }
+    memset(dst + 2*count, 0, (size_t)(frames-count)*4);
+    if (next != command) {
+        memset(dst, 0, (size_t)frames*4);
+        return 0;
+    }
+    if (first_at < count) {
+        if (observed != seq) onset_ns = now + first_at * 1000000ULL / MENU_MS;
+        last_ns = now + last_at * 1000000ULL / MENU_MS;
+        observed = seq;
+    }
+    if (count && cursor == lengths[cue]) finished = seq;
+    return count;
+}
 
 // The captured token belongs to exactly one output. A delayed notification
 // cannot retire a replacement. Only the producer reopens the device.
@@ -162,7 +259,11 @@ static OSStatus render(void *ctx, AudioUnitRenderActionFlags *flags,
     // must not consume a single pair from its successor.
     atomic_fetch_add(&callbacks, 1);
     unsigned token = (unsigned)(uintptr_t)ctx;
-    unsigned count = token == atomic_load(&stream) ? pull(output->mBuffers[0].mData, requested) : 0;
+    unsigned count = 0;
+    if (token == atomic_load(&stream)) {
+        int16_t *dst = output->mBuffers[0].mData;
+        count = menu ? menu_pull(dst, requested, device_ns()) : pull(dst, requested);
+    }
     if (token != atomic_load(&stream)) {
         memset(output->mBuffers[0].mData, 0, (size_t)requested * 4);
         count = 0;
@@ -175,6 +276,11 @@ static OSStatus render(void *ctx, AudioUnitRenderActionFlags *flags,
 
 unsigned sound_read(int16_t *stereo, unsigned frames) {
     if (!stereo || frames > CAPACITY) return 0;
+    if (sink == SOUND_OFFLINE && menu) {
+        uint64_t now = offline_frames * 1000000ULL / MENU_MS;
+        offline_frames += frames;
+        return menu_pull(stereo, frames, now);
+    }
     if (sink == SOUND_OFFLINE) return pull(stereo, frames);
     memset(stereo, 0, (size_t)frames * 4);
     return 0;
@@ -296,6 +402,7 @@ void sound_close(void) {
         unit = NULL;
     }
     while (atomic_load(&callbacks)) sched_yield();
+    menu = 0;
     sink = SOUND_SILENT;
     head = tail = 0;
     primed = false;
