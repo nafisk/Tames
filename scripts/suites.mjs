@@ -9,6 +9,7 @@ const smoke = 'tests/diagnostics/test.mjs'
 const install = 'tests/build/install.test.mjs'
 // The old player detects running copies across homes. Run this group alone.
 const serial = [
+  'tests/data/upgrade/guards.test.mjs',
   'tests/data/upgrade/inventory.test.mjs',
   'tests/data/lock.test.mjs',
   'tests/data/upgrade/legacy.test.mjs',

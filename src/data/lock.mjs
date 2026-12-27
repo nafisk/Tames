@@ -178,11 +178,23 @@ export function lockGuard(lease, name) {
     if (stat && (after.dev !== stat.dev || after.ino !== stat.ino || after.mode !== stat.mode))
       throw Error('Writer guard changed.')
     guard.assertHeld()
+    if (mode === 0o400 && name === 'catalog' && !guard.initialized())
+      throw Error('Guarded library marker is empty.')
     return guard
   } catch (error) {
     guard.close()
     throw error
   }
+}
+
+// A second independent open must contend even with a read-only descriptor.
+export function checkExclusion(lease, name) {
+  try { lockGuard(lease,name).close() }
+  catch (error) {
+    if (error.code === 'EBUSY') return
+    throw error
+  }
+  throw Error('Writer guard is ineffective.')
 }
 
 const games = new WeakMap()
