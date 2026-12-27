@@ -57,6 +57,11 @@ export function writeIntent(lease, before, after) {
   } finally { if (!installed) unlinkSync(temp) }
 }
 
+export function advanceIntent(context, changes) {
+  const {lease,intent} = context
+  context.intent = writeIntent(lease,intent,{...intent,...changes})
+}
+
 export function beginUpgrade(lease) {
   const inventory = inventoryHome(lease)
   const {entries,sessions,guards} = claimInventory(lease,inventory)
