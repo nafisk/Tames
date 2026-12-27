@@ -88,6 +88,15 @@ export function selectHistoryV2(prior, ref) {
   return next
 }
 
+function verifyConversion(before, {manifest}) {
+  if (manifest.parent !== before.manifest.id ||
+      fingerprintId(manifest.build) === fingerprintId(before.manifest.build) ||
+      ['frameNumber','activeMs','capturedAt','cartridge','clock','width','height'].some(key =>
+        manifest[key] !== before.manifest[key]) ||
+      ['frame','battery','clock'].some(key => manifest.payloads[key]?.hash !== before.manifest.payloads[key]?.hash))
+    throw Error('Recovery changed the selected position.')
+}
+
 function verifyHistory(lock, positions, prior, candidate) {
   const target = candidate.automatic.ref
   const data = positions ? positions.read(lock.dir,candidate) : readGeneration(lock,target)
@@ -99,13 +108,8 @@ function verifyHistory(lock, positions, prior, candidate) {
     // generation by its parent. They may change only the serialized state.
     const ref = selected.automatic.ref
     const before = positions ? positions.read(lock.dir,selected) : readGeneration(lock,ref)
-    const {manifest} = data
-    if (manifest.parent !== ref.id || fingerprintId(manifest.build) === selected.automatic.fingerprint ||
-        ['frameNumber','activeMs','capturedAt','cartridge','clock','width','height'].some(key =>
-          manifest[key] !== before.manifest[key]) ||
-        ['frame','battery','clock'].some(key => manifest.payloads[key]?.hash !== before.manifest.payloads[key]?.hash))
-      throw Error('Recovery changed the selected position.')
-    expected = checkpointIndex({...selected,revision:prior.revision},manifest.build,target)
+    verifyConversion(before,data)
+    expected = checkpointIndex({...selected,revision:prior.revision},data.manifest.build,target)
   }
   if (!isDeepStrictEqual(expected,candidate)) throw Error('Unexpected recovery successor.')
   return data
@@ -118,13 +122,21 @@ function verifyBranch(lock, positions, {prior, candidate, operation}) {
   if (operation === 'recover' && target) return verifyHistory(lock, positions, prior, candidate)
   if (!target || !prior.automatic.ref) throw Error('Missing branch position.')
   const same = ref => ref?.id === target.id && ref.hash === target.hash
-  if ((operation === 'load' && !prior.slots.some(slot => same(slot?.ref))) ||
-      (operation === 'undo' && !same(prior.undo)) ||
-      (operation === 'restore' && !same(prior.preReset)) ||
+  if ((operation === 'restore' && !same(prior.preReset)) ||
       (operation === 'reset' && same(prior.automatic.ref)))
     throw Error('Unexpected source position.')
   const data = positions ? positions.read(lock.dir, candidate) : readGeneration(lock, target)
   if (positions) positions.read(lock.dir, prior)
+  if (operation === 'load' || operation === 'undo') {
+    const refs = operation === 'load' ? prior.slots.map(slot => slot?.ref) : [prior.undo]
+    if (!refs.some(same)) {
+      // A converted generation must be a direct child of a protected pin.
+      // Recheck the installed route and picture even during crash replay.
+      const i = refs.findIndex(ref => ref && ref.id === data.manifest.parent)
+      if (i < 0 || !positions || data.source !== positions.destination) throw Error('Unexpected source position.')
+      verifyConversion(positions.read(lock.dir,prior,operation === 'load' ? i + 1 : 'undo'),data)
+    }
+  }
   const next = checkpointIndex(prior, data.manifest.build, target)
   if (operation === 'load') next.undo = prior.automatic.ref
   if (operation === 'undo') next.undo = null

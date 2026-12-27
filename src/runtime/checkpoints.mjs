@@ -12,6 +12,89 @@ function storageError(code) {
   return Object.assign(Error('Checkpoint could not be confirmed.'), {code})
 }
 
+// Private paused-runner composition. The host closes the parked core and
+// opens a restored one without stepping. Only this owner supplies ROM,
+// captures and presentation callbacks, never a menu request.
+export function slotCommandsV2(saves, {rom, paused, park, reopen, present}) {
+  if (!saves.transition || ![paused, park, reopen, present].every(fn => typeof fn === 'function'))
+    throw Error('Missing slot owner.')
+  const uncertain = {status:'uncertain'}, unavailable = {status:'unavailable'}
+  let pending, busy = false
+
+  async function change(action, stamp, timing) {
+    let frozen, parked, barrier, started, decision
+    async function finish() {
+      if (!frozen) {
+        // A failed source save kept the core attached. Finish that save
+        // only, then require a fresh confirmation before another load.
+        if (saves.status().failed) await saves.recover('retry', timing)
+        pending = undefined
+        return unavailable
+      }
+      if (!parked) {
+        await park()
+        parked = true
+      }
+      barrier ??= saves.status().failed ? await saves.retry() : await saves.save('barrier')
+      if (!decision) {
+        const {frameNumber, activeMs, snapshot} = frozen
+        const result = started ? saves.retryTransition() : saves.transition(barrier, action,
+          {stamp, frameNumber, activeMs, hashes:snapshot.hashes}, present)
+        started = true
+        const reply = await result
+        if (reply.outcome === 'uncertain') return uncertain
+        decision = reply
+      }
+      // A local open can fail after a durable decision. Never repeat the
+      // trial or reuse buffers from a failed native restore on retry.
+      const position = structuredClone(decision.position)
+      for (const [part, bytes] of Object.entries(position.snapshot.payloads))
+        position.snapshot.payloads[part] = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+      saves.attach(await reopen(position))
+      pending = undefined
+      return decision.outcome === 'completed' ? {status:'completed'} : unavailable
+    }
+    pending = finish
+    frozen = await saves.park(timing)
+    return finish()
+  }
+
+  return async request => {
+    if (busy) return uncertain
+    busy = true
+    try {
+      const {action, stamp, revision, number, confirmed, name} = request
+      if (action === 'exit') {
+        const state = saves.status()
+        if (confirmed !== 'exit' || !(pending || state.failed || state.uncertain)) return unavailable
+        await saves.close({abandon:true})
+        pending = undefined
+        return {status:'discarded'}
+      }
+      if (pending) return action === 'retry' ? await pending() : uncertain
+      const {player, timing:{paused:stopped, frameNumber, activeMs}} = paused()
+      if (stopped !== true || !player.describe().snapshots) return unavailable
+      const timing = {paused:true, frameNumber, activeMs}
+      if (action === 'retry' && saves.status().failed) {
+        await saves.recover('retry',timing)
+        return unavailable
+      }
+      await saves.drain()
+      const command = {action, stamp, revision, number, confirmed, name}
+      if (action === 'load' || action === 'undo') {
+        const result = await saves.slots({...command, rom})
+        if (result.status !== 'prepared') return result
+        return await change(action, stamp, timing)
+      }
+      if (action === 'save' || action === 'replace')
+        command.snapshot = captureMoment(player, {...timing, capturedAt:Date.now()})
+      return await saves.slots(command)
+    } catch {
+      return pending || saves.status().failed ? uncertain : unavailable
+    } finally { busy = false }
+  }
+}
+
 // Coalesce on the producing side. A worker blocked in fsync cannot drain
 // messages, so posting every snapshot there would create an unbounded queue.
 export async function checkpointService(player, {root, game, session, onFailure, metrics, route, build, standby = false,
@@ -80,9 +163,11 @@ export async function checkpointService(player, {root, game, session, onFailure,
     try {
       const {ticket} = request
       checkBoundary(ticket.identity,identity)
+      const upgrade = active?.op === 'transition' && ['load','undo'].includes(change?.ticket.operation) &&
+        ticket.kind === 'upgrade'
       if (trial || player || closing || standby || reserved || ticket.session !== session ||
           ticket.branch !== (state?.branch ?? 0) ||
-          (state ? !['slots','transition'].includes(active?.op) || !['load','source','undo','adopt'].includes(ticket.kind) ||
+          (state ? !['slots','transition'].includes(active?.op) || !upgrade && !['load','source','undo','adopt'].includes(ticket.kind) ||
             active.op === 'transition' && (!active.present || ticket.revision !== state.revision)
                  : ticket.kind !== 'migrate'))
         throw storageError('ESTALE')

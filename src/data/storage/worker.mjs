@@ -22,11 +22,11 @@ export async function runStorageWorker(port, workerData, prepareLaunch, systems 
 }
 
 // Selected by the host, never by a request or an on-disk version flag.
-export async function runStorageWorkerV2(port, workerData, systems = registry, launchOwner, prepareTransition) {
-  return serve(port, workerData, undefined, systems, true, launchOwner, prepareTransition)
+export async function runStorageWorkerV2(port, workerData, systems = registry, launchOwner, prepareTransition, createSlots) {
+  return serve(port, workerData, undefined, systems, true, launchOwner, prepareTransition, createSlots)
 }
 
-async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner, prepareTransition) {
+async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner, prepareTransition, createSlots) {
   const {game, build, identity, root = home, session, route} = workerData
   let lease, lock, writer, launch, published, preferences, slots, positions
   let finish, destination, changes, aspect, barrierPending
@@ -59,7 +59,7 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner, 
     v2 ? systems : undefined)
   function status() {
     const branch = changes ? changes.status() : writer.status()
-    return {...branch, uncertain: publicationPending(lock) || !!published || !!changes?.pending(),
+    return {...branch, uncertain: publicationPending(lock) || !!published || !!changes?.pending() || !!slots?.pending?.(),
       launchCommitted: ['target','recorded','library-failed'].includes(published?.status)}
   }
   async function open() {
@@ -116,9 +116,14 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner, 
   }
   function startWriter() {
     writer = createWriter()
-    if (v2 && prepareTransition) changes = transitionServiceV2(lock, writer, positions, {
+    if (v2 && createSlots) slots = createSlots({lock, writer, positions, verify})
+    if (v2 && (prepareTransition || slots)) changes = transitionServiceV2(lock, writer, positions, {
       aspect,
-      prepare:request => prepareTransition({lock, positions, verify, ...request}),
+      prepare(request) {
+        if (slots && ['load','undo'].includes(request.operation)) return slots.prepare(request)
+        if (!prepareTransition) throw Error('Unsupported transition.')
+        return prepareTransition({lock, positions, verify, ...request})
+      },
       present:request => exchange('transitionPicture', request)
     })
   }
@@ -140,6 +145,8 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner, 
           systems.verifyBoundary(identity,{rom:request.rom})
         if (changes?.pending() && op !== 'retryTransition' && !(op === 'release' && request?.abandon === true))
           throw Error('Finish the pending transition first.')
+        if (v2 && slots?.pending() && op !== 'slots' && !(op === 'release' && request?.abandon === true))
+          throw Error('Finish the pending slot change first.')
         if (op === 'release') {
           await release(request.abandon)
           closed = true
@@ -164,6 +171,8 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner, 
           throw Error('Present the first picture before saving.')
         else if (changes && (op === 'transition' || op === 'retryTransition')) {
           result = await changes.run(request, op === 'retryTransition')
+        } else if (op === 'slots' && v2 && slots) {
+          result = await slots.run(request)
         } else if (op==='slots' && !launch && !v2) {
           slots??=slotService(lock,writer,build,verify)
           result=await slots(request)

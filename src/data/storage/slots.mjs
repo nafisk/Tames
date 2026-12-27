@@ -1,14 +1,16 @@
 import {randomBytes} from 'node:crypto'
-import {checkpointIndex, classifyIndexes, initializeIndex, ownedIndexesV2, publishIndex, retryPublication, verifyReferences} from './index.mjs'
+import {checkpointIndex, classifyIndexes, initializeIndex, ownedIndexesV2, publishIndex,
+  publishIndexV2, retryPublication, verifyReferences} from './index.mjs'
 import {encodeRecord} from './schema.mjs'
-import {readGeneration, stageGeneration} from './generation.mjs'
+import {prepareGenerationV2, readGeneration, stageGeneration} from './generation.mjs'
 import {fingerprintId} from '../../contracts/records.mjs'
 import {commitTransition, resolveTransition} from './transition.mjs'
 import {generationSnapshot, timedCapture} from '../../contracts/snapshot.mjs'
 import {publicationPending} from '../lock.mjs'
 
 function slotAt(index, number, revision) {
-  if (!Number.isInteger(number) || number < 1 || number > 3) throw RangeError('Choose slot 1, 2 or 3.')
+  if (!Number.isInteger(number) || number < 1 || number > index.slots.length)
+    throw RangeError(index.version === 2 ? 'Choose slot 1, 2, 3 or 4.' : 'Choose slot 1, 2 or 3.')
   if (index.revision !== revision) throw Object.assign(Error('Save slots changed. Review them again.'),
     {code: 'ESTALE'})
   return index.slots[number - 1]
@@ -29,7 +31,8 @@ export function readSlotsV2(lock, positions) {
   const tag = positions.tag(index)
   function view(target) {
     const data = positions.read(lock.dir, index, target)
-    return data && {...thumbnail(data, data.ref), tag, target}
+    return data && {...thumbnail(data, data.ref), tag, target,
+      ...(data.source !== data.destination && {requiresUpgrade:true})}
   }
   // An unsupported route says nothing about damage. Preserve its pin
   // without offering either a playable picture or destructive repair.
@@ -75,8 +78,38 @@ function slotName(value) {
 
 // The owner serializes these commands while the game is frozen. Bind the
 // answer to the displayed revision and action. Unlock never implies consent.
-export function editSlot(lock, {action, number, revision, confirmed, snapshot, name}) {
+export function editSlot(lock, request) {
   const base = initializeIndex(lock)
+  return changeSlot(base, request, snapshot => {
+    const key = fingerprintId(snapshot.build)
+    const parent = base.histories.find(item => item.fingerprint === key)?.current.id
+    return stageGeneration(lock, snapshot, parent)
+  }, next => publishIndex(lock, base, next))
+}
+
+// A slot is an independent generation. Metadata edits must never rotate
+// the automatic history or turn an invalid position into an empty slot.
+export function editSlotV2(lock, positions, base, request) {
+  const {action, number, revision, confirmed} = request
+  if (base.version !== 2 || !positions.read(lock.dir, base)) throw Error('Missing automatic position.')
+  const publish = next => publishIndexV2(lock, base, next)
+  if (action === 'dismiss') {
+    if (revision !== base.revision || !positions.read(lock.dir, base, 'undo')) throw Error('Review Undo Load.')
+    if (confirmed !== action) return {status:'confirm', action, revision}
+    const index = publish({...base, revision:revision + 1, undo:null})
+    return {status:'committed', revision:index.revision, index}
+  }
+  const slot = slotAt(base, number, revision)
+  if (slot) {
+    // Only the recovery owner may unlock or clear damaged evidence.
+    positions.read(lock.dir, base, number)
+    if (action === 'unlock' && confirmed !== action) return {status:'confirm', action, number, revision}
+  }
+  return changeSlot(base, request, snapshot =>
+    prepareGenerationV2(snapshot, true, base.game, positions)(lock, base.automatic.ref.id), publish)
+}
+
+function changeSlot(base, {action, number, revision, confirmed, snapshot, name}, stage, publish) {
   const slot = slotAt(base, number, revision)
   if (action === 'save' ? slot : !slot) throw Error('Choose an available slot action.')
   if (action === 'replace' || action === 'delete') {
@@ -89,9 +122,7 @@ export function editSlot(lock, {action, number, revision, confirmed, snapshot, n
     case 'save':
     case 'replace': {
       const label = slotName(name === undefined ? slot?.name ?? '' : name)
-      const key = fingerprintId(snapshot.build)
-      const parent = base.histories.find(item => item.fingerprint === key)?.current.id
-      const ref = stageGeneration(lock, snapshot, parent)
+      const ref = stage(snapshot)
       next.slots[number - 1] = {name: label, locked: false, ref}
       break
     }
@@ -102,8 +133,8 @@ export function editSlot(lock, {action, number, revision, confirmed, snapshot, n
     default: throw Error('Unknown slot action.')
   }
   next.revision++
-  const index = publishIndex(lock, base, next)
-  return {status: 'committed', revision: index.revision, number}
+  const index = publish(next)
+  return {status: 'committed', revision: index.revision, number, ...(base.version === 2 && {index})}
 }
 
 // A retry continues exactly one suspended operation. No old retry button

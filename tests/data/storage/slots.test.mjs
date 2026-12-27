@@ -2,7 +2,14 @@ import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {snapshot, storageFixture} from '../../fixtures/storage.mjs'
 import {game, capture, build, savedMoment} from '../../fixtures/records.mjs'
-import {expectedBuild} from '../../../src/systems/mgba/compat.mjs'
+import {MessageChannel} from 'node:worker_threads'
+import {memoryPaint} from '../../fixtures/presentation.mjs'
+import {slotServiceV2,recoverSlotV2} from '../../../src/data/storage/slot-service.mjs'
+import {runStorageWorkerV2} from '../../../src/data/storage/worker.mjs'
+import {checkpointService,slotCommandsV2} from '../../../src/runtime/checkpoints.mjs'
+import {restoreTrial} from '../../../src/runtime/trial.mjs'
+import {candidateSlotsMenu} from '../../../src/ui/screens/slots.mjs'
+import {candidateBuild,expectedBuild} from '../../../src/systems/mgba/compat.mjs'
 import {positionReader} from '../../../src/data/storage/read.mjs'
 import {prepareGenerationV2} from '../../../src/data/storage/generation.mjs'
 import {classifyIndexesV2, ownedIndexesV2, publishIndexV2, verifyReferences} from '../../../src/data/storage/index.mjs'
@@ -10,7 +17,8 @@ import {readSlotsV2} from '../../../src/data/storage/slots.mjs'
 import {saveWriterV2} from '../../../src/data/storage/writer.mjs'
 import {retainGeneration} from '../../../src/data/storage/retention.mjs'
 import {indexV2Codec} from '../../../src/data/storage/schema.mjs'
-import {resolveTransitionV2} from '../../../src/data/storage/transition.mjs'
+import {resolveTransitionV2,transitionServiceV2} from '../../../src/data/storage/transition.mjs'
+import {trialService} from '../../../src/data/storage/trial.mjs'
 import {lockGame} from '../../../src/data/lock.mjs'
 import {initializeIndex, publishIndex, checkpointIndex} from '../../../src/data/storage/index.mjs'
 import {stageGeneration} from '../../../src/data/storage/generation.mjs'
@@ -23,8 +31,10 @@ import {generationSnapshot, sealSnapshot} from '../../../src/contracts/snapshot.
 import {captureMoment} from '../../../src/runtime/snapshot.mjs'
 import {clockRom} from '../../fixtures/cartridges.mjs'
 import {mgba} from '../../fixtures/mgba.mjs'
+import {loadCandidateAdapter,openCandidateAdapter} from '../../../src/systems/mgba/load.mjs'
+import {createRegistry} from '../../../src/systems/registry.mjs'
 import {testRom} from '../../../src/diagnostics/test-rom.mjs'
-import {checksum} from '../../../src/contracts/records.mjs'
+import {boundaryIdentity,checksum,gbaSave} from '../../../src/contracts/records.mjs'
 
 const positions = positionReader(expectedBuild)
 const moment = n => savedMoment(expectedBuild, n, {clock:true})
@@ -180,6 +190,513 @@ test('v2 never stages against changed slot metadata at the same revision', async
   await assert.rejects(commit(writer,3),/revision changed/)
   assert.deepEqual(snapshot(lock.dir),before)
 })
+
+function slotFixture(t) {
+  const {dir} = storageFixture(t)
+  const lock = lockGame(game, dir)
+  t.after(() => lock.close({abandon:true}))
+  return lock
+}
+
+function slotRequests(run) {
+  const list = () => run({action:'read'})
+  async function send(action, number, extra = {}) {
+    const {status, revision, stamp} = await list()
+    assert.equal(status,'ready')
+    return run({action, number, stamp, revision, ...extra})
+  }
+  return {list, send}
+}
+
+function chooseSlot(page, id) {
+  const index = page.model.items.findIndex(item => item.id === id)
+  assert.ok(index >= 0, 'Missing action ' + id)
+  const press = name => page.handle({type:'ui', key:{name}})
+  press('home')
+  for (let i=0; i<index; i++) press('down')
+  return press('return')
+}
+
+test('v2 four named slots, locks and independent confirmations use only the private page', async t => {
+  const lock = slotFixture(t)
+  const writer = saveWriterV2(lock, {positions})
+  await commit(writer,1)
+  const {run} = slotServiceV2({lock, writer, positions})
+  const {send,list} = slotRequests(run)
+  const initial = ownedIndexesV2(lock).current
+  for (const number of [1,2,3,4]) {
+    const shot = moment(10 + number)
+    assert.equal((await send('save', number, {snapshot:shot})).status,'committed')
+    shot.payloads.frame.fill(0)
+    assert.equal((await send('rename', number, {name:'  Bay ' + number + '  '})).status,'committed')
+    assert.equal((await send('lock', number)).status,'committed')
+  }
+  const full = ownedIndexesV2(lock).current
+  assert.deepEqual(indexV2Codec.decode(indexV2Codec.encode(full), game),full)
+  assert.throws(() => indexV2Codec.encode({...full,slots:full.slots.slice(0,3)}))
+  assert.throws(() => indexV2Codec.encode({...full,slots:[...full.slots,null]}))
+  assert.deepEqual(full.automatic,initial.automatic)
+  assert.deepEqual(full.histories,initial.histories)
+  for (const {number,locked,name,frame} of (await list()).slots) {
+    assert.equal(locked,true)
+    assert.equal(name,'Bay ' + number)
+    assert.deepEqual(frame,moment(10 + number).payloads.frame)
+    assert.deepEqual(positions.read(lock.dir,full,number).payloads,moment(10 + number).payloads)
+  }
+  for (const number of [0,5,4.5,'4','undo','automatic',undefined]) {
+    assert.equal((await send('rename',number,{name:'bad'})).status,'unavailable')
+    assert.equal((await send('load',number,{confirmed:'load'})).status,'unavailable')
+  }
+  for (const number of [0,5,4.5,'4']) assert.throws(() => positions.read(lock.dir,full,number),RangeError)
+  for (const name of ['x\u001b','\u202e','🌊'.repeat(33),'\ud800',null])
+    assert.equal((await send('rename',4,{name})).status,'unavailable')
+  for (const action of ['replace','delete'])
+    assert.equal((await send(action,4,{confirmed:action,snapshot:moment(91)})).status,'locked')
+  assert.equal((await send('unlock',4,{confirmed:'replace'})).status,'confirm')
+  assert.deepEqual(ownedIndexesV2(lock).current,full)
+
+  const play = {info:{snapshots:true},slots:request => run({...request,
+    snapshot:request.action === 'replace' ? moment(33) : undefined})}
+  const owner = navigation({context:() => ({play}), pages:{slotsMenu:candidateSlotsMenu}})
+  let page = await owner.route({kind:'slots'})
+  assert.match(page.model.warning,/four slots are locked.*Unlock/)
+  assert.deepEqual(page.model.items.map(item => item.id),[1,2,3,4,'auto'])
+  const locked = chooseSlot(page,4)
+  assert.deepEqual(locked.model.items.map(item => item.id),['load','rename','unlock'])
+  const decision = chooseSlot(locked,'unlock')
+  assert.equal(decision.model.selected,0)
+  page = await chooseSlot(decision,'accept')
+  assert.deepEqual(ownedIndexesV2(lock).current.slots[3],{...full.slots[3], locked:false})
+  for (const action of ['replace','delete','load']) {
+    const confirm = chooseSlot(chooseSlot(page,4),action)
+    assert.equal(confirm.model.items[confirm.model.selected].id,'cancel')
+    assert.ok(layout(confirm.model,{columns:64,rows:20}).accepts)
+    page = await chooseSlot(confirm,'cancel')
+  }
+  const before = ownedIndexesV2(lock).current
+  for (const action of ['replace','delete'])
+    assert.equal((await send(action,4,{confirmed:'unlock'})).status,'confirm')
+  assert.equal((await send('replace',4,{confirmed:'replace',snapshot:savedMoment(expectedBuild,2,
+    {clock:true,badMemory:true})})).status,'unavailable')
+  assert.deepEqual(ownedIndexesV2(lock).current,before)
+  page = await owner.route({kind:'slots'})
+  const stale = chooseSlot(chooseSlot(page,4),'delete')
+  page = await chooseSlot(chooseSlot(chooseSlot(page,4),'replace'),'accept')
+  const after = ownedIndexesV2(lock).current
+  assert.equal(after.slots[3].name,'Bay 4')
+  assert.deepEqual(positions.read(lock.dir,after,4).payloads,moment(33).payloads)
+  assert.match((await chooseSlot(stale,'accept')).model.warning,/changed/)
+  assert.deepEqual(ownedIndexesV2(lock).current,after)
+  page = await owner.route({kind:'slots'})
+  await chooseSlot(chooseSlot(chooseSlot(page,4),'delete'),'accept')
+  assert.deepEqual(ownedIndexesV2(lock).current.slots,[...full.slots.slice(0,3),null])
+  assert.equal((await commit(writer,42)).outcome,'committed')
+})
+
+test('v2 Slot 4 stays writable beside isolated damage and stale same-revision edits fail', async t => {
+  const {lock, slot, folder, current} = await isolatedSlot(t)
+  const evidence = snapshot(folder)
+  const writer = saveWriterV2(lock,{positions})
+  const {run} = slotServiceV2({lock,writer,positions})
+  const {send,list} = slotRequests(run)
+  for (const action of ['unlock','delete','replace','load'])
+    assert.equal((await send(action,2,{confirmed:action})).status,'unavailable')
+  assert.equal((await send('save',4,{snapshot:moment(4)})).status,'committed')
+  const page = await candidateSlotsMenu({support:{enabled:true}, slots:run},
+    {recover:request => recoverSlotV2(lock,positions,request)})
+  assert.equal(page.model.items[1].action,'Recover')
+  assert.equal(chooseSlot(page,2).model.title,'Recover Slot 2')
+  assert.deepEqual(current().slots[1],slot)
+  assert.deepEqual(snapshot(folder),evidence)
+  const {stamp,revision} = await list()
+  const index = current()
+  index.slots[3].name = 'Changed'
+  fs.writeFileSync(join(lock.dir,'game.json'),indexV2Codec.encode(index))
+  assert.equal((await run({action:'delete',confirmed:'delete',number:4,revision,stamp})).status,'stale')
+  assert.deepEqual(current(),index)
+})
+
+test('v2 a failed edit barrier drains on retry without performing the abandoned edit',async t => {
+  const lock = slotFixture(t)
+  await commit(saveWriterV2(lock,{positions}),1)
+  const before = ownedIndexesV2(lock)
+  let attempts = 0
+  const writer = saveWriterV2(lock,{positions,schedule:async () => {
+    if (++attempts < 3) throw Error('offline')
+  }})
+  const {run} = slotServiceV2({lock,writer,positions})
+  const {send} = slotRequests(run)
+  assert.equal((await send('save',4,{snapshot:moment(4)})).status,'uncertain')
+  assert.equal((await run({action:'retry'})).status,'uncertain')
+  assert.equal((await run({action:'retry'})).status,'unavailable')
+  assert.deepEqual(ownedIndexesV2(lock),before)
+  assert.equal((await send('save',4,{snapshot:moment(5)})).status,'committed')
+  assert.deepEqual(positions.read(lock.dir,ownedIndexesV2(lock).current,4).payloads,moment(5).payloads)
+})
+
+test('v2 slot edit retries sync and writer reopen without staging a second save', async t => {
+  const lock = slotFixture(t)
+  const writer = saveWriterV2(lock,{positions})
+  await commit(writer,1)
+  const service = slotServiceV2({lock,writer,positions})
+  const {send} = slotRequests(service.run)
+  const rename = fs.renameSync
+  const cut = t.mock.method(fs,'renameSync',(from,to) => {
+    rename(from,to)
+    if (to === join(lock.dir,'game.json')) throw Error('lost publication')
+  })
+  try { assert.equal((await send('save',4,{snapshot:moment(77)})).status,'uncertain') }
+  finally { cut.mock.restore() }
+  const retry = () => service.run({action:'retry'})
+  assert.equal((await service.run({action:'read'})).status,'uncertain')
+  const fault = t.mock.method(writer,'resumeBranch',() => { throw Error('lost reopen') })
+  try { assert.equal((await retry()).status,'uncertain') }
+  finally { fault.mock.restore() }
+  const decided = ownedIndexesV2(lock).current
+  assert.equal((await retry()).status,'committed')
+  assert.equal(service.pending(),false)
+  assert.equal(writer.status().branch,1)
+  assert.deepEqual(ownedIndexesV2(lock).current,decided)
+  assert.deepEqual(positions.read(lock.dir,decided,4).payloads,moment(77).payloads)
+  assert.equal((await commit(writer,78,'detach')).outcome,'committed')
+})
+
+test('v2 upgrades a locked Slot 4 or Undo Load only after a matching trial', async t => {
+  const newer = positionReader(candidateBuild)
+  const systems = {prepareBoundary:() => ({profile:gbaSave, descriptor:{defaultBuild:candidateBuild},
+    identity:boundaryIdentity(game,candidateBuild)})}
+  for (const operation of ['load','undo']) {
+    const lock = slotFixture(t)
+    await commit(saveWriterV2(lock,{positions}),1)
+    const current = () => ownedIndexesV2(lock).current
+    const first = current()
+    const stage = n => {
+      const saved = moment(n)
+      saved.payloads.clock[4] = n
+      return prepareGenerationV2(saved,false,game,positions)(lock)
+    }
+    const slot = {ref:stage(4), name:'Earlier', locked:true}
+    const index = publishIndexV2(lock,first,{...first, revision:2, undo:stage(5), preReset:first.automatic.ref,
+      slots:[null,null,null,slot]})
+    const number = operation === 'load' ? 4 : undefined
+    const target = newer.read(lock.dir,index,number ?? 'undo')
+    const original = generationSnapshot(target,target.ref)
+    // Distinguish the destination serialization from a relabeled copy of the old state.
+    const state = Buffer.from(original.payloads.state)
+    state[0x1000] ^= 1
+    const upgraded = sealSnapshot({...original,build:candidateBuild,payloads:{...original.payloads,state}})
+    const writer = saveWriterV2(lock,{positions:newer})
+    const submit = (kind,snapshot) => {
+      const state = writer.status()
+      return writer.submit({...state,kind,snapshot,sequence:state.sequence+1})
+    }
+    await submit('autosave',savedMoment(candidateBuild,7,{clock:true}))
+    for (const stale of [true,false]) {
+      const calls = [], pictures = []
+      const verify = trialService(({ticket,input}) => {
+        calls.push([ticket.kind,input.hashes])
+        const upgrade = ticket.kind === 'upgrade'
+        if (upgrade && stale) ticket.operation = 'previous'
+        return {ticket,result:{verified:true,restored:checksum(input.payloads.state),
+          snapshot:upgrade ? upgraded : input}}
+      },writer.status().session,() => writer.status().branch,systems)
+      const slots = slotServiceV2({lock,writer,positions:newer,verify})
+      const list = await slots.run({action:'read'})
+      assert.equal(list.slots[3].requiresUpgrade,true)
+      assert.equal(list.undo.requiresUpgrade,true)
+      const {revision,stamp} = list
+      const request = {action:operation,number,revision,stamp,confirmed:operation}
+      assert.equal((await slots.run(request)).status,'prepared')
+      const live = savedMoment(candidateBuild,stale ? 8 : 9,{clock:true})
+      const {frameNumber,activeMs,hashes} = sealSnapshot({...live,game})
+      await submit('manual',live)
+      const base = current()
+      for (const pin of ['slots','undo','preReset']) assert.deepEqual(base[pin],index[pin])
+      const barrier = await submit('barrier')
+      const change = transitionServiceV2(lock,writer,newer,{
+        aspect:3/2, prepare:slots.prepare,
+        present(picture) {
+          pictures.push(picture)
+          const pending = {...picture,action:'frame',kind:'first',epoch:1,
+            paneRevision:1,geometry:1,sequence:1,ticket:1}
+          return {pending,receipt:memoryPaint(pending)}
+        }
+      })
+      change.freeze()
+      const result = await change.run({...barrier,operation,id:(stale ? 'a' : 'b').repeat(32),
+        input:{stamp,frameNumber,activeMs,hashes}})
+      assert.deepEqual(calls,[['source',hashes],['upgrade',original.hashes]])
+      assert.deepEqual(readGeneration(lock,target.ref),{manifest:target.manifest,payloads:target.payloads})
+      assert.deepEqual(readGeneration(lock,base.automatic.ref).payloads,live.payloads)
+      if (stale) {
+        assert.equal(result.outcome,'rolled-back')
+        assert.deepEqual(pictures,[])
+        assert.deepEqual(result.position.snapshot.payloads,live.payloads)
+        assert.deepEqual(current(),base)
+        continue
+      }
+      assert.equal(result.outcome,'completed')
+      assert.equal(pictures.length,1)
+      assert.deepEqual(pictures[0].ref,result.ref)
+      assert.deepEqual(Buffer.from(pictures[0].frame.pixels.buffer),original.payloads.frame)
+      assert.deepEqual(result.position.snapshot,upgraded)
+      assert.equal(result.manifest.parent,target.ref.id)
+      for (const field of ['frameNumber','activeMs','capturedAt'])
+        assert.equal(result.manifest[field],target.manifest[field])
+      const next = checkpointIndex(base,candidateBuild,result.ref)
+      next.undo = operation === 'load' ? base.automatic.ref : null
+      assert.deepEqual(ownedIndexesV2(lock),{current:next,previous:base})
+    }
+  }
+})
+
+// Use the real message boundary, writer, native readback and receipt
+// verifier. The clock and terminal sink are controlled by the test.
+async function slotRunner(t, root, rom, candidate = false) {
+  const identity = {system:'gba', digest:checksum(rom)}
+  const systems = candidate ? createRegistry([loadCandidateAdapter().descriptor]) : undefined
+  const clock = {civilTime:() => 1800000000000}
+  const open = () => candidate ? openCandidateAdapter(boundaryIdentity(identity,candidateBuild),rom,clock)
+    : mgba.open(rom,clock)
+  const {port1,port2} = new MessageChannel()
+  port1.once('close',() => port1.emit('exit',0))
+  port1.terminate = () => port1.close()
+  let player = open(), frameNumber = 0, lock
+  const events = [], pictures = [], faults = {}
+  const saves = await checkpointService(player,{root,game:identity,session:'manual',
+    trials:{
+      close() {},
+      run({ticket,input}) {
+        events.push(ticket.kind)
+        const reply = restoreTrial(open(),ticket,input)
+        if (faults.trial === ticket.kind) reply.result.snapshot.payloads.clock[4] ^= 1
+        return reply
+      }
+    },
+    launch(options) {
+      void runStorageWorkerV2(port2,options,systems,undefined,undefined,context => {
+        lock = context.lock
+        return slotServiceV2(context)
+      })
+      return port1
+    }})
+  async function close() {
+    player?.close()
+    player = undefined
+    await saves.close({abandon:true})
+  }
+  t.after(close)
+  const resume = saves.takeResume()
+  if (resume) {
+    player.restore(resume.snapshot)
+    frameNumber = resume.frameNumber
+  }
+  function advance(count, keys = []) {
+    for (let i=0; i<count; i++) player.step(keys)
+    frameNumber += count
+    return player.capture()
+  }
+  const current = () => ownedIndexesV2(lock).current
+  const timing = () => ({paused:true,frameNumber,activeMs:frameNumber * 17})
+  const run = slotCommandsV2(saves,{
+    rom, paused:() => ({player,timing:timing()}),
+    park() { events.push('park'); player.close(); player = undefined },
+    reopen(position) {
+      events.push('open')
+      if (faults.open) throw Error('reopen')
+      player = open()
+      player.restore(position.snapshot)
+      frameNumber = position.frameNumber
+      return player
+    },
+    present(picture) {
+      events.push('paint')
+      pictures.push({frameNumber:picture.frameNumber, frame:Buffer.from(picture.frame.pixels.buffer),
+        before:classifyIndexesV2(lock).current.index})
+      const pending = {...picture, action:'frame', kind:'first', epoch:1,
+        paneRevision:1, geometry:1, sequence:1, ticket:1}
+      const receipt = memoryPaint(pending)
+      if (faults.paint) receipt.branch = 'stale'
+      return {pending,receipt}
+    }
+  })
+  return {...slotRequests(run), run, saves, advance, close, current, lock, faults, events, pictures,
+    automatic:() => saves.automatic(timing(),true),
+    position:target => positionReader(candidate ? candidateBuild : expectedBuild).read(lock.dir,current(),target)}
+}
+
+function assertReopened(actual,expected) {
+  for (const part of ['frame','battery','clock'])
+    assert.deepEqual(actual.payloads[part],expected.payloads[part],part)
+}
+
+test('v2 loads a prior mGBA build through the paused worker and preserves the locked source',async t => {
+  const {dir} = storageFixture(t)
+  const rom = clockRom()
+  const original = await slotRunner(t,dir,rom)
+  const saved = original.advance(6)
+  await original.automatic()
+  assert.equal((await original.send('save',4,{name:'Crossing'})).status,'committed')
+  assert.equal((await original.send('lock',4)).status,'committed')
+  const slot = original.current().slots[3]
+  await original.close()
+  const upgraded = await slotRunner(t,dir,rom,true)
+  upgraded.advance(32,['a'])
+  await upgraded.automatic()
+  const previous = upgraded.advance(5,['b','select'])
+  const result = await upgraded.send('load',4,{confirmed:'load'})
+  assert.deepEqual(upgraded.events,['park','source','upgrade','paint','open'])
+  assert.equal(result.status,'completed')
+  assert.deepEqual(upgraded.current().slots[3],slot)
+  assert.deepEqual(upgraded.position(4).manifest.build,expectedBuild)
+  assert.deepEqual(upgraded.position().manifest.build,candidateBuild)
+  assert.equal(upgraded.position().manifest.parent,slot.ref.id)
+  assertReopened(upgraded.advance(0),saved)
+  assert.equal((await upgraded.send('undo',undefined,{confirmed:'undo'})).status,'completed')
+  assertReopened(upgraded.advance(0),previous)
+})
+
+test('v2 an unavailable core keeps the save locked until retry or a separate confirmed exit',async t => {
+  const {dir} = storageFixture(t)
+  const rom = clockRom()
+  const f = await slotRunner(t,dir,rom)
+  f.advance(4)
+  await f.automatic()
+  assert.equal((await f.send('save',4)).status,'committed')
+  assert.equal((await f.run({action:'exit',confirmed:'exit'})).status,'unavailable')
+  f.advance(3)
+  f.faults.open = true
+  assert.equal((await f.send('load',4,{confirmed:'load'})).status,'uncertain')
+  assert.equal((await f.run({action:'exit'})).status,'unavailable')
+  const game = f.current().game
+  const page = await candidateSlotsMenu({support:{enabled:true},slots:f.run})
+  const prompt = chooseSlot(page,'exit')
+  assert.equal(prompt.model.selected,0)
+  const again = await chooseSlot(prompt,'cancel')
+  assert.throws(() => lockGame(game,dir),{code:'EBUSY'})
+  const exit = await chooseSlot(chooseSlot(again,'exit'),'accept')
+  assert.equal(exit.kind,'discarded')
+  const reopened = await slotRunner(t,dir,rom)
+  assert.equal(reopened.position().manifest.frameNumber,4)
+  assert.equal(reopened.position('undo').manifest.frameNumber,7)
+})
+
+test('v2 reloads an active Slot 4 and undoes the exact intervening frame after autosaves and restart',
+  {timeout:30000},async t => {
+    const {dir} = storageFixture(t)
+    const rom = clockRom()
+    const first = await slotRunner(t,dir,rom)
+    const saved = first.advance(6)
+    await first.automatic()
+    assert.equal((await first.send('save',4,{name:'North'})).status,'committed')
+    assert.equal((await first.send('lock',4)).status,'committed')
+    const slot = first.current().slots[3]
+    first.advance(32,['a'])
+    await first.automatic()
+    const frozen = first.advance(5,['b','select'])
+    assert.equal(frozen.payloads.battery[65536],0xa5)
+    const load = () => first.send('load',4,{confirmed:'load'})
+    assert.equal((await load()).status,'completed')
+    assert.deepEqual(first.events,['park','source','load','paint','open'])
+    assert.deepEqual(first.pictures[0].frame,saved.payloads.frame)
+    assert.equal(first.pictures[0].frameNumber,6)
+    assert.equal(first.pictures[0].before.undo,null)
+    assert.deepEqual(first.pictures[0].before.automatic.ref,first.current().undo)
+    assert.deepEqual(first.current().automatic.ref,slot.ref)
+    assert.deepEqual(first.position('undo').payloads,frozen.payloads)
+    assertReopened(first.advance(0),saved)
+
+    // Keep the slot active, but advance the live core between saves.
+    first.advance(32,['a'])
+    const left = first.advance(7,['b','select'])
+    const oldUndo = first.current().undo
+    assert.equal((await load()).status,'completed')
+    const undo = first.current().undo
+    assert.notDeepEqual(undo,oldUndo)
+    assert.deepEqual(first.pictures[1].before.undo,oldUndo)
+    assert.deepEqual(first.position('undo').payloads,left.payloads)
+    assert.deepEqual(first.current().automatic.ref,slot.ref)
+    for (let n=0; n<3; n++) {
+      first.advance(3)
+      await first.automatic()
+    }
+    await first.close()
+
+    const second = await slotRunner(t,dir,rom)
+    assert.deepEqual(second.current().undo,undo)
+    assert.deepEqual(second.current().slots[3],slot)
+    const recent = second.advance(4)
+    assert.equal((await second.send('undo',undefined,{confirmed:'undo'})).status,'completed')
+    assert.deepEqual(second.events,['park','source','undo','paint','open'])
+    assert.deepEqual(second.pictures[0].frame,left.payloads.frame)
+    assert.equal(second.pictures[0].frameNumber,45)
+    assert.deepEqual(second.current().automatic.ref,undo)
+    assert.equal(second.current().undo,null)
+    assert.deepEqual(second.position().payloads,left.payloads)
+    assert.deepEqual(readGeneration(second.lock,second.current().fallback.ref).payloads,recent.payloads)
+    assertReopened(second.advance(0),left)
+    assert.equal((await second.send('undo',undefined,{confirmed:'undo'})).status,'unavailable')
+  })
+
+test('v2 failed source, trial, first paint and undo preserve both positions and do not replay on retry',
+  {timeout:30000},async t => {
+    const {dir} = storageFixture(t)
+    const rom = clockRom()
+    const seed = await slotRunner(t,dir,rom)
+    seed.advance(6)
+    await seed.automatic()
+    await seed.send('save',4)
+    await seed.close()
+    const lock = lockGame({system:'gba',digest:checksum(rom)},dir)
+    try {
+      const base = ownedIndexesV2(lock).current
+      publishIndexV2(lock,base,{...base,revision:base.revision+1,preReset:base.automatic.ref})
+    } finally { lock.close() }
+    const f = await slotRunner(t,dir,rom)
+    f.advance(32,['a'])
+    const load = () => f.send('load',4,{confirmed:'load'})
+    assert.equal((await load()).status,'completed')
+    const {undo,slots,preReset} = f.current()
+    assert.ok(undo && preReset)
+    const frozen = f.advance(4,['b','select'])
+    const before = f.current()
+    const cut = t.mock.method(fs,'writeFileSync',() => { throw Error('disk full') })
+    try { assert.equal((await load()).status,'uncertain') }
+    finally { cut.mock.restore() }
+    assert.deepEqual(f.current(),before)
+    assert.equal((await f.run({action:'retry'})).status,'unavailable')
+    assert.equal(f.pictures.length,1)
+    assertReopened(f.advance(0),frozen)
+    for (const failure of ['source','load','undo','paint']) {
+      const operation = failure === 'undo' ? 'undo' : 'load'
+      f.faults.trial = failure
+      f.faults.paint = failure === 'paint'
+      const count = f.pictures.length
+      const live = f.advance(1)
+      const result = await f.send(operation,operation === 'load' ? 4 : undefined,{confirmed:operation})
+      assert.equal(result.status,'unavailable',failure)
+      assert.equal(f.pictures.length,count + Number(failure === 'paint'))
+      assert.deepEqual(f.current().undo,undo)
+      assert.deepEqual(f.current().slots,slots)
+      assert.deepEqual(f.current().preReset,preReset)
+      assert.deepEqual(f.position().payloads,live.payloads)
+      assertReopened(f.advance(0),live)
+    }
+    f.faults.paint = false
+    f.faults.open = true
+    assert.equal((await load()).status,'uncertain')
+    const decided = f.current()
+    const count = f.pictures.length
+    assert.equal((await f.run({action:'read'})).status,'uncertain')
+    assert.equal((await f.run({action:'retry'})).status,'uncertain')
+    f.faults.open = false
+    assert.equal((await f.run({action:'retry'})).status,'completed')
+    assert.equal(f.pictures.length,count)
+    assert.deepEqual(f.current(),decided)
+    assert.equal((await f.send('dismiss',undefined,{confirmed:'undo'})).status,'confirm')
+    assert.equal((await f.send('dismiss',undefined,{confirmed:'dismiss'})).status,'committed')
+    assert.deepEqual(f.current(),{...decided,revision:decided.revision+1,undo:null})
+  })
 
 function setup(t) {
   const {dir} = storageFixture(t)
@@ -615,7 +1132,7 @@ for (const phase of ['source', 'target']) {
 }
 
 import {slotService} from '../../../src/data/storage/slot-service.mjs'
-import {slotsMenu} from '../../../src/app/routes.mjs'
+import {navigation,slotsMenu} from '../../../src/app/routes.mjs'
 import {layout} from '../../../src/ui/layouts/layout.mjs'
 import {inputFocus} from '../../../src/ui/controls/focus.mjs'
 
