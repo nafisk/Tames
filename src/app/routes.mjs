@@ -52,7 +52,7 @@ export function playSession(game, {pane, now = () => performance.now(), videoFor
 // Only a live save failure may send a recover command to the player.
 // Offline recovery holds its own lock until the page leaves the stack.
 export async function recoveryMenu({root=home,entry,report,runner,back='library',inspectOnly=false,
-  open=recoveryOwner}={}) {
+  open=recoveryOwner,advice}={}) {
   let owner,info
   if (!runner && entry?.game && !['busy','no-history','missing-game','setup'].includes(report?.reason)) {
     try {
@@ -82,13 +82,13 @@ export async function recoveryMenu({root=home,entry,report,runner,back='library'
     status:() => runner.request('status')
   }
   return recoveryPage({entry, report, info, back, inspectOnly, close, live,
-    actions, pathField:choosePath})
+    actions, advice, pathField:choosePath})
 }
 
 // Pages produce actions. This router keeps the return destination,
 // last selected console/game, and pending launch across decisions.
 export function navigation({root = home, flags, context, open, changed, refresh, pages = libraryPages}) {
-  const {openMenu, repairFromMenu, consoleMenu, picker, addGameScreen, findGame, library} = pages
+  const {openMenu, repairFromMenu, consoleMenu, picker, addGameScreen, findGame, library, guidance} = pages
   let pending, choice, settings, repairBack, setupBack, owner
   const selection = selectionMemory(systems.map(row => row.id))
   const parent = () => context().play ? 'pause' : 'home'
@@ -129,7 +129,7 @@ export function navigation({root = home, flags, context, open, changed, refresh,
     await dispose()
     const {runner} = context()
     owner = await recoveryMenu({
-      root, entry, report, runner: live ? runner : undefined,
+      root, entry, report, advice:guidance?.recovery, runner: live ? runner : undefined,
       inspectOnly: !!runner && !live, back: entry ? 'library' : parent()
     })
     return owner
@@ -137,12 +137,16 @@ export function navigation({root = home, flags, context, open, changed, refresh,
   async function destination(result) {
     if (result.handle || result.runner) return result
     switch (result.screen) {
-      case 'library': return browse(result)
+      case 'library':
+        if (guidance && result.error) return route({kind:'library', warning:guidance.missing})
+        return browse(result)
       case 'settings-choice':
         choice = settingsChoice(result.settings, {back: context().play ? 'library' : 'home'})
         return choice
-      case 'repair': return repairMenu(repairBack = parent())
-      case 'setup': return checkSetup({...options(), back: setupBack = context().play ? 'pause' : 'home'})
+      case 'repair': return repairMenu(repairBack = parent(), guidance?.catalog)
+      case 'setup':
+        if (guidance) return guidance.launch(result.report, pending?.kind === 'play' ? 'library' : parent())
+        return checkSetup({...options(), back: setupBack = parent()})
       case 'locate': return findGame(result.entry, root)
       case 'home': return openMenu({kind:'home'}, options())
       case 'recovery': return recovery(result.entry, result.report)
@@ -160,6 +164,8 @@ export function navigation({root = home, flags, context, open, changed, refresh,
       return action
     }
     if (action.screen) return destination(action)
+    if (guidance && ['setup','retry-setup'].includes(action.kind))
+      return guidance.launch({}, from?.screen === 'library' ? 'library' : parent())
     switch (action.kind) {
       case 'pause': return play.pause()
       case 'console':
@@ -182,7 +188,7 @@ export function navigation({root = home, flags, context, open, changed, refresh,
         setupBack = from?.screen === 'settings' ? 'settings' : from?.screen === 'library' ? 'library' : parent()
         return checkSetup({...options(), back: setupBack})
       case 'home': return play ? play.pause() : openMenu({kind:'home'}, options())
-      case 'repair': return repairMenu(repairBack = from?.screen === 'library' ? 'library' : parent())
+      case 'repair': return repairMenu(repairBack = from?.screen === 'library' ? 'library' : parent(), guidance?.catalog)
       case 'repair-library': return destination(await repairFromMenu({...options(), back: repairBack}))
       case 'library':
       case 'search': {

@@ -19,6 +19,7 @@ import {addGameScreen as add} from '../ui/screens/add.mjs'
 import {reviewAdd} from '../ui/screens/import.mjs'
 import {picker as pick} from '../ui/screens/picker.mjs'
 import {checkSetup} from './preferences.mjs'
+import {menuGuidance} from '../ui/screens/setup.mjs'
 
 function choices(directory,adding) {
   const items = []
@@ -44,7 +45,7 @@ export function libraryActions({resolve = resolveLaunch, exists = existsSync, pe
   repairLibrary = repair, list = choices, inspect = inspectPath, previewSelection = preview,
   locate = locateGame, rows = browse, remove = removeGame, remember = rememberView,
   tagFor = previewTag, readPreview = loadPreview, inspectCore = inspectBuild,
-  reconcileHome = reconcileLibrary, setup = checkSetup, open = openVerified} = {}) {
+  reconcileHome = reconcileLibrary, setup = checkSetup, open = openVerified, guidance} = {}) {
   async function openMenu(request, options = {}) {
     const {root = home, inspect = inspectCore, reconcile = reconcileHome, runner, pane} = options
     let build
@@ -52,7 +53,7 @@ export function libraryActions({resolve = resolveLaunch, exists = existsSync, pe
     const destination = await resolve(request, {...options, root, inspect:available})
     if (destination.screen === 'setup' && !destination.error)
       return setup({...options, root, liveBuild:destination.report})
-    if (destination.screen === 'repair') return repairMenu()
+    if (destination.screen === 'repair' && !guidance) return repairMenu()
     if (!['home', 'library'].includes(destination.screen) || destination.error) return destination
     const library = destination.screen === 'library'
     let catalog, warning
@@ -62,17 +63,17 @@ export function libraryActions({resolve = resolveLaunch, exists = existsSync, pe
       if (!runner && exists(root) && (await available()).status === 'ready') {
         const results = await reconcile(root)
         if (results.some(row => row.status === 'recover' || row.status === 'invalid-pointer'))
-          warning = 'Some older saves need recovery. The originals are still available.'
+          warning = guidance?.review ?? 'Some older saves need recovery. The originals are still available.'
       }
       catalog = peekCatalog(root)
     } catch {
       try {
         catalog = peekCatalog(root)
-        warning = 'Could not check older saves. Open Settings → Check setup.'
-      } catch { warning = 'Library unavailable. Repair the library or open a game by path.' }
+        warning = guidance?.older ?? 'Could not check older saves. Open Settings → Check setup.'
+      } catch { warning = guidance?.catalog ?? 'Library unavailable. Repair the library or open a game by path.' }
     }
     if (library) {
-      if (!catalog) return repairMenu('home', 'Library unavailable. Check the saved copies.')
+      if (!catalog) return repairMenu('home', guidance?.catalog ?? 'Library unavailable. Check the saved copies.')
       return {screen:'library', catalog, warning}
     }
     return homeMenu({damaged:!catalog, warning, art:['kitty', 'sixel'].includes(pane?.protocol)})
@@ -84,8 +85,9 @@ export function libraryActions({resolve = resolveLaunch, exists = existsSync, pe
     try {
       await repairLibrary(root)
       return await openMenu({kind:back === 'library' ? 'library' : 'home'}, {root, ...options})
-    } catch {
-      return repairMenu(back, 'No verified library copy could be installed. Your games are unchanged.')
+    } catch (error) {
+      return repairMenu(back, guidance?.repair(error?.code) ??
+        'No verified library copy could be installed. Your games are unchanged.')
     }
   }
 
@@ -120,7 +122,9 @@ export function libraryActions({resolve = resolveLaunch, exists = existsSync, pe
       async onLocate(path) {
         const result = await locate(root, entry.game, path)
         if (result.status === 'located') return {kind:'library', selected:gameKey(entry.game)}
-        if (result.status !== 'mismatch') return {kind:'setup'}
+        if (result.status !== 'mismatch') return guidance
+          ? {kind:'library', selected:gameKey(entry.game), warning:guidance.emulator('unsupported')}
+          : {kind:'setup'}
         const {system} = entry.game
         return differentGame(() => reviewAdd(previewSelection(path, '"' + path + '"', root, {system, copy:true}), system))
       }
@@ -129,8 +133,17 @@ export function libraryActions({resolve = resolveLaunch, exists = existsSync, pe
 
   async function library({root = home, inspect = inspectCore, read = readPreview, build,
     available, runner, catalog, ...options} = {}) {
-    available ??= !!runner || (await inspect()).status === 'ready'
+    let status
+    if (available == null && !runner) {
+      try { status = (await inspect()).status }
+      catch (error) {
+        if (!guidance) throw error
+        status = 'failed'
+      }
+    }
+    available ??= !!runner || status === 'ready'
     return showLibrary({...options, catalog:catalog ?? peekCatalog(root),
+      unavailable:guidance?.emulator(available ? 'unsupported' : status),
       rows:(data, view) => rows(data, {...view, includeStarters:true, root}),
       tagFor:row => tagFor(root, row, build),
       read:(row, tag, signal) => read({root, row, available, build, tag}, signal),
@@ -142,3 +155,15 @@ export function libraryActions({resolve = resolveLaunch, exists = existsSync, pe
 }
 
 export const libraryPages = libraryActions()
+
+// Only the private composition supplies the candidate settings owner.
+export function candidatePages({settingsMenu:openSettings, ...services}) {
+  if (typeof openSettings !== 'function') throw TypeError('Supply a settings page.')
+  const pages = libraryActions({...services, guidance:menuGuidance,
+    setup:({liveBuild = {}}) => menuGuidance.launch(liveBuild)})
+  return {...pages, guidance:menuGuidance,
+    async settingsMenu(options) {
+      try { return await openSettings(options) }
+      catch { return menuGuidance.settings(options.back) }
+    }}
+}

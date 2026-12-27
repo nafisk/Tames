@@ -91,6 +91,8 @@ export function library(options) {
       if (closed || mine !== token) return
       if (tag !== tagFor(row)) return request()
       preview = result ?? {action:'Recover'}
+      if (preview.action === 'Check setup' && options.unavailable)
+        preview = {action:'Unavailable', blocked:true}
       // Repainting an identical row would block the next key until the
       // view acknowledged a frame the player has already seen.
       if (preview.frame || preview.action !== initialAction(row)) changed()
@@ -125,6 +127,10 @@ export function library(options) {
     await ready
     if (mine !== token || closed || !preview) return
     const {action} = preview
+    if (preview.blocked) {
+      preview.details = true
+      return paint
+    }
     await remember()
     if (mine !== token || closed) return
     if (action === 'Locate') return locate(row)
@@ -200,7 +206,7 @@ export function library(options) {
       aside = {art:'cartGBA', label:'Copy a local .gba file'}
     } else if (row) {
       const origin = row.builtin ? 'Included' : 'Imported'
-      const caption = frame
+      const caption = preview?.blocked ? 'Emulator unavailable · ' + origin : frame
         ? 'Played ' + formatPlayTime(frame.activeMs) + ' · ' + origin
         : preview?.action === 'Recover' ? 'Needs recovery · ' + origin
         : preview?.action === 'Locate' ? 'File missing · ' + origin
@@ -211,7 +217,7 @@ export function library(options) {
     }
 
     const n = list.rows.length
-    const enterAction = addFocused ? 'Add' : (preview?.action ?? initialAction(row))
+    const enterAction = addFocused ? 'Add' : preview?.blocked ? 'Details' : (preview?.action ?? initialAction(row))
     const footer = field
       ? (n > 0
           ? [{key:'↑ ↓', label:'Move'}, {key:'Enter', label:enterAction}, {key:'Esc', label:'Clear'}]
@@ -233,7 +239,7 @@ export function library(options) {
       kickerRight: field ? (n + ' match' + (n === 1 ? '' : 'es')) : (n + ' game' + (n === 1 ? '' : 's')),
       leftWidth: 42,
       centerLeft: !field && n <= 6,
-      warning,
+      warning: preview?.details && options.unavailable ? options.unavailable : warning,
       notice,
       subtitle: field && !n ? 'No matching games' : undefined,
       field: field?.cursor,

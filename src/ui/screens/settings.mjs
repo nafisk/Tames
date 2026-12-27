@@ -121,7 +121,7 @@ export async function settingsMenu({playing, frame, access, previewFor, legacy, 
       items.push({id, label, groupBreak:groupStarts.has(id), ...formatField(id, value)})
     }
     items.push({id:'controls', label:'Controls', groupBreak:true, action:'↵'})
-    items.push({id:'setup', label:'Check setup', action:'↵'})
+    if (!project) items.push({id:'setup', label:'Check setup', action:'↵'})
     if (!project) items.push({id:'reload', label:'Reload settings'})
     for (const name of new Set(report.errors.map(error => error.scope)))
       items.push({id:'reset-' + name, label:'Back up and reset ' + scopeLabel(name)})
