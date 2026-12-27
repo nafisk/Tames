@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import {menuDevice, menuFeedback, menuStream, menuTiming, warmMenuAudio} from '../../src/app/menu-audio.mjs'
 import {loadCandidateAudio} from '../../src/systems/audio.mjs'
 import {runApplication} from '../../src/app/application.mjs'
+import {launchPagesV2} from '../../src/app/library.mjs'
+import {menuBuildStatus} from '../../src/app/probe.mjs'
 import {openRunner} from '../fixtures/legacy-runner.mjs'
 import {homeMenu} from '../../src/ui/screens/home.mjs'
 import {consoleMenu} from '../../src/ui/screens/console.mjs'
@@ -14,6 +16,64 @@ import {keypadRom} from '../fixtures/keypad.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
 
 const key = (name, owner='menu') => ({type:'ui', owner, key:{name}})
+
+test('Home paints while the console probe runs and selection reuses it without delaying the cue', async t => {
+  const {dir:root} = storageFixture(t)
+  const probe = Promise.withResolvers(), calls = []
+  const pages = launchPagesV2({settingsMenu:() => assert.fail(), inspectCore:({system}) => {
+    calls.push(system)
+    return probe.promise
+  }})
+  const home = await pages.openMenu({kind:'home'}, {root})
+  assert.equal(home.screen,'home')
+  assert.deepEqual(calls,['gba'])
+  probe.resolve({status:'ready'})
+  const sounds = []
+  const feedback = menuFeedback({root,open:()=>({play:(...event)=>sounds.push(event),cancel(){},close(){}})})
+  feedback.update(home,null,true)
+  const command = key('return')
+  const cue = feedback.begin(home,command,42)
+  const picker = await pages.consoleMenu({root})
+  cue(await home.handle(command),picker)
+  assert.deepEqual(sounds,[['accept',60,42]])
+  assert.equal(picker.model.items[0].disabled,false)
+  assert.deepEqual(calls,['gba'])
+  await pages.resolve({kind:'demo',demo:'stripe-v1'},{root})
+  assert.deepEqual(calls,['gba','gba'])
+  await feedback.close()
+})
+
+test('changed bridges, failed probes and missing files cannot reuse a successful menu hint', async () => {
+  let stamp = 'first', count = 0
+  const status = menuBuildStatus(() => {
+    if (++count === 2) throw Error('failed probe')
+    return {status:'ready'}
+  },() => stamp)
+  const request = {system:'gba'}
+  await Promise.all([status(request),status(request)])
+  assert.equal(count,1)
+  stamp = 'second'
+  assert.equal((await status(request)).status,'failed')
+  assert.equal((await status(request)).status,'ready')
+  stamp = undefined
+  await status(request)
+  await status(request)
+  assert.equal(count,5)
+})
+
+test('a failed warmup from an older build cannot evict its replacement', async () => {
+  const first = Promise.withResolvers()
+  let stamp = 1, calls = 0
+  const status = menuBuildStatus(() => ++calls === 1 ? first.promise : {status:'ready'},() => stamp)
+  const request = {system:'gba'}
+  const old = status(request)
+  stamp++
+  assert.equal((await status(request)).status,'ready')
+  first.resolve({status:'missing'})
+  await old
+  assert.equal((await status(request)).status,'ready')
+  assert.equal(calls,2)
+})
 
 test('the controller cues committed menu actions and drops no-ops and failed routes', {timeout:5000}, async t => {
   const {dir:root} = storageFixture(t)

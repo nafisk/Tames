@@ -12,7 +12,7 @@ import {pastedPath} from '../data/library/import.mjs'
 import {loadPreview, previewSelection as preview, previewTag, previewServiceV2} from '../data/preview.mjs'
 import {repairLibrary as repair} from '../data/launch.mjs'
 import {resolveLaunch,resolveLaunchV2} from './launch.mjs'
-import {inspectBuild,inspectCandidateBuild} from './probe.mjs'
+import {inspectBuild,inspectCandidateBuild,menuBuildStatus} from './probe.mjs'
 import {registry,systems} from '../systems/registry.mjs'
 import {reconcileLibrary,withCatalogWriter} from './reconcile.mjs'
 import {openVerified} from './controller.mjs'
@@ -219,12 +219,17 @@ export function candidatePages({settingsMenu:openSettings, positions, systems = 
 // while deciding what to show in a v2 menu.
 export function launchPagesV2({systems = registry, inspectCore = inspectCandidateBuild, ...services}) {
   const resolve = (request,options) => resolveLaunchV2(request,{systems,inspect:inspectCore,...options})
-  const pages = candidatePages({...services,systems,resolve,inspectCore,peekCatalog:root => previewCatalogV2(root,{registry:systems})})
+  const inspectMenu = menuBuildStatus(inspectCore)
+  const pages = candidatePages({...services,systems,resolve,inspectCore:inspectMenu,peekCatalog:root => previewCatalogV2(root,{registry:systems})})
   async function openMenu(request,{root = home,pane,rememberConsole = true} = {}) {
     const result = await resolve(request,{root})
-    if (result.screen === 'home') return homeMenu({damaged:result.damaged,
-      warning:result.damaged ? pages.guidance.catalog : undefined,
-      art:['kitty','sixel'].includes(pane?.protocol)},homeShortcuts)
+    if (result.screen === 'home') {
+      // Start the slow child probe alongside first paint, before the selection key.
+      for (const system of systems.ids) void inspectMenu({system})
+      return homeMenu({damaged:result.damaged,
+        warning:result.damaged ? pages.guidance.catalog : undefined,
+        art:['kitty','sixel'].includes(pane?.protocol)},homeShortcuts)
+    }
     if (result.screen === 'setup') return pages.guidance.launch(result.report)
     if (result.screen !== 'library' || result.error) return result
     const {system,catalog} = result
@@ -278,7 +283,7 @@ export function launchPagesV2({systems = registry, inspectCore = inspectCandidat
     async library(options) {
       const {root,system} = options
       let status
-      try { status = (await inspectCore({system})).status }
+      try { status = (await inspectMenu({system})).status }
       catch { status = 'failed' }
       if (status !== 'ready') return pages.consoleMenu({...options,selectedSystem:system})
       return candidateLibrary({...options,systems,
