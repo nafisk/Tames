@@ -30,10 +30,11 @@ export function menuTiming(events) {
 
 // One producer in the controller process. The game runs in its own process
 // and never shares this library's device, playhead or cancellation sequence.
-export function menuStream({functions: audio, lib}, {offline = false, trace} = {}) {
+export function menuStream({functions: audio, lib}, {offline = false, trace, nextSequence} = {}) {
   const times = new Float64Array(2)
   const bytes = Buffer.from(times.buffer)
   let sequence = 0, current, closed = false
+  const next = nextSequence ?? (() => ++sequence)
 
   function finish(reason) {
     if (!current) return
@@ -63,7 +64,7 @@ export function menuStream({functions: audio, lib}, {offline = false, trace} = {
   function cancel() {
     if (closed) return
     finish('cancelled')
-    audio.sound_menu_command(++sequence, 0, 0)
+    audio.sound_menu_command(next(), 0, 0)
   }
   function play(cue, volume = 60, accepted = performance.now()) {
     const id = cues.indexOf(cue) + 1
@@ -73,11 +74,13 @@ export function menuStream({functions: audio, lib}, {offline = false, trace} = {
     // Map the device clock to the controller clock at submission, retaining
     // the accepted key time so worker dispatch counts toward onset.
     const offset = trace ? performance.now() - audio.sound_menu_now() : 0
-    if (audio.sound_menu_command(++sequence, id, volume)) return false
-    current = {sequence, cue, accepted, offset}
+    const ticket = next()
+    if (audio.sound_menu_command(ticket, id, volume)) return false
+    current = {sequence:ticket, cue, accepted, offset}
     return true
   }
-  return {play, cancel, close, finish: () => finish('missing')}
+  return {play, cancel, close, changed: () => !closed && !!audio.sound_device_changed(),
+    finish: () => finish('missing')}
 }
 
 // Device initialization can block. Returning the owner immediately keeps
@@ -85,10 +88,11 @@ export function menuStream({functions: audio, lib}, {offline = false, trace} = {
 export function warmMenuAudio({offline = false, trace} = {}) {
   const worker = new Worker(new URL(import.meta.url), {workerData:{menuAudio:true, offline, measure:!!trace}})
   const ready = Promise.withResolvers(), done = Promise.withResolvers()
-  let active = false, closing = false
+  let active = false, closing = false, generation
   worker.on('message', message => {
     if (message.event) return trace?.(message.event)
     active = !closing && message.ready
+    generation = message.generation
     ready.resolve(active)
   })
   worker.on('error', () => { active = false; ready.resolve(false) })
@@ -97,11 +101,11 @@ export function warmMenuAudio({offline = false, trace} = {}) {
     ready:ready.promise,
     play(cue, volume = 60, accepted = performance.now()) {
       if (!active || !cues.includes(cue)) return false
-      worker.postMessage({action:'play', cue, volume, accepted})
+      worker.postMessage({action:'play', generation, cue, volume, accepted})
       return true
     },
-    cancel() { if (active) worker.postMessage({action:'cancel'}) },
-    finish() { if (active) worker.postMessage({action:'finish'}) },
+    cancel() { if (active) worker.postMessage({action:'cancel', generation}) },
+    finish() { if (active) worker.postMessage({action:'finish', generation}) },
     close() {
       if (!closing) worker.postMessage({action:'close'})
       closing = true
@@ -111,16 +115,43 @@ export function warmMenuAudio({offline = false, trace} = {}) {
   }
 }
 
-if (parentPort && workerData?.menuAudio && import.meta.main) {
-  const {loadCandidateAudio} = await import('../systems/audio.mjs')
-  const stream = menuStream(loadCandidateAudio(), {offline:workerData.offline,
-    trace:workerData.measure ? event => parentPort.postMessage({event}) : undefined})
-  parentPort.postMessage({ready:!!stream})
-  if (!stream) parentPort.close()
-  else parentPort.on('message', ({action, cue, volume, accepted}) => {
+// Native invalidation silences the old device immediately. Only the worker
+// retries the default route. Keys queued during a slow open belong to the
+// previous generation and must not sound on the new device.
+export function menuDevice(bind, {offline,trace,report}) {
+  let stream, generation = 0, sequence = 0
+  const nextSequence = () => ++sequence
+  function refresh() {
+    if (stream && !stream.changed()) return
+    if (stream) {
+      report({ready:false,generation})
+      stream.close()
+      stream = null
+    }
+    stream = menuStream(bind(), {offline, trace, nextSequence})
+    report({ready:!!stream,generation:++generation})
+  }
+  function handle({action, generation:owner, cue, volume, accepted}) {
+    if (!stream || generation !== owner) return
+    if (stream.changed()) return refresh()
     if (action === 'play') stream.play(cue, volume, accepted)
     if (action === 'cancel') stream.cancel()
     if (action === 'finish') stream.finish()
-    if (action === 'close') { stream.close(); parentPort.close() }
+  }
+  return {refresh, handle, close() { stream?.close(); stream = null }}
+}
+
+if (parentPort && workerData?.menuAudio && import.meta.main) {
+  const {loadCandidateAudio} = await import('../systems/audio.mjs')
+  const device = menuDevice(loadCandidateAudio, {offline:workerData.offline,
+    report:state => parentPort.postMessage(state),
+    trace:workerData.measure ? event => parentPort.postMessage({event}) : undefined})
+  device.refresh()
+  const timer = workerData.offline ? null : setInterval(device.refresh, 1000)
+  parentPort.on('message', message => {
+    if (message.action !== 'close') return device.handle(message)
+    clearInterval(timer)
+    device.close()
+    parentPort.close()
   })
 }

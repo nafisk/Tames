@@ -189,6 +189,92 @@ import {readFileSync, writeFileSync} from 'node:fs'
 
 const audioPlayer = {describe: () => simulated, resetAudio() {}}
 
+test('pause and optional 4× mute keep volume edits silent until 1× playback', t => {
+  const output = stereoOutput('offline', loadCandidateAudio)
+  const audio = gameAudio(audioPlayer, {output, preferences: {muteFastForward: true}})
+  t.after(() => audio.close())
+  const block = new Int16Array(1000)
+  block.set([1000, -500])
+  for (const name of ['start', 'gain', 'write'])
+    t.mock.method(output, name, () => assert.fail('Unexpected output.' + name))
+
+  assert.equal(audio.status().volume, 60)
+  assert.equal(audio.action('louder').volume, 70)
+  assert.ok(audio.canStep())
+  audio.write(block)
+  audio.speed(4)
+  audio.pause(false)
+  assert.equal(audio.action('quieter').volume, 60)
+  assert.ok(audio.canStep())
+  audio.write(block)
+  assert.equal(audio.status().effectiveVolume, 0)
+
+  t.mock.restoreAll()
+  audio.speed(1)
+  for (let i = 0; i < 3; ++i) audio.write(block)
+  assert.deepEqual([...output.read(1).pcm], [600, -300])
+})
+
+test('M after unplug starts a fresh 4× stereo group at the selected volume', t => {
+  const output = stereoOutput('offline', loadCandidateAudio)
+  const start = output.start
+  let changed = false, available = true, attempts = 0
+  output.changed = () => changed
+  output.start = (...args) => {
+    ++attempts
+    changed = false
+    return available && start(...args)
+  }
+  const audio = gameAudio(audioPlayer, {output})
+  t.after(() => audio.close())
+  audio.speed(4)
+  audio.pause(false)
+  assert.equal(audio.action('quieter').effectiveVolume, 50)
+  const old = Int16Array.from({length: 14}, (_, i) => i % 2 ? -9000 : 7000)
+  audio.write(old)
+  assert.equal(output.metrics().depth, 1)
+
+  changed = true
+  available = false
+  assert.ok(audio.canStep())
+  assert.equal(audio.status().message, 'Audio off · M Retry')
+  assert.equal(output.metrics().depth, 0)
+  available = true
+  assert.ok(audio.canStep())
+  audio.write(old)
+  assert.equal(attempts, 2)
+  assert.equal(audio.action('mute').effectiveVolume, 50)
+  assert.equal(audio.status().message, null)
+
+  audio.write(Int16Array.of(100, -200, 200, -400, 300, -600))
+  assert.equal(output.metrics().depth, 0)
+  audio.write(Int16Array.of(400, -800))
+  const silence = new Int16Array(1000)
+  for (let i = 0; i < 12; ++i) audio.write(silence)
+  assert.deepEqual([...output.read(2).pcm], [125, -250, 0, 0])
+})
+
+test('a default-device change racing submit reopens once and discards the entire burst', t => {
+  const output = stereoOutput('offline',loadCandidateAudio)
+  const write = output.write, start = output.start
+  let changed = false, starts = 0
+  output.changed = () => changed
+  output.start = (...args) => { changed = false; starts++; return start(...args) }
+  output.write = samples => {
+    if (starts !== 1) return write(samples)
+    changed = true
+    return false
+  }
+  const audio = gameAudio(audioPlayer,{output})
+  t.after(()=>audio.close())
+  audio.pause(false)
+  audio.write(Int16Array.of(1700,-4000))
+  assert.equal(starts,2)
+  assert.ok(audio.status().running && !audio.status().failed)
+  for (let i=0;i<3;i++) audio.write(new Int16Array(1000))
+  assert.deepEqual([...output.read(1).pcm],[0,0])
+})
+
 test('the loaded libraries, byte guards and offline recorders agree on stereo capacity', () => {
   const {functions,lib} = loadCandidateAudio()
   try {
@@ -391,14 +477,15 @@ test('endurance fixture produces a short stereo marker followed by silence', asy
   } finally { game.close() }
 })
 
+for (const bind of [loadSound, loadCandidateAudio])
 for (const change of ['speed', 'mute', 'pause', 'device', 'during step', 'retry', 'detach', 'restore']) {
-  test(change + ' discards the queued, partial and hardware markers on both channels', async () => {
+  test(bind.name + ' ' + change + ' discards queued, partial and hardware markers on both channels', async () => {
     const {audioRom} = await import('../../tools/checks/audio-fixture.mjs')
     const {sealSnapshot} = await import('../../src/contracts/snapshot.mjs')
     const game = mgba.open(audioRom({onsetOnly: true}))
     let audio, output, changed = false, available = true, resets = 0
     function open() {
-      output = stereoOutput('offline', loadSound)
+      output = stereoOutput('offline', bind)
       const start = output.start
       output.changed = () => changed
       output.start = (...args) => {

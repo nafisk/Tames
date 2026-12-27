@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {menuStream, menuTiming, warmMenuAudio} from '../../src/app/menu-audio.mjs'
+import {menuDevice, menuStream, menuTiming, warmMenuAudio} from '../../src/app/menu-audio.mjs'
 import {loadCandidateAudio} from '../../src/systems/audio.mjs'
 
 function fixture(t) {
@@ -105,6 +105,48 @@ test('an unavailable output is released immediately', () => {
   },lib:{close:()=>actions.push('release')}})
   assert.equal(result,null)
   assert.deepEqual(actions,['stop','release'])
+})
+
+test('a missing menu output recovers without playing commands from an old device', t => {
+  const reports = [], events = []
+  let available = false, changed = false, native
+  const device = menuDevice(() => {
+    const {functions,lib} = loadCandidateAudio()
+    native = functions
+    changed = false
+    return {lib,functions:{...functions, sound_device_changed:()=>changed,
+      sound_menu_start:kind => available ? functions.sound_menu_start(kind) : -1}}
+  },{offline:true, report:state=>reports.push(state), trace:event=>events.push(event)})
+  t.after(()=>device.close())
+  device.refresh()
+  assert.equal(reports.at(-1).ready,false)
+  available = true
+  device.refresh()
+  const old = reports.at(-1)
+  assert.equal(old.ready,true)
+  const play = generation => device.handle({generation,action:'play',cue:'error',volume:60})
+  play(old.generation)
+  const block = Buffer.alloc(64)
+  assert.equal(native.sound_read(block,16),16)
+  assert.ok(block.some(value=>value))
+  changed = true
+  available = false
+  play(old.generation)
+  assert.equal(reports.at(-1).ready,false)
+  assert.deepEqual(events.map(e=>e.outcome),['cancelled'])
+  available = true
+  device.refresh()
+  const current = reports.at(-1)
+  assert.ok(current.ready && current.generation > old.generation)
+  play(old.generation)
+  assert.equal(native.sound_read(block,16),0)
+  assert.ok(block.every(value=>!value))
+  play(current.generation)
+  device.handle({action:'cancel',generation:old.generation})
+  assert.equal(native.sound_read(block,16),16)
+  device.handle({action:'cancel',generation:current.generation})
+  assert.equal(native.sound_read(block,16),0)
+  assert.ok(events[1].sequence > events[0].sequence)
 })
 
 test('the controller warms off the input path and closes even during startup', {timeout:5000}, async () => {
