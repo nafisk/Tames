@@ -58,13 +58,14 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner, 
   const verify = trialService(request => exchange('trial',request),session,()=>writer?.status().branch ?? 0,
     v2 ? systems : undefined)
   function status() {
-    const branch = changes ? changes.status() : writer.status()
+    const branch = changes ? changes.status() : writer?.status() ??
+      {session, branch:0, sequence:0, revision:route.launchSlot.expectedRevision, paused:true}
     return {...branch, uncertain: publicationPending(lock) || !!published || !!changes?.pending() || !!slots?.pending?.(),
       launchCommitted: ['target','recorded','library-failed'].includes(published?.status)}
   }
   async function open() {
     checkBoundary(identity,boundaryIdentity(game,build))
-    checkWorkerFields(workerData)
+    checkWorkerFields(workerData,v2)
     const {profile} = systems.verifyBoundary(identity,{build})
     aspect = profile.aspect
     // Refuse a different destination before asking the source to park.
@@ -77,7 +78,7 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner, 
     if (v2 && route) {
       if (!launchOwner) throw Error('Unsupported launch route.')
       lease = await launchOwner.openWriter(root)
-      lock = lease.claim({games:[game]}).sessions.get(game.system + '/' + game.digest)
+      lock = lease.claim({games:[game],existing:!!route.launchSlot}).sessions.get(game.system + '/' + game.digest)
     } else lock = lockGame(game, root)
     if (workerData.standby) {
       // Claim the destination without opening even a temporary migration core.
@@ -91,13 +92,17 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner, 
       preferences = launch.preferences
     }
     positions = v2 && positionReader(build)
+    const fromSlot = v2 && !!route?.launchSlot
+    if (fromSlot && classifyIndexesV2(lock).journal)
+      throw Object.assign(Error('Resolve the interrupted transition.'), {code:'ERECOVERY'})
     if (v2) {
       try { resolveTransitionV2(lock, undefined, positions) }
       catch { throw Object.assign(Error('Resolve the interrupted transition.'), {code:'ERECOVERY'}) }
     }
     const report = v2 ? inspectRecoveryV2(lock, positions) : inspectRecovery(lock, build)
-    if (!['new', 'ready'].includes(report.reason)) throw Object.assign(Error('Recovery required.'), {code: 'ERECOVERY'})
-    if (report.reason === 'new' && ['.json', '.srm'].some(ext =>
+    if (fromSlot ? report.reason !== 'missing-checkpoint' : !['new', 'ready'].includes(report.reason))
+      throw Object.assign(Error('Recovery required.'), {code:'ERECOVERY',report})
+    if ((report.reason === 'new' || fromSlot) && ['.json', '.srm'].some(ext =>
       lstatSync(join(root, game.digest + ext), {throwIfNoEntry: false})))
       throw Object.assign(Error('Legacy progress needs migration.'), {code: 'ERECOVERY'})
     let resume
@@ -109,10 +114,14 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner, 
     if (v2 && route) {
       launch = await launchOwner.prepareLaunchV2(lease, lock, positions, route, report)
       preferences = launch.preferences
+      if (fromSlot) {
+        if (!launch.resume) throw Error('Expected the selected slot.')
+        resume = launch.resume
+      }
     }
-    startWriter()
+    if (!fromSlot) startWriter()
     port.postMessage({ready: true, identity, status: status(), resume, launch: launch?.details,
-      ...(changes && {transitions:true})})
+      ...((changes || fromSlot && (prepareTransition || createSlots)) && {transitions:true})})
   }
   function startWriter() {
     writer = createWriter()
@@ -163,7 +172,8 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner, 
             finish = () => ({status:'library-failed'})
           published = undefined
           launch = undefined
-        } else if (op === 'copy') {
+        } else if (!writer) throw Error('Present the selected slot before saving.')
+        else if (op === 'copy') {
           if (v2 && !writer.status().failed && !launch?.canReturn() && !publicationPending(lock) && !published)
             throw Error('Expected a failed checkpoint.')
           result = exportFrozen(lock, request.snapshot, request.destination)

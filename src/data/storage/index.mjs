@@ -421,6 +421,18 @@ export function publishIndexV2(lock, base, candidate) {
 
 // Construct the only combined checkpoint and activity change here.
 // Ordinary checkpoint publications still require an exact successor.
+export function publishSlotOpenV2(lock, base, slot, ref, ticket, launch) {
+  const source = base.slots[slot-1]?.ref
+  if (!source || base.automatic !== 'empty' || !base.revision || !Number.isInteger(slot))
+    throw Error('Expected a manual-only save.')
+  const {manifest} = readGeneration(lock,ref)
+  if (!isDeepStrictEqual(source,ref) && manifest.parent !== source.id)
+    throw Error('Expected a copy of the selected slot.')
+  const next = checkpointIndex(base,manifest.build,ref)
+  next.activity = launchActivityV2(base.game,ticket,launch)
+  return publish(lock,base,next,indexV2Codec)
+}
+
 export function publishFirstOpenV2(lock, base, ref, ticket, launch) {
   if (base.revision !== 0) throw Error('Expected a first launch.')
   const {manifest} = readGeneration(lock, ref)

@@ -81,26 +81,35 @@ const runnerFields = new Set(['root', 'rom', 'route', 'resumePaused', 'standby',
 const routeFields = new Set(['direct', 'demo', 'resume', 'path', 'choice', 'flags'])
 const workerFields = new Set(['root','game','identity','session','build','route','standby'])
 
-export function checkWorkerFields(input) {
+export function checkWorkerFields(input, allowSlot = false) {
   if (!input || Object.getPrototypeOf(input) !== Object.prototype ||
       Object.keys(input).some(key => !workerFields.has(key)))
     throw TypeError('Unexpected storage option.')
-  checkLaunchRoute(input.route)
+  checkLaunchRoute(input.route,allowSlot)
 }
 
-export function checkRunnerFields(input) {
+export function checkRunnerFields(input, allowSlot = false) {
   if (!input || Object.getPrototypeOf(input) !== Object.prototype ||
       Object.keys(input).some(key => !runnerFields.has(key)))
     throw TypeError('Unexpected runner option.')
-  checkLaunchRoute(input.route)
+  checkLaunchRoute(input.route,allowSlot)
 }
 
-function checkLaunchRoute(route) {
+function checkLaunchRoute(route, allowSlot) {
   if (route !== undefined && (!route || Object.getPrototypeOf(route) !== Object.prototype ||
-      Object.keys(route).some(key => !routeFields.has(key)) ||
+      Object.keys(route).some(key => !routeFields.has(key) && !(allowSlot && key === 'launchSlot')) ||
       ['direct','demo','resume'].some(key => route[key] !== undefined && typeof route[key] !== 'boolean') ||
       (route.demo ? route.path !== undefined : typeof route.path !== 'string')))
     throw TypeError('Unexpected launch option.')
+  if (route && Object.hasOwn(route,'launchSlot')) {
+    const selection = route.launchSlot
+    fields(selection,['key','slot','expectedRevision','confirmed'])
+    number(selection.slot,1,4)
+    number(selection.expectedRevision,1)
+    if (route.demo || route.direct || route.resume || selection.confirmed !== 'load' ||
+        typeof selection.key !== 'string' || !/^[a-z][a-z0-9-]{0,31}[/][a-f0-9]{64}$/.test(selection.key))
+      throw TypeError('Invalid slot launch.')
+  }
 }
 
 export function checkSystem(value) {

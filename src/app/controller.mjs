@@ -13,16 +13,16 @@ export function matchesReply(request, reply) {
 
 // No emulator imports, even transitively. Opening the picker doesn't spawn
 // anything. Each play or recovery session gets one private IPC endpoint.
-export function runnerFactory(systems, spawn) {
-  return options => connect(systems, spawn, options)
+export function runnerFactory(systems, spawn, {allowSlot = false} = {}) {
+  return options => connect(systems, spawn, options, allowSlot)
 }
 
 export const openRunner = runnerFactory(registry, (args, options) =>
   fork(new URL('./v1-entry.mjs', import.meta.url), args, options))
 
-async function connect(systems, spawn, {purpose = 'play', scripted = false, onSaveFailure, ...options}) {
+async function connect(systems, spawn, {purpose = 'play', scripted = false, onSaveFailure, ...options}, allowSlot) {
   if (!['play', 'recovery'].includes(purpose)) throw RangeError('Invalid runner purpose.')
-  checkRunnerFields(options)
+  checkRunnerFields(options,allowSlot)
   const {system = 'gba', rom} = options
   const {identity, game} = systems.prepareBoundary({system, rom})
   if (options.identity !== undefined) checkBoundary(options.identity, identity)

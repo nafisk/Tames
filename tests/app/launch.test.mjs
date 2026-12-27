@@ -7,7 +7,11 @@ import {storageFixture, snapshot} from '../fixtures/storage.mjs'
 import {createV1} from '../fixtures/v1.mjs'
 import {keypadRom} from '../fixtures/keypad.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
-import {openVerified} from '../../src/app/controller.mjs'
+import {openRunner, openVerified, runnerFactory} from '../../src/app/controller.mjs'
+import {launchResolved,launchSlot} from '../../src/app/launch.mjs'
+import {fork} from 'node:child_process'
+import {createRegistry} from '../../src/systems/registry.mjs'
+import {loadCandidateAdapter,openAdapter} from '../../src/systems/mgba/load.mjs'
 import {reconcileLibrary} from '../../src/app/reconcile.mjs'
 import {hideGame} from '../../src/data/library/activity.mjs'
 import {browse} from '../../src/data/library/query.mjs'
@@ -681,7 +685,7 @@ test('game reset before launch checks the exact reviewed settings before backing
 })
 
 import {classifyIndexes} from '../../src/data/storage/index.mjs'
-import {readGeneration} from '../../src/data/storage/generation.mjs'
+import {prepareGenerationV2, readGeneration} from '../../src/data/storage/generation.mjs'
 import {cartridgeRom} from '../fixtures/cartridges.mjs'
 
 async function damagedGame(t,damage) {
@@ -1041,13 +1045,15 @@ test('two path launches under catalog failure keep distinct owners and hidden ID
 
 import {once} from 'node:events'
 import {MessageChannel} from 'node:worker_threads'
-import {boundaryIdentity} from '../../src/contracts/records.mjs'
+import {boundaryIdentity, fingerprintId} from '../../src/contracts/records.mjs'
+import {timedCapture} from '../../src/contracts/snapshot.mjs'
 import {frameDelivery} from '../../src/runtime/frames.mjs'
 import {presentFirst} from '../../src/app/startup.mjs'
 import {prepareLaunchV2, repairActivityV2} from '../../src/data/launch.mjs'
 import {openWriter} from '../../src/data/upgrade/replay.mjs'
 import {runStorageWorkerV2} from '../../src/data/storage/worker.mjs'
-import {inspectIndexesV2} from '../../src/data/storage/index.mjs'
+import {checkpointIndex, initializeIndexV2, inspectIndexesV2, publishIndexV2} from '../../src/data/storage/index.mjs'
+import {indexV2Codec} from '../../src/data/storage/schema.mjs'
 import {positionReader} from '../../src/data/storage/read.mjs'
 import {libraryEntryV2} from '../../src/data/library/catalog-records.mjs'
 import {editCatalogV2, peekCatalogV2} from '../../src/data/library/catalog.mjs'
@@ -1090,13 +1096,15 @@ function launchHome(t) {
       port1.postMessage({id:++id,op,request})
       return answer
     }
-    const snapshot = info.resume?.snapshot ?? {...savedMoment(expectedBuild,serial),game}
-    const target = {session,branch:'playing'}
+    let snapshot = info.resume?.snapshot ?? {...savedMoment(expectedBuild,serial),game}
+    if (route.launchSlot && info.resume)
+      snapshot = timedCapture(snapshot,{...info.resume,capturedAt:info.resume.capturedAt ?? Date.now()})
+    const target = {session,branch:'playing',resumed:!!info.resume,preparation:info.launch}
     function show(paint = memoryPaint) {
       const delivery = frameDelivery({request:(_,picture) => paint(picture)})
       return presentFirst({ready:target,async request(action,data) {
         if (action === 'picture') return {...target,action,geometry:data.geometry,
-          sequence:1,type:'result',status:{frameNumber:serial},result:{width:240,height:160,
+          sequence:1,type:'result',status:{frameNumber:snapshot.frameNumber ?? serial},result:{width:240,height:160,
             aspect:1.5,pixels:new Uint32Array(Buffer.from(snapshot.payloads.frame).buffer)}}
         assert.equal(data.type,'presented')
         const reply = await send('present',info.launch.initial ? snapshot : undefined)
@@ -1196,6 +1204,174 @@ test('v2 launch records the exact first position only after a complete matching 
   assert.equal(reopened.index().activity.visibility,f.catalog().entries[0].visibility)
   assert.deepEqual(reopened.index().automatic,first.automatic)
   await reopened.close()
+})
+
+async function slotLaunchHome(t, {undo = true, automatic = false, native = false} = {}) {
+  const f = launchHome(t)
+  const key = gameKey(f.game)
+  let selected
+  if (native) {
+    const player = openAdapter(boundaryIdentity(f.game,expectedBuild),fs.readFileSync(f.path))
+    try {
+      for (let i=0; i<47; i++) player.step(['a'])
+      selected = timedCapture(player.capture(),{frameNumber:47,activeMs:735,capturedAt:1700000000000})
+    } finally { player.close() }
+  } else selected = savedMoment(expectedBuild,47,{clock:true})
+  const positions = positionReader(expectedBuild)
+  const lease = await openWriter(f.root)
+  try {
+    const lock = lease.claim({games:[f.game]}).sessions.get(key)
+    const stage = moment => prepareGenerationV2(moment,false,f.game,positions)(lock)
+    const empty = initializeIndexV2(lock)
+    const fourth = {name:'Harbor',locked:true,ref:stage(selected)}
+    const first = publishIndexV2(lock,empty,{...empty,revision:1,slots:[null,null,null,fourth]})
+    const other = {name:'Pier',locked:false,ref:stage(savedMoment(expectedBuild,12))}
+    const manual = publishIndexV2(lock,first,{...first,revision:2,slots:[other,null,null,fourth],
+      undo:undo ? stage(savedMoment(expectedBuild,31)) : null})
+    if (automatic) {
+      const ref = stage(savedMoment(expectedBuild,65))
+      publishIndexV2(lock,manual,checkpointIndex(manual,expectedBuild,ref))
+    }
+  } finally { lease.close() }
+  await f.edit(catalog => {
+    catalog.entries.push(libraryEntryV2(f.game,f.path,catalog.revision + 1,{ordinal:1}))
+  })
+  const dir = join(f.root,'games',key)
+  const before = inspectIndexesV2(dir,f.game)
+  const catalog = f.catalog()
+  const launch = overrides => f.start(f.path,{direct:false,launchSlot:{
+    key,slot:4,expectedRevision:before.current.revision,confirmed:'load',...overrides}})
+  function unchanged(current = before.current) {
+    assert.deepEqual(inspectIndexesV2(dir,f.game),{...before,current})
+    const now = f.catalog()
+    assert.deepEqual(now.entries,catalog.entries)
+    assert.deepEqual(now.target,catalog.target)
+  }
+  return {...f,key,dir,selected,launch,unchanged,before:before.current}
+}
+
+test('v2 manual launch shows the old build picture before any step and reopens the converted frame',async t => {
+  const f = await slotLaunchHome(t,{native:true})
+  const systems = createRegistry([loadCandidateAdapter().descriptor])
+  const open = runnerFactory(systems,(args,options) =>
+    fork(new URL('../fixtures/slot-launch.mjs',import.meta.url),args,options),{allowSlot:true})
+  const select = confirmed => launchSlot(f.key,4,f.before.revision,{root:f.root,systems,confirmed})
+  const original = f.catalog()
+  assert.equal(select('cancel').screen,'library')
+  assert.deepEqual(f.catalog(),original)
+  const destination = select('load')
+  assert.equal(destination.screen,'ready')
+  const {route,system,identity,rom} = destination
+  await assert.rejects(openRunner({root:f.root,route,system,identity,rom}),/Unexpected launch option/)
+  let painted = 0
+  const result = await launchResolved(open,destination,{pane:{epoch:1},scripted:true,audioSink:'silent',
+    view:{request(action,picture) {
+      assert.equal(action,'frame')
+      assert.equal(picture.frameNumber,47)
+      assert.deepEqual(Buffer.from(picture.frame.pixels.buffer),f.selected.payloads.frame)
+      f.unchanged()
+      painted++
+      return memoryPaint(picture)
+    }}})
+  if (result.runner) t.after(() => result.runner.disconnect())
+  assert.equal(result.screen,'game',JSON.stringify(result.report))
+  assert.equal(painted,1)
+  assert.equal(result.first.status.frameNumber,47)
+  assert.equal(result.first.status.activeMs,735)
+  assert.equal(result.first.activity.status,'target')
+  const {current,previous} = inspectIndexesV2(f.dir,f.game)
+  assert.deepEqual(previous,f.before)
+  assert.deepEqual(current.undo,f.before.undo)
+  assert.deepEqual(current.slots,f.before.slots)
+  const reader = positionReader(systems.resolve('gba').defaultBuild)
+  const selected = reader.read(f.dir,current)
+  assert.equal(selected.source,reader.destination)
+  assert.equal(selected.manifest.parent,f.before.slots[3].ref.id)
+  assert.equal(selected.manifest.capturedAt,f.selected.capturedAt)
+  assert.deepEqual(selected.payloads.frame,f.selected.payloads.frame)
+})
+
+test('v2 cancelling Slot 4 or rejecting its first receipt leaves manual progress unpublished', async t => {
+  const f = await slotLaunchHome(t)
+  const cancelled = await f.launch()
+  f.unchanged()
+  await cancelled.close()
+  f.unchanged()
+  const failed = await f.launch()
+  await assert.rejects(failed.show(frame => ({...memoryPaint(frame),ticket:frame.ticket + 1})),{code:'EPICTURE'})
+  f.unchanged()
+  await failed.close()
+  f.unchanged()
+})
+
+test('v2 slot launch requires confirmation and the reviewed revision', async t => {
+  const f = await slotLaunchHome(t)
+  await assert.rejects(f.launch({confirmed:undefined}))
+  f.unchanged()
+  await assert.rejects(f.launch({expectedRevision:f.before.revision - 1}))
+  f.unchanged()
+})
+
+test('v2 refuses the wrong slot picture before sending pixels to the terminal', async t => {
+  const f = await slotLaunchHome(t)
+  const pending = await f.launch()
+  pending.info.launch.slot.hash = '0'.repeat(64)
+  let sent = false
+  await assert.rejects(pending.show(() => { sent = true }),{code:'EPICTURE'})
+  assert.equal(sent,false)
+  await pending.close()
+  f.unchanged()
+})
+
+test('v2 replacing the selected slot at the same revision blocks publication', async t => {
+  const f = await slotLaunchHome(t)
+  const pending = await f.launch()
+  const changed = pending.index()
+  changed.slots[3].ref = changed.slots[0].ref
+  await assert.rejects(pending.show(picture => {
+    fs.writeFileSync(join(f.dir,'game.json'),indexV2Codec.encode(changed))
+    return memoryPaint(picture)
+  }))
+  await pending.close()
+  f.unchanged(changed)
+})
+
+for (const undo of [true,false]) test('v2 presents Slot 4 before making it automatic, existing undo=' + undo, async t => {
+  const f = await slotLaunchHome(t,{undo})
+  const pending = await f.launch()
+  const {resume,launch} = pending.info
+  assert.equal(launch.initial,true)
+  assert.equal(resume.frameNumber,f.selected.frameNumber)
+  assert.equal(resume.activeMs,f.selected.activeMs)
+  for (const [part,bytes] of Object.entries(f.selected.payloads))
+    assert.deepEqual(Buffer.from(resume.snapshot.payloads[part]),bytes)
+  f.unchanged()
+  const {activity} = await pending.show(picture => {
+    assert.equal(picture.frameNumber,f.selected.frameNumber)
+    assert.deepEqual(Buffer.from(picture.frame.pixels.buffer),f.selected.payloads.frame)
+    f.unchanged()
+    return memoryPaint(picture)
+  })
+  assert.equal(activity.status,'target')
+  const {entries:[row],target} = f.catalog()
+  assert.deepEqual(target,{key:f.key,order:row.activity.order})
+  const ref = f.before.slots[3].ref
+  const fingerprint = fingerprintId(expectedBuild)
+  assert.deepEqual(pending.index(),{...f.before,revision:f.before.revision + 1,
+    automatic:{fingerprint,ref},histories:[{fingerprint,current:ref,previous:null}],
+    activity:{...row.activity,path:f.path,visibility:row.visibility}})
+  await pending.close()
+  const reopened = await f.start(f.path,{direct:false,resume:true})
+  assert.equal(reopened.info.resume.frameNumber,f.selected.frameNumber)
+  assert.deepEqual(Buffer.from(reopened.info.resume.snapshot.payloads.frame),f.selected.payloads.frame)
+})
+
+test('v2 a missing automatic generation requires recovery even with a verified Slot 4', async t => {
+  const f = await slotLaunchHome(t,{automatic:true})
+  const folder = join(f.dir,'generations',f.before.automatic.ref.id)
+  fs.renameSync(folder,join(f.root,'offline'))
+  await assert.rejects(f.launch(),{code:'ERECOVERY'})
+  f.unchanged()
 })
 
 test('v2 late first frames cannot replace a newer launch, resurrect hidden rows or survive a changed ROM', async t => {
