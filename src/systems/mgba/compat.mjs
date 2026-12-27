@@ -131,6 +131,9 @@ export function verifyBuild(build) {
 }
 
 export const candidateFrameworks = Object.freeze(['CoreFoundation'])
+// Keep libretro and the emulator's internal symbols private to this image.
+export const candidateFlags = Object.freeze([...bridgeFlags,
+  '-install_name', '@rpath/bridge.dylib', '-Wl,-exported_symbol,_gba_*'])
 
 // Select the controller from a verified v11 checkpoint before any game code
 // runs. A flash or EEPROM game can have outgrown its power-on hardware rule.
@@ -153,11 +156,12 @@ int tames_prepare_seed(int type, unsigned length) {
 }
 
 // Stage an independent ABI 4 GBA candidate without altering ABI 3 pins.
-export const abi4Inputs = '4025d0cb05c3d0d41704f5198e154482d481b98f32c070f423f5f10a4974397c'
+export const abi4Inputs = 'eeecdd48fbe5fdf50f09c3b4ab1e54d568f060d1d28904f73975f64d179b8af7'
 
 export const candidateBuild = Object.freeze({
   ...expectedBuild,
   patch: '161205df75c265c0a30a03fa09272036cfb7281183e10119ad27f324287d7bf4',
+  options: checksum(JSON.stringify({coreSettings, candidateFlags, candidateFrameworks})),
   abi: 4
 })
 

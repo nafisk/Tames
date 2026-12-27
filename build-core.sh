@@ -19,7 +19,8 @@ if [ "${1-}" = --candidate ]; then
   test "$(git -C "$src" rev-parse HEAD)" = "$rev" || { echo 'Run npm run core first.' >&2; exit 1; }
   node scripts/build.mjs --candidate "$src" "$stage" "$PWD/.native/candidate"
   node --experimental-ffi --input-type=module -e 'import {inspectCandidateStage} from "./src/app/probe.mjs"; console.log(JSON.stringify(await inspectCandidateStage(process.argv[1])))' "${stage##*/}"
-  mv -f "$stage/bridge.dylib" .native/candidate/bridge.dylib
+  # Rename to the exact path. A directory at the destination must fail.
+  node -e 'require("node:fs").renameSync(process.argv[1], ".native/candidate/bridge.dylib")' "$stage/bridge.dylib"
   exit 0
 fi
 stage=$(mktemp -d "$PWD/.native/build.XXXXXXXX")

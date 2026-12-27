@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import {execFileSync} from 'node:child_process'
 import {basename, join} from 'node:path'
 import {checksum, fingerprintId} from '../src/contracts/records.mjs'
-import {bridgeFlags, bridgeFrameworks, candidateBuild, candidateFrameworks, cmakeOptions,
+import {bridgeFlags, bridgeFrameworks, candidateBuild, candidateFlags, candidateFrameworks, cmakeOptions,
   expectedBuild, patchBattery, patchCandidateRestore, patchRestore} from '../src/systems/mgba/compat.mjs'
 import {audioInputs, stageCandidateInputs, stageNativeInputs, verifyCandidateInputs, verifyNativeInputs,
   verifyStagedCandidateInputs, verifyStagedInputs} from './inputs.mjs'
@@ -11,6 +11,7 @@ import {audioInputs, stageCandidateInputs, stageNativeInputs, verifyCandidateInp
 const targets = Object.freeze({
   abi3: Object.freeze({
     build: expectedBuild,
+    flags: bridgeFlags,
     frameworks: bridgeFrameworks,
     sources: Object.freeze(['bridge.c', 'sound.c']),
     stage: stageNativeInputs,
@@ -18,6 +19,7 @@ const targets = Object.freeze({
   }),
   candidate: Object.freeze({
     build: candidateBuild,
+    flags: candidateFlags,
     frameworks: candidateFrameworks,
     sources: Object.freeze(['bridge-v4.c']),
     stage: stageCandidateInputs,
@@ -45,7 +47,7 @@ export function verifyCache(dir, key) {
 
 export function verifyCandidateCache(dir, key) {
   verifyCandidateInputs()
-  return !!cachedArchive(dir, key)
+  return key === fingerprintId(candidateBuild) && !!cachedArchive(dir, key)
 }
 
 function prepareTarget(name, source, stage, native) {
@@ -91,7 +93,7 @@ function prepareTarget(name, source, stage, native) {
     else console.warn('Ignored a stale native cache. Kept the original for inspection.')
   }
   spec.verifyStaged(stage)
-  run('cc', ...bridgeFlags, '-I' + stage, '-I' + join(src, 'src/platform/libretro'),
+  run('cc', ...spec.flags, '-I' + stage, '-I' + join(src, 'src/platform/libretro'),
     ...spec.sources.map(file => join(stage, file)), dest,
     ...spec.frameworks.flatMap(framework => ['-framework', framework]), '-o', join(stage, 'bridge.dylib'))
 }
@@ -102,6 +104,11 @@ export function prepareCore(source, stage, native) {
 
 export function prepareCandidateCore(source, stage, native) {
   prepareTarget('candidate', source, stage, native)
+  const exports = execFileSync('nm', ['-gjU', join(stage, 'bridge.dylib')], {encoding:'utf8'})
+    .trim().split('\n')
+  if (!exports.includes('_gba_build') ||
+      exports.some(name => !name.startsWith('_gba_') || name === '_gba_volume'))
+    throw Error('Unexpected candidate bridge exports.')
 }
 
 // Build and check sound independently of any emulator archive or output device.

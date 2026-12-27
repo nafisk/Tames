@@ -3,7 +3,7 @@ import {createHash} from 'node:crypto'
 import {lstatSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
-import {abi3Inputs, abi4Inputs, bridgeFlags, bridgeFrameworks, candidateBuild, candidateFrameworks,
+import {abi3Inputs, abi4Inputs, bridgeFlags, bridgeFrameworks, candidateBuild, candidateFlags, candidateFrameworks,
   coreSettings, expectedBuild, patchBattery, patchCandidateRestore, patchRestore} from '../src/systems/mgba/compat.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
@@ -36,14 +36,18 @@ function buildInfoHeader(build) {
     '#define TAMES_STATE_VERSION ' + build.serialization + 'u\n'
 }
 
-function checked(files, expectedPin = abi3Inputs, frameworks = bridgeFrameworks, label = 'ABI 3') {
+function checked(files, candidate = false) {
+  const options = candidate
+    ? {bridgeFlags:candidateFlags, bridgeFrameworks:candidateFrameworks}
+    : {bridgeFlags, bridgeFrameworks}
   const actual = inputDigest({...files,
     'core.options': JSON.stringify(coreSettings),
-    'bridge.options': JSON.stringify({bridgeFlags, bridgeFrameworks: frameworks}),
+    'bridge.options': JSON.stringify(options),
     'battery.patch': patchBattery.toString(), 'restore.patch': patchRestore.toString(),
-    ...(expectedPin === abi4Inputs && {'candidate.patch': patchCandidateRestore.toString()})
+    ...(candidate && {'candidate.patch': patchCandidateRestore.toString()})
   })
-  if (actual !== expectedPin) throw Error('Unexpected ' + label + ' source or patch fingerprint')
+  if (actual !== (candidate ? abi4Inputs : abi3Inputs))
+    throw Error('Unexpected ' + (candidate ? 'ABI 4 candidate' : 'ABI 3') + ' source or patch fingerprint')
   return files
 }
 
@@ -86,7 +90,7 @@ export function verifyCandidateInputs(source = root, paths = abi4Files) {
   const inputs = {}
   for (const id of Object.keys(abi4Files)) inputs[id] = readSource(join(source, paths[id]))
   inputs['build-info.h'] = buildInfoHeader(candidateBuild)
-  return checked(inputs, abi4Inputs, candidateFrameworks, 'ABI 4 candidate')
+  return checked(inputs, true)
 }
 
 export function stageCandidateInputs(stage) {
@@ -97,7 +101,7 @@ export function stageCandidateInputs(stage) {
 export function verifyStagedCandidateInputs(stage) {
   const files = {}
   for (const id of [...Object.keys(abi4Files), 'build-info.h']) files[id] = readSource(join(stage, id))
-  checked(files, abi4Inputs, candidateFrameworks, 'ABI 4 candidate')
+  checked(files, true)
 }
 
 export function verifyInputs(root) {

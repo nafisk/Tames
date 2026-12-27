@@ -63,9 +63,15 @@ function nativeBuild(path) {
 }
 
 function nativeCandidateBuild(path) {
-  const {functions, lib} = dlopen(path, {gba_build:bufferLen})
-  try { return loadedCandidateBuild(functions) }
-  finally { lib.close() }
+  // Resolve the same core-only ABI as the runner. A standalone build
+  // report cannot prove that a staged library can load a checkpoint.
+  let handle
+  try {
+    handle = dlopen(path, candidateSymbols)
+    return loadedCandidateBuild(handle.functions)
+  } catch (cause) {
+    throw Error('The candidate GBA bridge is incompatible.', {cause})
+  } finally { handle?.lib.close() }
 }
 
 function checkPrivateDir(path, expectedParent) {
