@@ -425,7 +425,8 @@ export function libraryV2({system, query, rememberView, selected, search, back =
           const {deletedCopy,retainedCopy} = await remove(row)
           const notice = retainedCopy ? 'Hidden · Copy retained · Saves kept'
             : deletedCopy ? 'Copy removed · Saves kept' : 'Removed · Saves kept'
-          return {kind:'library',system,selected:(rows[index+1] ?? rows[index-1])?.key,notice}
+          const previous = rows[index-1]?.unlinked ? rows[index-2] : rows[index-1]
+          return {kind:'library',system,selected:(rows[index+1] ?? previous)?.key,notice}
         } catch (error) {
           const notice = error.code === 'ESTALE' ? 'This entry changed. Review the library and try again.'
             : error.code !== 'EBUSY' ? 'Could not remove this game right now.'
@@ -495,6 +496,7 @@ export function libraryV2({system, query, rememberView, selected, search, back =
       return paint
     }
     if (command.type === 'cancel') {
+      if (warning) return {kind:back}
       if (branch) return collapse()
       if (!field && unlinkedOpen) return toggleUnlinked()
       if (field) {
@@ -552,6 +554,7 @@ export function libraryV2({system, query, rememberView, selected, search, back =
       field = textField('', 256)
       return refresh()
     }
+    if (branch?.offset) return
     if (name === 's') {
       collapse()
       choices = menu('sort', {
@@ -607,14 +610,16 @@ export function libraryV2({system, query, rememberView, selected, search, back =
     const exit = {key:'Esc',label:expanded ? 'Close' : field ? 'Clear search' : 'Back'}
     const toggle = expanded ? {key:'←',label:'Close'} : !field && positions(preview).length ? {key:'→',label:'Saves'} : undefined
     const add = !field && row && !child && {key:'A',label:'Add'}
+    const search = !field && row && {key:'/',label:'Search'}
     const removal = canRemove() && {key:'R',label:'Remove'}
     const footer = warning ? [{key:'Enter', label:'Retry'}, {key:'Esc', label:'Leave anyway'}] :
-      [enter, toggle, ...(add ? [add,{key:'S',label:'Sort'},{key:'/',label:'Search'}] : []),removal,exit].filter(Boolean)
+      [enter, toggle, add,add && {key:'S',label:'Sort'},search,removal,exit].filter(Boolean)
     return {
       title:consoleTitles[system] ?? system.toUpperCase(),
       kickerRight:sorts.find(item => item.id === sort).label, warning,
       items, itemOffset:start, total:(rows.length || items.length) + (branch?.children.length ?? 0),
       selected:Math.max(0, index) + (branch?.offset ?? 0), top:branch?.top ?? scroll,
+      revealThrough:branch && index + branch.children.length,
       subtitle:!rows.length ? (field ? 'No matching games' : 'Choose a .'+system+' file.') : undefined,
       field:field?.cursor, placeholder:'Filter games…',
       libraryPreview:true, aside, notice, footer, shortcuts:{full:footer,short:warning ? footer : [enter,toggle,add,removal,exit].filter(Boolean),

@@ -386,3 +386,25 @@ test('unlinked saves expand in place and Locate receives only the chosen game',a
   assert.equal((await press(page,'return')).ref,resume.ref)
   page.close()
 })
+
+test('opening saves at the bottom of a page keeps the game and its slots visible',async () => {
+  const page = library({read:() => saved},Array.from({length:17},(_,i) => 'Map '+i))
+  await page.ready
+  const wide = () => layout(page.model,{columns:110,rows:28})
+  const initial = wide()
+  const compact = layout(page.model,{columns:64,rows:20})
+  page.painted({...compact,visible:true})
+  for (let i=1;i<compact.count;i++) await press(page,'down')
+  await page.ready
+  const game = page.selected
+  await press(page,'right')
+  assert.match(draw(page),/Automatic\s+Resume[\s\S]*Slot 4/)
+  assert.deepEqual(wide().preview,initial.preview)
+  assert.equal(wide().first,initial.first)
+  await press(page,'down')
+  assert.equal(await press(page,'a'),undefined)
+  await cancel(page)
+  assert.equal(page.selected,game)
+  assert.doesNotMatch(draw(page),/Automatic\s+Resume/)
+  page.close()
+})

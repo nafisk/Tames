@@ -27,13 +27,15 @@ export function listWindow(model, {rows, total, selected}, maxContentRows) {
   const {items} = model
   const isForm = model.mode === 'form'
   const hasGroups = items.some(item => item.groupBreak)
-  const stride = !isForm && !hasGroups && total > 0 && total <= 6 && maxContentRows >= total * 2 && rows >= 20 ? 2 : 1
+  const stride = !model.libraryPreview && !isForm && !hasGroups && total > 0 && total <= 6 && maxContentRows >= total * 2 && rows >= 20 ? 2 : 1
   const groupGapCount = hasGroups ? items.filter(item => item.groupBreak).length : 0
   const capacity = hasGroups
     ? Math.max(1, Math.min(items.length, maxContentRows - groupGapCount))
     : Math.max(1, Math.min(items.length, Math.ceil(maxContentRows / stride)))
+  // Reveal the dropdown without scrolling its focused row off the top.
+  const end = model.revealThrough ?? selected
   const top = Math.max(model.itemOffset ?? 0, Math.min(Math.max(0, total - capacity), selected,
-    Math.max(model.top ?? 0, selected - capacity + 1)))
+    Math.max(model.top ?? 0, end - capacity + 1)))
   const count = Math.min(capacity, items.length + (model.itemOffset ?? 0) - top)
 
   // Compute vertical span of the visible items (including group breaks)
