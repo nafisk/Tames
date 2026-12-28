@@ -68,7 +68,7 @@ export function menuLayout(model, surface, footer) {
   const hasAside = !!model.aside && Boolean(model.aside.art || model.aside.lines?.length || model.aside.pairs?.length)
   const wide = Boolean(columns >= 96 && rows >= 22 && hasAside)
   const isForm = model.mode === 'form'
-  const shortMenu = !wide && !isForm && items.length <= 6 && !model.field && !model.requireDescription
+  const shortMenu = !model.libraryPreview && !wide && !isForm && items.length <= 6 && !model.field && !model.requireDescription
   const large = model.shortcuts && columns >= 140 && rows >= 36
   const stageW = wide
     ? Math.min(columns - 4, large ? 124 : 100)
@@ -135,7 +135,8 @@ export function menuLayout(model, surface, footer) {
   const previewH = wide ? (model.aside.pairs?.length
     ? Math.min(18, model.aside.pairs.length * 2 - 1 + (model.aside.label ? 2 : 0))
     : Math.min(rows - 7, large ? 24 : 16)) : 0
-  const bodyH = wide ? Math.max(leftBlockH, previewH + (model.libraryPreview || model.aside.label ? 2 : 0)) : leftBlockH
+  const bodyH = model.libraryPreview ? rows - footerGap - 2
+    : wide ? Math.max(leftBlockH, previewH + (model.aside.label ? 2 : 0)) : leftBlockH
   const totalStageH = bodyH + footerGap + 1
   const stageTop = Math.max(rows >= 14 ? 1 : 0, Math.floor((rows - totalStageH) / 2))
   const bottom = Math.min(rows - 1, stageTop + bodyH + footerGap)
