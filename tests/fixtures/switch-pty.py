@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Three-profile acceptance only. Run from the candidate with both installed commands."""
-import base64
 import json
 from pathlib import Path
 import re
@@ -9,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 
-from candidate import ROOT, command, environment, generation, record, _digest, _payload, _record
+from candidate import ROOT, command, environment, generation, record, _digest, _payload, _record, offline_audio
 
 sys.path.insert(0, str(ROOT))
 from tests.fixtures.raster import kitty
@@ -34,52 +33,6 @@ def require_candidate(env):
     """)
 
 
-# At the device boundary only, use the installed library's SOUND_OFFLINE sink.
-# Pull real stereo, leaving queued frames for mute, pause and detach to discard.
-OFFLINE = r"""
-import {appendFileSync} from 'node:fs'
-const ffi = process.getBuiltinModule('node:ffi')
-const open = ffi.dlopen
-ffi.dlopen = (file, symbols) => {
-  const handle = open(file, symbols)
-  if (!symbols.sound_start && !symbols.sound_menu_start) return handle
-  const f = handle.functions, pcm = Buffer.alloc(4 * f.sound_capacity())
-  let stream
-  return {...handle, functions: {...f,
-    sound_menu_start: () => f.sound_menu_start(1),
-    sound_configure: (_, ...args) => f.sound_configure(1, ...args),
-    sound_start(_, hz, volume, speed) {
-      if (stream || f.sound_depth()) throw Error('Unreleased audio queue')
-      stream = {hz, volume, speed, played:0, stereo:false}
-      return f.sound_start(1, hz, volume, speed)
-    },
-    sound_submit(bytes, size) {
-      const result = f.sound_submit(bytes, size)
-      const n = f.sound_depth() - 512
-      if (n > 0) {
-        const read = f.sound_read(pcm, n)
-        stream.played += read
-        for (let i = 0; i < read * 4 && !stream.stereo; i += 4) {
-          const l = pcm.readInt16LE(i), r = pcm.readInt16LE(i+2)
-          if (l && r && l !== r) stream.stereo = true
-        }
-      }
-      return result
-    },
-    sound_close() {
-      const queued = f.sound_depth(), drops = f.sound_drops()
-      f.sound_close()
-      if (f.sound_depth()) throw Error('Audio survived reset')
-      if (stream) appendFileSync(process.env.HOME+'/audio.log',
-        JSON.stringify({...stream, queued, drops}) + '\n')
-      stream = undefined
-    }
-  }}
-}
-if ((await import('node:ffi')).dlopen !== ffi.dlopen) throw Error('Offline audio unavailable')
-"""
-
-
 def prepare(home, env):
     node(env, """
         import {writeFileSync} from 'node:fs'
@@ -96,8 +49,7 @@ def prepare(home, env):
 
 
 def launch(env, name, *args):
-    preload = '--import=data:text/javascript;base64,' + base64.b64encode(OFFLINE.encode()).decode()
-    return Matrix(dict(env, NODE_OPTIONS=preload), [*args, '--video', 'fast'], name=name, size=(90, 36))
+    return Matrix(offline_audio(env), [*args, '--video', 'fast'], name=name, size=(90, 36))
 
 
 def check_audio(home, system, *, first=False):

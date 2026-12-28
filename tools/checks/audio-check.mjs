@@ -8,19 +8,28 @@ import {join} from 'node:path'
 import {openPlayerRunner as openRunner} from '../../src/app/controller.mjs'
 import {presentToMemory} from '../../tests/fixtures/presentation.mjs'
 import {audioRom} from './audio-fixture.mjs'
+import {reference,verifyPlayer} from './timing.mjs'
+import {handheld} from '../../tests/fixtures/handhelds.mjs'
 
-if (process.argv.includes('--endurance')) {
+const args=process.argv.slice(2)
+const long=args[0]==='--endurance'
+if (long) args.shift()
+if (args.length>1) throw Error('Expected [--endurance] [gba|gb|gbc].')
+const [system='gba']=args
+const {model,sampleRate}=reference(system)
+if (long) {
   const {endurance}=await import('../../tests/fixtures/audio-endurance.mjs')
-  await endurance()
+  await endurance(system)
 } else await smoke()
 
 async function smoke() {
   const root = mkdtempSync(join(tmpdir(),'tames-audio-'))
   let runner
   try {
-    runner = await openRunner({root, rom:audioRom(), audioSink:'device',
+    const rom=model?handheld({model}):audioRom()
+    runner = await openRunner({root,system,rom,audioSink:'device',
       preferences:{volume:1,muteFastForward:false}})
-    const {sampleRate} = runner.ready.info
+    verifyPlayer(runner.ready.info,system)
     const key = (action,down) => runner.request('key',{action,down,source:'kitty'})
     const status = () => runner.request('status')
     await presentToMemory(runner)
@@ -40,7 +49,7 @@ async function smoke() {
       assert.equal(game.speed,speed)
       assert.equal(audio.effectiveVolume,1)
       assert.equal(audio.failed,false)
-      console.log(speed+'×',frames,'stereo frames in',duration.toFixed(2),'seconds')
+      console.log(system,sampleRate+' Hz',speed+'×',frames,'stereo frames in',duration.toFixed(2),'seconds')
       // Allow for startup prefill, OS scheduling and device latency.
       assert.ok(frames>duration*sampleRate*.5 && frames<duration*sampleRate*1.2)
     }

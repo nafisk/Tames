@@ -12,7 +12,7 @@ import {sourcePath} from './verify-layout.mjs'
 // These files generate or assemble cartridge instructions. A test that only
 // calls a generator does not acquire permission to embed its output.
 const generators = new Map([
-  ['tests/fixtures/handhelds.mjs', '439a05e273d63865e0318d8d4ea17760908499fcaac22cbfb94133b8601d52c4'],
+  ['tests/fixtures/handhelds.mjs', '4b996cef203c4a3bb720ad6c0b013fcefcfe967542410bf6b066df080f7b321b'],
   ['tests/fixtures/gb-clock.mjs', 'bd7bd6fef5751546c7de01731bae4c2498e0a1b0957e63f602bd4bf1d9fdca1b'],
   ['tests/data/import-replay.test.mjs', '14b013377b32d60b26441b09e4bc25131d910b203a15d1dbcc305a70fd8307a6'],
   ['src/diagnostics/test-rom.mjs', '54d2ec09761010e6636624c37e97ed182221f50b73b51a9023d3c8b5a7ec16eb'],

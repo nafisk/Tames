@@ -7,22 +7,21 @@ import {setTimeout as delay} from 'node:timers/promises'
 import {openPlayerRunner as openRunner} from '../../src/app/controller.mjs'
 import {presentToMemory} from './presentation.mjs'
 import {audioRom} from '../../tools/checks/audio-fixture.mjs'
+import {reference,verifyPlayer} from '../../tools/checks/timing.mjs'
+import {handheld} from './handhelds.mjs'
 
-// A short falling envelope avoids a continuous half-hour test tone.
-// The ARM fixture keeps moving and producing stereo blocks after decay.
-const onsetRom=()=>audioRom({onsetOnly:true})
+// Let the onset markers decay. Both fixtures keep producing stereo frames.
+const onsetRom=model=>model?handheld({model,sound:'onset'}):audioRom({onsetOnly:true})
 
 const volume=()=>execFileSync('/usr/bin/osascript',['-e','get volume settings'],{encoding:'utf8'}).trim()
-export async function endurance() {
+export async function endurance(system='gba') {
+  const {model,sampleRate:hz,fps}=reference(system)
   const initialVolume=volume()
   const root=fs.mkdtempSync(join(tmpdir(),'tames-audio-'))
   let runner
   try {
-    runner=await openRunner({root,rom:onsetRom(),measure:true,audioSink:'device',preferences:{volume:1}})
-    // The configured profile and core could agree on the same wrong rate.
-    const hz=65536, fps=16777216/280896
-    assert.equal(runner.ready.info.sampleRate,hz)
-    assert.ok(Math.abs(runner.ready.info.fps/fps-1)<0.0001)
+    runner=await openRunner({root,system,rom:onsetRom(model),measure:true,audioSink:'device',preferences:{volume:1}})
+    verifyPlayer(runner.ready.info,system)
     const sample=async()=>{
       const {status,audio,result}=await runner.request('metrics')
       if (audio.metrics.underruns || audio.metrics.drops)
@@ -49,7 +48,7 @@ export async function endurance() {
     const firstMs=(start.first-1)*1000/hz
     const onsetBoundMs=start.at-launch
     assert.ok(onsetBoundMs<5000,'late first sound')
-    console.log(JSON.stringify({hz,firstMs,onsetBoundMs,initialDepth:start.depth,gameVolume:1}))
+    console.log(JSON.stringify({system,hz,firstMs,onsetBoundMs,initialDepth:start.depth,gameVolume:1}))
     const duration=30*60*1000
     let low=Infinity,high=0,sum=0,n=0,loPPM=Infinity,hiPPM=-Infinity,mark=60000,elapsed=0,end=start
     while(elapsed<duration || end.played-start.played<hz*1800 || end.active-start.active<duration) {
@@ -69,7 +68,7 @@ export async function endurance() {
       loPPM=Math.min(loPPM,end.correction)
       hiPPM=Math.max(hiPPM,end.correction)
       if (elapsed>=mark) {
-        console.log(JSON.stringify({minute:mark/60000,steps:end.steps,played:end.played,underruns:end.underruns,
+        console.log(JSON.stringify({system,minute:mark/60000,steps:end.steps,played:end.played,underruns:end.underruns,
           drops:end.drops,depthMs:ms,correction:end.correction,saturation:end.saturation,
           largestPull:end.largestPull,minimumDepth:end.minimumDepth,maxPCMGapMs:end.maxPCMGapMs}))
         mark+=60000
@@ -86,7 +85,7 @@ export async function endurance() {
     assert.equal((await runner.close()).code,0)
     assert.ok(runner.receipt)
     assert.equal(volume(),initialVolume,'system volume settings changed during run')
-    console.log(JSON.stringify({elapsed,active,steps,speed,pairs,supplied,firstMs,onsetBoundMs,low,high,mean:sum/n,n,
+    console.log(JSON.stringify({system,hz,elapsed,active,steps,speed,pairs,supplied,firstMs,onsetBoundMs,low,high,mean:sum/n,n,
       observedPPM,loPPM,hiPPM,depthChange,resampled,correction:end.correction,
       saturation:end.saturation,underruns:end.underruns,
       largestPull:end.largestPull,minimumDepth:end.minimumDepth,maxPCMGapMs:end.maxPCMGapMs,

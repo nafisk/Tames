@@ -19,7 +19,10 @@ class Screen(Terminal):
         super().read(timeout)
         self.total+=len(self.output)-before
 
-def check(delayed,device):
+def check(delayed,device,system='gba'):
+    fps,hz,boot={'gba':(16777216/280896,65536,1),
+                 'gb':(4194304/70224,131072,2),
+                 'gbc':(8388608/140448,131072,1)}[system]
     with tempfile.TemporaryDirectory() as tmp:
         env=environment(tmp)
         env['TAMES_TRACE']=tmp
@@ -30,7 +33,7 @@ def check(delayed,device):
             return [r for line in path.read_bytes().split(b'\n')[:-1]
                     if (r:=json.loads(line))['type']==kind]
         def session(*args):
-            return Screen(env,['--experimental-ffi','tests/fixtures/stall.mjs',*args],
+            return Screen(env,['--experimental-ffi','tests/fixtures/stall.mjs',*args,system],
                           graphics=False,executable='node',size=(100,32))
         def edge(k,down):
             t=now()
@@ -84,16 +87,22 @@ def check(delayed,device):
             for a,b in zip(samples,samples[12:]):
                 assert b['frame']>a['frame'] and b['pairs']>a['pairs']
             if device:
-                assert samples[-1]['played']-samples[0]['played']>200000
+                assert samples[-1]['played']-samples[0]['played']>200000*(hz//65536)
                 assert all(b['played']>a['played'] for a,b in zip(samples,samples[25:]))
             for s in samples:
-                predicted=(s['active']+3*s['fast'])*16777216/280896000
+                predicted=(s['active']+3*s['fast'])*fps/1000
                 assert abs(s['frame']-1-predicted)<1.001,(s,predicted)
-            start,end=holds[0]
-            assert all(any(a-5<=s['t']<=b+(60 if device else 12) for a,b in holds)
+            # A metrics reply can arrive after release. Compare the runner
+            # cursor with accepted edges on the same controller clock.
+            speeds=[e for e in rows('key') if e['action']=='fastForward']
+            assert len(speeds)==len(holds)*2 and all(e['posted']=='posted' for e in speeds)
+            assert all(e['down']==(i%2==0) for i,e in enumerate(speeds))
+            accepted=[(a['at'],b['at']) for a,b in zip(speeds[::2],speeds[1::2])]
+            start,end=accepted[0]
+            assert all(any(a-5<=s['cursor']<=b+(60 if device else 12) for a,b in accepted)
                        for s in samples if s['speed']==4)
-            assert any(s['speed']==4 and start+90<s['t']<end for s in samples)
-            assert any(s['speed']==1 and s['t']>holds[-1][1]+65 for s in samples)
+            assert any(s['speed']==4 and start+90<s['cursor']<end for s in samples)
+            assert any(s['speed']==1 and s['cursor']>accepted[-1][1]+65 for s in samples)
             # Freeze on resize before releasing the blocked writer. A larger
             # pane still needs a fresh wake key. No paused time may accrue.
             p.resize(10,4)
@@ -125,7 +134,7 @@ def check(delayed,device):
                     time.sleep(.02)
                 assert rows('key')[-1]['action']=='detach'
                 assert rows('released')[0]['committed'] and not select.select([],[p.slave],[],0)[1]
-                game,=(Path(tmp)/'data/games/gba').iterdir()
+                game,=(Path(tmp)/'data/games'/system).iterdir()
                 assert record(game)['frameNumber']==rows('key')[-1]['frame']
             p.exit()
             while select.select([p.master],[],[],0)[0]:
@@ -134,19 +143,21 @@ def check(delayed,device):
         saved=rows('saved')[0]
         keys=saved['keys']
         messages=rows('key')
-        assert len(keys)==saved['frame']-1==messages[-1]['frame']-1
+        assert saved['system']==system
+        assert len(keys)==saved['frame']-boot==messages[-1]['frame']-boot
         presses=[e for e in messages if e['action'] in ('a','b') and e['down']]
         # The runner can still owe a prior sample at IPC receipt. Compare
-        # against the first actual GBA boundary at or after the press.
-        dt=280896000/16777216
-        expected=[(e['frame']-1+max(0,math.ceil((e['at']-e['next']-1e-8)/dt)),
+        # against the first actual frame boundary at or after the press.
+        dt=1000/fps
+        expected=[(e['frame']-boot+max(0,math.ceil((e['at']-e['next']-1e-8)/dt)),
                    1 if e['action']=='a' else 2) for e in presses]
         actual=[(i,b) for i,b in enumerate(keys) if b]
         assert len(expected)==4 and actual==expected,(expected,actual)
         assert all(5<=ms<12 for ms in taps)
         edges=[e for e in messages if e['action']=='fastForward']
         assert len(edges)==len(holds)*2 and all(e['posted']=='posted' for e in edges)
-        controller=sum(b['at']-a['at'] for a,b in zip(edges[::2],edges[1::2]))
+        assert edges==speeds
+        controller=sum(b-a for a,b in accepted)
         external=sum(b-a for a,b in holds)
         m=saved['metrics']
         assert abs(controller-external)<max(15,external*.02),(controller,external)
@@ -186,7 +197,7 @@ def check(delayed,device):
                 assert rows('released')[0]['committed']
                 p.exit()
             assert rows('saved')[0]['frame']==rows('key')[-1]['frame']>saved['frame']
-        print(json.dumps(dict(mode='25ms' if delayed else 'blocked',ms=round(release-begin),
+        print(json.dumps(dict(system=system,hz=hz,mode='25ms' if delayed else 'blocked',ms=round(release-begin),
               frames=samples[-1]['frame']-samples[0]['frame'],pairs=samples[-1]['pairs']-samples[0]['pairs'],
               consumed=(samples[-1]['played']-samples[0]['played']) if device else None,
               holds=len(holds),wallMs=round(external,2),fastMs=round(m['game']['fastMs'],2),
@@ -196,5 +207,11 @@ def check(delayed,device):
               restored=saved['frame'])),flush=True)
 
 if __name__=='__main__':
-    check(False,'--device' in sys.argv)
-    check(True,False)
+    args=sys.argv[1:]
+    device=args[:1]==['--device']
+    if device: args.pop(0)
+    if args and args not in (['gb'],['gbc'],['gba']):
+        raise SystemExit('Expected [--device] [gba|gb|gbc].')
+    system=args[0] if args else 'gba'
+    check(False,device,system)
+    check(True,False,system)

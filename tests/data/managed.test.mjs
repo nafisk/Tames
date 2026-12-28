@@ -168,9 +168,10 @@ test('unowned sessions, a v1 home, wrong games and stale journal images cannot p
   const legacy = lockGame(game, old.dir)
   t.after(() => legacy.close())
   const before = old.snapshot()
-  assert.throws(() => stageManagedImport(f.lease, legacy, {game, rom}))
-  assert.throws(() => stageManagedImport({dir:legacy.dir, assertHeld() {}}, legacy, {game, rom}))
-  assert.deepEqual(old.snapshot(), before)
+  for (const lease of [f.lease, {dir:legacy.dir, assertHeld() {}}, {dir:legacy.dir, exclusive:false, assertHeld() {}}]) {
+    assert.throws(() => stageManagedImport(lease, legacy, {game, rom}), {code:'ERECOVERY'})
+    assert.deepEqual(old.snapshot(), before)
+  }
   assert.throws(() => stageManagedImport(f.lease, {...f.lock}, {game, rom}))
   assert.throws(() => stageManagedImport(f.lease, f.lock, {game:{...game, digest:'b'.repeat(64)}, rom}))
   assert.throws(() => stageManagedImport(f.lease, f.lock, {game, rom:Buffer.alloc(0)}))

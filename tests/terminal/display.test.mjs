@@ -201,6 +201,16 @@ test('picture size before rounding follows the reference pane and adapter aspect
   assert.throws(() => pictureSize(100, 100, 'Fit', {height: 0}))
 })
 
+test('Integer recognizes square pixels reported through the native float aspect', () => {
+  const frame = {width:160, height:144, aspect:Math.fround(10/9)}
+  for (const [width, height, zoom] of [[1200,688,4], [640,576,4], [160,144,1]]) {
+    assert.deepEqual(pictureSize(width,height,'Integer',frame),
+      {layout:'Integer', width:160*zoom, height:144*zoom, zoom})
+  }
+  assert.equal(pictureSize(639,576,'Integer',frame).zoom,3)
+  assert.equal(pictureSize(1200,688,'Integer',{...frame,aspect:1.12}).layout,'Fit')
+})
+
 test('Integer keeps the entire raster and names the reason for a fallback', () => {
   const pixels = {width:1200, height:714}
   const box = viewport(120,34,pixels,'Integer')

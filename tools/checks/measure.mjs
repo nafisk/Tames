@@ -1,4 +1,4 @@
-// Pass --play for the independent two-minute runner check. The default
+// Pass --play [gba|gb|gbc] for the independent two-minute runner check. The default
 // benchmark below measures preparation only and never opens an audio device.
 import {createTestRenderer} from '@opentui/core/testing'
 import {display} from '../../src/terminal/display.mjs'
@@ -6,21 +6,19 @@ import {field} from '../../src/diagnostics/field.mjs'
 import {openDiagnosticGame} from '../../src/runtime/runner-entry.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
 
-const settings = process.argv.includes('--settings')
-if (process.argv.includes('--candidate')) throw Error('Use --play for the installed player.')
-if (settings || process.argv.includes('--stall')) {
+const [mode,...args]=process.argv.slice(2)
+if (mode==='--candidate') throw Error('Use --play for the installed player.')
+if (mode==='--settings' || mode==='--stall') {
   const {execFileSync}=await import('node:child_process')
   const {fileURLToPath}=await import('node:url')
-  const script = settings ? 'settings-pty.py' : 'stall-pty.py'
-  const args = [fileURLToPath(new URL('../../tests/fixtures/' + script, import.meta.url))]
-  if (settings) {
-    for (const flag of ['--raw', '--self-test']) if (process.argv.includes(flag)) args.push(flag)
-  } else if (process.argv.includes('--device')) args.push('--device')
-  execFileSync('python3',['-B',...args],{stdio:'inherit'})
-} else if (process.argv.includes('--play')) {
+  const script = mode==='--settings' ? 'settings-pty.py' : 'stall-pty.py'
+  const path = fileURLToPath(new URL('../../tests/fixtures/' + script, import.meta.url))
+  execFileSync('python3',['-B',path,...args],{stdio:'inherit'})
+} else if (mode==='--play' && args.length<=1) {
   const {measurePlay}=await import('./timing.mjs')
-  await measurePlay()
-} else await preparation()
+  await measurePlay(args[0])
+} else if (mode===undefined) await preparation()
+else throw Error('Expected --play [system], --stall [--device] [system] or --settings.')
 
 async function preparation() {
   const warmup=10, samples=60

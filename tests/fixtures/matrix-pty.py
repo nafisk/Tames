@@ -4,24 +4,28 @@ import re
 import sys
 import tempfile
 import tty
-from candidate import (ROOT, Player, environment, json, os, Path, record,
+from candidate import (ROOT, Player, _payload, environment, json, os, Path, record, offline_audio,
                        select, subprocess, termios, text, time)
 
 SIZES = [(209,56), (80,24), (64,20)]
 
 
-def game(home):
-    path = home/'Marker.gba'
+def game(home, system='gba'):
+    path = home/('Marker.'+system)
     env = environment(home)
     subprocess.run(['node','--input-type=module','-e',"""
+        import {handheld} from './tests/fixtures/handhelds.mjs'
         import {testRom} from './src/diagnostics/test-rom.mjs'
         import {existsSync, readFileSync, writeFileSync} from 'node:fs'
-        const path=process.argv[1], marker=Buffer.from(testRom())
+        const [path,system]=process.argv.slice(1)
+        const marker=system==='gba'?Buffer.from(testRom()):
+          handheld({model:system==='gb'?'dmg':'cgb',sound:'silent'})
         if (!existsSync(path)) writeFileSync(path,marker,{flag:'wx'})
         else if (!readFileSync(path).equals(marker)) throw Error('Wrong test cartridge')
-    """,path], env=env, cwd=ROOT, check=True)
+    """,path,system], env=env, cwd=ROOT, check=True)
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
-    return env, path, home/'data'/'games'/'gba'/digest
+    # The core can emit boot audio before the cartridge disables sound.
+    return offline_audio(env), path, home/'data'/'games'/system/digest
 
 
 class Matrix(Player):
@@ -88,8 +92,8 @@ class Relay(Matrix):
         super().__exit__(*args)
 
 
-def play(home, size, terminal=Matrix, *, graphics=True, releases=True, previous=False):
-    env,path,folder = game(home)
+def play(home, size, terminal=Matrix, *, graphics=True, releases=True, previous=False, system='gba'):
+    env,path,folder = game(home,system)
     if graphics=='sixel':
         env['TERM_PROGRAM']='xterm'
     def open_game(args, name):
@@ -122,6 +126,14 @@ def play(home, size, terminal=Matrix, *, graphics=True, releases=True, previous=
         p.exit()
     saved = record(folder)
     assert saved['frameNumber']>0
+    expected = (240,160) if system=='gba' else (160,144)
+    assert (saved['width'],saved['height'])==expected
+    if system!='gba':
+        image = folder/'generations'/saved['id']/'frame.bin'
+        frame = _payload(image,saved['payloads']['frame'],160*144*4)
+        corners = [int.from_bytes(frame[i*4:i*4+4],'little') for i in (0,159,143*160,144*160-1)]
+        shades = [0xffadaaad,0xff525152] if system=='gb' else [0xffff0000,0xff0000ff]
+        assert corners==[0xfffffbff,*shades,0xff000000], (system,corners)
     paused(saved)
     protocol = 'Kitty' if b'a=t,' in first else 'Sixel' if re.search(rb'\x1bP[0-9;]*q"',first) else 'text'
     if graphics=='sixel' and size==(64,20):
@@ -129,19 +141,26 @@ def play(home, size, terminal=Matrix, *, graphics=True, releases=True, previous=
     return size, protocol, saved['frameNumber'], 'exact resume'
 
 
-def controls(home):
-    env,path,folder = game(home)
+def controls(home, system='gba'):
+    env,path,folder = game(home,system)
     config = home/'data'/'config.json'
     # A config in an unmarked directory is an upgrade input. Let the installed
-    # player initialize the v2 root before introducing a conflicting GBA key.
-    # The real shell puts both streams on the same terminal. Inspect every
-    # write, including late warnings that a later repaint would hide.
-    with Matrix(env, ['--menu'], shared_stderr=True) as p:
+    # player initialize the v2 root before introducing a conflicting key.
+    with Player(env, ['--menu']) as p:
         p.expect('Select console')
         p.quit_home()
-        assert b'ExperimentalWarning: FFI' not in p.wire
     assert json.loads((config.parent/'format.json').read_bytes())['version'] == 2
-    conflict = b'{"version":2,"overrides":{"systems":{"gba":{"bindings":{"a":"x"}}}}}'
+    # Use real launcher startup here. The offline sink imports FFI itself
+    # before the controller starts, so disable menu sound via settings.
+    config.write_bytes(b'{"version":2,"overrides":{"menuAudio":false}}')
+    config.chmod(0o600)
+    for name in ('tames', 'termgba'):
+        with Matrix(environment(home), ['--menu'], name=name, shared_stderr=True) as p:
+            p.expect('Select console')
+            p.quit_home()
+            assert b'ExperimentalWarning: FFI' not in p.wire
+    conflict = json.dumps({'version':2,'overrides':{'systems':{system:{'bindings':{'a':'x'}}}}},
+                          separators=(',',':')).encode()
     config.write_bytes(conflict)
     config.chmod(0o600)
     with Player(env, [path]) as p:
@@ -168,10 +187,11 @@ def controls(home):
         p.step('end', '▸ Controls')
         p.step('enter', '▸ Test controls')
         p.step('enter', 'Press a button')
-        p.send(b'\x1b[122;1:1u\x1b[97;1:1u')
-        p.expect('A (z)', 'L (a)', gone='Press a button')
-        p.send(b'\x1b[122;1:3u\x1b[97;1:3u')
-        released = p.expect('Press a button', gone='L (a)')
+        shoulders = ('L (a)','R (s)') if system=='gba' else ('Unassigned (a)','Unassigned (s)')
+        p.send(b'\x1b[122;1:1u\x1b[97;1:1u\x1b[115;1:1u')
+        p.expect('A (z)', *shoulders, gone='Press a button')
+        p.send(b'\x1b[122;1:3u\x1b[97;1:3u\x1b[115;1:3u')
+        released = p.expect('Press a button', gone=shoulders[0])
         assert not any('A (z)' in line for line in released)
         p.step('esc', '▸ Test controls')
         p.choose('A Z', 'Bind A')
@@ -190,8 +210,8 @@ def controls(home):
     print('Bindings, temporary changes, reset, pad chord, conflict and hidden row OK',flush=True)
 
 
-def interruptions(home):
-    env,path,folder = game(home)
+def interruptions(home, system='gba'):
+    env,path,folder = game(home,system)
     with Matrix(env,[path],graphics=False) as p:
         p.expect('Detach')
         p.settle(.2)
@@ -236,8 +256,8 @@ class Echo(Matrix):
     echo_focus=True
 
 
-def reattach(home):
-    env,path,folder=game(home)
+def reattach(home, system='gba'):
+    env,path,folder=game(home,system)
     with Echo(env,[path]) as p:
         p.expect('Detach')
         p.settle(.45)
@@ -274,8 +294,8 @@ class Background(Matrix):
             self.send(b'\x1b[O\x1b[O')
 
 
-def blurred(home):
-    env,path,folder=game(home)
+def blurred(home, system='gba'):
+    env,path,folder=game(home,system)
     with Background(env,[path],graphics=False) as p:
         p.expect('Waiting for focus')
         p.send(b'\x03')
@@ -300,8 +320,8 @@ def blurred(home):
     print('Started blurred, fresh wake and graphics retry OK',flush=True)
 
 
-def tiny_start(home):
-    env,path,folder=game(home)
+def tiny_start(home, system='gba'):
+    env,path,folder=game(home,system)
     with Matrix(env,[path],size=(11,4),graphics=False) as p:
         p.expect('Enlarge')
         assert not folder.exists()
@@ -314,8 +334,8 @@ def tiny_start(home):
     print('Tiny startup waited for a usable pane and a fresh key',flush=True)
 
 
-def candidate_focus(home, terminal, mode, graphics):
-    env,path,folder = game(home)
+def candidate_focus(home, terminal, mode, graphics, system='gba'):
+    env,path,folder = game(home,system)
     env['TERMGBA_HOME'] = env['TAMES_HOME']
     args = (['--video','blocks'] if mode=='blocks' else []) + [path]
     query = b'\x1b[14t'
@@ -367,28 +387,30 @@ def candidate_focus(home, terminal, mode, graphics):
 
 
 def main():
-    if sys.argv[1:]==['--candidate-focus']:
+    args = sys.argv[1:]
+    system = args.pop() if args and args[-1] in ('gba','gb','gbc') else 'gba'
+    if args==['--candidate-focus']:
         for terminal,mode,graphics in [(Echo,'auto',True),(Matrix,'blocks',True),(Echo,'auto',False)]:
             with tempfile.TemporaryDirectory() as tmp:
-                candidate_focus(Path(tmp),terminal,mode,graphics)
+                candidate_focus(Path(tmp),terminal,mode,graphics,system)
         print('Candidate focus, forced Blocks and Kitty retry OK',flush=True)
         return
-    if sys.argv[1:]==['--live']:
+    if args==['--live']:
         size = tuple(os.get_terminal_size())
         if size not in SIZES:
             raise SystemExit('Use a 209 × 56, 80 × 24 or 64 × 20 test terminal.')
         with tempfile.TemporaryDirectory() as tmp:
-            print(play(Path(tmp),size,Relay))
+            print(play(Path(tmp),size,Relay,system=system))
         return
-    if sys.argv[1:]:
-        raise SystemExit('Usage: python3 tests/fixtures/matrix-pty.py [--live | --candidate-focus]')
+    if args:
+        raise SystemExit('Usage: python3 tests/fixtures/matrix-pty.py [--live | --candidate-focus] [gba|gb|gbc]')
     for check in (controls,interruptions,blurred,tiny_start,reattach):
         with tempfile.TemporaryDirectory() as tmp:
-            check(Path(tmp))
+            check(Path(tmp),system)
     for size in SIZES:
         for cls, protocol, releases in [(Slow,'sixel',True),(Matrix,False,False)]:
             with tempfile.TemporaryDirectory() as tmp:
-                print(cls.__name__,play(Path(tmp),size,cls,graphics=protocol,releases=releases),flush=True)
+                print(cls.__name__,play(Path(tmp),size,cls,graphics=protocol,releases=releases,system=system),flush=True)
 
 
 if __name__=='__main__':

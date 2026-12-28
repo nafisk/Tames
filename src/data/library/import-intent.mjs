@@ -13,11 +13,18 @@ const conflict = () => {
   throw Object.assign(Error('Unresolved game import. Keep the files for recovery.'), {code:'ERECOVERY'})
 }
 
-function journalFiles(lease,lock) {
+// Check the session before creating a profile directory or its journal.
+export function importOwner(lease, lock) {
   const game = ownedGame(lock)
-  const key = game.system + '/' + game.digest
-  if (lease.exclusive !== false || lock.dir !== join(lease.dir, 'games', key))
+  if (lease.exclusive !== false || lock.dir !== join(lease.dir, 'games', game.system, game.digest))
     conflict()
+  lease.assertHeld()
+  return game
+}
+
+function journalFiles(lease,lock) {
+  const game = importOwner(lease, lock)
+  const key = game.system + '/' + game.digest
   const dir = join(lease.dir, 'roms', game.system)
   function assertOwner() {
     lease.assertHeld()

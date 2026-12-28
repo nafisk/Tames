@@ -4,7 +4,7 @@ import {basename, dirname, extname, isAbsolute, join, resolve} from 'node:path'
 import {isDeepStrictEqual} from 'node:util'
 import {gameKey, isManagedProofShape} from './catalog-records.mjs'
 import {peekCatalogV2, publishImportV2} from './catalog.mjs'
-import {beginImportIntent} from './import-intent.mjs'
+import {beginImportIntent, importOwner} from './import-intent.mjs'
 import {v2Registry as defaultRegistry} from '../../systems/registry.mjs'
 import {checkPrivateDirectory, createPrivate, hashPrivateFile, renameExclusive,
   syncDirectory, writeNew} from '../files.mjs'
@@ -238,7 +238,7 @@ const sameFile = (stat, id) => stat?.isFile() && stat.uid === BigInt(process.get
 // Only publish takes the catalog guard. The caller supplies the row policy.
 export function stageManagedImport(lease, lock, {game, rom}, {expectedRevision, signal, checkSource} = {}) {
   signal?.throwIfAborted()
-  const owner = ownedGame(lock)
+  const owner = importOwner(lease, lock)
   checkGame(game, owner)
   const profile = defaultRegistry.profile(owner.system)
   checkGame(profile.identify(rom), owner)
@@ -248,15 +248,15 @@ export function stageManagedImport(lease, lock, {game, rom}, {expectedRevision, 
   // The v1 upgrade only creates the GBA parent. A new profile first
   // needs its private ROM directory when a managed import is committed.
   lease.assertHeld()
+  const catalog = peekCatalogV2(root)
+  const {revision} = catalog
+  if (!revision || expectedRevision !== undefined && revision !== expectedRevision) changed()
   const creating = !lookup(dirname(path))
   const dir = privateDirectory(root, 'roms', owner.system)
   if (creating) syncDirectory(dirname(dir))
   const operation = randomUUID()
   const stage = join(dir, '.import-' + operation + profile.extension)
   lease.assertHeld()
-  const catalog = peekCatalogV2(root)
-  const {revision} = catalog
-  if (!revision || expectedRevision !== undefined && revision !== expectedRevision) changed()
   const prior = catalog.entries.find(row => gameKey(row.game) === key) ?? null
   const existing = lookup(path)
   const reused = !!existing
