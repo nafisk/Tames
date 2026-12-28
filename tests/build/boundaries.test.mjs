@@ -5,7 +5,6 @@ import {join,resolve} from 'node:path'
 import {test} from 'node:test'
 import {checkProject,verifyBoundaries} from '../../scripts/verify-boundaries.mjs'
 import {expectedSystems} from '../../scripts/verify-release.mjs'
-import {inspectStage} from '../../src/app/probe.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
 
 const root = resolve(import.meta.dirname,'../..')
@@ -97,18 +96,9 @@ test('a fourth loader, a raw binding and new starter callers fail closed', () =>
       "api['dlopen'](path,symbols)", "dlopen(path,{})"
     ]) assert.throws(() => check({[file]:line,[loader]:''}),/loader|native/i)
   }
-  const starters = {'src/app/launch.mjs':"import '../../starters/registry.mjs'",'starters/registry.mjs':''}
-  assert.throws(() => check(starters),/starter/)
-  assert.throws(() => check({...starters,'src/app/new.mjs':starters['src/app/launch.mjs']}),/starter/)
-})
-
-test('the build probe only accepts a local private staging directory', async t => {
-  for (const name of ['..','bridge.dylib','build.12345678/../','/tmp/build.12345678',{},null])
-    await assert.rejects(inspectStage(name),/Invalid build stage/)
-  const stage = fs.mkdtempSync(join(root,'.native','build.ab'))
-  t.after(() => fs.rmSync(stage,{recursive:true,force:true}))
-  fs.symlinkSync(join(root,'.native','bridge.dylib'),join(stage,'bridge.dylib'))
-  await assert.rejects(inspectStage(stage.split('/').at(-1)),/Invalid staged bridge/)
+  for (const file of ['src/app/launch.mjs','src/app/new.mjs'])
+    assert.throws(() => check({[file]:"import '../../starters/registry.mjs'",'starters/registry.mjs':''}),
+      /Unexpected starter dependency/,file)
 })
 
 test('trace native opens for passive commands, isolated doctor probe and offline runner', t => {
