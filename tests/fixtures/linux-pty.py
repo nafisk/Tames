@@ -44,7 +44,7 @@ def smoke(home):
         renameExclusive(root + '/one', root + '/three')
         const {lib, functions:f} = loadCandidateAudio()
         try {
-          assert.equal(f.sound_start(2, 65536, 1, 1), 0)
+          assert.equal(f.sound_start(2, 65536, 100, 1), 0)
           const pcm = Buffer.alloc(4096 * 4, 1)
           assert.equal(f.sound_submit(pcm, pcm.length), 0)
           const deadline = performance.now() + 2000
