@@ -194,7 +194,7 @@ def picker(home,systems):
         p.expect('+ Add game')
         before=snapshot()
         assert json.loads(before[data/'library.json'])['record']['entries']==[]
-        p.step('end','▸ + Add game')
+        p.expect('▸ + Add game')
         unchanged()
         p.key('enter')
         p.expect('~/Downloads', 'P Places', '▸ Parent.gba')
