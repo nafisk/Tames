@@ -5,8 +5,8 @@ import {lstatSync} from 'node:fs'
 import {basename, join} from 'node:path'
 import {writerHistory} from './history.mjs'
 
-export const recordedStep = 106
-const steps = [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, 32, 37, 38, 39, 40, 41, 42, 43, 46, 47, 49, 50, 51, 55, 56, 57, 59, 61, 63, 65, 71, 75, 76, 80, 83, 86, 87, 89, 90, 91, 92, 93, 94, 97, 100, 101, 102, 103, 104, 105, 106]
+export const recordedStep = 116
+const steps = [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, 32, 37, 38, 39, 40, 41, 42, 43, 46, 47, 49, 50, 51, 55, 56, 57, 59, 61, 63, 65, 71, 75, 76, 80, 83, 86, 87, 89, 90, 91, 92, 93, 94, 97, 100, 101, 102, 103, 104, 105, 106, 116]
 
 // Step, destination directory, original paths. Zero keeps the entire path.
 const originals = [
@@ -181,7 +181,15 @@ const additions = [
   [0, '', 'tests/fixtures/candidate-runner.mjs', 103],
   [0, '', 'tests/fixtures/import-pty.py', 104],
   [0, '', 'scripts/acceptance.mjs tests/fixtures/phase-0.mjs', 105],
-  [0, '', 'src/data/player-worker.mjs tests/fixtures/legacy-runner.mjs', 106]
+  [0, '', 'src/data/player-worker.mjs tests/fixtures/legacy-runner.mjs', 106],
+  [0, '', `
+    docs/verification/phase-0/source.md docs/verification/phase-0/storage.md
+    docs/verification/phase-0/library.md docs/verification/phase-0/menus.md
+    docs/verification/phase-0/import.md docs/verification/phase-0/play.md
+    docs/verification/phase-0/sound.md docs/verification/phase-0/install.md
+    docs/verification/phase-0/decision.md
+  `, 116],
+  [0, '', 'tests/fixtures/handhelds.mjs tests/fixtures/gb-clock.mjs tests/systems/fixtures.test.mjs', 116]
 ]
 
 export function sourcePath(file) {

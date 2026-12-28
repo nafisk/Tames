@@ -12,6 +12,7 @@ import {storageFixture} from '../fixtures/storage.mjs'
 
 const generator = 'src/diagnostics/test-rom.mjs'
 const generators = [generator, 'tests/data/import-replay.test.mjs', 'tools/checks/audio-fixture.mjs', 'tests/fixtures/arm.mjs',
+  'tests/fixtures/handhelds.mjs', 'tests/fixtures/gb-clock.mjs',
   'tests/fixtures/cartridges.mjs', 'tests/fixtures/keypad.mjs', 'tests/runtime/sound.test.mjs',
   'tests/systems/clock.test.mjs', 'tests/ui/controls.test.mjs']
 const source = file => fs.readFileSync(join(import.meta.dirname, '../..', file))
