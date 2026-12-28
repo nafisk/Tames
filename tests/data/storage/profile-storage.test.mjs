@@ -186,7 +186,7 @@ for (const system of expectedSystems) test(system + ' v2 commit, retained histor
 
     const count = timer && process.env.TAMES_RETENTION_STRESS === '1' ? 10000 : 4
     const stateBytes = gba ? 0x61000 + (size ? 64 : 48) + size : 0x11800 + volatile
-    const bound = 5 * (limits.manifest + stateBytes + maxima.frame + size + (timer ? maxima.clock : 0))
+    const bound = 10 * (limits.manifest + stateBytes + maxima.frame + size + (timer ? maxima.clock : 0))
       + 3 * limits.index + 32
     const recent = [], commitMs = []
     let core, lock, pin, highBytes = 0
@@ -267,7 +267,8 @@ for (const system of expectedSystems) test(system + ' v2 commit, retained histor
           publishIndexV2(lock, current, {...current, revision:2, slots:[null,null,null,pin.slot]})
           writer = writerFor()
         }
-        const retained = new Set([pin.slot.ref.id, ...recent.map(item => item.ref.id)])
+        const retained = new Set([pin.slot.ref.id, ...recent.map(item => item.ref.id),
+          ...[current, previous].flatMap(copy => (copy?.autosaves ?? []).map(entry => entry.ref.id))])
         assert.deepEqual(fs.readdirSync(folder).sort(), [...retained].sort())
         if (n % 100 === 0 || n === count || count === 4) {
           const bytes = io.snapshot().reduce((sum, [,data]) => sum + (data?.length ?? 0), 0)

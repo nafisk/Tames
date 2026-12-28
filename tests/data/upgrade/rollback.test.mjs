@@ -8,13 +8,15 @@ import {pathToFileURL} from 'node:url'
 import {archivedPlayer} from '../../fixtures/archived-v1.mjs'
 import {createV1Homes, reopenV1} from '../../fixtures/v1-homes.mjs'
 import {storageFixture, snapshot} from '../../fixtures/storage.mjs'
+import {game, savedMoment} from '../../fixtures/records.mjs'
 import {mgba, nativeBuild} from '../../fixtures/mgba.mjs'
 import {generationSnapshot} from '../../../src/contracts/snapshot.mjs'
 import {captureMoment} from '../../../src/runtime/snapshot.mjs'
 import {gameKey, peekCatalogV2} from '../../../src/data/library/catalog.mjs'
-import {ownedIndexesV2} from '../../../src/data/storage/index.mjs'
+import {lockGame} from '../../../src/data/lock.mjs'
+import {initializeIndex, ownedIndexesV2} from '../../../src/data/storage/index.mjs'
 import {positionReader} from '../../../src/data/storage/read.mjs'
-import {saveWriterV2} from '../../../src/data/storage/writer.mjs'
+import {saveWriter, saveWriterV2} from '../../../src/data/storage/writer.mjs'
 import {openWriter} from '../../../src/data/upgrade/replay.mjs'
 
 const root = join(import.meta.dirname,'../../..')
@@ -28,6 +30,43 @@ async function save(writer,kind,capture) {
   assert.equal(result.revision,state.revision+1)
   return result
 }
+
+test('rolling history upgrades lazily and a writable v1 duplicate stays independent', async t => {
+  const f = storageFixture(t)
+  fs.chmodSync(f.dir,0o700)
+  const root = fs.realpathSync(f.dir)
+  const build = nativeBuild()
+  const shot = n => ({...savedMoment(build,n),activeMs:n*5000})
+  const old = lockGame(game,root)
+  try { await save(saveWriter(old),'detach',shot(1)) }
+  finally { old.close() }
+  const original = snapshot(join(root,'games'))
+  const lease = await openWriter(root)
+  const sealed = join(root,'rollback/v1')
+  try {
+    const lock = lease.claim({games:[game]}).sessions.get(gameKey(game))
+    const positions = positionReader(build)
+    const prior = ownedIndexesV2(lock).current
+    assert.equal(positions.read(lock.dir,prior,'autosave:1'),null)
+    assert.equal(positions.read(lock.dir,prior).manifest.activeMs,5000)
+    const writer = saveWriterV2(lock,{positions})
+    for (let i=2;i<=12;i++) await save(writer,'autosave',shot(i))
+    const {current} = ownedIndexesV2(lock)
+    assert.deepEqual(current.autosaves.map((_,i) =>
+      positions.read(lock.dir,current,'autosave:'+(i+1)).manifest.activeMs),[60000,50000,40000,30000,20000])
+  } finally { lease.close({abandon:true}) }
+  assert.deepEqual(snapshot(join(sealed,'games')),original)
+  const live = snapshot(root)
+  const duplicate = join(f.root,'writable')
+  fs.cpSync(sealed,duplicate,{recursive:true})
+  const rollback = lockGame(game,duplicate)
+  try {
+    assert.equal(initializeIndex(rollback).revision,1)
+    await save(saveWriter(rollback),'detach',shot(99))
+    assert.equal(initializeIndex(rollback).revision,2)
+  } finally { rollback.close() }
+  assert.deepEqual(snapshot(root),live)
+})
 
 // Run a real writer after owner death. No exception handlers can undo the
 // selected boundary, and the archived player has no modern lease to consult.
@@ -70,6 +109,7 @@ async function exerciseV2(home,count) {
   try {
     const lock = lease.claim({games:[home.game]}).sessions.get(gameKey(home.game))
     const initial = ownedIndexesV2(lock).current
+    assert.equal(initial.autosaves,undefined)
     const read = () => positions.read(lock.dir,ownedIndexesV2(lock).current)
     const start = read()
     assert.deepEqual(start.payloads,home.automatic.saved.payloads)
@@ -78,14 +118,20 @@ async function exerciseV2(home,count) {
     let latest
     for (let i=1;i<=count;i++) {
       player.step(i%2 ? ['a'] : [])
-      latest = captureMoment(player,timing(start.manifest.frameNumber+i))
+      latest = captureMoment(player,{...timing(start.manifest.frameNumber+i),activeMs:start.manifest.activeMs+i*5000})
       const receipt = await save(writer,'autosave',latest)
       assert.equal(receipt.cleanup,'complete')
       if (i%100 === 0) process.stderr.write('Committed '+i+' autosaves\n')
     }
-    assert.equal(ownedIndexesV2(lock).current.revision,initial.revision+count)
+    const {current} = ownedIndexesV2(lock)
+    assert.equal(current.revision,initial.revision+count)
+    assert.deepEqual(current.slots,initial.slots)
+    assert.deepEqual(current.undo,initial.undo)
+    assert.equal(current.autosaves.length,5)
+    for (let i=0;i<5;i++)
+      assert.equal(positions.read(lock.dir,current,'autosave:'+(i+1)).manifest.activeMs,latest.activeMs-i*10000)
     assert.deepEqual(read().payloads,latest.payloads)
-    assert.ok(fs.readdirSync(join(lock.dir,'generations')).length <= 7)
+    assert.ok(fs.readdirSync(join(lock.dir,'generations')).length <= 12)
   } finally {
     player.close()
     lease.close({abandon:true})
@@ -158,7 +204,7 @@ test('sealed upgrade survives the archived writer and a writable rollback remain
       if (prior) assert.deepEqual(snapshot(sealed),prior)
     }
     if (phase !== 'sealed') continue
-    const count = process.env.TAMES_ROLLBACK_STRESS === '1' ? 10000 : 5
+    const count = process.env.TAMES_ROLLBACK_STRESS === '1' ? 10000 : 12
     await exerciseV2(home,count)
     assert.deepEqual(snapshot(sealed),prior)
     const live = snapshot(dir)

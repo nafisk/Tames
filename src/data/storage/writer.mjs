@@ -32,11 +32,13 @@ function queueWriter(lock, {schedule = yieldTurn, session = randomUUID(), compre
   const publish = positions ? publishIndexV2 : publishIndex
   const prune = positions ? pruneGenerationsV2 : pruneGenerations
   function validate(index) {
-    if (positions && index.revision && !positions.read(lock.dir, index))
-      throw Error('Select an existing position before saving.')
-    return index
+    if (!positions || !index.revision) return 0
+    const current = positions.read(lock.dir, index)
+    if (!current) throw Error('Select an existing position before saving.')
+    return current.manifest.activeMs
   }
-  let head = validate(initialize(lock))
+  let head = initialize(lock)
+  validate(head)
   let revision = head.revision
   let branch = 0, sequence = 0
   let active, queued, failed, paused, closed = false, cleanupDue = true
@@ -69,7 +71,7 @@ function queueWriter(lock, {schedule = yieldTurn, session = randomUUID(), compre
           const base = initialize(lock, job.staged)
           if (base.revision !== job.expected || (positions && !isDeepStrictEqual(base, head)))
             throw Error('Save revision changed')
-          validate(base)
+          const previousMs = validate(base)
           if (cleanupDue && !job.staged) {
             // Reclaim a prior abandoned stage before retrying a full disk.
             // Cleanup failure cannot cancel a save that can still succeed.
@@ -87,7 +89,8 @@ function queueWriter(lock, {schedule = yieldTurn, session = randomUUID(), compre
             job.release = retainGeneration(lock, ref)
           })
           confirm(job)
-          const next = checkpointIndex(base, job.build, job.staged)
+          const timing = positions && job.kind !== 'manual' && {previousMs, activeMs:job.activeMs}
+          const next = checkpointIndex(base, job.build, job.staged, timing)
           validate(next)
           job.candidate = next
           index = publish(lock, base, next)
@@ -133,6 +136,7 @@ function queueWriter(lock, {schedule = yieldTurn, session = randomUUID(), compre
       reply: Promise.withResolvers()}
     if (kind !== 'barrier') {
       job.build = {...snapshot.build}
+      job.activeMs = snapshot.activeMs
       job.key = fingerprintId(job.build)
       job.stage = prepare(snapshot, compress, game, positions)
     }
@@ -148,7 +152,8 @@ function queueWriter(lock, {schedule = yieldTurn, session = randomUUID(), compre
   function resumeBranch(receipt) {
     if (!paused || receipt?.session !== session || receipt.branch !== branch ||
         receipt.sequence !== paused || receipt.revision !== revision) throw Error('Stale branch barrier')
-    const next = validate(initialize(lock))
+    const next = initialize(lock)
+    validate(next)
     if (next.revision < revision) throw Error('Branch revision went backwards')
     head = next
     revision = next.revision
@@ -167,8 +172,10 @@ function queueWriter(lock, {schedule = yieldTurn, session = randomUUID(), compre
   }
 
   function clearFailure() {
-    if (active || queued || paused || closed || !failed || !classify(lock).writable ||
-        validate(initialize(lock)).revision !== revision) throw Error('Unconfirmed save.')
+    if (active || queued || paused || closed || !failed || !classify(lock).writable) throw Error('Unconfirmed save.')
+    const current = initialize(lock)
+    validate(current)
+    if (current.revision !== revision) throw Error('Unconfirmed save.')
     failed.release?.()
     failed = undefined
   }

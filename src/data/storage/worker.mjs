@@ -150,7 +150,7 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner, 
       }
     }
     if (!fromSlot) startWriter()
-    port.postMessage({ready: true, identity, status: status(), resume, launch: launch?.details,
+    port.postMessage({ready: true, identity, status: status(), resume, launch: launch?.details, v2,
       ...((changes || fromSlot && (prepareTransition || createSlots)) && {transitions:true})})
   }
   function startWriter() {

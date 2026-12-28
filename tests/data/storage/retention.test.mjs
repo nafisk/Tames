@@ -350,7 +350,10 @@ test('a staged generation changed before low-space retry cannot become current',
 })
 
 import {checkpointService} from '../../../src/runtime/checkpoints.mjs'
-import {Worker} from 'node:worker_threads'
+import {MessageChannel, Worker} from 'node:worker_threads'
+import {runStorageWorkerV2} from '../../../src/data/storage/worker.mjs'
+import {gameRunner} from '../../../src/runtime/runner.mjs'
+import {gba} from '../../../src/systems/profile.mjs'
 import {randomUUID} from 'node:crypto'
 
 // Exercise the shipping worker including structured clone, compression,
@@ -461,14 +464,17 @@ test('v2 fixed-size autosaves retain the locked slot within a constant byte boun
   backupPreferences(preferenceFiles(lock.dir, 'settings'))
   const evidence = () => snapshot(lock.dir).filter(([name]) => /^(settings|v1\/)/.test(name))
   const original = evidence()
-  const bound = maxBytes + original.reduce((total, [,bytes]) => total + (bytes?.length ?? 0), 0)
   edit({migration, slots:[null, null, null, {name:'Keep', locked:true, ref:pin}]})
   const writer = saveWriterV2(lock, {positions})
   const count = process.env.TAMES_RETENTION_STRESS === '1' ? 10000 : 12
-  // Two adjacent indexes cover three rolling positions plus a locked
-  // slot. Allow one new stage, one temporary index and the lock record.
+  // Single build, one locked generation shared with migration. Two adjacent
+  // indexes cover three crash positions and up to five additional autosaves
+  // (a sixth across a rotation shares the current ref). Include one stage,
+  // one temporary index, the lock and the unchanged settings and v1 bytes.
   const indexBytes = 3 * limits.index + 32
   const generationBytes = limits.manifest + stateSize + frameSize
+  const bound = 10 * generationBytes + indexBytes +
+    original.reduce((total, [,bytes]) => total + (bytes?.length ?? 0), 0)
   let peak = 0, highBytes = 0
   const create = fs.mkdtempSync
   const hook = t.mock.method(fs, 'mkdtempSync', prefix => {
@@ -476,7 +482,7 @@ test('v2 fixed-size autosaves retain the locked slot within a constant byte boun
     if (prefix === join(folder, '.stage-')) {
       const copies = names().length
       peak = Math.max(peak, copies)
-      assert.ok(copies * generationBytes + indexBytes <= maxBytes)
+      assert.ok(copies <= 10)
     }
     return dir
   })
@@ -486,8 +492,8 @@ test('v2 fixed-size autosaves retain the locked slot within a constant byte boun
       assert.equal(receipt.outcome, 'committed')
       assert.equal(receipt.revision, i + 2)
       assert.equal(receipt.cleanup, 'complete')
-      assert.ok(names().length <= 4)
-      if (i % 100 === 0 || i === count) {
+      assert.ok(names().length <= 9)
+      if (i <= 12 || i % 100 === 0 || i === count) {
         let bytes = 0
         for (const name of fs.readdirSync(lock.dir, {recursive:true})) {
           const stat = fs.lstatSync(join(lock.dir, name))
@@ -500,8 +506,8 @@ test('v2 fixed-size autosaves retain the locked slot within a constant byte boun
       if (i % 1000 === 0) process.stderr.write('V2 committed ' + i + ' checkpoints\n')
     }
   } finally { hook.mock.restore() }
-  assert.equal(peak, 5)
-  assert.equal(names().length, 4)
+  assert.equal(peak, 9)
+  assert.equal(names().length, 8)
   assert.deepEqual(evidence(), original)
   lock.close()
   const cold = lockGame(game, root)
@@ -510,12 +516,138 @@ test('v2 fixed-size autosaves retain the locked slot within a constant byte boun
     assert.deepEqual(current.slots[3], {name:'Keep', locked:true, ref:pin})
     assert.deepEqual(current.migration, migration)
     assert.deepEqual(current.fallback, previous.automatic)
+    assert.equal(current.autosaves.length, 5)
+    assert.deepEqual(current.autosaves[0], current.automatic)
+    assert.deepEqual(current.autosaves.slice(1), previous.autosaves.slice(0,4))
+    for (let i = 0; i < 5; i++) {
+      const data = positions.read(cold.dir, current, 'autosave:' + (i + 1))
+      assert.equal(data.manifest.activeMs, (count - 2*i) * 5000)
+      assert.deepEqual(data.payloads, fixedV2(count - 2*i).payloads)
+    }
+    assert.equal(readGeneration(cold,previous.autosaves[4].ref).manifest.frameNumber, count - 10)
     for (const [ref, n] of [[current.automatic.ref,count], [current.fallback.ref,count-1],
       [previous.fallback.ref,count-2], [pin,0]]) {
       assert.deepEqual(readGeneration(cold, ref).payloads, fixedV2(n).payloads)
     }
   } finally { cold.close() }
   t.diagnostic(JSON.stringify({count, peak, highBytes, maxBytes:bound}))
+})
+
+test('v2 rolls only after a verified sixth checkpoint and preserves every independent pin', async t => {
+  const {lock, folder, names, current, stage, edit} = await setupV2(t)
+  const slots = [1,2,3,4].map(n => ({name:String(n), locked:n % 2 === 0, ref:stage(n)}))
+  const pins = {slots, undo:stage(5), preReset:stage(6)}
+  edit(pins)
+  const writer = saveWriterV2(lock, {positions, compress:true})
+  for (let i = 1; i <= 11; i++) await autosave(writer, fixedV2(i))
+  const base = current()
+  const oldest = base.autosaves[4].ref
+  const path = join(folder, oldest.id, 'frame.bin')
+  const bytes = fs.readFileSync(path)
+  for (const bad of ['autosave:0','autosave:6','autosave:01',oldest.id,oldest])
+    assert.throws(() => positions.read(lock.dir,base,bad), /Unknown save position/)
+  for (const autosaves of [[], [...base.autosaves,base.automatic], [base.automatic,base.automatic],
+    [{...base.automatic, fingerprint:'0'.repeat(64)}], [{...base.automatic, ref:{...oldest, id:'../'}}]])
+    assert.throws(() => indexV2Codec.encode({...base,autosaves}))
+  assert.throws(() => edit({autosaves:base.autosaves.slice(1)}), /preserve/)
+  const primary = join(lock.dir,'game.json')
+  const original = fs.readFileSync(primary)
+  fs.writeFileSync(primary,indexV2Codec.encode({...base, autosaves:base.autosaves.slice(1)}))
+  assert.throws(current, /index pair/)
+  assert.equal(pruneGenerationsV2(lock).status,'paused')
+  fs.writeFileSync(primary,original)
+
+  fs.writeFileSync(path,'corrupt')
+  assert.throws(() => positions.read(lock.dir,base,'autosave:5'), /payload/)
+  assert.equal(positions.read(lock.dir,base).manifest.activeMs,55000)
+  await assert.rejects(autosave(writer,fixedV2(12)), /payload/)
+  assert.deepEqual(current(),base)
+  fs.writeFileSync(path,bytes)
+  const rename = fs.renameSync
+  const fault = t.mock.method(fs,'renameSync',(from,to) => {
+    if (to === primary) throw Error('Interrupted replacement')
+    rename(from,to)
+  })
+  try { await assert.rejects(writer.retry(), /Interrupted replacement/) }
+  finally { fault.mock.restore() }
+  assert.deepEqual(fs.readFileSync(primary),original)
+  assert.deepEqual(fs.readFileSync(path),bytes)
+  assert.equal(pruneGenerationsV2(lock).status,'paused')
+  assert.equal((await writer.retry()).outcome,'committed')
+  assert.deepEqual(current().autosaves,[current().automatic,...base.autosaves.slice(0,4)])
+  assert.ok(names().includes(oldest.id)) // The previous index still owns it.
+  await autosave(writer,fixedV2(13))
+  assert.ok(!names().includes(oldest.id))
+  for (const [key,value] of Object.entries(pins)) assert.deepEqual(current()[key],value)
+})
+
+test('v2 active time survives pause, blur, 4x, game switches and off-cycle detach', async t => {
+  const {dir:root} = storageFixture(t)
+  const other = {...game, digest:'b'.repeat(64)}
+  async function open(identity) {
+    const {port1,port2} = new MessageChannel()
+    port1.once('close',() => port1.emit('exit',0))
+    port1.terminate = () => port1.close()
+    let frame = 0
+    const player = {describe:() => ({...gba, snapshots:true, build:expectedBuild}),
+      step:() => ++frame, capture:() => ({...fixedV2(frame), game:identity})}
+    const service = await checkpointService(player,{root,game:identity,session:randomUUID(),launch(options) {
+      void runStorageWorkerV2(port2,options)
+      return port1
+    }})
+    t.after(() => service.close({abandon:true}))
+    const resume = service.takeResume()
+    frame = resume?.frameNumber ?? 0
+    const runner = gameRunner(player,{now:() => 0, frameNumber:frame, activeMs:resume?.activeMs,
+      yieldStep:() => {}, sleepMs:100000})
+    return {runner, service, resume}
+  }
+  const first = await open(game)
+  const {runner,service} = first
+  runner.setSpeed(4)
+  assert.equal(service.automatic(await runner.advance(4999)),undefined)
+  const fast = await runner.advance(5000)
+  assert.equal(fast.frameNumber, Math.floor(gba.fps * 20))
+  assert.equal((await service.automatic(fast)).revision,1)
+  await runner.advance(7100)
+  assert.equal((await service.automatic(runner.pause(7100),true)).revision,2)
+  assert.equal(service.automatic(await runner.advance(37100)),undefined)
+  assert.equal(service.status().nextSave,10000)
+  runner.resume(37100)
+  for (let ms = 10000; ms <= 60000; ms += 5000) {
+    const receipt = await service.automatic(await runner.advance(ms + 30000))
+    assert.equal(receipt.revision,ms / 5000 + 1)
+  }
+  await service.automatic(runner.pause(90000),true)
+  runner.resume(90000)
+  const frozen = await runner.advance(97890)
+  await service.save('switch',frozen)
+  await service.close()
+  const second = await open(other)
+  assert.equal(second.resume,undefined)
+  await second.service.automatic(await second.runner.advance(10000))
+  assert.equal(second.service.automatic(second.runner.status()),undefined)
+  assert.equal(second.service.status().nextSave,15000)
+  await second.service.detach(await second.runner.advance(11000),'home')
+  await second.service.close()
+  const inspect = identity => {
+    const lock = lockGame(identity,root)
+    try {
+      const {current} = ownedIndexesV2(lock)
+      return current.autosaves.map((_,i) =>
+        positions.read(lock.dir,current,'autosave:' + (i+1)).manifest.activeMs)
+    } finally { lock.close() }
+  }
+  assert.deepEqual(inspect(game),[60000,50000,40000,30000,20000])
+  assert.deepEqual(inspect(other),[10000])
+  const reopened = await open(game)
+  assert.equal(reopened.resume.activeMs,67890)
+  assert.equal(reopened.resume.frameNumber,frozen.frameNumber)
+  assert.equal(reopened.service.status().nextSave,70000)
+  await reopened.service.automatic(await reopened.runner.advance(2110))
+  await reopened.service.close()
+  assert.deepEqual(inspect(game),[70000,60000,50000,40000,30000])
+  assert.deepEqual(inspect(other),[10000])
 })
 
 test('v2 protects both indexes, every manual slot, undo, reset, migration, copies and live leases', async t => {
