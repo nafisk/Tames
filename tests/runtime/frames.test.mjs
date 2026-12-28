@@ -6,7 +6,7 @@ import {join} from 'node:path'
 import {serialize, deserialize} from 'node:v8'
 import {frameStream} from '../../src/runtime/frame.mjs'
 import {viewport} from '../../src/terminal/geometry.mjs'
-import {frameDelivery} from '../../src/runtime/frames.mjs'
+import {frameDelivery, frameTimer} from '../../src/runtime/frames.mjs'
 import {measurements} from '../../src/runtime/metrics.mjs'
 import {openRunner} from '../fixtures/legacy-runner.mjs'
 import {openView} from '../../src/app/controller.mjs'
@@ -27,6 +27,112 @@ function slow() {
   }}, metrics)
   return {calls, queue, metrics}
 }
+
+function clock(t, draw) {
+  t.mock.timers.enable({apis:['setTimeout']})
+  let now = 0
+  const calls = []
+  const timer = frameTimer(() => {
+    calls.push(now)
+    return draw()
+  }, assert.fail, () => now)
+  async function advance(ms) {
+    now += ms
+    t.mock.timers.tick(ms)
+    await Promise.resolve()
+  }
+  return {timer, calls, advance}
+}
+
+test('graphics follow fractional core deadlines, busy uploads and Blocks run at 30 Hz', async t => {
+  const fps = 16777216 / 280896
+  const frame = {protocol:'kitty', fps}
+  const {timer, calls, advance} = clock(t, () => frame)
+  timer.start()
+  await advance(0)
+  for (let i = 1; i <= 120; ++i) {
+    const due = Math.ceil(i * 1000 / fps)
+    await advance(due - calls.at(-1) - 1)
+    assert.equal(calls.length, i)
+    await advance(1)
+    assert.equal(calls.at(-1), due)
+  }
+  frame.outcome = 'busy'
+  await advance(17)
+  frame.protocol = 'blocks'
+  frame.outcome = 'submitted'
+  await advance(32)
+  assert.equal(calls.length, 122)
+  await advance(2)
+  frame.protocol = 'sixel'
+  await advance(31)
+  assert.equal(calls.length, 123)
+  await advance(2)
+  await advance(17)
+  assert.equal(calls.length, 125)
+  timer.stop()
+  await advance(1000)
+  assert.equal(calls.length, 125)
+})
+
+test('a held draw, late timer and a stopped session never replay missed pictures', async t => {
+  const frame = {protocol:'kitty', fps:60}
+  const held = Promise.withResolvers(), final = Promise.withResolvers()
+  let next = held.promise
+  const {timer, calls, advance} = clock(t, () => next)
+  timer.start()
+  await advance(240)
+  assert.deepEqual(calls, [0])
+  next = frame
+  held.resolve(frame)
+  await advance(0)
+  await advance(10)
+  assert.deepEqual(calls, [0, 250])
+  await advance(1015)
+  await advance(16)
+  assert.deepEqual(calls, [0, 250, 1265])
+  next = final.promise
+  await advance(1)
+  timer.stop()
+  final.resolve(frame)
+  await advance(0)
+  await advance(500)
+  assert.deepEqual(calls, [0, 250, 1265, 1282])
+})
+
+const busy = {submitted:false, outcome:'busy', skipped:true, accepts:false, protocol:'kitty', video:'Sharp'}
+test('a busy ordinary upload keeps the last confirmed picture and counts the miss only in the view', async () => {
+  const {queue, calls, metrics} = slow()
+  const id = queue.bind(identity)
+  const first = queue.offer(id, picture(1))
+  calls[0].finish()
+  const confirmed = await first
+  const pending = queue.offer(id, picture(2))
+  calls[1].finish(busy)
+  const miss = await pending
+  assert.equal(miss.outcome, 'busy')
+  assert.equal(queue.isCurrentPicture(miss), false)
+  assert.ok(queue.isCurrentPicture(confirmed))
+  assert.equal(metrics.report().video.skipped, 0)
+  assert.equal((await queue.offer(id, picture(3,1,1))).outcome, 'duplicate')
+  const retry = queue.offer(id, picture(4,1,2))
+  calls[2].finish()
+  assert.ok((await retry).submitted)
+})
+
+test('busy cannot excuse protected pictures or malformed replies', async () => {
+  const {queue, calls} = slow()
+  for (const invalid of [{kind:'first'}, {kind:'error'}, {sequence:0}, {ticket:0}, {geometry:2},
+    {branch:'other'}, {epoch:2}, {columns:81}, {tiny:true}, {failed:true}, {accepts:true},
+    {submitted:true}, {skipped:false}, {protocol:undefined}, {video:undefined}]) {
+    const id = queue.bind(identity)
+    const data = picture(1)
+    data.pane.state = {columns:80, rows:24}
+    const pending = queue.offer(id, data, invalid.kind)
+    calls.at(-1).finish({...busy,...invalid})
+    await assert.rejects(pending, /Incomplete/)
+  }
+})
 
 test('one held submission, 10,000 updates, new geometry and out-of-order acknowledgments', async () => {
   const {queue, calls, metrics} = slow()

@@ -2,6 +2,7 @@ import {freshRoot, home} from '../data/root.mjs'
 import {openSettingsV2} from '../data/settings-writer.mjs'
 import {openWriter} from '../data/upgrade/replay.mjs'
 import {inspectAudio} from './probe.mjs'
+import {frameTimer} from '../runtime/frames.mjs'
 import {openMeasuredTerminal} from '../terminal/session.mjs'
 import {shortcutWarning} from './supervisor.mjs'
 import {openRunner as productionRunner,openVerified} from './controller.mjs'
@@ -45,7 +46,8 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     usage(initial.message ?? 'Run tames doctor and check the game path.')
   let owner,game,play,pane,page,interrupted,question,closing=false,focused=true,checking=true,returningHome=false
   let searchDraft
-  let failed=explicit && !!initial.error,timer,padTimer,fatal,queue=Promise.resolve()
+  let failed=explicit && !!initial.error,padTimer,fatal,queue=Promise.resolve()
+  const timer=frameTimer(frame,problem)
   let waitingForPane,lastHold,feedback
   let theme = 'amber'
   if (pages.systems && initial.screen !== 'ready') {
@@ -108,9 +110,11 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     })
   }
   function redraw(keepFocus = false) { paint(keepFocus)?.catch(problem) }
-  function frame() {
-    if (!checking && !page && play && !closing && focus.status().owner==='play')
-      play.draw().catch(problem)
+  async function frame() {
+    if (checking || page || !play || closing || focus.status().owner!=='play') return
+    const current=play
+    const result=await current.draw()
+    if (result) return {fps:current.info.fps,protocol:current.output.protocol,outcome:result.outcome}
   }
   function show(next) {
     searchDraft=undefined
@@ -128,7 +132,8 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     }
     if (next || focus.status().owner!=='play') focus.show(next ? next.owner ?? 'menu' : 'play')
     if (next || focus.status().tiny) redraw()
-    else frame()
+    if (next) timer.stop()
+    else timer.start()
   }
   async function recover(reply) {
     if (closing || !game || reply?.session && reply.session!==game.runner.ready.session ||
@@ -431,7 +436,6 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
       failed=explicit && !!result.error
       if (result.screen==='setup' && result.error && explicit) usage(result.message)
       await action(await nav.initial(request,result))
-      timer=setInterval(frame,1000/30)
     }
     const status=await owner.closed
     if (fatal) throw fatal
@@ -441,7 +445,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     throw error
   } finally {
     closing=true
-    clearInterval(timer)
+    timer.stop()
     clearInterval(padTimer)
     game?.delivery.close()
     if (['console','library','add','import'].includes(page?.screen)) page.close?.()

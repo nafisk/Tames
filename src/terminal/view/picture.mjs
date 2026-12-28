@@ -5,16 +5,19 @@ import {cellTools} from '../../ui/layouts/layout.mjs'
 import {overlay} from '../../ui/feedback.mjs'
 import {isPackedPicture} from '../../contracts/receipt.mjs'
 
+const busyLimit = 3
+
 export function pictures(renderer, state, metrics) {
   const footer = new TextRenderable(renderer, {
     position: 'absolute', height: 1, wrapMode: 'none', zIndex: 1, fg: '#9beac9', visible: false
   })
   renderer.root.add(footer)
-  let game, screen, blocked = false
+  let game, screen, blocked = false, busy = 0
   function clear() {
     screen?.remove()
     game = screen = undefined
     footer.visible = blocked = false
+    busy = 0
   }
   async function show({frame, kind, pane, video = 'Sharp', layout = 'Fit', hideHud, smooth,
     label = '', shortLabel, force, frameNumber, toast, retryKey='G'}) {
@@ -31,6 +34,12 @@ export function pictures(renderer, state, metrics) {
       const before = state()
       const target = blocked ? {...pane, protocol: 'blocks', reason: 'Upload failed'} : pane
       const info = screen.draw({layout, video, smooth}, frameNumber, hideHud, force || attempt, target)
+      // Leave the footer with its picture. The next ordinary pull supplies
+      // the newest pixels. Required pictures need a complete write now.
+      if (info.skipped && kind === 'ordinary' && ++busy < busyLimit) {
+        metrics?.skip()
+        return {...info, submitted: false, outcome: 'busy'}
+      }
       const blockToast = hideHud && info.protocol==='blocks' && !!toast
       const method = info.reason && info.method.replace('retry G','retry '+retryKey)
       const feedback = [method,
@@ -52,6 +61,7 @@ export function pictures(renderer, state, metrics) {
         timeout: kind === 'ordinary' ? null : undefined,
         failed: () => info.protocol !== 'blocks' && screen.failed})
       if (success) {
+        busy = 0
         metrics?.submitted()
         return {...info, submitted: true}
       }
