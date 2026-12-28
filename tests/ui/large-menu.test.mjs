@@ -4,7 +4,7 @@ import {createTestRenderer} from '@opentui/core/testing'
 import {homeMenu, homeShortcuts} from '../../src/ui/screens/home.mjs'
 import {consoleMenu} from '../../src/ui/screens/console.mjs'
 import {layout, cellTools, screenText} from '../../src/ui/layouts/layout.mjs'
-import {homeArt} from '../../src/ui/home-art.mjs'
+import {homeArt, homeLine} from '../../src/ui/home-art.mjs'
 import {illustrations, imageBox} from '../../src/terminal/view/illustrations.mjs'
 import {imageBudget, imageBytes, rendererLimit} from '../../src/terminal/video.mjs'
 
@@ -122,6 +122,45 @@ test('Home scales smoothly across intermediate sizes and stays compact in small 
   }
 })
 
+test('Home enlarges the glyphs, focus and shortcuts together while keeping the keyboard layout', () => {
+  const menu = homeMenu({art:true, damaged:true}, homeShortcuts)
+  for (const [columns, rows, button, hint] of [[160,44,21,14],[200,56,21,14],[425,110,35,21]]) {
+    const pane = {columns,rows,protocol:'kitty'}
+    hit(menu, 'home')
+    for (const focus of ['Select console','Repair library','Settings','Quit']) {
+      const page = layout(menu.model, pane)
+      assertFitsPane(page, columns, rows)
+      assert.ok(page.plain[page.selectedRow].includes('▸ ' + focus))
+      assert.equal(page.lettering.length, 5)
+      let last = page.art.banner.y + page.art.banner.height
+      for (const box of page.lettering) {
+        assert.ok(box.top >= last && box.top + box.height <= rows)
+        assert.ok(box.left >= 0 && box.left + box.width <= columns)
+        last = box.top + box.height
+        const {pixels, width} = homeLine(page.lines[box.row],
+          {width:box.width * 8, height:box.height * 16}, box.footer)
+        const active = box.row === page.selectedRow
+        assert.equal(pixels.includes(0xffffbf6b), active)
+        // Count actual letter rows, independently of the surrounding button.
+        if (!active && (box.footer || box.row === page.first)) {
+          const ink = new Set()
+          pixels.forEach((c, i) => {
+            if (c === 0xfffff6e5) ink.add(Math.floor(i / width))
+          })
+          assert.equal(ink.size, box.footer ? hint : button)
+        }
+      }
+      hit(menu,'down')
+    }
+  }
+  for (const [columns,rows,protocol] of [[80,24,'kitty'],[120,36,'kitty'],[425,110,'sixel']]) {
+    const page = layout(menu.model,{columns,rows,protocol})
+    assert.ok(!page.lettering)
+    assert.match(page.plain.join(' '),/Select console/)
+  }
+  assert.equal(homeLine([{text:'!',tone:'text'}],{width:360,height:48}),undefined)
+})
+
 test('Console deck scales cards up at 200x56, preserves all 17 proportions, labels and notices', () => {
   const deck = makeCatalogDeck('kitty')
   const pane = largePane('kitty')
@@ -209,11 +248,16 @@ for (const protocol of ['kitty', 'sixel']) {
       await view.renderOnce()
       art.finish(true)
       const homeSurfaces = renderer.root.getChildren()
-      assert.equal(homeSurfaces.length, 1)
+      assert.equal(homeSurfaces.length, protocol === 'kitty' ? 5 : 1)
       assert.equal(homeSurfaces[0].effectiveProtocol, protocol)
       if (protocol === 'kitty') {
         assert.equal(homeSurfaces[0].width, 71)
         assert.equal(homeSurfaces[0].height, 14)
+        const base = imageBudget(pane).reserve + imageBytes('kitty',568,224)
+        assert.equal(await art.place(homePage, {...pane, capacity:base + imageBytes('kitty',360,48)}), true)
+        await view.renderOnce()
+        art.finish(true)
+        assert.deepEqual(renderer.root.getChildren(), [homeSurfaces[0]])
       }
       assert.equal(art.failed, false)
 

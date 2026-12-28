@@ -81,14 +81,14 @@ export function illustrations(renderer) {
     const budget = imageBudget(pane)
     if (art.length && (!budget || budget.available <= 0)) return false
     const needsArt = art.some(([id, area]) => (area.image ?? id) !== 'frame')
-    const catalog = needsArt ? (await import('../../ui/home-art.mjs')).homeArt : null
+    const catalog = needsArt ? await import('../../ui/home-art.mjs') : null
     if (pending) throw Error('Finish the previous image submission first.')
     const {protocol} = pane
     const entries = []
     let bytes = 0
     for (const [id, area] of art) {
       const key = area.image ?? id
-      const image = key === 'frame' ? frame : catalog[key]
+      const image = key === 'frame' ? frame : catalog.homeArt[key]
       if (!image) return false
       const box = imageBox(image, area, pane, area.card ? budget.available / art.length : Infinity)
       if (!box) return false
@@ -99,6 +99,21 @@ export function illustrations(renderer) {
       const content = image.id == null ? null : JSON.stringify([key === 'frame', image.id,
         image.width, image.height, size.width, size.height, smooth, protocol])
       entries.push({image, size, bounds, smooth, content})
+    }
+
+    // Either all Home rows use the same type treatment or all stay as text.
+    if (page.lettering) {
+      const labels = []
+      for (const {row, footer, ...bounds} of page.lettering) {
+        const size = {width:Math.round(bounds.width * pane.pixels.width / pane.columns),
+          height:Math.round(bounds.height * pane.pixels.height / pane.rows)}
+        bytes += imageBytes(protocol, size.width, size.height)
+        if (bytes > budget.available) break
+        const image = catalog.homeLine(page.lines[row], size, footer)
+        if (!image) break
+        labels.push({image, size, bounds, content:JSON.stringify([image.id, size, protocol])})
+      }
+      if (labels.length === page.lettering.length) entries.push(...labels)
     }
 
     const departing = new Set(current), added = [], moved = [], next = []
