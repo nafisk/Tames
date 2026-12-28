@@ -20,7 +20,8 @@ export function scratch(work) {
 }
 
 const nodeName = 'node-v26.13.0-darwin-arm64'
-const archiveHash = 'd38bd5e5a2ddce6bbb5ce45e46e208337da4d51fffe611e567fd32073d6439f6'
+export const nodeURL = 'https://nodejs.org/dist/v26.13.0/' + nodeName + '.tar.gz'
+export const archiveHash = 'd38bd5e5a2ddce6bbb5ce45e46e208337da4d51fffe611e567fd32073d6439f6'
 
 function runtime(out, tmp, fetch) {
   if (process.platform === 'linux') {
@@ -30,7 +31,7 @@ function runtime(out, tmp, fetch) {
   const archive = join(tmp, 'node.tar.gz')
   if (process.env.TAMES_NODE_ARCHIVE) fs.copyFileSync(process.env.TAMES_NODE_ARCHIVE, archive)
   else if (fetch) run('/usr/bin/curl', ['--fail','--silent','--show-error','--proto','=https',
-    '-o',archive,'https://nodejs.org/dist/v26.13.0/' + nodeName + '.tar.gz'])
+    '-o',archive,nodeURL])
   else throw Error('Set TAMES_NODE_ARCHIVE or pass --fetch-runtime to download the pinned Node archive.')
   if (sha256(archive) !== archiveHash) throw Error('Unexpected Node archive checksum.')
   run('/usr/bin/tar', ['xzf',archive,'-C',tmp,nodeName + '/bin/node',nodeName + '/LICENSE'])
@@ -81,4 +82,10 @@ export function checkPlayer(out) {
         !['available','no-output'].includes(info.audio?.status))
       throw Error('Bundled player failed doctor. Rebuild with npm run core.')
   })
+}
+
+if (import.meta.main) {
+  const destination = resolve(process.argv[2])
+  fs.mkdirSync(destination)
+  bundle(destination)
 }
