@@ -96,18 +96,16 @@ def check(home,name,systems):
         p.paste('Same edition')
         p.expect(*('Same edition · gba:'+original[home/f'Title {i}.gba'][:8] for i in (7,8)))
         p.step('esc','Search',gone='Clear search')
-        p.step('a','Tab Complete','|Path',gone='Title 0.gba')
-        p.step('down','▸ ../')
-        p.step('end','Add here/')
-        p.step('esc','|Path')
-        p.paste('cd Add here')
+        p.step('a','Places','▸ Downloads',gone='Title 0.gba')
+        p.step('/','Tab Complete','|Path')
+        p.paste('cd ~/Add here')
         p.step('enter','~/Add here','First arrival.gba',gone='Unsupported.gb')
         counts='3 new · 1 duplicate · 1 unsupported · 1 skipped'
         for attempt in range(2):
-            p.step('down','I Preview folder')
+            if not attempt: p.step('down','I Review folder')
             p.step('i','Preview folder',counts,'Existing.gba Ready','Repeated.gba Duplicate')
             if not attempt:
-                p.step('esc','Tab Complete','|Path')
+                p.step('esc','I Review folder')
                 assert listing()==before and hashes()==original
         p.step('end','▸ Add 3 games')
         p.step('enter','3 games added','▸ Existing Play')
@@ -131,6 +129,29 @@ def check(home,name,systems):
     traces=(home/'processes').read_text().splitlines()
     assert {'controller','probe','view'}.issubset(traces) and 'runner' not in traces, traces
     print(name,'· 1000 titles, one hidden, two added, zero game workers',flush=True)
+
+def first_game(home):
+    env = environment(home)
+    downloads = home / 'Downloads'
+    downloads.mkdir()
+    game = downloads / 'Brook.gba'
+    rom = cartridge(env, 'gba')
+    game.write_bytes(rom)
+    with Player(env, ['library'], graphics=False) as p:
+        p.expect('▸ + Add game')
+        p.step('enter', 'Add to Game Boy Advance', '▸ Brook.gba', 'P Places')
+        p.step('enter', 'Brook.gba', 'Enter Add game', 'Esc Back')
+        p.step('enter', 'Game added', '▸ Brook Play')
+        p.step('a', '▸ Brook.gba')
+        p.step('enter', 'Already in your library', 'Show game')
+        p.step('enter', '▸ Brook Play')
+        p.step('esc', 'Select console')
+        p.step('esc', 'Settings')
+        p.quit_home()
+    copies = list((home / 'data' / 'roms' / 'gba').glob('*.gba'))
+    assert len(copies) == 1 and copies[0].read_bytes() == game.read_bytes() == rom
+    print('Installed · Three Enter presses add a game, Show game reuses it', flush=True)
+
 
 def picker(home,systems):
     env=environment(home)
@@ -173,16 +194,17 @@ def picker(home,systems):
         p.expect('+ Add game')
         before=snapshot()
         assert json.loads(before[data/'library.json'])['record']['entries']==[]
-        p.step('end','▸ + Add game')
+        p.expect('▸ + Add game')
         unchanged()
         p.key('enter')
-        p.expect('/Caller', '|Path', gone='Incoming/')
-        p.step('up','Places','▸ Downloads')
+        p.expect('~/Downloads', 'P Places', '▸ Parent.gba')
+        p.step('p','Places','▸ Downloads','Launch folder')
         p.step('enter','~/Downloads','▸ Parent.gba','Game Boy/')
         p.step('down','▸ Game Boy/')
         p.step('i','Preview folder','Game Boy','First.gba Ready',gone='Parent.gba')
         unchanged()
-        p.step('esc','~/Downloads','|Path')
+        p.step('esc','~/Downloads','▸ Game Boy/')
+        p.step('/','|Path')
         p.send(b'I')
         p.expect('I|')
         p.step('esc','|',gone='I|')
@@ -198,7 +220,7 @@ def picker(home,systems):
         p.step('up','|Path')
         p.send(b'\x1b[200~sub/PL\x1b[201~')
         p.expect('sub/PL|')
-        p.send(b'\t')
+        p.key('\t')
         p.expect('sub/plain.gba|')
         unchanged()
         p.step('esc','|',gone='sub/plain.gba')
@@ -206,12 +228,12 @@ def picker(home,systems):
         p.expect('Bundle.zip|')
         p.step('enter','First.gba')
         p.step('down','▸ sub/Second.gba')
-        p.step('enter','Enter Add to library','Esc Back',gone='Ready')
+        p.step('enter','Enter Add game','Esc Back',gone='Ready')
         p.expect('sub/Second.gba',gone='First.gba')
         unchanged()
         p.step('esc','Bundle.zip|')
         p.step('esc','|Path',gone='Bundle.zip|')
-        for back in ('/','esc'):
+        for back in ('/','\t'):
             p.step('down','▸ ..')
             p.step(back,'|Path')
             p.send(b'\x1b[200~ls\x1b[201~')
@@ -267,15 +289,15 @@ def picker(home,systems):
         with launch(env,name,'library') as p:
             if name=='tames':
                 p.expect('+ Add game')
-                p.step('enter','|Path',gone='Incoming/')
+                p.step('enter','P Places',gone='Incoming/')
                 p.step('esc','+ Add game')
                 unchanged()
-                p.step('enter','|Path',gone='Incoming/')
+                p.step('enter','P Places',gone='Incoming/')
                 p.send(b'\x1b[200~~/Games/Bundle.zip\x1b[201~')
                 p.expect('Bundle.zip|')
                 p.step('enter','First.gba')
                 p.step('down','▸ sub/Second.gba')
-                p.step('enter','Bundle.zip','sub/Second.gba','Enter Add to library','Esc Back')
+                p.step('enter','Bundle.zip','sub/Second.gba','Enter Add game','Esc Back')
                 unchanged()
                 p.step('enter','Game added')
             p.expect('Second',gone='Bundle.zip')
@@ -335,10 +357,10 @@ def picker(home,systems):
         p.step('enter','+ Add game')
         assert not copy.exists() and saved.read_bytes()==before
         assert json.loads((base/'library.json').read_bytes())['record']['target'] is None
-        p.step('enter','|Path',gone='Incoming/')
+        p.step('enter','P Places',gone='Incoming/')
         p.send(b'\x1b[200~~/../Games/sub/plain.gba\x1b[201~')
         p.expect('plain.gba|')
-        p.step('enter','plain.gba','Enter Add to library','Esc Back')
+        p.step('enter','plain.gba','Enter Add game','Esc Back')
         p.step('enter','Save restored')
         p.expect('Resume')
         assert copy.read_bytes()==rom.read_bytes()==original and saved.read_bytes()==before
@@ -368,6 +390,8 @@ def picker(home,systems):
 
 if __name__=='__main__':
     systems=expected_systems()
+    with tempfile.TemporaryDirectory(prefix='tames first ') as tmp:
+        first_game(Path(tmp).resolve())
     for name in ('tames','termgba'):
         with tempfile.TemporaryDirectory(prefix='tames library ') as tmp:
             check(Path(tmp).resolve(),name,systems)

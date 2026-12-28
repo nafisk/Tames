@@ -207,6 +207,7 @@ export function candidatePages({settingsMenu:openSettings, positions, systems = 
       const last = recent.get(system)
       const browser = directoryBrowser({cwd,extensions,recent:last?.root === root ? last.directory : undefined})
       return directoryPicker({...options,system,extensions,resolve:absolute,browser,display:browser.display,
+        consoleName:systems.profile(system).name, preferred:!cwd,
         review:selection => previewAdd({...selection,root,changed:options.changed,registry:systems,display:browser.display,
           remember:directory => recent.set(system,{root,directory})})})
     },

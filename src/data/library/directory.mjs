@@ -52,6 +52,7 @@ export function directoryBrowser({cwd = callerDirectory(), home = homedir(), rec
     get places() {
       const places = ['Downloads','Desktop','Documents'].map(name => ({name,path:join(home,name)}))
       places.push({name:'Home',path:home})
+      if (cwd && !places.some(place => place.path === cwd)) places.push({name:'Launch folder',path:cwd})
       if (recent) places.unshift({name:'Last import',path:recent})
       return places
     },
@@ -59,7 +60,13 @@ export function directoryBrowser({cwd = callerDirectory(), home = homedir(), rec
       if (path === home) return '~'
       return path.startsWith(home + '/') ? '~' + path.slice(home.length) : path
     },
-    start:() => request('start'),
+    async start(browse = false) {
+      if (!browse) return request('start')
+      const downloads = join(home,'Downloads')
+      const result = await request('open',recent ?? downloads)
+      if (result?.kind === 'error' && recent && recent !== downloads) return request('open',downloads)
+      return result
+    },
     open:path => request('open',path),
     inspect:path => request('open',path,false),
     submit:input => request('submit',input),

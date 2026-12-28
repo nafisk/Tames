@@ -34,7 +34,7 @@ function pick(token, {accept, reject, back, skip, changed, signal}) {
   })
 }
 
-export async function previewFiles({root = home, path, directory, system, input, entries, folder, signal, registry, changed, remember, display = path => path,
+export async function previewFiles({root = home, path, directory, system, input, restore, entries, folder, signal, registry, changed, remember, display = path => path,
   preview:createPreview = previewImports}) {
   const rows = []
   const files = folder ? (entries ?? []).filter(item => !item.directory).map(item => join(path, item.name)) : [path]
@@ -43,7 +43,7 @@ export async function previewFiles({root = home, path, directory, system, input,
   }
   function back(warning) {
     release()
-    return {kind:'edit', system, cwd:directory, value:input, ...(warning && {warning})}
+    return {kind:'edit', system, cwd:directory, value:input, ...(restore && {restore}), ...(warning && {warning})}
   }
   async function next(signal) {
     try {

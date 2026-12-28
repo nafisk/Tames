@@ -16,10 +16,7 @@ PAUSE = ('Resume Esc', 'Save & return home H', 'Save & detach Ctrl+D',
 
 
 def picker(p, system):
-    header = f'~ .{system} .zip'
-    lines = p.expect('Add game', 'Paste or drag a ROM path', header, '› |Path or cd <folder>',
-                     'Enter Browse', 'Tab Complete', gone='Incoming/')
-    assert lines[lines.index(header) + 1] == '› |Path or cd <folder>', lines
+    p.expect('Add to ' + CONSOLES[system], f'.{system} .zip', 'Places', '▸ Downloads')
 
 
 def add_folder(p, system, systems, north):
@@ -32,14 +29,14 @@ def add_folder(p, system, systems, north):
     p.focus('+ Add game')
     p.key('enter')
     picker(p, system)
-    p.paste('cd Incoming')
+    p.paste('cd ~/Incoming')
     p.step('enter', f'~/Incoming .{system} .zip', '|Path or cd <folder>', f'South.{system}')
     for value, message in [(f'missing.{system}', 'Path not found.'),
                            ('open .', 'Unsupported command. Use cd <folder>, ls, or enter a file path.')]:
         p.paste(value)
         p.step('enter', f'~/Incoming .{system} .zip', value + '|', message, 'Esc Clear')
         p.step('esc', '|Path or cd <folder>', gone=message)
-    p.step('down', 'I Preview folder')
+    p.step('down', 'I Review folder')
     p.step('i', 'Preview folder', '2 new · 0 duplicate · 0 unsupported · 0 skipped',
            north + ' Ready', f'South.{system} Ready', 'Add 2 games')
     p.choose('Add 2 games', '2 games added', '▸ North Play', 'Enter Play')
@@ -87,10 +84,9 @@ def readd(p, source, managed, system):
     p.choose(console + ' 1 game', '▸ North Play', 'Enter Play')
     p.key('a')
     picker(p, system)
-    p.step('enter', '▸ ../', 'Incoming/')
-    p.paste('Incoming/' + source.name)
+    p.paste('~/Incoming/' + source.name)
     p.expect('Enter Preview', gone='▸ ../')
-    p.step('enter', source.name, 'Re-add removed game.', 'Enter Add to library', 'Esc Back')
+    p.step('enter', source.name, 'Re-add removed game.', 'Enter Add game', 'Esc Back')
     p.step('enter', 'Added · Save restored', '▸ South Resume', 'Enter Resume')
     assert managed.read_bytes() == source.read_bytes()
 

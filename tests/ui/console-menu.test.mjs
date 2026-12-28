@@ -665,7 +665,7 @@ for (const system of expectedSystems) test(system+' Add game returns to its orig
   assert.equal(preview.screen,'import')
   assert.equal(preview.model.mode,'confirm-game')
   assert.equal(preview.model.title,name)
-  assert.deepEqual(preview.model.items,[{id:'confirm',label:'Add to library'}])
+  assert.deepEqual(preview.model.items,[{id:'confirm',label:'Add game'}])
   page.close()
   const again = await nav.route(await cancel(preview),preview)
   await again.ready
