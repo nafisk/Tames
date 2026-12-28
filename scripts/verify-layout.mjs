@@ -5,8 +5,8 @@ import {lstatSync} from 'node:fs'
 import {basename, join} from 'node:path'
 import {writerHistory} from './history.mjs'
 
-export const recordedStep = 126
-const steps = [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, 32, 37, 38, 39, 40, 41, 42, 43, 46, 47, 49, 50, 51, 55, 56, 57, 59, 61, 63, 65, 71, 75, 76, 80, 83, 86, 87, 89, 90, 91, 92, 93, 94, 97, 100, 101, 102, 103, 104, 105, 106, 116, 117, 118, 119, 120, 121, 122, 123, 125, 126]
+export const recordedStep = 140
+const steps = [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, 32, 37, 38, 39, 40, 41, 42, 43, 46, 47, 49, 50, 51, 55, 56, 57, 59, 61, 63, 65, 71, 75, 76, 80, 83, 86, 87, 89, 90, 91, 92, 93, 94, 97, 100, 101, 102, 103, 104, 105, 106, 116, 117, 118, 119, 120, 121, 122, 123, 125, 126, 140]
 
 // Step, destination directory, original paths. Zero keeps the entire path.
 const originals = [
@@ -202,7 +202,8 @@ const additions = [
   [0, '', 'src/ui/layouts/confirm-game.mjs src/ui/layouts/pause.mjs tests/ui/large-menu.test.mjs', 125],
   [0, '', 'scripts/release-plan.mjs tests/data/storage/profile-storage.test.mjs tests/runtime/handheld-audio.test.mjs', 126],
   [0, '', 'docs/BUILD.md docs/PROGRESS.md', 126],
-  [0, '', screenshots.join(' '), 126]
+  [0, '', screenshots.join(' '), 126],
+  [0, '', 'src/contracts/themes.mjs', 140]
 ]
 
 export function sourcePath(file) {
@@ -263,7 +264,7 @@ function exact(paths, expected) {
 export function verifyLayout(files, step = recordedStep) {
   const {retained, added} = layoutAt(step)
   // The frozen release recipe must keep working as evidence lands in order.
-  if (step === 106 || step === 126) {
+  if (step === 106 || step >= 126) {
     const phase = step === 106 ? 0 : 1
     const reports = phase === 0 ? ['source','storage','library','menus','import','play','sound','install','decision']
       : ['source','menus','import','storage','library','play','sound','switch','install','decision']

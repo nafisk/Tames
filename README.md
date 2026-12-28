@@ -86,6 +86,12 @@ The GBA draws at 240 × 160 pixels. Tames starts in **Fit**, which keeps the who
 
 Seeing blocks instead of graphics? Try a window outside tmux. For a text-only session, run `tames --video blocks --resume`. Menus automatically enlarge their lettering in Kitty graphics panes of at least 160 columns by 44 rows.
 
+## Menu appearance
+
+Choose **Settings → Appearance** to preview nine menu themes. Use the arrows or <kbd>1</kbd> through <kbd>9</kbd>. Press <kbd>Enter</kbd> to apply or <kbd>Esc</kbd> to cancel. To restore Amber, press <kbd>Backspace</kbd> and then <kbd>Enter</kbd>. The theme applies to every console. Game and save images keep their original colors.
+
+For instant movement in the console selector, run `TAMES_REDUCED_MOTION=1 tames --menu`.
+
 ## Try it without a game file
 
 Run this silent GBA demo.

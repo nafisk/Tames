@@ -325,6 +325,15 @@ test('capture previews both sides of a swap and tests the new keys without sendi
   assert.equal(legacy.model.items[0].label,'Press a button')
 })
 
+test('v2 limits appearance to a known user theme', () => {
+  assert.equal(resolveSettingsV2().actual.theme,'amber')
+  for (const theme of ['constructor','toString','unknown',null,['pocket'],12])
+    assert.throws(() => resolveSettingsV2({user:{theme}}),{field:'theme',scope:'user'})
+  assert.throws(() => resolveSettingsV2({game:{theme:'pocket'}}),{field:'theme',scope:'game'})
+  assert.throws(() => resolveSettingsV2({user:{systems:{gba:{theme:'pocket'}}}}),{field:'theme'})
+  assert.throws(() => editSettingsV2({},{scope:'game',changes:{theme:'amber'}}),{field:'theme'})
+})
+
 test('v2 resolves six layers with shared then console-specific user values and exact sources', () => {
   const base = resolveSettingsV2()
   assert.equal(base.requested.menuAudio, true)

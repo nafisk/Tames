@@ -62,8 +62,15 @@ export function screenRows(renderer) {
   const layer = new BoxRenderable(renderer, {position:'absolute', top:0, left:0, width:'100%', height:'100%'})
   renderer.root.add(layer)
   const rows = new Map()
+  let colors
 
   function draw(page, color) {
+    const next = color ? page.palette : undefined
+    const recolor = next !== colors
+    if (recolor) {
+      colors = next
+      layer.backgroundColor = colors?.base
+    }
     for (const [top, row] of rows) {
       if (page.lines[top]?.length) continue
       row.node.destroy()
@@ -72,13 +79,13 @@ export function screenRows(renderer) {
     for (const [top, runs] of page.lines.entries()) {
       if (!runs.length) continue
       const old = rows.get(top)
-      if (old && old.columns === page.columns && old.color === color &&
+      if (old && !recolor && old.columns === page.columns && old.color === color &&
           old.runs.length === runs.length && runs.every(({text,tone}, i) =>
             old.runs[i].text === text && (!color || old.runs[i].tone === tone))) continue
       const node = old?.node ?? new TextRenderable(renderer, {
         position:'absolute', top, left:0, width:'100%', height:1, wrapMode:'none'
       })
-      node.content = color ? screenText({lines:[runs]}) : page.plain[top]
+      node.content = color ? screenText({lines:[runs],palette:colors}) : page.plain[top]
       if (!old) layer.add(node)
       rows.set(top, {node, runs, color, columns:page.columns})
     }
@@ -87,6 +94,8 @@ export function screenRows(renderer) {
   function clear() {
     for (const {node} of rows.values()) node.destroy()
     rows.clear()
+    if (colors) layer.backgroundColor = undefined
+    colors = undefined
   }
   return {draw, clear}
 }

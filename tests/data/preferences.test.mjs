@@ -397,6 +397,68 @@ const measured = {protocol:'kitty', state:{columns:120, rows:36, capacity:832307
   pixels:{width:960,height:576}}}
 const denied = {...measured, protocol:'blocks', reason:'Graphics unavailable'}
 
+test('Appearance previews without writing, applies for every system and resets only the theme', async t => {
+  const {root} = settingsHome(t)
+  openSettings({root}).edit('user','volume',47)
+  const settings = await candidateSettings({root,pane:denied})
+  t.after(() => settings.close())
+  const first = await select(settings,'appearance')
+  assert.equal(first.model.theme,'amber')
+  assert.deepEqual(first.model.items.map(item => item.id), ['amber','moonrise','riptide','cherry-rush',
+    'pocket','sakura','blueprint','mint-circuit','bubblegum','laser-lime'])
+  for (const {id} of first.model.items.slice(1)) {
+    key(first,'down')
+    assert.equal(first.model.theme,id)
+    const page = layout(first.model,{columns:40,rows:12})
+    assert.match(page.plain[page.selectedRow],/▸/)
+    assert.match(page.plain.join(' '),/Enter Apply.*Esc Cancel/)
+    assert.equal(settings.report.actual.theme,'amber')
+  }
+  assert.equal(first.handle({type:'cancel'}),settings)
+  assert.equal(settings.model.theme,'amber')
+  assertPair(root,'config',{volume:47},1)
+  const preview = key(await key(settings,'return'),'5')
+  assert.equal(preview.model.theme,'sakura')
+  assert.equal(preview.handle({type:'ui',key:{name:'return'},repeated:true}),undefined)
+  assert.equal(await key(preview,'return'),settings)
+  await settings.close()
+  assertPair(root,'config',{volume:47,theme:'sakura'})
+
+  const reopened = await candidateSettings({root,pane:measured,system:'gbc'})
+  t.after(() => reopened.close())
+  assert.equal(reopened.report.source.theme,'user')
+  assert.equal(reopened.model.theme,'sakura')
+  const reset = key(await select(reopened,'appearance'),'backspace')
+  assert.equal(reset.model.theme,'amber')
+  assert.equal(reset.handle({type:'cancel'}).model.theme,'sakura')
+  assertPair(root,'config',{volume:47,theme:'sakura'})
+  await key(key(await key(reopened,'return'),'backspace'),'return')
+  await reopened.close()
+  assert.equal(reopened.report.source.theme,'built-in')
+  assertPair(root,'config',{volume:47})
+})
+
+test('Pause applies Appearance to the user while retaining the game scope and frozen frame', async t => {
+  const {root} = settingsHome(t)
+  const lease = await openWriter(root)
+  t.after(() => lease.close())
+  const lock = lease.claim({games:[game]}).sessions.get(gameKey(game))
+  const owner = openSettingsV2({root,lease,lock})
+  await owner.command({op:'edit',scope:'game',field:'volume',value:25})
+  const frame = {width:240,height:160,pixels:new Uint32Array(240*160).fill(0xffffc269)}
+  const page = await candidateSettings({root,pane:measured,play:{preferences:owner.command},frame})
+  const preview = await select(page,'appearance')
+  key(preview,'down')
+  await key(preview,'return')
+  await page.close()
+  await owner.close()
+  assert.equal(page.scope,'game')
+  assert.equal(page.model.aside.frame,frame)
+  assert.equal(page.model.theme,'moonrise')
+  assertPair(root,'config',{theme:'moonrise'})
+  assertPair(lock.dir,'settings',{volume:25})
+})
+
 test('Settings paints consecutive requests before disk and drains accepted changes on exit', async t => {
   const {root, owner} = await prepared(t)
   const gate = Promise.withResolvers(), received = [], paints = []
