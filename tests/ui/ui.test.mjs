@@ -45,18 +45,51 @@ const samples = {
   confirm:{mode:'form',title:'Restore checkpoint',consequence:'Preserve a backup before replacing this position.',
     items:[{label:'Cancel'},{label:'Restore'}],selected:0,footer}
 }
-function captureLayout(model,columns,rows) {
+
+// Zero-based focus row, highlighted text and action in compact and wide panes.
+const focusRows = {
+  home:[[10,'▸ Settings'],[29,'Settings']],
+  consoles:[[7,'▸ Game Boy Color','Coming soon'],[31,'▸ Game Boy Color','Coming soon']],
+  library:[[14,'▸ 89'+' 東京🗝️a\u0301'.repeat(6)+'…','Resume'],[50,'▸ 89'+' 東京🗝️a\u0301'.repeat(3)+' 東…','Resume']],
+  settings:[[8,'▸ Volume','████░░ 60%'],[26,'▸ Volume','████░░ 60%']],
+  confirm:[[9,'▸ Cancel'],[27,'▸ Cancel']]
+}
+
+function checkLayout(name,model,columns,rows,i) {
   const page = layout(model,{columns,rows})
   const plain = screenText(page,false)
-  assert.equal(plain,page.plain.join('\n'))
-  assert.doesNotMatch(plain,/\x1b/)
-  assert.ok(page.accepts && page.selected === model.selected && page.plain[page.selectedRow].trim())
-  if (model === samples.library) {
-    assert.ok(page.top > 0 && page.top <= page.selected && page.top + page.count > page.selected)
-    assert.match(page.plain[page.selectedRow],/89 東京.*Resume/)
-    assert.doesNotMatch(plain,/\uFFFD/)
+  const {selectedRow,selected,top,count} = page
+  assert.equal(page.accepts,true,'layout must accept input')
+  assert.equal(selected,model.selected,'focused item')
+  const [row,label,action] = focusRows[name][i]
+  assert.equal(selectedRow,row,'focused row')
+  assert.ok(page.plain[row]?.trim(),'expected visible text on focused row '+row)
+  const runs = page.lines[row]
+  const deck = name==='consoles' && page.wide
+  const tone = name==='home' || deck ? 'selected' : 'pill'
+  const highlight = runs.filter(run=>run.tone===tone).map(run=>run.text).join('').trim()
+  const value = deck ? page.lines[row+1][selected] : runs.find(run=>run.tone==='pillAction')
+  assert.equal(value?.text.trim(),action,'visible action on focused item '+selected)
+  assert.equal(highlight,label,'focused text with '+tone+' style')
+  if (name==='library') {
+    assert.deepEqual([top,top+count-1],i ? [44,89] : [80,89],'first and last visible game')
+    assert.match(page.plain[row],/89 東京.*Resume/)
+    assert.equal(page.plain.find(line=>line.includes('|'))?.trim(),'東京 a\u0301| 🗝️','search cursor')
   }
-  return createHash('sha256').update(JSON.stringify([page,plain,screenText(page,true)])).digest('hex')
+  const text = plain.split('\n')
+  assert.equal(text.length,page.plain.length,'plain row count')
+  const hints = text.findLast(line=>line.trim())?.trim().replace(/ +/g,' ')
+  assert.equal(hints,(deck ? '← →' : '↑ ↓')+' Move Enter Choose Esc Back','footer shortcuts')
+  for (const [index,line] of text.entries()) {
+    assert.equal(line,page.plain[index],'plain row '+index)
+    assert.doesNotMatch(line,/\x1b|\uFFFD/,'escape or broken character on row '+index+' '+JSON.stringify(line))
+  }
+  const digest = createHash('sha256').update(JSON.stringify([page,plain,screenText(page,true)])).digest('hex')
+  if (digest!==snapshots[name][i]) {
+    const art = Object.keys(page.art ?? {}).join(', ') || 'none'
+    assert.fail('Layout snapshot changed with focus intact. Row '+row+' '+JSON.stringify(page.plain[row].trim())+
+      ', tones '+runs.map(run=>run.tone).join(', ')+', top '+top+', count '+count+', art '+art)
+  }
 }
 
 // Captured from 225d1f265ccaa5f84e0a4b628b0fbd1c32e617e4 before extraction.
@@ -86,7 +119,7 @@ const snapshots = {
 for (const [name,model] of Object.entries(samples)) {
   for (const [i,[columns,rows]] of [[64,20],[209,56]].entries()) {
     test(name+' preserves focus, text and style at '+columns+' × '+rows, () => {
-      assert.equal(captureLayout(model,columns,rows),snapshots[name][i])
+      checkLayout(name,model,columns,rows,i)
     })
   }
 }

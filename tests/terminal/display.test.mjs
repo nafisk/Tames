@@ -11,6 +11,9 @@ import {attach} from '../fixtures/v1-attach.mjs'
 import {display, pictureSize, viewport, uploadSize} from '../../src/terminal/display.mjs'
 import {gameCells} from '../../src/terminal/cells.mjs'
 import {fitCells} from '../../src/terminal/fallback.mjs'
+import {playSession} from '../../src/app/routes.mjs'
+import {videoCounters} from '../../src/contracts/metrics.mjs'
+import {pictures} from '../../src/terminal/view/picture.mjs'
 import {illustrations} from '../../src/terminal/view/illustrations.mjs'
 import {resolveSettings} from '../../src/data/settings.mjs'
 import {previewSettings} from '../../src/app/preferences.mjs'
@@ -141,7 +144,7 @@ test('late pixel reports, capability loss, tmux, Sixel and tiny splits recover w
   assert.equal(renderer.root.getChildren().length,2)
 })
 
-test('busy image slots drop a frame and image errors can be retried without losing the game',async t=>{
+test('historical preview retries a busy slot on redraw and cycles to Fast after an image error',async t=>{
   const {view,start,image,player}=await fixture(t)
   const publish=NativeImagePool.prototype.publishPixels
   const stub=t.mock.method(NativeImagePool.prototype,'publishPixels',()=>null)
@@ -161,6 +164,59 @@ test('busy image slots drop a frame and image errors can be retried without losi
   await view.renderOnce()
   assert.equal(image().width,240)
   assert.equal(player.game.pixels[0],0x123456)
+})
+
+for (const [fault, publish, reason, skipped] of [
+  ['a busy slot', () => null, 'Upload failed', 1],
+  ['an image error', () => { throw Error('simulated image failure') }, 'Image failed', 0]
+]) test('play keeps Blocks after '+fault+' until G retries Sharp', async t => {
+  const {view,renderer,image,player} = await fixture(t)
+  const writer = renderer.nativeSession
+  const metrics = videoCounters()
+  const state = () => writer.renderLib.sessionGetRendererState(writer.context,writer.session)
+  const screen = pictures(renderer,state,metrics)
+  const frame = {width:240,height:160,aspect:1.5,pixels:player.game.pixels}
+  const pane = {source:'kitty',protocol:'kitty',pixels:rex,state:{columns:209,rows:56}}
+  const status = {reasons:[],speed:1}
+  let frameNumber = 0, command
+  const play = playSession({
+    first:{status,audio:{}},settings:resolveSettings({}),
+    delivery:{
+      pull:(_,options) => screen.show({...options,frame,frameNumber:++frameNumber,kind:'ordinary'}),
+      isCurrentPicture:receipt => receipt.submitted
+    },
+    runner:{ready:{info:{snapshots:true}},now:()=>0,request(type,data) {
+      command = [type,data.action,data.retry]
+      return {sequence:1,result:'control',status,audio:{}}
+    }}
+  },{pane})
+
+  const stub = t.mock.method(NativeImagePool.prototype,'publishPixels',publish)
+  const fallback = await play.draw()
+  stub.mock.restore()
+  assert.equal(metrics.report().skipped,skipped)
+  assert.deepEqual([fallback.submitted,fallback.protocol,fallback.reason],[true,'blocks',reason])
+  assert.ok(!image())
+  const footer = () => view.captureCharFrame().split('\n')[renderer.height-1].trim()
+  assert.match(footer(),new RegExp('Blocks · '+reason+' · retry G'))
+  assert.ok(view.captureSpans().lines[27].spans.some(span=>rgbToHex(span.bg)==='#123456'),
+    'Blocks should show the game color in the middle row')
+
+  frame.pixels[0] = 0xabcdef
+  assert.equal((await play.draw()).protocol,'blocks')
+  assert.ok(!image())
+  const action = await play.input({type:'key',key:{name:'g'}})
+  assert.deepEqual(command,['key','video',true],'G should request a retry from the runner')
+  assert.equal(action?.kind,'retry-video')
+  // A retry refreshes the pane and discards the blocked picture surface.
+  screen.clear()
+  const recovered = await play.draw()
+  assert.deepEqual([recovered.submitted,recovered.protocol,recovered.video],[true,'kitty','Sharp'])
+  assert.match(footer(),/Retry video/)
+  assert.doesNotMatch(footer(),/retry G/)
+  assert.deepEqual([image().width,image().height],[1320,880])
+  verifyNearest(image().raw(),frame.pixels,240,160)
+  screen.clear()
 })
 
 test('saved layout and HUD survive detach while video capabilities are negotiated afresh',async t=>{
