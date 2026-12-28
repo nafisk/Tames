@@ -99,7 +99,10 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     const model={theme,...current?.model,playing:!!play,canDetach:focus.canDetach() && !returningHome}
     if (!model.items) model.items=[]
     if (current && pages.shortcuts) model.shortcuts ??= pages.shortcuts(current.screen, model)
-    if ((pane.protocol==='blocks' || request.flags?.video==='blocks') && model.aside?.art) model.aside=undefined
+    if (pane.protocol==='blocks' || request.flags?.video==='blocks') {
+      model.graphics=false
+      if (model.aside?.art) model.aside=undefined
+    }
     return paintScreen(owner.view,focus,model,{keepFocus}).then(result=>{
       if (current===page) current?.painted?.(result)
     })
