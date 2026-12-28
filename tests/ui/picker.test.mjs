@@ -13,7 +13,7 @@ import {storageFixture,snapshot} from '../fixtures/storage.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
 import {archive} from '../fixtures/archive.mjs'
 import {keypadRom} from '../fixtures/keypad.mjs'
-import {peekCatalog,gameKey} from '../../src/data/library/catalog.mjs'
+import {peekCatalog,previewCatalogV2,gameKey} from '../../src/data/library/catalog.mjs'
 import {isManagedCopy} from '../../src/data/library/managed.mjs'
 import {layout} from '../../src/ui/layouts/layout.mjs'
 import {textField} from '../../src/ui/field.mjs'
@@ -190,16 +190,51 @@ test('a listed path is still literal after failure, editing and returning from p
   assert.equal((await hit(retry,'return')).counts.new,1)
 })
 
-test('a compact review either shows the full selected reason or blocks confirmation',async t=>{
-  const f=folder(t)
-  f.write('Invalid.gba',Buffer.from('bad'))
-  const page=await hit(picker('add',f.options),'return')
-  hit(page,'down')
-  const reason=page.model.items[1].reason
-  for (const columns of [28,80]) {
-    const result=layout(page.model,{columns,rows:7})
-    if (result.accepts) assert.ok(result.plain.join(' ').replace(/\s+/g,' ').includes(reason))
+function stepFailure(step, result) {
+  const action = result?.kind ?? result?.screen ?? (result?.model?.mode ? 'screen:' + result.model.mode : String(result))
+  const warning = result?.warning ?? result?.message ?? result?.model?.warning ?? result?.model?.description ?? 'none'
+  return `${step} failed (action=${action}, warning=${warning})`
+}
+
+function replaceRom(path, bytes) {
+  fs.writeFileSync(path, bytes)
+  const later = (fs.statSync(path).mtimeMs + 2000) / 1000
+  fs.utimesSync(path, later, later)
+}
+
+function assertCompactReason({model}, narrowRows) {
+  const {label,reason} = model.items[model.selected]
+  assert.equal(label,'Invalid.gba')
+  assert.ok(reason)
+  for (const [columns,rows] of [[28,narrowRows],[80,10]]) {
+    const blocked = layout(model, {columns, rows: 7})
+    assert.equal(blocked.accepts, false)
+    assert.match(blocked.plain.join(' '), /Enlarge to continue/)
+    const fitting = layout(model, {columns, rows})
+    assert.equal(fitting.accepts, true)
+    assert.ok(fitting.plain.join(' ').replace(/\s+/g, ' ').includes(reason))
   }
+}
+
+test('a compact review blocks seven-row panes and shows the full selected reason when it fits', async t => {
+  const f = folder(t)
+  f.write('Invalid.gba', Buffer.from('bad'))
+  const invalidOnly = await hit(picker('add', f.options), 'return')
+  assert.equal(invalidOnly.model.items.some(item => item.id === 'confirm'), false)
+  hit(invalidOnly, 'down')
+  assertCompactReason(invalidOnly,12)
+
+  f.write('Valid.gba', testRom())
+  const mixed = await hit(picker('add', f.options), 'return')
+  assert.equal(mixed.model.items.some(item => item.id === 'confirm' && item.label === 'Add 1 game'), true)
+  hit(mixed, 'down')
+  hit(mixed, 'down')
+  assertCompactReason(mixed,12)
+  hit(mixed, 'up')
+  assert.equal(mixed.model.items[mixed.model.selected].id, 'confirm')
+  const outcome = await hit(mixed, 'return')
+  assert.equal(outcome?.kind, 'library', stepFailure('legacy mixed confirm', outcome))
+  assert.equal(outcome?.added, 1, stepFailure('legacy mixed confirm', outcome))
 })
 
 test('an unreadable child retains the working directory and sibling choices',async t=>{
@@ -497,10 +532,9 @@ test('folder preview reads just the highlighted child and cancellation preserves
   unchanged()
 })
 
-test('one valid game has an explicit, uncluttered confirmation and remembers only a successful import',async t => {
+function importFolder(t) {
   const f = folder(t)
   fs.chmodSync(f.dir,0o700)
-  const file = f.write('First (USA).gba')
   const pages = candidatePages({settingsMenu:()=>assert.fail()})
   async function open() {
     const page = pages.addGameScreen(f.options)
@@ -508,9 +542,40 @@ test('one valid game has an explicit, uncluttered confirmation and remembers onl
     await page.ready
     return page
   }
-  const page = await open()
-  paste(page,file)
-  const confirm = await hit(page,'return')
+  return {...f,open}
+}
+
+async function confirmImport(review) {
+  const work = hit(review,'return')
+  assert.equal(hit(review,'return'),work)
+  const result = await work
+  assert.equal(result?.kind,'library',stepFailure('confirm',result))
+  assert.equal(result.added,1)
+}
+
+async function rejectChangedFile(review,file,root) {
+  replaceRom(file,keypadRom())
+  const result = await hit(review,'return')
+  assert.equal(result?.kind,'edit',stepFailure('changed-file confirm',result))
+  assert.match(result.warning,/Selection changed/)
+  assert.deepEqual(previewCatalogV2(root).entries,[])
+  assert.deepEqual(fs.readdirSync(join(root,'roms','gba')),[])
+}
+
+test('one valid game has an explicit, uncluttered confirmation and remembers only a successful import',async t => {
+  const f = importFolder(t)
+  const file = f.write('First (USA).gba')
+  async function preview() {
+    const page = await f.open()
+    hit(page,'up')
+    assert.equal(page.model.items[0].label,'Downloads')
+    esc(page)
+    paste(page,file)
+    const review = await hit(page,'return')
+    assert.equal(review?.model?.mode,'confirm-game',stepFailure('single import preview',review))
+    return review
+  }
+  const confirm = await preview()
   const shortcuts = menuShortcuts('import',confirm.model)
   for (const [columns,rows] of [[36,10],[40,13],[200,56]]) {
     const view = layout({...confirm.model,shortcuts},{columns,rows,protocol:'kitty'})
@@ -529,23 +594,53 @@ test('one valid game has an explicit, uncluttered confirmation and remembers onl
     }
   }
   assert.equal(confirm.handle({type:'ui',key:{name:'return'},repeated:true}),undefined)
-  assert.equal(esc(confirm).kind,'edit')
+  const cancelled = esc(confirm)
+  assert.equal(cancelled?.kind,'edit',stepFailure('single import cancel',cancelled))
   assert.deepEqual(f.snapshot(),[])
-  const again = await open()
-  hit(again,'up')
-  assert.equal(again.model.items[0].label,'Downloads')
-  esc(again)
-  paste(again,file)
-  const review = await hit(again,'return')
-  const work = hit(review,'return')
-  assert.equal(hit(review,'return'),work)
-  assert.equal((await work).added,1)
-  const next = await open()
+
+  await rejectChangedFile(await preview(),file,f.dir)
+  replaceRom(file,testRom())
+  await confirmImport(await preview())
+  const next = await f.open()
   hit(next,'up')
   assert.match(next.model.items[0].label,/Last import · .*My games$/)
   await hit(next,'return')
   assert.equal(next.model.directory,fs.realpathSync(f.cwd))
   assert.deepEqual(fs.readFileSync(file),testRom())
+})
+
+test('folder import explains skipped games and rechecks the selected files before copying',async t => {
+  const f = importFolder(t)
+  f.write('Invalid.gba',Buffer.from('bad'))
+  const cwd = fs.realpathSync.native(f.cwd)
+  async function review() {
+    const page = await f.open()
+    hit(page,'down')
+    return hit(page,'i')
+  }
+  async function cancel(count) {
+    const page = await review()
+    assert.deepEqual(page.counts,{new:count,duplicate:0,unsupported:0,skipped:1})
+    assert.equal(page.model.items.find(item => item.id==='confirm')?.label,count ? 'Add 1 game' : undefined)
+    hit(page,'down')
+    assertCompactReason(page,13)
+    assert.deepEqual(esc(page),{kind:'edit',system:'gba',cwd,value:''})
+    assert.deepEqual(f.snapshot(),[])
+  }
+  await cancel(0)
+  const valid = f.write('Valid.gba')
+  await cancel(1)
+  const stale = await review()
+  hit(stale,'end')
+  await rejectChangedFile(stale,valid,f.dir)
+  const ready = await review()
+  hit(ready,'end')
+  await confirmImport(ready)
+  const catalog = previewCatalogV2(f.dir)
+  assert.equal(catalog.entries.length, 1)
+  assert.equal(catalog.entries[0].title, 'Valid')
+  assert.equal(isManagedCopy(f.dir, catalog.entries[0].game, catalog.entries[0].path), true)
+  assert.deepEqual(fs.readFileSync(valid), keypadRom())
 })
 
 test('10,000 rows send a small window and retain the selected row on paging and resize',async t => {
