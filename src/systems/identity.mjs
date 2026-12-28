@@ -32,18 +32,23 @@ export function identifyGba(rom) {
   return Object.freeze({system: 'gba', digest: checksum(bytes)})
 }
 
-export function readGba(path, {noFollow = false} = {}) {
+export function readGba(path, options) {
+  return readCartridge(path, {extension: '.gba', ...gbaLimits, identify: identifyGba},
+    '192 bytes through 32 MiB', options)
+}
+
+export function readCartridge(path, {extension, minBytes, maxBytes, identify}, range, {noFollow = false} = {}) {
   if (typeof path !== 'string' || !path || path.includes('\0') || !path.isWellFormed() ||
-      extname(path).toLowerCase() !== '.gba')
-    throw Error('Select an uncompressed .gba file.')
+      extname(path).toLowerCase() !== extension)
+    throw Error('Select an uncompressed ' + extension + ' file.')
   const location = resolve(path)
   // O_NONBLOCK lets us inspect a named pipe without waiting for a writer.
   const fd = fs.openSync(location, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK |
     (noFollow ? fs.constants.O_NOFOLLOW : 0))
   try {
     const before = fs.fstatSync(fd, {bigint: true})
-    if (!before.isFile() || before.size < gbaMinBytes || before.size > gbaMaxBytes)
-      throw Error('Expected a regular .gba file from 192 bytes through 32 MiB.')
+    if (!before.isFile() || before.size < minBytes || before.size > maxBytes)
+      throw Error('Expected a regular ' + extension + ' file from ' + range + '.')
     const rom = Buffer.alloc(Number(before.size))
     const changed = 'The game changed while being read. Retry the open.'
     let offset = 0
@@ -55,7 +60,7 @@ export function readGba(path, {noFollow = false} = {}) {
     const after = fs.fstatSync(fd, {bigint: true})
     if (after.size !== before.size || after.mtimeNs !== before.mtimeNs)
       throw Error(changed)
-    const identity = identifyGba(rom)
+    const identity = identify(rom)
     return {location, rom, identity}
   } finally {
     fs.closeSync(fd)
