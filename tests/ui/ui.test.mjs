@@ -242,7 +242,8 @@ import {checkSetup, previewSettings, settingsMenu} from '../../src/app/preferenc
 import {parseCommand} from '../../src/app/cli.mjs'
 import {imageBox} from '../../src/terminal/view/illustrations.mjs'
 import {homeArt} from '../../src/ui/home-art.mjs'
-import {expectedBuild} from '../../src/systems/mgba/compat.mjs'
+import {candidateBuild, gbBuild} from '../../src/systems/mgba/compat.mjs'
+import {expectedSystems} from '../../scripts/verify-release.mjs'
 import {libraryEntry,updateCatalog} from '../../src/data/library/catalog.mjs'
 import {hideGame} from '../../src/data/library/activity.mjs'
 import {game as identity} from '../fixtures/records.mjs'
@@ -802,10 +803,11 @@ test('Check setup uses the live terminal and device readings, displays fixes and
   const pane = {pixels:{width:1672,height:896},audio:{status:'no-output'},releases:'unsupported',
     graphics:'kitty',focus:'supported'}
   const page = await checkSetup({root:f.dir,pane,back:'recovery',probes:{run:async (command,args) => {
-    calls.push(command)
-    return {status:'ok',output:JSON.stringify(expectedBuild)}
+    calls.push([command,args.at(-1)])
+    return {status:'ok',output:JSON.stringify(args.at(-1) === 'gba' ? candidateBuild : gbBuild)}
   }}})
-  assert.deepEqual(calls,[process.execPath])
+  assert.deepEqual(calls,expectedSystems.map(system => [process.execPath,system]))
+  for (const id of expectedSystems) assert.equal(page.report.builds[id].status,'ready')
   assert.equal(page.report.audio.status,'no-output')
   assert.equal(page.report.focus.status,'supported')
   assert.equal(page.model.items[3].action,'1672 × 896')

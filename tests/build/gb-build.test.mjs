@@ -12,6 +12,7 @@ import {checksum, fingerprintId} from '../../src/contracts/records.mjs'
 import {candidateBuild, expectedBuild, gbArchiveHash, gbBridgeHash, gbBuild,
   gbSettings, patchGbCore, verifyGbBuild} from '../../src/systems/mgba/compat.mjs'
 import {v2Registry} from '../../src/systems/registry.mjs'
+import {expectedSystems} from '../../scripts/verify-release.mjs'
 
 const source = join(import.meta.dirname, '../..')
 const mgba = join(homedir(), 'Developer/termgba-mgba')
@@ -19,12 +20,15 @@ const key = fingerprintId(gbBuild)
 const cache = '.native/core-' + key
 const library = 'gb-bridge.dylib'
 
-test('GB identity covers the original core, private patch and both models without enabling them', () => {
+test('GB identity covers the original core, private patch and release profile set', () => {
   assert.equal(key, '0c1234063968ea6acc36d00088602a2e52b086e83a7040b9fb4b43421a13df48')
   assert.equal(fingerprintId(candidateBuild), '208a0c17c5d339ba4063fbeea73c999f0eb4eac5a3c6289628c0ab299d538341')
   assert.equal(fingerprintId(expectedBuild), '8d97d2147564111db91b53c859ad4af3b2a6c47150274da094ee7737f6a52a8d')
-  assert.deepEqual(v2Registry.ids, ['gba'])
+  assert.deepEqual(v2Registry.ids, expectedSystems)
+  assert.equal(v2Registry.has('nes'), false)
   assert.equal(v2Registry.acceptsBuild('gba', key), false)
+  for (const id of expectedSystems)
+    if (id !== 'gba') assert.equal(v2Registry.acceptsBuild(id, key), true)
   assert.equal(gbBuild.revision, candidateBuild.revision)
   assert.equal(gbBuild.abi, 4)
   assert.equal(gbSettings.clock, 'M3C1:model:edge:sub-ms-u16le:civil-ms-u64le:live:latched')

@@ -15,6 +15,7 @@ import {openRunner} from '../fixtures/legacy-runner.mjs'
 import {keypadRom} from '../fixtures/keypad.mjs'
 import {parseCommand,parseCandidateCommand} from '../../src/app/cli.mjs'
 import {registry} from '../../src/systems/registry.mjs'
+import {expectedSystems} from '../../scripts/verify-release.mjs'
 import {archive} from '../fixtures/archive.mjs'
 import {managedRomPath} from '../../src/data/library/managed.mjs'
 import {checkRunnerFields,checkWorkerFields} from '../../src/contracts/records.mjs'
@@ -148,10 +149,15 @@ test('list and doctor produce single passive documents on pipes, foreground and 
       } else {
         assert.equal(doc.releases.status, 'untested')
         assert.equal(doc.storage.location, 'TAMES_HOME')
+        assert.deepEqual(Object.keys(doc.builds), expectedSystems)
+        for (const system of expectedSystems) assert.equal(doc.builds[system].status, 'ready')
       }
     }
   }
-  assert.match(shell(f, ['doctor']).stdout, /untested/)
+  const doctorOut = shell(f, ['doctor']).stdout
+  assert.match(doctorOut, /untested/)
+  for (const system of expectedSystems)
+    assert.match(doctorOut, new RegExp(system.toUpperCase() + ' build\\s+ready'))
   assert.match(shell(f, ['list']).stdout, /Luna/)
   assert.match(shell(f, ['--help']).stdout, /doctor/)
   assert.deepEqual(f.snapshot(), before)
@@ -186,6 +192,8 @@ test('config shows typed values and sources, redacts invalid fields and never re
     const status = overrides.volume === 37 ? 0 : 1
     const {stdout, stderr} = shell(f, ['config', 'show'], {status})
     if (!status) {
+      assert.deepEqual(stdout.trim().split('\n\n').map(group => group.split('\n')[0]),
+        ['[Shared]', ...expectedSystems.map(id => '[' + id.toUpperCase() + ']')])
       assert.match(stdout, /volume\s+37 \(user\)/)
       assert.match(stdout, /bindings.a\s+z \(console\)/)
     } else {
@@ -269,7 +277,9 @@ test('candidate config groups resolved values, sources and fallback reasons by c
   assert.match(gb, /bindings\.a\s+z \(console\)/)
   assert.match(gb, /bindings\.mute\s+a \(user\.systems\.gb\)/)
   assert.match(gbc, /bindings\.mute\s+m \(built-in\)/)
-  assert.equal(inspectCandidateConfig(showConfig, {root: f.dir}).out, [shared, gba].join('\n\n'))
+  const bySystem = {gba, gb, gbc}
+  assert.equal(inspectCandidateConfig(showConfig, {root: f.dir}).out,
+    [shared, ...expectedSystems.map(id => bySystem[id])].join('\n\n'))
   assert.deepEqual(f.snapshot(), before)
 })
 
@@ -464,7 +474,14 @@ test('candidate Home search uses the launch resolver and repair stays passive un
   const back = await nav.route(picker.handle({type:'cancel'}),picker)
   assert.equal(back.screen,'library')
   back.close()
-  assert.equal((await nav.route({kind:'search',system:'gbc'},home)).screen,'console')
+  assert.equal((await nav.route({kind:'search',system:'nes'},home)).screen,'console')
+  const gbcSearch = await nav.route({kind:'search',system:'gbc'},home)
+  assert.equal(gbcSearch.screen, expectedSystems.includes('gbc') ? 'library' : 'console')
+  if (expectedSystems.includes('gbc')) {
+    assert.equal(gbcSearch.system,'gbc')
+    assert.equal(gbcSearch.owner,'field')
+    gbcSearch.close()
+  }
   assert.deepEqual(f.snapshot(),before)
   field.close()
 
@@ -641,6 +658,12 @@ test('both aliases accept only enabled game suffixes and ZIP', () => {
     for (const ext of ['.nes','.7z','.gb','.gbc','.sim','.gba.txt',''])
       assert.throws(() => parse('game' + ext), {code:'EUSAGE'})
     assert.deepEqual(parseCommand(['file.zip'],launcher),parse('file.zip'))
+    for (const id of expectedSystems)
+      assert.equal(parseCommand(['"My game.' + id.toUpperCase() + '"'], launcher).path,
+        'My game.' + id.toUpperCase())
+    for (const ext of ['.nes','.7z','.sim','.gba.txt','',
+      ...['gb','gbc'].filter(id => !expectedSystems.includes(id)).map(id => '.' + id)])
+      assert.throws(() => parseCommand(['game' + ext], launcher), {code:'EUSAGE'})
     assert.deepEqual(parseCommand(['recover','A game.gba','Separate home'],launcher),
       {kind:'recover',path:'A game.gba',destination:'Separate home'})
     for (const args of [['recover','a.gba'],['recover','a.zip','dest'],['recover','a.gba','dest','extra']])
@@ -659,11 +682,14 @@ test('direct ZIP selection never guesses and binds the game path to the managed 
   const one = {name:'a.gba', data:testRom()}
   const two = {name:'sub/b.gba', data:keypadRom(), method:8, descriptor:'signed'}
   const write = entries => writeFileSync(path,archive(entries).bytes)
+  const disabledEntries = [{name:'z.nes'},
+    ...['gb','gbc'].filter(id => !expectedSystems.includes(id)).map(id => ({name:'a.' + id}))]
+  const formats = expectedSystems.map(id => '.' + id).join(' or ')
   for (const interactive of [false,true]) {
-    write([{name:'a.gb'}, {name:'z.nes'}])
+    write(disabledEntries)
     const empty = await resolve(interactive)
     assert.equal(empty.error,true)
-    assert.match(empty.message,/\.gba/)
+    assert.equal(empty.message,'No supported game found. Choose a ' + formats + ' file or a .zip containing one.')
     write([{name:'readme.txt'}, one])
     const single = await resolve(interactive)
     assert.equal(single.screen,'ready')

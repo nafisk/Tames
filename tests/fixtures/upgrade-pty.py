@@ -1,5 +1,5 @@
 """Move an archived v1 writer's position forward, then roll back on a copy."""
-from candidate import Player, Terminal, ROOT, environment, generation, record, _digest, _record
+from candidate import CONSOLES, Player, Terminal, ROOT, environment, expected_systems, generation, record, _digest, _record
 from pathlib import Path
 import json
 import os
@@ -34,7 +34,7 @@ def legacy_fixture(home,offline):
         old.append(marker)
     return setup,info,source,old
 
-def check(home,offline,name,other):
+def check(home,systems,offline,name,other):
     setup,info,source,old=legacy_fixture(home,offline)
     digest=info['id']
     data=home/'Recovery copy' if offline else source
@@ -110,7 +110,8 @@ def check(home,offline,name,other):
         p.expect('▸ Original fixture Resume', 'Enter Resume')
         p.step('right', 'Automatic Resume', 'Start fresh Review')
         p.step('left', 'Enter Resume', gone='Start fresh Review')
-        p.step('esc', '▸ Game Boy Advance 1 game')
+        p.step('esc', '▸ Game Boy Advance 1 game', 'NES Coming soon',
+               *(CONSOLES[system]+' 0 games' for system in systems if system!='gba'))
         p.step('esc', '▸ Select console')
         p.quit_home()
     assert checkpoint(record(folder))==current
@@ -172,9 +173,10 @@ def empty_home(home):
     print('Installed · empty v2 Home initialized and reopened',flush=True)
 
 if __name__=='__main__':
+    systems=expected_systems()
     with tempfile.TemporaryDirectory(prefix='tames upgrade ') as tmp:
         empty_home(Path(tmp).resolve())
     for offline in (False,True):
         for pair in (('tames','termgba'),('termgba','tames')):
             with tempfile.TemporaryDirectory(prefix='tames upgrade ') as tmp:
-                check(Path(tmp).resolve(),offline,*pair)
+                check(Path(tmp).resolve(),systems,offline,*pair)

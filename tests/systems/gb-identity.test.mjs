@@ -8,6 +8,7 @@ import {confirmSource, inspectSource, withSource} from '../../src/data/library/s
 import {readZipGame} from '../../src/data/library/zip-stream.mjs'
 import {gb, gbc, inspectGbCartridge} from '../../src/systems/gb-profile.mjs'
 import {createRegistry, gbaDescriptor, registry, v2Registry} from '../../src/systems/registry.mjs'
+import {expectedSystems} from '../../scripts/verify-release.mjs'
 import {archive} from '../fixtures/archive.mjs'
 import {handheld} from '../fixtures/handhelds.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
@@ -17,17 +18,20 @@ const profiles = [gb, gbc]
 const build = {...gbaDescriptor.defaultBuild, adapter: 'fixture'}
 const local = createRegistry(profiles.map(profile => ({profile, factory: 'fixture', bridge: null, builds: [build]})))
 
-test('both handhelds validate offline with eight buttons and no public activation', () => {
+test('both handhelds validate offline with eight buttons and the expected release status', () => {
   assert.deepEqual(registry.ids, ['gba'])
-  assert.deepEqual(v2Registry.ids, ['gba'])
+  assert.deepEqual(v2Registry.ids, expectedSystems)
   for (const profile of profiles) {
     assert.deepEqual(profile.buttons, ['up','down','left','right','a','b','start','select'])
     assert.deepEqual([profile.width,profile.height,profile.aspect,profile.fps,profile.sampleRate,profile.channels],
       [160,144,10 / 9,4194304 / 70224,131072,2])
     assert.equal(local.forExtension('GAME' + profile.extension.toUpperCase()).profile, profile)
-    assert.equal(v2Registry.forExtension(profile.extension), null)
+    assert.equal(registry.forExtension(profile.extension), null)
+    assert.equal(v2Registry.forExtension(profile.extension)?.profile ?? null,
+      expectedSystems.includes(profile.id) ? profile : null)
     assert.throws(() => profile.identify(new Uint8Array(new SharedArrayBuffer(32768))))
   }
+  assert.equal(v2Registry.forExtension('.nes'), null)
 })
 
 test('DMG, CGB and dual headers match the chosen console and retain the model in the identity', () => {

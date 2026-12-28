@@ -15,6 +15,7 @@ import {checksum} from '../../src/contracts/records.mjs'
 import {systemProfile} from '../../src/systems/profile.mjs'
 import {createRegistry, gbaDescriptor, systemDescriptor} from '../../src/systems/registry.mjs'
 import {expectedBuild} from '../../src/systems/mgba/compat.mjs'
+import {expectedSystems} from '../../scripts/verify-release.mjs'
 import {lockGame, lockGuard} from '../../src/data/lock.mjs'
 import {openWriter} from '../../src/data/upgrade/replay.mjs'
 import {finishTargetV2, hideGame, recordActivityV2, reserveOrderV2} from '../../src/data/library/activity.mjs'
@@ -1307,14 +1308,16 @@ test('per-console views persist independently without changing activity', async 
   assert.deepEqual(after.entries.map(row => row.activity), beforeActivity)
   assert.equal(after.lastPlayableSystem, 'gbc')
   assert.equal(resolveLastPlayableSystem(after, {registry}), 'gbc')
-  // Under the default Phase 0 registry (GBA only), unavailable gbc falls back to gba.
-  assert.equal(resolveLastPlayableSystem(after), 'gba')
+  assert.equal(resolveLastPlayableSystem(after), expectedSystems.includes('gbc') ? 'gbc' : 'gba')
+  assert.equal(resolveLastPlayableSystem({...after, lastPlayableSystem: 'nes'}), 'gba')
 
   assert.deepEqual(after.views.gba,{sort:'recently-added',selectedKey:gameKey(gbaExternal1),scroll:1})
   assert.deepEqual(after.views.gbc,{sort:'alphabetical',selectedKey:gameKey(gbcGame),scroll:0})
   // Reject disabled consoles and cross-console selections.
   await assert.rejects(rememberLastPlayableSystem(f.dir, 'snes', {registry}), {code: 'EUNSUPPORTED'})
-  await assert.rejects(rememberLastPlayableSystem(f.dir, 'gbc'), {code: 'EUNSUPPORTED'})
+  await assert.rejects(rememberLastPlayableSystem(f.dir, 'nes'), {code: 'EUNSUPPORTED'})
+  if (expectedSystems.includes('gbc')) assert.deepEqual(await rememberLastPlayableSystem(f.dir, 'gbc'), after)
+  else await assert.rejects(rememberLastPlayableSystem(f.dir, 'gbc'), {code: 'EUNSUPPORTED'})
   await assert.rejects(rememberConsoleView(f.dir, 'snes', {
     sort: 'last-played', selectedKey: null, scroll: 0
   }, {registry}), {code: 'EUNSUPPORTED'})

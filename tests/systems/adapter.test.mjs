@@ -610,7 +610,8 @@ test('native loader resolves bridges locally, verifies build and ROM identity an
 })
 import {homedir} from 'node:os'
 import {avTolerance, verifyAv} from '../../src/systems/adapter.mjs'
-import {candidateBuild} from '../../src/systems/mgba/compat.mjs'
+import {candidateBuild, gbBuild} from '../../src/systems/mgba/compat.mjs'
+import {expectedSystems} from '../../scripts/verify-release.mjs'
 import {loadedCandidateBuild, openCandidateGba} from '../../src/systems/mgba/candidate.mjs'
 import {candidateBridgePath, loadCandidateAdapter, openCandidateAdapter,
   probeCandidateBuild} from '../../src/systems/mgba/load.mjs'
@@ -623,8 +624,10 @@ function ensureCandidateStaged() {
   const path = candidateBridgePath('gba')
   let ready = false
   if (fs.existsSync(path)) {
-    try { probeCandidateBuild('gba'); ready = true }
-    catch { ready = false }
+    try {
+      for (const id of expectedSystems) probeCandidateBuild(id)
+      ready = true
+    } catch { ready = false }
   }
   if (!ready) execFileSync('sh', ['build-core.sh'], {cwd: repoRoot, stdio: 'pipe'})
   return repoRoot
@@ -866,7 +869,15 @@ test('staged ABI 4 candidate opens, boots and stays isolated from ABI 3 activati
   // Installed ABI 3 boundary rejects ABI 4; candidate boundary rejects ABI 3.
   assert.throws(() => openAdapter(candidateIdentity, rom), {code: 'EINCOMPATIBLE'})
   assert.throws(() => openCandidateAdapter(abi3Identity, rom), {code: 'EINCOMPATIBLE'})
-  assert.throws(() => probeCandidateBuild('gb'), {code: 'EUNSUPPORTED'})
+  assert.throws(() => probeCandidateBuild('nes'), {code: 'EUNSUPPORTED'})
+  for (const id of ['gbc', 'gb']) {
+    if (expectedSystems.includes(id)) {
+      const gbProbed = probeCandidateBuild(id)
+      assert.equal(gbProbed.system, id)
+      assert.deepEqual(gbProbed.build, gbBuild)
+      assert.equal(gbProbed.buildId, fingerprintId(gbBuild))
+    } else assert.throws(() => probeCandidateBuild(id), {code: 'EUNSUPPORTED'})
+  }
   assert.throws(() => probeCandidateBuild({system: 'gba', bridge: '/tmp/evil.dylib'}))
 
   const bound = loadCandidateAdapter('gba')

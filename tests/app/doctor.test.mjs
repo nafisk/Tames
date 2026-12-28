@@ -5,18 +5,21 @@ import {chmodSync, symlinkSync} from 'node:fs'
 import {doctor} from '../../src/app/doctor.mjs'
 import {capture, inspectBuild} from '../../src/app/probe.mjs'
 import {expectedAudioBuild} from '../../src/systems/audio-compat.mjs'
-import {candidateBuild as expectedBuild} from '../../src/systems/mgba/compat.mjs'
+import {candidateBuild as expectedBuild, gbBuild} from '../../src/systems/mgba/compat.mjs'
+import {expectedSystems} from '../../scripts/verify-release.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
 
 const ok = output => ({status: 'ok', output})
-const healthy = JSON.stringify(expectedBuild)
+const healthy = system => ok(JSON.stringify(system === 'gba' ? expectedBuild : gbBuild))
 const fake = (core, audio = 'available') => ({run: async (cmd, args) =>
   args.at(-1)?.endsWith('/systems/audio.mjs') ? ok(JSON.stringify(expectedAudioBuild)) :
-  args.length ? typeof core === 'function' ? core() : ok(core) : ok(audio)})
+  args.length ? typeof core === 'function' ? core(args.at(-1)) : ok(core) : ok(audio)})
 
 test('the real build is measured in isolation without a game, storage writes or sound', async t => {
   const f = storageFixture(t)
   const result = await doctor({env: f.env})
+  assert.deepEqual(Object.keys(result.builds), expectedSystems)
+  for (const system of expectedSystems) assert.equal(result.builds[system].status, 'ready')
   assert.equal(result.build.revision, expectedBuild.revision.slice(0, 12))
   assert.equal(result.build.abi, expectedBuild.abi)
   assert.equal(result.storage.status, 'accessible')
@@ -27,6 +30,7 @@ test('the real build is measured in isolation without a game, storage writes or 
   assert.ok(['available', 'no-output', 'failed', 'timeout'].includes(result.audio.status))
   const absent = await doctor({env: f.env, probes: fake(() => ({status:'missing'}))})
   assert.equal(absent.build.status, 'missing')
+  for (const system of expectedSystems) assert.equal(absent.builds[system].status, 'missing')
   assert.ok(absent.build.fix)
   assert.notEqual(absent.audio.status, 'missing')
   assert.deepEqual(f.snapshot(), [])
@@ -40,9 +44,12 @@ test('crash, hang, excessive output or a forged identity only fail the affected 
     ['process.stdout.write("a".repeat(4096))', 'failed'],
     ['process.stdout.write("private device details")', 'incompatible']
   ]) {
-    const probes = fake(() => capture(process.execPath, ['-e', script], expected === 'timeout' ? 120 : 3000))
+    const probes = fake(system => system === 'gba'
+      ? capture(process.execPath, ['-e', script], expected === 'timeout' ? 120 : 3000)
+      : healthy(system))
     const report = await doctor({env: f.env, probes})
     assert.equal(report.build.status, expected)
+    for (const other of expectedSystems.slice(1)) assert.equal(report.builds[other].status,'ready')
     assert.ok(report.build.fix)
     assert.equal(report.audio.status, 'available')
     assert.doesNotMatch(JSON.stringify(report), /private device/)
@@ -60,6 +67,7 @@ test('device availability, missing helper and setup observations are independent
   assert.equal(report.audio.status, 'no-output')
   assert.ok(report.audio.fix)
   assert.equal(report.build.status, 'ready')
+  for (const system of expectedSystems) assert.equal(report.builds[system].status, 'ready')
   assert.equal(report.graphics.status, 'kitty')
   assert.equal(report.focus.status, 'supported')
   assert.equal(report.releases.status, 'unsupported')
@@ -68,6 +76,7 @@ test('device availability, missing helper and setup observations are independent
   const missing = await doctor({env: f.env, probes: {audio: join(f.root, 'unavailable')}})
   assert.equal(missing.audio.status, 'missing')
   assert.equal(missing.build.status, 'ready')
+  for (const system of expectedSystems) assert.equal(missing.builds[system].status, 'ready')
   assert.deepEqual(f.snapshot(), [])
 })
 
@@ -87,17 +96,20 @@ test('save location is a label, and unsafe or unused storage stays untouched', a
 
 test('a build probe only sends a built-in system ID to the subprocess', async () => {
   for (const request of [{bridge:'../bad.dylib'}, {audio:'other'}, {system:'../bridge.dylib'}, {system:'simulated'},
+    {system:'nes'}, ...['gbc', 'gb'].filter(id => !expectedSystems.includes(id)).map(system => ({system})),
     {system:'gba',module:'other.mjs'}]) {
     const result = await inspectBuild({...request,run:()=>assert.fail('Unexpected process')})
     assert.equal(result.status,'incompatible')
   }
-  const status = await inspectBuild({run:async (command,args) => {
-    assert.equal(command,process.execPath)
-    assert.equal(args.at(-1),'gba')
-    const {status,output} = await capture(command,[...args.slice(0,-1),'../bridge.dylib'])
-    assert.equal(status,'failed')
-    assert.equal(output,undefined)
-    return ok(healthy)
-  }})
-  assert.equal(status.status,'ready')
+  for (const system of expectedSystems) {
+    const status = await inspectBuild({...(system === 'gba' ? {} : {system}), run:async (command,args) => {
+      assert.equal(command,process.execPath)
+      assert.equal(args.at(-1),system)
+      const {status,output} = await capture(command,[...args.slice(0,-1),'../bridge.dylib'])
+      assert.equal(status,'failed')
+      assert.equal(output,undefined)
+      return healthy(system)
+    }})
+    assert.equal(status.status,'ready')
+  }
 })

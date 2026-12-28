@@ -1,5 +1,5 @@
 """Exercise both installed launchers from outside the checkout."""
-from candidate import ROOT, Terminal, environment, record, text, _record
+from candidate import ROOT, Terminal, environment, expected_systems, record, text, _record
 from pathlib import Path
 import hashlib
 import json
@@ -23,12 +23,17 @@ def run(env,name,*args,checkout=ROOT):
 
 def inspect(env,name,checkout=ROOT,missing=False):
     run(env,name,"--help",checkout=checkout)
-    run(env,name,"config","show",checkout=checkout)
+    systems=expected_systems()
+    config=run(env,name,"config","show",checkout=checkout)
+    assert [line for line in config.splitlines() if line.startswith('[')]==[
+        '[Shared]', *('['+system.upper()+']' for system in systems)]
     run(env,name,"config","check",checkout=checkout)
     listing=json.loads(run(env,name,"list","--json",checkout=checkout))
     doctor=json.loads(run(env,name,"doctor","--json",checkout=checkout))
     assert listing["version"]==doctor["version"]==1
     assert doctor["build"]["status"]==("missing" if missing else "ready")
+    assert list(doctor["builds"])==systems and doctor["builds"]["gba"]==doctor["build"]
+    assert all(build["status"]==doctor["build"]["status"] for build in doctor["builds"].values())
     if not missing:
         assert doctor["build"]["abi"]==4
     assert doctor["audio"]["status"] in ("available","no-output")

@@ -19,6 +19,30 @@ ROOT = Path(__file__).resolve().parents[2]
 QUERY = re.compile(rb"\x1b_G(?=[^\x1b]*a=q)[^\x1b]*?i=(\d+)[^\x1b]*\x1b\\|\x1b\[(14t|\?u|\?1004\$p|\?1004h|c)")
 CONTROL = re.compile(rb"\x1b[_P\]][^\x1b]*\x1b\\|\x1b\[[0-?]*[ -/]*[@-~]")
 
+CONSOLES = {'gba': 'Game Boy Advance', 'gbc': 'Game Boy Color', 'gb': 'Game Boy'}
+
+def expected_systems():
+    script = """
+        import assert from 'node:assert/strict'
+        import {expectedSystems} from './scripts/verify-release.mjs'
+        import {v2Registry} from './src/systems/registry.mjs'
+        assert.deepEqual(v2Registry.ids, expectedSystems)
+        console.log(JSON.stringify(expectedSystems))
+    """
+    return json.loads(subprocess.check_output(['node', '--input-type=module', '-e', script], cwd=ROOT))
+
+def cartridge(env, system, **header):
+    script = """
+        import {testRom} from './src/diagnostics/test-rom.mjs'
+        import {handheld} from './tests/fixtures/handhelds.mjs'
+        const [system, header] = process.argv.slice(1)
+        process.stdout.write(system === 'gba' ? testRom() : handheld(JSON.parse(header)))
+    """
+    if system != 'gba':
+        header['model'] = {'gb': 'dmg', 'gbc': 'cgb'}[system]
+    return subprocess.check_output(['node', '--input-type=module', '-e', script, system, json.dumps(header)],
+                                   env=env, cwd=ROOT)
+
 def environment(home):
     return dict(PATH=os.environ["PATH"], HOME=str(home), TAMES_HOME=str(Path(home)/"data"),
                 TERM="xterm-256color", TERM_PROGRAM="rex", COLORTERM="truecolor")
@@ -99,9 +123,14 @@ def generation(folder, ref):
     _payload(path/'state.bin', payloads['state'], 16 << 20)
     frame = _payload(path/'frame.bin', payloads['frame'], 16 << 20)
     assert len(frame) == manifest['width'] * manifest['height'] * 4
+    if manifest['clock'] == 'mbc3-v1':
+        assert 'clock' in payloads and folder.parent.name in ('gb', 'gbc')
     for key, filename, maximum in [('battery', 'battery.srm', 1 << 20), ('clock', 'clock.bin', 65536)]:
         if key in payloads:
-            _payload(path/filename, payloads[key], maximum)
+            data = _payload(path/filename, payloads[key], maximum)
+            if key == 'clock' and folder.parent.name in ('gb', 'gbc'):
+                assert manifest['clock'] == 'mbc3-v1' and len(data) == 26
+                assert data[:5] == (b'M3C1\x80' if folder.parent.name == 'gbc' else b'M3C1\x00')
     return manifest
 
 class Terminal:

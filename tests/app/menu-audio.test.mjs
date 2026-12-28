@@ -4,6 +4,7 @@ import {menuDevice, menuFeedback, menuStream, menuTiming, warmMenuAudio} from '.
 import {loadCandidateAudio} from '../../src/systems/audio.mjs'
 import {runApplication} from '../../src/app/application.mjs'
 import {launchPagesV2} from '../../src/app/library.mjs'
+import {expectedSystems} from '../../scripts/verify-release.mjs'
 import {menuBuildStatus} from '../../src/app/probe.mjs'
 import {openRunner} from '../fixtures/legacy-runner.mjs'
 import {homeMenu} from '../../src/ui/screens/home.mjs'
@@ -26,7 +27,7 @@ test('Home paints while the console probe runs and selection reuses it without d
   }})
   const home = await pages.openMenu({kind:'home'}, {root})
   assert.equal(home.screen,'home')
-  assert.deepEqual(calls,['gba'])
+  assert.deepEqual(calls,expectedSystems)
   probe.resolve({status:'ready'})
   const sounds = []
   const feedback = menuFeedback({root,open:()=>({play:(...event)=>sounds.push(event),cancel(){},close(){}})})
@@ -36,10 +37,12 @@ test('Home paints while the console probe runs and selection reuses it without d
   const picker = await pages.consoleMenu({root})
   cue(await home.handle(command),picker)
   assert.deepEqual(sounds,[['accept',60,42]])
-  assert.equal(picker.model.items[0].disabled,false)
-  assert.deepEqual(calls,['gba'])
+  for (const id of expectedSystems)
+    assert.equal(picker.model.items.find(item => item.id === id)?.disabled,false)
+  assert.equal(picker.model.items.find(item => item.id === 'nes')?.disabled,true)
+  assert.deepEqual(calls,expectedSystems)
   await pages.resolve({kind:'demo',demo:'stripe-v1'},{root})
-  assert.deepEqual(calls,['gba','gba'])
+  assert.deepEqual(calls,[...expectedSystems,'gba'])
   await feedback.close()
 })
 
