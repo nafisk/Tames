@@ -30,7 +30,7 @@ function decode(text) {
   return text.replace(finderEscape, '$1')
 }
 
-function safeText(text) {
+export function safeText(text) {
   return typeof text === 'string' && text.isWellFormed() &&
     !/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/u.test(text)
 }

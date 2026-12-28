@@ -905,20 +905,10 @@ test('reviewSelections handles partial success, failures, abort during confirm a
   const f = folder(t)
   const validPath = f.write('Valid.gba', testRom())
   const unsupportedPath = f.write('Old.gb', testRom())
-  let unsupportedRows
   const unsupportedPage = await previewFiles({
-    root:f.dir, path:unsupportedPath, directory:f.cwd, system:'gba', input:'Old.gb', folder:false,
-    preview(_, rows) {
-      unsupportedRows = rows
-      return {
-        items:rows.map(row => ({...row, status:row.status ?? 'skipped'})),
-        counts:{new:0, duplicate:0, unsupported:1, skipped:0},
-        cancel() {},
-        confirm:async () => assert.fail('never confirm')
-      }
-    }
+    root:f.dir,path:unsupportedPath,directory:f.cwd,system:'gba',input:'Old.gb',folder:false
   })
-  assert.equal(unsupportedRows[0].status,'unsupported')
+  assert.equal(unsupportedPage.counts.unsupported,1)
   assert.equal(unsupportedPage.model.items[1].action,'Unsupported')
   assert.equal(unsupportedPage.model.items.some(item => item.id === 'confirm'),false)
 

@@ -1,19 +1,11 @@
 import {textField} from '../field.mjs'
-import {menu, menuShortcuts} from '../menu.mjs'
+import {formatPlayTime, menu, menuShortcuts} from '../menu.mjs'
 import {decision, libraryDecision} from '../decision.mjs'
 import {libraryPositionMenu} from './slots.mjs'
 
 const consoleTitles = {gba:'Game Boy Advance', gbc:'Game Boy Color', gb:'Game Boy'}
 const cartArt = {gba:'cartGBA', gbc:'cartGBC', gb:'cartGB'}
 const paint = {kind:'paint'}
-
-function formatPlayTime(ms) {
-  const sec = Math.max(0, Math.floor(ms / 1000))
-  const h = Math.floor(sec / 3600)
-  const m = Math.floor((sec % 3600) / 60)
-  const s = sec % 60
-  return [h, m, s].map(n => String(n).padStart(2, '0')).join(':')
-}
 
 export function differentGame(review) {
   return menu('mismatch', {

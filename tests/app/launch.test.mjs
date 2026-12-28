@@ -622,7 +622,7 @@ import {settingsMenu} from '../../src/app/preferences.mjs'
 import {settingsChoice} from '../../src/ui/screens/settings.mjs'
 function chooseItem(menu,id) {
   const index=menu.model.items.findIndex(item=>item.id===id)
-  assert.ok(index>=0,id)
+  assert.ok(index>=0,menu.screen+' is missing '+id)
   const press=name=>menu.handle({type:'ui',key:{name}})
   press('home')
   for (let i=0;i<index;i++) press('down')
@@ -860,14 +860,6 @@ test('slot commands under the runner lock preserve Undo through detach and exact
 import {clockRom} from '../fixtures/cartridges.mjs'
 import {readBackup} from '../../src/data/storage/portable.mjs'
 
-function selectById(page,id) {
-  const index=page.model.items.findIndex(item=>item.id===id)
-  assert.ok(index>=0,page.screen+' is missing '+id)
-  const press=name=>page.handle({type:'ui',key:{name}})
-  press('home')
-  for (let i=0;i<index;i++) press('down')
-  return press('return')
-}
 async function enterPath(page,text) {
   assert.equal(page.owner,'field')
   await page.handle({type:'paste',text})
@@ -885,11 +877,11 @@ test('portable save review, failed backup, cancel and adoption preserve the froz
   const memory=async ()=>(await result.runner.request('memory')).result
   const before=await memory()
   const saved=join(f.root,'original')
-  const portable=async ()=>selectById(await slotsMenu(play),'portable')
-  const prompt=await enterPath(selectById(await portable(),'cartridge'),saved)
+  const portable=async ()=>chooseItem(await slotsMenu(play),'portable')
+  const prompt=await enterPath(chooseItem(await portable(),'cartridge'),saved)
   assert.match(prompt.model.consequence,/sram · 32768 bytes · Clock none/)
   assert.ok(prompt.model.consequence.includes(saved))
-  assert.equal((await selectById(prompt,'accept')).screen,'slots')
+  assert.equal((await chooseItem(prompt,'accept')).screen,'slots')
   assert.deepEqual(readBackup(saved).battery,before)
   await result.runner.request('event',{type:'resume'})
   await result.runner.request('key',{action:'a',down:true,source:'kitty'})
@@ -899,10 +891,10 @@ test('portable save review, failed backup, cancel and adoption preserve the froz
   assert.notDeepEqual(current,before)
   const position=play.status.frameNumber
   async function trial(path) {
-    const choose=await enterPath(selectById(await portable(),'import'),saved)
+    const choose=await enterPath(chooseItem(await portable(),'import'),saved)
     const review=await enterPath(choose,path)
     for (const value of [saved,path,'sram','32768','Clock none']) assert.ok(review.model.consequence.includes(value))
-    return selectById(review,'accept')
+    return chooseItem(review,'accept')
   }
   const failed=await trial(saved)
   assert.equal(failed.screen,'slots')
@@ -921,7 +913,7 @@ test('portable save review, failed backup, cancel and adoption preserve the froz
   const backup=join(f.root,'backup')
   const final=await trial(backup)
   assert.deepEqual(fs.readFileSync(join(backup,'frozen','battery.srm')),current)
-  const after=await selectById(final,'accept')
+  const after=await chooseItem(final,'accept')
   assert.equal(after.screen,'slots')
   assert.equal(play.status.activeMs,0)
   // This fixture increments the first byte once per cold boot. Import
@@ -950,14 +942,14 @@ test('a delayed trial returns to adoption review after retry, with Cancel still 
     if (action==='cancel') return {status:'cancelled'}
     assert.fail(action)
   }}
-  const portable=selectById(await slotsMenu(play),'portable')
-  const backup=await enterPath(selectById(portable,'import'),'/source')
-  const interrupted=await selectById(await enterPath(backup,'/backup'),'accept')
+  const portable=chooseItem(await slotsMenu(play),'portable')
+  const backup=await enterPath(chooseItem(portable,'import'),'/source')
+  const interrupted=await chooseItem(await enterPath(backup,'/backup'),'accept')
   assert.equal(interrupted.screen,'slot-retry')
-  const confirm=await selectById(interrupted,'retry')
+  const confirm=await chooseItem(interrupted,'retry')
   assert.equal(confirm.owner,'confirm')
   assert.match(confirm.model.consequence,/Start from the in-game save/)
-  await selectById(confirm,'cancel')
+  await chooseItem(confirm,'cancel')
   assert.deepEqual(history,['read','inspect','trial','retry','cancel','read'])
 })
 
@@ -969,15 +961,15 @@ test('a clock game offers a complete checkpoint and the owner denies a forced ca
   const {play,tap,advance}=playFixture(result)
   await advance(420)
   await tap('f1')
-  const portable=selectById(await slotsMenu(play),'portable')
+  const portable=chooseItem(await slotsMenu(play),'portable')
   assert.match(portable.model.description,/clock/)
   assert.deepEqual(portable.model.items.map(i=>i.id),['checkpoint'])
   const destination=join(f.root,'clock')
   await assert.rejects(play.slots({action:'export',kind:'cartridge',destination,confirmed:'export'}),{code:'EUNSUPPORTED'})
   assert.ok(!fs.existsSync(destination))
-  const prompt=await enterPath(selectById(portable,'checkpoint'),destination)
+  const prompt=await enterPath(chooseItem(portable,'checkpoint'),destination)
   assert.match(prompt.model.consequence,/Clock included/)
-  await selectById(prompt,'accept')
+  await chooseItem(prompt,'accept')
   assert.ok(readBackup(destination).payloads.clock)
   await finish(result)
 })
