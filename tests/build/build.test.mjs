@@ -272,7 +272,7 @@ test('source and installed OpenTUI inputs agree, including the native platform p
 })
 import {spawnSync} from 'node:child_process'
 import {fileURLToPath} from 'node:url'
-import {abi3Inputs, abi4Inputs, candidateBuild, patchCandidateRestore, verifyCandidateBuild} from '../../src/systems/mgba/compat.mjs'
+import {abi3Inputs, abi4Inputs, candidateBuild, gbBuild, patchCandidateRestore, verifyCandidateBuild} from '../../src/systems/mgba/compat.mjs'
 import {expectedAudioBuild} from '../../src/systems/audio-compat.mjs'
 import {abi4Files, stageCandidateInputs, verifyCandidateInputs,
   verifyStagedCandidateInputs} from '../../scripts/inputs.mjs'
@@ -485,7 +485,9 @@ test('failed updates preserve the installed pair, device probe and ABI 3 fixture
   for (const name of ['src', 'scripts', 'native', 'build-core.sh', '.node-version', 'package.json',
     'package-lock.json', 'terminal.mjs', '.native/legacy/bridge.dylib'])
     fs.cpSync(join(source, name), join(cwd, name), {recursive: true})
-  if (fs.existsSync(join(source, cache))) fs.cpSync(join(source, cache), join(cwd, cache), {recursive: true})
+  for (const dir of [cache, '.native/core-' + fingerprintId(gbBuild)]) {
+    if (fs.existsSync(join(source, dir))) fs.cpSync(join(source, dir), join(cwd, dir), {recursive:true})
+  }
   fs.symlinkSync(join(source, 'node_modules'), join(cwd, 'node_modules'))
   fs.mkdirSync(join(cwd, 'Developer'))
   fs.symlinkSync(join(homedir(), 'Developer/termgba-mgba'), join(cwd, 'Developer/termgba-mgba'))
@@ -499,7 +501,8 @@ test('failed updates preserve the installed pair, device probe and ABI 3 fixture
   build(0)
   const identify = file => [fs.lstatSync(file).ino, checksum(fs.readFileSync(file))]
   const audio = join(native,'audio.dylib')
-  const installed = () => [legacy, core, audio, join(native,'audio-probe')].map(identify)
+  const installed = () => [legacy, core, audio, join(native,'gb-bridge.dylib'),
+    join(native,'audio-probe'), join(native,'tty-probe'), join(native,'legacy-owner')].map(identify)
   const originalLegacy = checksum(fs.readFileSync(legacy))
   function rejected() {
     const previous = installed()
