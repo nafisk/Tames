@@ -6,6 +6,14 @@ import {slotRecoveryMenu} from './recovery.mjs'
 
 const label=slot=>'Slot '+slot.number+(slot.name?' · '+slot.name:'')
 const time=slot=>new Date(slot.capturedAt).toLocaleString()
+function age(slot) {
+  const seconds=Math.max(0,Math.floor((Date.now()-slot.capturedAt)/1000))
+  if (seconds<60) return seconds+' sec ago'
+  if (seconds<3600) return Math.floor(seconds/60)+' min ago'
+  if (seconds<86400) return Math.floor(seconds/3600)+' hr ago'
+  return Math.floor(seconds/86400)+' d ago'
+}
+
 function picture(slot) {
   if (!slot?.frame) return
   const {width,height,frame}=slot
@@ -57,8 +65,8 @@ function startFresh({slots,preReset},run,cancel,position) {
   const free=slots.flatMap((slot,i)=>slot===null || (slot.ref===null && !slot.locked) ? [i+1] : [])
   if (!free.length) {
     const manage=slots.every(slot=>slot.locked)
-      ? 'All four slots are locked. To make room, cancel and open Save slots in Pause. Pick a slot to unlock.'
-      : 'All four slots are full. To make room, cancel and open Save slots in Pause. Choose Delete on an unlocked slot.'
+      ? 'All four slots are locked. To make room, cancel and open Saves in Pause. Pick a slot to unlock.'
+      : 'All four slots are full. To make room, cancel and open Saves in Pause. Choose Delete on an unlocked slot.'
     return decision({title,aside,label:'Replace backup only',cancel,
       consequence:warning+manage+' Replacing the backup keeps all slots and Undo Load.',
       accept:()=>reset({replaceBackup:true})})
@@ -106,8 +114,9 @@ function backupMenu(target,slot,run,cancel) {
 
 function confirmLoad(slot,run,cancel,automatic) {
   const {number}=slot
-  const source=label(slot)+(slot.capturedAt==null?'':' · '+time(slot))
-  return decision({title:'Load Slot '+number+'?',label:'Load',aside:picture(slot),cancel,
+  const autosave=typeof number==='string'
+  const source=(autosave?'Autosave':label(slot))+(slot.capturedAt==null?'':' · '+time(slot))
+  return decision({title:autosave?'Load autosave?':'Load Slot '+number+'?',label:'Load',aside:picture(slot),cancel,
     consequence:source+'. '+(automatic
       ? 'Undo Load keeps the position you leave and replaces the previous undo.'
       : 'Make this your automatic position. The slot and Undo Load stay intact.'),
@@ -126,17 +135,38 @@ export function libraryPositionMenu(state,target,run,cancel) {
   return confirmLoad({...slot,number:target},run,cancel,state.automatic)
 }
 
-async function openSlots(play,{selected,warning,pathField,recover,restart}={},candidate) {
+function autosaveActions(slot,free,run,back) {
+  const aside=picture(slot), subtitle=time(slot)
+  const items=[{id:'load',label:'Load…'}]
+  if (free.length) items.push({id:'keep',label:'Keep in slot…'})
+  items.push({id:'cancel',label:'Cancel'})
+  function open() {
+    return choices('slot',{title:'Autosave',subtitle,aside,items,
+      ...(slot.requiresUpgrade && {warning:'Loading opens a compatible copy.'})},back,({id})=>{
+      if (id==='cancel') return back()
+      if (id==='load') return confirmLoad(slot,run,back,true)
+      return choices('slot',{title:'Keep in slot',subtitle,aside,
+        items:[...free.map(({number})=>({id:number,label:'Slot '+number,action:'Empty'})),
+          {id:'cancel',label:'Cancel'}]},open,({id})=>id==='cancel'?back():
+        run({action:'keep',number:slot.number,copyTo:id}))
+    })
+  }
+  return open()
+}
+
+async function openSlots(play,{selected,warning,pathField,recover,restart,manual=false}={},candidate) {
   const {support}=play
-  if (!support.enabled) return menu('slots',{title:'Save slots',description:support.reason,
+  const title=candidate?'Saves':'Save slots'
+  if (!support.enabled) return menu('slots',{title,description:support.reason,
     items:[{id:'pause',label:'Back'}]},{back:'pause'})
   const state=await play.slots({action:'read'})
-  const refresh=warning=>openSlots(play,{selected,pathField,recover,warning},candidate)
+  const refresh=warning=>openSlots(play,{selected,pathField,recover,warning,manual},candidate)
   const back=()=>refresh()
+  const closeSlot=candidate?back:()=>({kind:'slots'})
   if (candidate && state.status==='uncertain') return interrupted()
   if (state.status!=='ready' || candidate && (!state.stamp || !Number.isSafeInteger(state.revision) ||
       state.slots?.length !== 4 || restart && (!state.automatic?.ref || state.preReset?.incompatible)))
-    return menu('slots',{title:'Save slots',warning:'Could not verify the save list.',
+    return menu('slots',{title,warning:'Could not verify the save list.',
       items:[{id:candidate && restart?'restart':'slots',label:'Retry'},{id:'pause',label:'Back'}]},{back:'pause'})
   function interrupted(review,message='Save unconfirmed. The game stays paused.') {
     const page=menu('slot-retry',{title:'Check save',warning:message,failed:true,
@@ -168,7 +198,10 @@ async function openSlots(play,{selected,warning,pathField,recover,restart}={},ca
     const message=({unavailable:'Could not verify this change. Previous progress kept.',
       stale:'Saves changed. Review the current list.',locked:'Unlock this slot first.',
       copied:'Copy saved and verified.'})[result.status]
-    selected=request.number ?? selected
+    if (request.action==='keep' && result.status==='committed') {
+      manual=true
+      selected=request.copyTo
+    } else selected=request.number ?? selected
     return refresh(message)
   }
   function actions(slot) {
@@ -181,51 +214,90 @@ async function openSlots(play,{selected,warning,pathField,recover,restart}={},ca
       replace:'Replace this save with the paused position. The old slot will be lost.',
       delete:'Delete this slot. Automatic progress stays intact.'}
     if (candidate) messages.unlock='Unlock this slot. Replacing or deleting it still needs confirmation.'
-    return menu('slot',{title:label(slot),subtitle:time(slot),aside:picture(slot),items,
+    return choices('slot',{title:label(slot),subtitle:time(slot),aside:picture(slot),items,
       ...(slot.requiresUpgrade && {warning:'Loading keeps the original slot and opens a compatible copy.'}),
-      hint:'Enter Choose    Esc Back'},{
-      back:'slots',select({id:action}){
+      hint:'Enter Choose    Esc Back'},closeSlot,({id:action})=>{
         if (candidate && action==='load') return confirmLoad(slot,run,back,true)
         if (action==='rename') return nameField(slot,name=>run({action,number,name}),back)
         if (messages[action]) return decision({title:label(slot),aside:picture(slot),
           consequence:'Slot '+number+' · '+time(slot)+'. '+messages[action],
           label:items.find(row=>row.id===action).label,accept:()=>run({action,number,confirmed:action}),cancel:back})
         return run({action,number})
-      }})
+      })
   }
   if (candidate && restart) return startFresh(state,run,()=>({kind:'pause'}),'paused')
-  if (candidate && state.slots.every(slot=>slot.ref))
-    warning??=state.slots.every(slot=>slot.locked)
-      ? 'All four slots are locked. Open a slot and select Unlock before Replace or Delete.'
-      : 'All four slots are full. Open an unlocked slot and select Replace or Delete.'
-  const items=state.slots.map(slot=>({id:slot.number,label:label(slot),slot,
-    action:slot.damaged?'Recover':slot.incompatible?'Unavailable':!slot.ref?'Empty':slot.locked?'Locked':'Saved'}))
-  items.push({id:'auto',label:'Automatic progress',action:'View',slot:state.automatic})
-  if (state.undo) {
-    items.push({id:'undo',label:'Undo Load',slot:state.undo})
-    if (!state.undo.incompatible) items.push({id:'dismiss',label:'Dismiss undo'})
+  const {slots,autosaves=[]}=state
+  const free=slots.filter(slot=>slot.ref===null && !slot.locked)
+  const undo=state.undo && !state.undo.incompatible
+  function list() {
+    const history=candidate && !manual
+    const items=history ? autosaves.map((slot,i)=>({id:slot.number,slot,
+      label:slot.damaged || slot.incompatible?'Autosave '+(i+1):age(slot),
+      action:slot.damaged?'Damaged':slot.incompatible?'Unavailable':i===0?'Latest':''}))
+      : slots.map(slot=>({id:slot.number,label:label(slot),slot,
+        action:slot.damaged?'Recover':slot.incompatible?'Unavailable':!slot.ref?'Empty':slot.locked?'Locked':'Saved'}))
+    if (!items.length) items.push({id:'empty',label:'No autosaves yet',disabled:true})
+    if (!history) items.push({id:'auto',label:'Automatic progress',action:'View',slot:state.automatic})
+    if (state.undo) {
+      items.push({id:'undo',label:'Undo Load',slot:state.undo})
+      if (undo) items.push({id:'dismiss',label:'Dismiss undo'})
+    }
+    if (candidate && state.preReset) items.push({id:'preReset',label:'Before Start fresh',slot:state.preReset})
+    if (!candidate) items.push({id:'portable',label:'Portable saves'})
+    const full=candidate && manual && !free.length
+      ? slots.every(slot=>slot.locked)
+        ? 'All four slots are locked. Open a slot and select Unlock before Replace or Delete.'
+        : 'All four slots are full. Open an unlocked slot and select Replace or Delete.'
+      : undefined
+    const autoTab='Autosaves '+autosaves.length+'/5', manualTab='Manual slots '+(slots.length-free.length)+'/4'
+    const tabs=manual?autoTab+'  ['+manualTab+']':'['+autoTab+']  '+manualTab
+    return menu('slots',{title,warning:warning ?? full,items,selected:items.findIndex(item=>item.id===selected),
+      hint:'Enter Choose    Esc Back',...(candidate && {description:tabs})},{
+      back:'pause',decorate:({slot,disabled})=>{
+        const subtitle=slot?.damaged || slot?.incompatible ? (slot.locked?'Locked':undefined)
+          : slot?.ref ? time(slot) : disabled ? 'Every 10 seconds of play' : undefined
+        const preview={aside:picture(slot),subtitle}
+        if (!candidate) return preview
+        const verb=history && slot?.number ? slot.damaged || slot.incompatible ? 'Details' : 'Open' : 'Choose'
+        const enter=disabled?[]:[{key:'Enter',label:verb}]
+        const exit={key:'Esc',label:'Back'}, switchTab={key:'← →',label:'Switch'}
+        return {...preview,kickerRight:subtitle,footer:[switchTab,{key:'↑ ↓',label:'Move'},...enter,
+          ...(undo?[{key:'U',label:'Undo Load'}]:[]),exit],shortFooter:[{key:'←→',label:'Tab'},...enter,exit]}
+      },
+      shortcut:({name})=>{
+        if (!candidate) return
+        if (name==='left' || name==='right') {
+          manual=!manual
+          selected=undefined
+          warning=undefined
+          return list()
+        }
+        if (name==='u' && undo) {
+          selected='undo'
+          return confirmUndo(state.undo,'undo',run,back)
+        }
+      },
+      select({id,slot}){
+        selected=id
+        if (slot?.incompatible)
+          return refresh('Open this position in its original build. No saves were changed.')
+        if (history && slot?.number) {
+          if (slot.damaged) return refresh('Could not verify this autosave. No saves were changed.')
+          return autosaveActions(slot,free,run,back)
+        }
+        if (candidate && slot?.damaged) {
+          if (!recover) return refresh('This slot needs repair. Keep it until recovery is available.')
+          const actions=recover({number:id,ref:slot.ref,revision:state.revision})
+          return slotRecoveryMenu({slot,actions,pathField,refresh})
+        }
+        if (id==='preReset') return backupMenu(id,slot,run,back)
+        if (id==='auto') return choices('automatic',{title:'Automatic progress',aside:picture(slot),
+          description:slot?'Saved '+time(slot)+'. Updated during play and on detach.':'No automatic save yet.',
+          items:[{id:'slots',label:'Back'}]},closeSlot,closeSlot)
+        if (id==='portable') return portableMenu({play,state,run,back,pathField})
+        if (id==='undo' || id==='dismiss') return confirmUndo(state.undo,id,run,back)
+        return slot.ref?actions(slot):nameField(slot,name=>run({action:'save',number:id,name}),back)
+      }})
   }
-  if (candidate && state.preReset) items.push({id:'preReset',label:'Before Start fresh',slot:state.preReset})
-  if (!candidate) items.push({id:'portable',label:'Portable saves'})
-  return menu('slots',{title:'Save slots',warning,items,selected:items.findIndex(item=>item.id===selected),
-    hint:'Enter Choose    Esc Back'},{
-    back:'pause',decorate:({slot})=>({aside:picture(slot),
-      subtitle:slot?.damaged || slot?.incompatible ? (slot.locked?'Locked':undefined) : slot?.ref?time(slot):undefined}),
-    select({id,slot}){
-      selected=id
-      if (candidate && slot?.damaged) {
-        if (!recover) return refresh('This slot needs repair. Keep it until recovery is available.')
-        const actions=recover({number:id,ref:slot.ref,revision:state.revision})
-        return slotRecoveryMenu({slot,actions,pathField,refresh})
-      }
-      if (slot?.incompatible)
-        return refresh('Open this position in its original build. No saves were changed.')
-      if (id==='preReset') return backupMenu(id,slot,run,()=>({kind:'slots'}))
-      if (id==='auto') return menu('automatic',{title:'Automatic progress',aside:picture(slot),
-        description:slot?'Saved '+time(slot)+'. Updated during play and on detach.':'No automatic save yet.',
-        items:[{id:'slots',label:'Back'}]},{back:'slots'})
-      if (id==='portable') return portableMenu({play,state,run,back,pathField})
-      if (id==='undo' || id==='dismiss') return confirmUndo(state.undo,id,run,back)
-      return slot.ref?actions(slot):nameField(slot,name=>run({action:'save',number:id,name}),back)
-    }})
+  return list()
 }

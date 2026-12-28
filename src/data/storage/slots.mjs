@@ -1,6 +1,7 @@
 import {randomBytes} from 'node:crypto'
 import {checkpointIndex, classifyIndexes, initializeIndex, ownedIndexesV2, publishIndex,
   publishIndexV2, retryPublication, verifyReferences} from './index.mjs'
+import {isAutosave} from './read.mjs'
 import {encodeRecord} from './schema.mjs'
 import {prepareGenerationV2, readGeneration, stageGeneration} from './generation.mjs'
 import {fingerprintId} from '../../contracts/records.mjs'
@@ -41,7 +42,7 @@ export function readSlotsV2(lock, positions) {
     try { return view(target) }
     catch (error) {
       if (error.code === 'EINCOMPATIBLE') return {ref: {...ref}, incompatible: true}
-      if (Number.isInteger(target)) return {ref: {...ref}, damaged: true}
+      if (Number.isInteger(target) || isAutosave(target)) return {ref: {...ref}, damaged: true}
       throw error
     }
   }
@@ -50,7 +51,11 @@ export function readSlotsV2(lock, positions) {
     if (!slot) return {...info, ref: null}
     return {...info, ...optional(i + 1, slot.ref)}
   })
-  const list = {revision: index.revision, automatic: view('automatic'), slots,
+  const autosaves = (index.autosaves ?? []).map(({ref}, i) => {
+    const number = 'autosave:' + (i + 1)
+    return {number, ...optional(number, ref)}
+  })
+  const list = {revision: index.revision, automatic: view('automatic'), slots, autosaves,
     undo: optional('undo', index.undo), preReset: optional('preReset', index.preReset)}
   lock.assertHeld()
   return list
@@ -93,6 +98,17 @@ export function editSlotV2(lock, positions, base, request) {
   const {action, number, revision, confirmed} = request
   if (base.version !== 2 || !positions.read(lock.dir, base)) throw Error('Missing automatic position.')
   const publish = next => publishIndexV2(lock, base, next)
+  if (action === 'keep') {
+    const {copyTo} = request
+    if (!isAutosave(number) || slotAt(base, copyTo, revision) !== null)
+      throw Error('Choose an autosave and an empty slot.')
+    // Pin the verified immutable generation before it rolls out of history.
+    const source = positions.read(lock.dir, base, number)
+    if (!source) throw Error('Missing autosave.')
+    const slots = base.slots.with(copyTo - 1, {name:'From autosave', locked:false, ref:source.ref})
+    const index = publish({...base, revision:revision + 1, slots})
+    return {status:'committed', revision:index.revision, number:copyTo, index}
+  }
   if (action === 'dismiss' || action === 'dismiss-reset') {
     const pin = action === 'dismiss' ? 'undo' : 'preReset'
     if (number !== undefined || revision !== base.revision || !positions.read(lock.dir, base, pin))

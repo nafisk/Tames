@@ -118,7 +118,7 @@ def play(home, size, terminal=Matrix, *, graphics=True, releases=True, previous=
         first = bytes(p.wire)
         p.key('z')
         p.settle(.32)
-        p.step('menu' if releases else '?', 'Resume', 'Save slots')
+        p.step('menu' if releases else '?', 'Resume', 'Saves')
         if not releases:
             p.step('end', '▸ Settings', 'Legacy key repeat')
         p.step('esc', 'Resumed')
@@ -182,7 +182,7 @@ def controls(home, system='gba'):
     # Keep the full binding list visible so navigation follows the labels.
     with Player(env, [path], size=(80,36)) as p:
         p.expect('Detach')
-        p.step('esc', 'Save slots', 'Restart…', 'Settings')
+        p.step('esc', 'Saves', 'Restart…', 'Settings')
         p.choose('Settings', 'Apply to', 'This game', 'Menu audio', 'Controls')
         p.step('end', '▸ Controls')
         p.step('enter', '▸ Test controls')
@@ -201,7 +201,7 @@ def controls(home, system='gba'):
         p.step('v', '▸ A V')
         assert json.loads((folder/'settings.json').read_bytes())['overrides']['bindings']['a']=='v'
         p.step('esc', 'Apply to', 'Controls')
-        p.step('esc', 'Save slots')
+        p.step('esc', 'Saves')
         p.step('esc', 'Resumed')
         p.press('h')
         p.key('ctrl+d')
@@ -231,8 +231,9 @@ def interruptions(home, system='gba'):
         p.settle(.2)
         p.expect('Press a key to resume')
         p.step('j', 'Resumed', gone='Press a key')
-        p.step('esc', 'Save slots')
-        p.choose('Save slots', 'Automatic progress', '▸ Slot 1 Empty')
+        p.step('esc', 'Saves')
+        p.choose('Saves', 'Autosaves', 'Manual slots')
+        p.step('right', 'Automatic progress', '▸ Slot 1 Empty')
         p.resize(11,4)
         p.expect('Enlarge')
         p.send(b'\x1b[O')

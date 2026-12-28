@@ -141,15 +141,16 @@ def check(tmp):
         for name in ("tames","termgba"):
             entries=inspect(env,name)
             assert len(entries)==1 and entries[0]["id"]=="gba:"+digest[:8] and entries[0]["played"]
-        p.step("esc","▸ Resume","Save slots")
+        p.step("esc","▸ Resume","Saves")
         p.step("down","▸ Save & return home")
         p.step("down","▸ Save & detach")
-        p.step("down","▸ Save slots")
-        p.step("enter","Automatic progress","▸ Slot 1 Empty")
+        p.step("down","▸ Saves")
+        p.step("enter","Autosaves","Manual slots")
+        p.step("right","Automatic progress","▸ Slot 1 Empty")
         p.step("enter","Name slot 1")
         p.paste("Pier")
         p.step("enter","▸ Slot 1 · Pier Saved")
-        p.step("esc","▸ Resume","Save slots")
+        p.step("esc","▸ Resume","Saves")
         p.step("esc","Resumed")
         p.step("m","Muted")
         p.key("ctrl+d")
@@ -221,7 +222,7 @@ def menus(tmp):
     assert not any((root/'games'/'gba').iterdir())
     with launch('termgba',path.name) as p:
         p.expect('Detach')
-        screen(p,'▸ Resume', 'Save & return home', 'Save & detach', 'Save slots',
+        screen(p,'▸ Resume', 'Save & return home', 'Save & detach', 'Saves',
                'Restart…', 'Settings', 'Ctrl+D', key='esc')
         p.step('/','Esc Close search')
         p.step('h','h|')
@@ -229,7 +230,7 @@ def menus(tmp):
         p.settle(.15)  # Detach must stay inactive while the search field owns input.
         p.send(b'\x1b[200~settings\x1b[201~')
         p.expect('hsettings|','No matching actions')
-        p.step('esc','Save slots',gone='Close search')
+        p.step('esc','Saves',gone='Close search')
         p.step('esc','Resumed')
         p.key('ctrl+d')
         p.exit()
@@ -238,7 +239,7 @@ def menus(tmp):
     assert catalog()['target']
     with launch('tames') as p:
         p.expect('Detach')
-        screen(p,'▸ Resume','Save slots',key='menu')
+        screen(p,'▸ Resume','Saves',key='menu')
         screen(p,'▸ Select console',key='h')
         assert catalog()['target'] is None
         p.key('q')
