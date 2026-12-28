@@ -1,9 +1,11 @@
 import {candidateBuild} from '../../src/systems/mgba/compat.mjs'
+import {v2Registry} from '../../src/systems/registry.mjs'
 import {nodeURL, archiveHash} from './bundle.mjs'
 
 export function formula({version, file, digest}) {
+  const games = v2Registry.has('gb') ? 'Game Boy, Game Boy Color and Game Boy Advance' : 'Game Boy Advance'
   return `class Tames < Formula
-  desc "Play Game Boy Advance games in a terminal"
+  desc "Play ${games} games in a terminal"
   homepage "https://github.com/nafisk/Tames"
   url "https://github.com/nafisk/Tames/releases/download/v${version}/${file}"
   sha256 "${digest}"
@@ -11,6 +13,8 @@ export function formula({version, file, digest}) {
   depends_on "cmake" => :build
   depends_on arch: :arm64
   depends_on :macos
+
+  preserve_rpath
 
   resource "node-runtime" do
     url "${nodeURL}"
@@ -30,19 +34,23 @@ export function formula({version, file, digest}) {
     (buildpath/"build-home/Developer").mkpath
     (buildpath/"build-home/Developer/termgba-mgba").make_symlink resource("mgba").cached_download
     system "npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"
-    system "sh", "build-core.sh"
+    # Build with the same Apple tools as the verified Game Boy archive.
+    ENV["PATH"] = "#{buildpath}/tools/bin:#{formula_opt_bin("cmake")}:/usr/bin:/bin:/usr/sbin:/sbin"
+    system "/usr/bin/env", "-i", "HOME=#{buildpath}/build-home", "PATH=#{ENV["PATH"]}", "sh", "build-core.sh"
     system "node", "scripts/distribution/bundle.mjs", libexec
     bin.install_symlink libexec/"tames"
   end
 
-  def post_install
+  post_install_steps do
     # Restore private directory permissions after Homebrew normalizes a keg.
-    chmod 0700, libexec/".native"
+    set_permissions ".native", "0700", base: :libexec, recursive: false
   end
 
   test do
     report = JSON.parse(shell_output("#{bin}/tames doctor --json"))
-    assert_equal "ready", report.fetch("build").fetch("status")
+    %w[${v2Registry.ids.join(' ')}].each do |system|
+      assert_equal "ready", report.fetch("builds").fetch(system).fetch("status")
+    end
   end
 end
 `

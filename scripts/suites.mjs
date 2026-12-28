@@ -12,6 +12,9 @@ const install = 'tests/build/install.test.mjs'
 const build = 'tests/build/build.test.mjs'
 // The old player detects running copies across homes. Run this group alone.
 const serial = [
+  // Measure directory startup and pane negotiation away from concurrent CPU and disk load.
+  'tests/data/directory.test.mjs',
+  'tests/terminal/display.test.mjs',
   'tests/ui/handhelds.test.mjs',
   'tests/app/profile-routing.test.mjs',
   'tests/build/gb-build.test.mjs',
@@ -60,7 +63,6 @@ const parallel = [
   'tests/data/zip-names.test.mjs',
   'tests/data/zip-directory.test.mjs',
   'tests/data/source.test.mjs',
-  'tests/data/directory.test.mjs',
   'tests/data/paths.test.mjs',
   'tests/ui/library.test.mjs',
   'tests/ui/large-menu.test.mjs',
@@ -75,7 +77,6 @@ const parallel = [
   'tests/systems/clock.test.mjs',
   'tests/ui/controls.test.mjs',
   'tests/diagnostics/demo.test.mjs',
-  'tests/terminal/display.test.mjs',
   'tests/app/doctor.test.mjs',
   'tests/terminal/fallback.test.mjs',
   'tests/runtime/frame.test.mjs',
