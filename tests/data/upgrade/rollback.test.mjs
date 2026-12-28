@@ -128,7 +128,7 @@ async function exerciseOld(archive,home) {
 
 test('sealed upgrade survives the archived writer and a writable rollback remains independent',async t => {
   const archive = await archivedPlayer(t)
-  const {manual,clock,starter} = await createV1Homes(t,archive)
+  const {manual,clock,starter} = await createV1Homes(t,archive,{only:['manual','clock','starter']})
   const f = storageFixture(t)
   const file = join(f.root,'unplayed.gba')
   const unplayed = archive.cartridges.cartridgeRom('sram')
