@@ -59,7 +59,7 @@ export function libraryActions({resolve = resolveLaunch, exists = existsSync, pe
     const {root = home, inspect = inspectCore, reconcile = reconcileHome, runner, pane} = options
     let build
     const available = () => build ??= Promise.resolve().then(inspect).catch(() => ({status:'failed'}))
-    const destination = await resolve(request, {...options, root, inspect:available})
+    const destination = options.initial ?? await resolve(request, {...options, root, inspect:available})
     if (destination.screen === 'setup' && !destination.error)
       return setup({...options, root, liveBuild:destination.report})
     if (destination.screen === 'repair' && !guidance) return repairMenu()
@@ -226,8 +226,8 @@ export function launchPagesV2({systems = v2Registry, inspectCore = inspectCandid
   const pages = candidatePages({...services,systems,resolve,inspectCore:inspectMenu,
     positions:services.positions && {...services.positions,systems,inspect:inspectCore},
     peekCatalog:root => previewCatalogV2(root,{registry:systems})})
-  async function openMenu(request,{root = home,pane,rememberConsole = true} = {}) {
-    const result = await resolve(request,{root})
+  async function openMenu(request,{root = home,pane,rememberConsole = true,initial} = {}) {
+    const result = initial ?? await resolve(request,{root})
     if (result.screen === 'home') {
       // Start the slow child probe alongside first paint, before the selection key.
       for (const system of systems.ids) void inspectMenu({system})

@@ -393,7 +393,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
           return {...await owner.closed,failed}
         }
       } else if (['home','library','setup','repair'].includes(initial.screen))
-        result=await openMenu(request,{root,pane})
+        result=await openMenu(request,{root,pane,initial})
       failed=explicit && !!result.error
       if (result.screen==='setup' && result.error && explicit) usage(result.message)
       await action(await nav.initial(request,result))

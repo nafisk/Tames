@@ -361,3 +361,36 @@ test('paused v2 slot changes require the live view and reopen the exact position
   assert.equal((await runner.close()).code,0)
   assert.equal(runner.receipt.outcome,'committed')
 })
+
+test('automatic startup stays on Home when another player saves during measurement', {timeout:10000}, async t => {
+  const f = storageFixture(t)
+  const root = fs.realpathSync(f.dir), path = join(f.root, 'Other.gba')
+  fs.writeFileSync(path, keypadRom())
+  const {pages, openRunner} = await playerServices()
+  const done = Promise.withResolvers()
+  const result = await runApplicationV2({kind:'auto'}, {
+    root, pages, openRunner, audioSink:'silent',
+    openSession({pane}) {
+      async function measure() {
+        const other = await openVerified({kind:'open', path, flags:{}}, {
+          root, resolve:pages.resolve, openRunner, scripted:true, audioSink:'silent',
+          pane:{epoch:1}, view:{request:(_, message) => memoryPaint(message)}
+        })
+        assert.equal(other.screen, 'game')
+        t.after(() => other.runner.disconnect())
+        await other.runner.request('advance', {}, 180)
+        assert.equal((await other.runner.close()).code, 0)
+        pane.report({epoch:1, source:'kitty', protocol:'blocks', state:{columns:80,rows:24}})
+      }
+      return {measured:measure(), closed:done.promise, force:() => done.resolve({clean:false}),
+        view:{async request(type, {model}) {
+          done.resolve({clean:true, screen:model.mode})
+          return {submitted:false}
+        }}}
+    }
+  })
+  assert.equal(result.screen, 'home')
+  const resume = await pages.resolve({kind:'resume'}, {root})
+  assert.equal(resume.screen, 'ready')
+  assert.equal(resume.route.path, path)
+})
