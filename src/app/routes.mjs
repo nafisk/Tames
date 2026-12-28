@@ -138,10 +138,21 @@ export function navigation({root = home, flags, context, open, changed, refresh,
     })
     return owner
   }
+  async function openConsole() {
+    let page
+    page = await consoleMenu({
+      ...options(),
+      selectedSystem: selection.system,
+      back: parent(),
+      reducedMotion: process.env.TAMES_REDUCED_MOTION === '1',
+      changed: changed && (() => changed(page))
+    })
+    return page
+  }
   async function destination(result) {
     if (result.handle || result.runner) return result
     switch (result.screen) {
-      case 'console': return consoleMenu({...options(),selectedSystem:selection.system,back:parent()})
+      case 'console': return openConsole()
       case 'library':
         if (guidance && result.error) return route({kind:'library', warning:guidance.missing})
         return browse(result)
@@ -180,7 +191,7 @@ export function navigation({root = home, flags, context, open, changed, refresh,
         return play.pause('Restart unavailable. Your game is still paused.')
       case 'console':
         if (action.system) selection.choose(action.system)
-        return consoleMenu({...options(), selectedSystem:selection.system, back: parent()})
+        return openConsole()
       case 'slots': return slotsMenu(play, {recover:pages.recoverSlot}, pages.slotsMenu)
       case 'settings': {
         const frame = play && (await play.pause()).model.aside?.frame

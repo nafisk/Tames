@@ -6,6 +6,21 @@ import {imageBudget, imageBytes} from '../video.mjs'
 // Preserve the bitmap's physical aspect, including at fractional zoom.
 // Supports optional horizontal/vertical alignment so brand lockups stay flush.
 export function imageBox(image,area,pane,limit = Infinity) {
+  if (area.frame) {
+    const full = imageBox(image, {...area, x:area.frame.x, width:area.frame.width, frame:undefined}, pane, limit)
+    if (!full) return null
+    const visLeft = Math.max(full.left, area.x)
+    const visRight = Math.min(full.left + full.width, area.x + area.width)
+    const visWidth = visRight - visLeft
+    if (visWidth <= 0) return {hidden:true}
+    if (visLeft === full.left && visWidth === full.width) return full
+    const cropLeft = Math.round((visLeft - full.left) * full.size.width / full.width)
+    const cropRight = Math.round((visRight - full.left) * full.size.width / full.width)
+    const cropWidth = Math.min(full.size.width - cropLeft, cropRight - cropLeft)
+    if (cropWidth <= 0) return {hidden:true}
+    return {left:visLeft, top:full.top, width:visWidth, height:full.height, size:full.size,
+      crop:{left:cropLeft, width:cropWidth}}
+  }
   const cw = pane.pixels.width/pane.columns, ch = pane.pixels.height/pane.rows
   const ratio = (image.aspect ?? image.width/image.height)*ch/cw
   let width, height, size, placement
@@ -31,11 +46,23 @@ export function imageBox(image,area,pane,limit = Infinity) {
   return {left,top,width,height,size}
 }
 
-function createImage(renderer, image, bounds, size, smooth, protocol) {
-  const pool = new NativeImagePool({...size, capacity:2, owner:renderer.nativeScene.resourceContext})
+function slicePixels(bytes, fullWidth, height, left, width) {
+  const srcStride = fullWidth * 4, dstStride = width * 4, offset = left * 4
+  const out = new Uint8Array(dstStride * height)
+  for (let y = 0; y < height; y++) {
+    const start = y * srcStride + offset
+    out.set(bytes.subarray(start, start + dstStride), y * dstStride)
+  }
+  return out
+}
+
+function createImage(renderer, image, bounds, size, smooth, protocol, crop) {
+  const upload = crop ? {width:crop.width, height:size.height} : size
+  const pool = new NativeImagePool({...upload, capacity:2, owner:renderer.nativeScene.resourceContext})
   let surface
   try {
-    const pixels = rasterPlan(image.width, image.height, size, smooth).render(image.pixels)
+    const full = rasterPlan(image.width, image.height, size, smooth).render(image.pixels)
+    const pixels = crop ? slicePixels(full, size.width, size.height, crop.left, crop.width) : full
     const published = pool.publishPixels(pixels, {format:'bgra8', alpha:'opaque'})
     if (!published) throw Error('Could not publish menu image.')
     try {
@@ -104,20 +131,31 @@ export function illustrations(renderer) {
       if (bytes > budget.available) return false
       entries.push({image,size,bounds:{left,top,width,height},content:JSON.stringify(['label',runs,size])})
     }
-    const share = art.length ? (budget.available-bytes)/art.length : 0
-    for (const [id, area] of art) {
+    const slots = page.artSlots ?? art.length
+    const share = slots ? (budget.available-bytes)/slots : 0
+    const ordered = art.some(([,area]) => area.frame)
+      ? [...art].sort((a,b) => Number(!!a[1].frame) - Number(!!b[1].frame))
+      : art
+    for (const [id, area] of ordered) {
       const key = area.image ?? id
       const image = key === 'frame' ? frame : catalog.homeArt[key]
       if (!image) return false
       const box = imageBox(image, area, pane, area.card || page.labels ? share : Infinity)
       if (!box) return false
-      const {size, ...bounds} = box
-      bytes += imageBytes(protocol, size.width, size.height)
-      if (bytes > budget.available) return false
+      if (box.hidden) continue
+      const {size, crop, ...bounds} = box
+      const upload = crop ? {width:crop.width, height:size.height} : size
+      const cost = imageBytes(protocol, upload.width, upload.height)
+      if (bytes + cost > budget.available) {
+        if (area.frame) continue
+        return false
+      }
+      bytes += cost
       const smooth = !!(area.smooth ?? image.smooth) && size.width > image.width && size.height > image.height
       const content = image.id == null ? null : JSON.stringify([key === 'frame', image.id,
-        image.width, image.height, size.width, size.height, smooth, protocol])
-      entries.push({image, size, bounds, smooth, content})
+        image.width, image.height, size.width, size.height, smooth, protocol,
+        ...(crop ? [crop.left, crop.width] : [])])
+      entries.push({image, size, bounds, smooth, content, crop})
     }
 
     // Either all Home rows use the same type treatment or all stay as text.
@@ -147,7 +185,7 @@ export function illustrations(renderer) {
     }
     pending = {departing, added, moved, next}
     try {
-      for (const {image, size, bounds, smooth, content, fixed} of entries) {
+      for (const {image, size, bounds, smooth, content, fixed, crop} of entries) {
         if (fixed) {
           next.push(fixed)
           continue
@@ -160,7 +198,7 @@ export function illustrations(renderer) {
           moved.push(prior)
           Object.assign(resource.surface, bounds)
         } else {
-          resource = createImage(renderer, image, bounds, size, smooth, protocol)
+          resource = createImage(renderer, image, bounds, size, smooth, protocol, crop)
           added.push(resource)
         }
         next.push({content, bounds, surface:resource.surface, pool:resource.pool})

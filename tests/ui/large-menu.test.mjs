@@ -180,8 +180,10 @@ test('Console deck scales cards up at 200x56, preserves all 17 proportions, labe
     const item = deck.model.items[i]
     const cards = Object.values(page.art)
     assert.equal(cards.length, 3)
-    assert.ok(page.lines[page.selectedRow].some(run => run.tone === 'pill'))
-    assert.ok(page.plain[page.selectedRow].includes('▸ ' + item.label))
+    const selectedRuns = page.lines[page.selectedRow].filter(run => run.tone === 'selected')
+    assert.ok(selectedRuns.some(run => run.text.trim() === item.label), item.label)
+    assert.ok(page.lines[page.markRow].some(run => run.tone === 'selected' && /━+/.test(run.text)),
+      'expected short accent underline under selected console')
     for (const card of cards) {
       const image = homeArt[card.image]
       const box = imageBox(image, card, pane)

@@ -164,6 +164,10 @@ export function menuPage(model, dimensions) {
     }
   }
   for (const area of Object.values(page.art ?? {})) {
+    if (area.frame) {
+      const fx = x(area.frame.x)
+      area.frame = {x:fx, width:x(area.frame.x+area.frame.width)-fx}
+    }
     area.width = x(area.x+area.width)-x(area.x)
     area.x = x(area.x)
     area.y = y(area.y)

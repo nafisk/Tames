@@ -25,12 +25,11 @@ export function inputFocus({owner = 'play', wake = false, source = 'legacy', res
     for (const entry of held.values()) entry.blocked = true
     return epoch
   }
-  function beginPaint() {
-    // The pad redraws while keys are down. Keep its already visible test
-    // active through a repaint so a release cannot leave a stuck button.
-    const testing = current()==='pad' && visible() && accepts
+  function beginPaint(keep = false) {
+    // Live pad and carousel updates keep the same controls active between frames.
+    const live = (keep || current()==='pad') && visible() && accepts
     ++epoch
-    if (testing) painted=epoch
+    if (live) painted=epoch
     return epoch
   }
   function presented(token, allow = true) {
@@ -96,7 +95,7 @@ export function inputFocus({owner = 'play', wake = false, source = 'legacy', res
     interrupt()
     return {type: 'event', data: {type: 'resize', columns, rows}}
   }
-  function route(event, at) {
+  function route(event, at, carousel = false) {
     if (event.type === 'focus' || event.type === 'resize') return terminal(event)
     const owner = current()
     if (event.type === 'paste') {
@@ -141,7 +140,8 @@ export function inputFocus({owner = 'play', wake = false, source = 'legacy', res
       // look identical. Both are edits. Never repeat a dialog action.
       const edit = owner==='field' && !key.ctrl && !key.meta &&
         !['return','enter','escape','tab'].includes(id)
-      if (!down || (repeated && !edit && (!scroll.has(id) || !['pause', 'menu', 'recovery'].includes(owner)))) return
+      const navigate = scroll.has(id) || (carousel && (id==='left' || id==='right'))
+      if (!down || (repeated && !edit && (!navigate || !['pause', 'menu', 'recovery'].includes(owner)))) return
       if (id === 'escape' && !key.ctrl && !key.shift && !key.meta) {
         if (failed && stack.length===interruptedDepth) return {type: 'cancel', owner}
         const nested = stack.length > 1

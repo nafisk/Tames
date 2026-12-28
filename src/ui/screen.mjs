@@ -5,8 +5,8 @@ import {acceptsScreen} from '../contracts/receipt.mjs'
 const painters = new WeakMap()
 let sequence = 0
 
-export function paintScreen(view,focus,model) {
-  const epoch = focus.beginPaint()
+export function paintScreen(view,focus,model,{keepFocus = false} = {}) {
+  const epoch = focus.beginPaint(keepFocus)
   const {failed} = focus.status()
   const reply = Promise.withResolvers()
   const {paneRevision = 0} = view

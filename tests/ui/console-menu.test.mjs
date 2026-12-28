@@ -29,7 +29,9 @@ import {resolveLaunch} from '../../src/app/launch.mjs'
 import {openVerified} from '../../src/app/controller.mjs'
 import {parseCommand} from '../../src/app/cli.mjs'
 import {navigation} from '../../src/app/routes.mjs'
-import {layout} from '../../src/ui/layouts/layout.mjs'
+import {layout, menuPage, palette} from '../../src/ui/layouts/layout.mjs'
+import {inputFocus} from '../../src/ui/controls/focus.mjs'
+import {menuLine} from '../../src/ui/home-art.mjs'
 
 const {openMenu, consoleMenu, library, addGameScreen} = libraryPages
 
@@ -270,7 +272,8 @@ test('the console window clamps, slides once and keeps count and focus across re
     assert.equal(line.includes('‹'),start>0)
     assert.equal(line.includes('›'),start<14)
     assert.ok(line.includes((i+1)+' / 17'))
-    assert.ok(window.plain[window.selectedRow].includes('▸ '+catalogLabels[i]))
+    assert.ok(window.lines[window.selectedRow].some(run => run.tone === 'selected' && run.text.trim() === catalogLabels[i]))
+    assert.ok(window.lines[window.markRow].some(run => run.tone === 'selected' && /━+/.test(run.text)))
     assert.deepEqual(Object.values(window.art).map(card => card.image),
       page.model.items.slice(start,start+3).map(item => item.id))
     assert.ok(layout(page.model,{...wide,protocol:'sixel'}).art)
@@ -312,7 +315,12 @@ test('disabled notices stay complete and keep the selected row and count',async 
       const screen = layout(page.model,{columns,rows})
       const text = screen.plain.join(' ').replace(/\s+/g,' ')
       assert.ok(text.includes(page.model.notice),text)
-      assert.ok(screen.plain[screen.selectedRow].includes('▸ '+name))
+      if (screen.wide) {
+        assert.ok(screen.lines[screen.selectedRow].some(run => run.tone === 'selected' && run.text.trim() === name))
+        assert.ok(screen.lines[screen.markRow].some(run => run.tone === 'selected' && /━+/.test(run.text)))
+      } else {
+        assert.ok(screen.plain[screen.selectedRow].includes('▸ '+name))
+      }
       assert.ok(text.includes(page.model.kickerRight))
       assert.ok(text.includes('Esc Back'))
     }
@@ -322,7 +330,8 @@ test('disabled notices stay complete and keep the selected row and count',async 
 for (const protocol of ['kitty','sixel']) {
   test('the candidate picker keeps three visible OpenTUI surfaces on '+protocol, async () => {
     const pane = {columns:94,rows:22,pixels:{width:846,height:396},protocol,capacity:rendererLimit}
-    const page = await candidatePicker(undefined,{pane})
+    let time = 0
+    const page = await candidatePicker(undefined,{pane, now:()=>time, changed() {}})
     const view = await createTestRenderer({width:pane.columns,height:pane.rows})
     const {renderer} = view
     const caps = {kitty_graphics:protocol === 'kitty',sixel:protocol === 'sixel',
@@ -358,8 +367,32 @@ for (const protocol of ['kitty','sixel']) {
         previous = current
         assert.equal(art.failed,false)
         hit(page,'right')
+        if (label === 'Game Boy Color') {
+          time += 50
+          const mid = layout(page.model,pane)
+          const cards = Object.values(mid.art)
+          assert.deepEqual(cards.map(a=>a.image),['gba','gbc','gb','snes'])
+          const gbc = cards[1]
+          for (const [row,text] of [[mid.selectedRow,label],[mid.selectedRow+1,model.items[1].action]])
+            assert.equal(mid.plain[row].slice(gbc.x,gbc.x+gbc.width).trim(),text)
+          assert.ok(await art.place(mid,pane))
+          await view.renderOnce()
+          art.finish(true)
+          const moving = renderer.root.getChildren()
+          for (const id of ['gbc','gb']) {
+            const {surface,image} = current.get(id)
+            assert.ok(moving.includes(surface))
+            assert.equal(surface.image,image)
+          }
+          assert.ok(moving.every(s=>s.left>=mid.left && s.left+s.width<=pane.columns-mid.left))
+          const zoom = menuPage(page.model,{columns:209,rows:56,protocol:'kitty'})
+          const mark = zoom.labels.find(l=>l.runs.some(r=>r.text.includes('━')))
+          assert.ok(menuLine(mark.runs,palette))
+        }
+        time += 215
       }
     } finally {
+      page.close()
       art.clear()
       await view.dispose()
     }
@@ -682,4 +715,83 @@ test('the release recipe rejects missing, additional and reordered systems', () 
   const other = expectedSystems.length === 1 ? ['gba','gbc','gb'] : ['gba']
   for (const ids of [other, [], [...expectedSystems, 'nes'], ['gb','gbc','gba']])
     assert.throws(() => verifySystems(ids), /release recipe/)
+})
+
+test('taps and holds slide from the visible position, reverse and stop without a queue',async t=>{
+  t.mock.timers.enable({apis:['setTimeout','Date']})
+  const pane = {columns:100,rows:24,protocol:'kitty'}
+  let paints = 0
+  const page = await candidatePicker(undefined,{pane,now:Date.now,changed(){ paints++ }})
+  const frame = () => layout(page.model,pane)
+  const advance = ms => t.mock.timers.tick(ms)
+  const start = frame()
+  hit(page,'right')
+  advance(40)
+  const mid = frame()
+  assert.ok(mid.plain[mid.markRow].indexOf('━') > start.plain[start.markRow].indexOf('━'))
+  advance(175)
+  assert.equal(page.animating,false)
+  assert.equal(frame().slot,1)
+  hit(page,'right')
+  advance(50)
+  const pos = frame().offset
+  assert.ok(pos > .5 && pos < 1)
+  hit(page,'left')
+  assert.equal(frame().offset,pos)
+  advance(50)
+  assert.ok(frame().offset < pos)
+  const focus = inputFocus({owner:'menu',source:'kitty',resolve:()=>undefined})
+  focus.presented(focus.beginPaint())
+  const arrow = eventType => focus.route({type:'key',key:{name:'right',eventType}},Date.now(),true)
+  page.handle(arrow('press'))
+  focus.beginPaint(true)
+  page.handle(arrow('repeat'))
+  assert.equal(page.model.selected,3)
+  advance(121)
+  assert.equal(page.animating,true)
+  advance(1)
+  assert.equal(frame().offset,2)
+  const settled = paints
+  assert.ok(settled>0)
+  advance(500)
+  assert.equal(paints,settled)
+  page.close()
+})
+
+test('Enter uses the destination during a slide and never enables a disabled console',async () => {
+  let time = 0
+  const options = {now:()=>time,changed(){}}
+  const page = await candidatePicker(undefined,options)
+  hit(page,'right')
+  time += 215
+  hit(page,'left')
+  time += 20
+  assert.equal(page.animating,true)
+  assert.deepEqual(hit(page,'return'),{kind:'library',system:'gba'})
+  assert.equal(page.animating,false)
+  const other = await candidatePicker(undefined,options)
+  for (let i=0;i<3;i++) hit(other,'right')
+  assert.equal(other.animating,true)
+  assert.equal(hit(other,'return').kind,'paint')
+  assert.match(other.model.notice,/SNES is coming soon/)
+  assert.equal(other.animating,false)
+  other.close()
+})
+
+test('resize ends motion and compact or reduced motion navigation is immediate',async () => {
+  const options = {changed(){},now:()=>0}
+  const page = await candidatePicker(undefined,options)
+  hit(page,'right')
+  assert.ok(page.animating)
+  page.clear()
+  assert.equal(page.animating,false)
+  hit(page,'right')
+  page.painted({...layout(page.model,{columns:70,rows:20}),visible:true})
+  assert.equal(page.animating,false)
+  hit(page,'left')
+  assert.equal(page.animating,false)
+  const reduced = await candidatePicker(undefined,{...options,reducedMotion:true})
+  hit(reduced,'right')
+  assert.equal(reduced.animating,false)
+  assert.equal(reduced.model.selected,1)
 })
