@@ -1,16 +1,9 @@
-import {closeSync, constants, fstatSync, fsyncSync, ftruncateSync, lstatSync, mkdirSync, openSync,
+import {closeSync, constants, fstatSync, fsyncSync, ftruncateSync, lstatSync, mkdirSync,
   readdirSync, readSync, realpathSync, writeSync} from 'node:fs'
 import {join} from 'node:path'
 import {home} from './root.mjs'
 import {sessionParts} from './session.mjs'
-
-// Darwin's <sys/fcntl.h>. Node forwards numeric open flags to libuv but
-// does not expose O_EXLOCK or O_NOFOLLOW_ANY in fs.constants.
-const O_EXLOCK = 0x20
-const O_SHLOCK = 0x10
-export const O_NOFOLLOW_ANY = 0x20000000
-// Darwin rejects combining O_NOFOLLOW_ANY with the final-component flag.
-const safe = constants.O_NONBLOCK | O_NOFOLLOW_ANY
+import {openPrivate} from './files.mjs'
 
 function checkDirectory(path, privateDir) {
   const stat = lstatSync(path)
@@ -48,7 +41,7 @@ function checkFile(fd, path) {
 function advisoryOwner(path) {
   let fd
   try {
-    fd = openSync(path, constants.O_RDONLY | safe)
+    fd = openPrivate(path, constants.O_RDONLY)
     checkFile(fd, path)
     const bytes = Buffer.alloc(16)
     const text = bytes.toString('utf8', 0, readSync(fd, bytes))
@@ -61,7 +54,6 @@ function advisoryOwner(path) {
 }
 
 function acquire(dir, name, inspect = false, options = {}) {
-  if (process.platform !== 'darwin') throw Error('Tames storage requires macOS')
   const path = join(dir, name)
   const populated = () => name === 'session.lock' && readdirSync(dir).some(entry => entry !== name)
   const existing = inspect || populated() || (name === 'catalog.lock' &&
@@ -71,9 +63,9 @@ function acquire(dir, name, inspect = false, options = {}) {
   try {
     // A missing stable lock in a populated store could still be held on
     // another inode. Do not fabricate a replacement or touch the saves.
-    const flags = (options.shared ? O_SHLOCK : O_EXLOCK) |
-      (options.readOnly ? constants.O_RDONLY : constants.O_RDWR)
-    fd = openSync(path, safe | flags | (existing ? 0 : constants.O_CREAT), 0o600)
+    const flags = options.readOnly ? constants.O_RDONLY : constants.O_RDWR
+    fd = openPrivate(path, flags | (existing ? 0 : constants.O_CREAT), 0o600,
+      options.shared ? 'shared' : 'exclusive')
   } catch (error) {
     if (existing && error.code === 'ENOENT')
       throw name === 'catalog.lock'

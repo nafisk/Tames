@@ -97,8 +97,11 @@ function dependencies(file, code) {
       if (roles.has(name)) processTarget(arg,roles.get(name))
       if (name === 'URL' && file === 'terminal.mjs' && literal(arg)?.endsWith('.mjs'))
         processTarget(node,'exec')
-      // The exclusive Darwin rename uses one fixed system function. Never
-      // exempt another path, an alias or a second FFI lookup in this file.
+      // Only the fixed storage bindings are permitted outside the system loaders.
+      if (file === 'src/data/files.mjs' && name === 'dlopen' &&
+          callee.expression?.getText() === "process.getBuiltinModule('node:ffi')" &&
+          arg?.getText() === "join(import.meta.dirname, '../../.native/storage.so')" &&
+          node.arguments[1]?.properties?.map(p => p.name?.text).join() === 'tames_open,tames_rename') return
       if (file === 'src/data/files.mjs' && name === 'dlopen' &&
           callee.expression?.getText() === "process.getBuiltinModule('node:ffi')" &&
           literal(arg) === '/usr/lib/libSystem.B.dylib' &&

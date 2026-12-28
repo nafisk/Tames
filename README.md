@@ -2,7 +2,7 @@
 
 **Games for your Terminal**
 
-Play Game Boy Advance games in your terminal on an Apple silicon Mac. Press <kbd>Ctrl</kbd> + <kbd>D</kbd> mid-game to save and get your shell back. Run `tames` in another terminal on the same Mac to pick up at that exact moment.
+Play Game Boy Advance games in your terminal on Apple silicon macOS or x64 Linux. Press <kbd>Ctrl</kbd> + <kbd>D</kbd> mid-game to save and get your shell back. Run `tames` in another terminal on the same computer to pick up at that exact moment.
 
 [![Tames console picker with Game Boy Advance selected. Game Boy Color and Game Boy are marked Coming soon.](docs/screens/consoles.svg)](docs/screens/consoles.svg)
 
@@ -10,7 +10,16 @@ Choose **Game Boy Advance** and press <kbd>Enter</kbd> to open your library. It'
 
 ## Installation
 
-[Build Tames from source](docs/BUILD.md#install-from-source) on an Apple silicon Mac. You'll need the Xcode Command Line Tools, arm64 Node.js 26.13.0, npm 11.20.0, CMake and Git with `clone --revision` support.
+For the GBA preview on an Apple silicon Mac, install the Xcode Command Line Tools and run the following commands. Homebrew builds the player from source.
+
+```sh
+brew install nafisk/tap/tames
+tames
+```
+
+**Linux** · [Build the experimental Linux player](docs/BUILD.md#linux-source-build) with glibc, SDL2 and Node.js 26.13.0.
+
+**macOS** · [Build Tames from source](docs/BUILD.md#install-from-source) on an Apple silicon Mac. You'll need the Xcode Command Line Tools, arm64 Node.js 26.13.0, npm 11.20.0, CMake and Git with `clone --revision` support.
 
 **Upgrading from TermGBA?** [Back up your save folder first](docs/PROGRESS.md#update-or-roll-back). The first write upgrades the folder format.
 
@@ -76,7 +85,7 @@ Press <kbd>M</kbd> to mute or unmute. Use <kbd>-</kbd> and <kbd>+</kbd> to chang
 
 An original chiptune plays while you browse. In **Settings**, switch **Menu music** off to keep just the button sounds, or turn **Menu audio** off to silence both. The theme follows the All games volume and stops when you start playing or leave the terminal focus.
 
-Stereo audio plays on the Mac running Tames, even over SSH. If you lose sound, check the Mac's default output and press <kbd>M</kbd> to retry.
+Stereo audio plays on the computer running Tames, even over SSH. If you lose sound, check its default output and press <kbd>M</kbd> to retry.
 
 ## Display
 
@@ -108,7 +117,7 @@ For a look at terminal artwork, run `tames --preview` and press <kbd>V</kbd> to 
 
 ## Session storage
 
-Tames saves every five seconds of play, on focus loss and when you detach. A forced quit can lose recent progress. To back up the default save folder, stop all players and copy all of `~/Library/Application Support/termgba`. Keep your original ROMs too.
+Tames saves every five seconds of play, on focus loss and when you detach. A forced quit can lose recent progress. To back up the default save folder, stop all players and copy the [entire data folder](docs/PROGRESS.md#make-a-backup). Keep your original ROMs too.
 
 ### Update or roll back
 
@@ -116,6 +125,6 @@ Read [Back up, update and recover saves](docs/PROGRESS.md) before switching vers
 
 ## Build and verify
 
-Tames uses [mGBA](https://github.com/libretro/mgba) for emulation, [OpenTUI](https://opentui.com/) for the terminal and Core Audio for sound.
+Tames uses [mGBA](https://github.com/libretro/mgba) for emulation, [OpenTUI](https://opentui.com/) for the terminal and Core Audio (macOS) or SDL2 (Linux) for sound.
 
 [Build and test](docs/BUILD.md) · [Roadmap](ROADMAP.md) · [Research](docs/RESEARCH.md) · [Terminal design](docs/TERMINAL.md) · [Backlog](BACKLOG.md)

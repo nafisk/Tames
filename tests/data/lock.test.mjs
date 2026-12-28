@@ -43,14 +43,20 @@ function contender(t, env) {
   }
 }
 
-test('choose the first nonempty home and retain the legacy default', () => {
+test('prefer explicit save homes and use the platform default', () => {
   assert.equal(storageRoot({TAMES_HOME: '/one', TERMGBA_HOME: '/two'}), '/one')
   assert.equal(storageRoot({TAMES_HOME: '', TERMGBA_HOME: '/two'}), '/two')
+  if (process.platform === 'linux') {
+    assert.equal(storageRoot({}), join(homedir(), '.local/share/tames'))
+    assert.equal(storageRoot({HOME:'/local',XDG_DATA_HOME:'relative'}), '/local/.local/share/tames')
+    assert.equal(storageRoot({XDG_DATA_HOME:'/custom'}), '/custom/tames')
+    return
+  }
   assert.equal(storageRoot({}), join(homedir(), 'Library', 'Application Support', 'termgba'))
   assert.equal(storageRoot({HOME: '/local'}), '/local/Library/Application Support/termgba')
 })
 
-test('both home overrides and the default share the original player’s exact lock inode', async t => {
+test('both home overrides and the default share the original player’s exact lock inode', {skip:process.platform === 'linux' && 'The original writer only ran on Darwin'}, async t => {
   const {root, env} = storageFixture(t)
   const archive = join(root, 'original')
   mkdirSync(archive, {mode:0o700})

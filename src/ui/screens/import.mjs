@@ -149,7 +149,7 @@ export function reviewSelections({rows, preview, folder, directory, system = 'gb
   const count = (preview?.items ?? rows).length
   const scope = folder ? count + (count === 1 ? ' matching file' : ' matching files') + ' · This folder only' : undefined
   if (!preview) {
-    const items = rows.map(row => ({id:'file', label:row.label, action:row.token ? 'Ready' : 'Skipped',
+    const items = rows.map(row => ({id:'file', libraryTitle:true, label:row.label, action:row.token ? 'Ready' : 'Skipped',
       reason:row.reason ?? row.token?.name}))
     const warning = direct ? rows[0]?.reason : undefined
     const page = menu('import', {
@@ -182,7 +182,7 @@ export function reviewSelections({rows, preview, folder, directory, system = 'gb
   const summary = counts.new + ' new · ' + counts.duplicate + ' duplicate · ' +
     counts.unsupported + ' unsupported · ' + counts.skipped + ' skipped'
   const fileItems = preview.items.map(item => ({
-    id:'file',
+    id:'file', libraryTitle:true,
     label:item.label ?? item.title ?? '',
     action:statusLabels[item.status] ?? 'Skipped',
     reason:itemReason(item)

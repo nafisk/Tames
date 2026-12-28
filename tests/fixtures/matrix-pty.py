@@ -119,6 +119,8 @@ def play(home, size, terminal=Matrix, *, graphics=True, releases=True, previous=
         p.key('z')
         p.settle(.32)
         p.step('menu' if releases else '?', 'Resume', 'Saves')
+        if graphics is False:
+            assert b'a=t,' not in p.wire, 'Kitty upload after the terminal rejected graphics'
         if not releases:
             p.step('end', '▸ Settings', 'Legacy key repeat')
         p.step('esc', 'Resumed')

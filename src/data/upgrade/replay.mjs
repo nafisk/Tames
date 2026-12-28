@@ -2,8 +2,8 @@ import fs from 'node:fs'
 import {dirname, join} from 'node:path'
 import {isDeepStrictEqual} from 'node:util'
 import {checksum} from '../../contracts/records.mjs'
-import {finishStaged, readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
-import {lockGame, lockGuard, O_NOFOLLOW_ANY} from '../lock.mjs'
+import {openPrivate, finishStaged, readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
+import {lockGame, lockGuard} from '../lock.mjs'
 import {inspectIndexes, ownedIndexesV2} from '../storage/index.mjs'
 import {reconcileImport} from '../library/import-replay.mjs'
 import {pendingImport} from '../library/catalog.mjs'
@@ -78,7 +78,7 @@ function restoreFolders({lease,intent}) {
     const entry = intent.entries.find(item => item.name === name)
     if (!entry) continue
     const path = join(lease.dir,name)
-    const fd = fs.openSync(path,O_NOFOLLOW_ANY | fs.constants.O_RDONLY | fs.constants.O_DIRECTORY)
+    const fd = openPrivate(path,fs.constants.O_RDONLY | fs.constants.O_DIRECTORY)
     try {
       const mode = checkID(fs.fstatSync(fd,{bigint:true}),entry)
       if (mode === 0o500) fs.fchmodSync(fd,0o700)
@@ -177,7 +177,7 @@ function abort(context) {
     if (name === 'catalog' && !entry.size && lock.initialized()) {
       const path = join(lease.dir,entry.name)
       if (readPrivate(path,1).toString() !== '1') stop()
-      const writable = fs.openSync(path,O_NOFOLLOW_ANY | fs.constants.O_WRONLY | fs.constants.O_NONBLOCK)
+      const writable = openPrivate(path,fs.constants.O_WRONLY)
       try {
         lock.assertHeld()
         checkID(fs.fstatSync(writable,{bigint:true}),entry)

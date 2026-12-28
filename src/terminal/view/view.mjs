@@ -148,6 +148,8 @@ export async function createView({width, height, measure}) {
       case 'screen': {
         const {epoch,paneRevision,sequence,model} = data
         const pane = info()
+        // OpenTUI can report Kitty even after the terminal rejects our probe.
+        if (model.graphics === false) pane.protocol = 'blocks'
         const {columns,rows} = pane
         const color = model.color !== false && !process.env.NO_COLOR
         const dimensions = {columns,rows,widthMethod:renderer.widthMethod,protocol:pane.protocol}

@@ -50,7 +50,7 @@ export const menuGuidance = {
 
 export function setupMenu({report, back='home'}) {
   const names = {build:'GBA emulator',storage:'Save folder',graphics:'Graphics',pixels:'Pane pixels',
-    focus:'Focus tracking',releases:'Key releases',audio:'Mac audio'}
+    focus:'Focus tracking',releases:'Key releases',audio:process.platform === 'linux' ? 'System audio' : 'Mac audio'}
   const items = Object.entries(names).map(([id,label]) => {
     const value = report[id]
     const action = value.status === 'measured' ? value.width+' × '+value.height : value.status

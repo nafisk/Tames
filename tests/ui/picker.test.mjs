@@ -795,6 +795,15 @@ test('reviewSelections handles partial success, failures, abort during confirm a
     }
   }
 
+  const editions = makePreview(assert.fail)
+  for (const [i, item] of editions.items.entries())
+    item.label = 'The Adventures of a Very Long Named Explorer in the Mountains Edition ' + (i + 1) + '.gba'
+  const review = reviewSelections({preview:editions, folder:true, system:'gba', back})
+  const screen = layout(review.model,{columns:80,rows:24}).plain.join(' ')
+  assert.match(screen,/Edition 1\.gba +Ready.*Edition 2\.gba +Ready/)
+  esc(review)
+  assert.equal(editions.cancelled,1)
+
   const partial = reviewSelections({
     preview:makePreview(async () => ({
       status:'added', count:1, selected:'gba/first',

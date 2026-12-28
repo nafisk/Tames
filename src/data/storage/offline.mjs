@@ -1,9 +1,8 @@
 import fs from 'node:fs'
 import {basename, dirname, join, resolve} from 'node:path'
 import {beginMigration, personalDigest, verifyBarrier} from '../upgrade/legacy.mjs'
-import {checkPrivateDirectory, readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
+import {openPrivate, checkPrivateDirectory, readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
 import {gbaSave} from '../../contracts/records.mjs'
-import {O_NOFOLLOW_ANY} from '../lock.mjs'
 
 function verifyStopped(bytes) {
   const pid = Number(bytes.toString())
@@ -29,7 +28,7 @@ export function staleSession(root, game) {
 // Keep its original inode open so even PID reuse or a quick start + exit
 // between process scans cannot be mistaken for an uninterrupted copy.
 function pinMarker(path) {
-  const fd = fs.openSync(path, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | O_NOFOLLOW_ANY)
+  const fd = openPrivate(path, fs.constants.O_RDONLY)
   try {
     const start = fs.fstatSync(fd, {bigint: true})
     if (!start.isFile() || start.nlink !== 1n) throw Error('Invalid offline marker')

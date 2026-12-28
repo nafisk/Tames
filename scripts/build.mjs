@@ -9,6 +9,7 @@ import {bridgeFlags, bridgeFrameworks, candidateBuild, candidateFlags, candidate
 import {audioInputs, stageCandidateInputs, stageGbInputs, stageNativeInputs, verifyCandidateInputs, verifyGbInputs,
   verifyNativeInputs, verifyStagedCandidateInputs, verifyStagedGbInputs, verifyStagedInputs} from './inputs.mjs'
 
+const linux = process.platform === 'linux'
 const targets = Object.freeze({
   abi3: Object.freeze({
     build: expectedBuild,
@@ -125,7 +126,7 @@ function prepareTarget(name, source, stage, native) {
   spec.verifyStaged(stage)
   run('cc', ...spec.flags, '-I' + stage, '-I' + join(src, 'src/platform/libretro'),
     ...spec.sources.map(file => join(stage, file)), dest,
-    ...spec.frameworks.flatMap(framework => ['-framework', framework]), '-o', join(stage, spec.output ?? 'bridge.dylib'))
+    ...(linux ? ['-lm', '-pthread', '-ldl'] : spec.frameworks.flatMap(framework => ['-framework', framework])), '-o', join(stage, spec.output ?? 'bridge.dylib'))
 }
 
 export function prepareCore(source, stage, native) {
@@ -134,8 +135,9 @@ export function prepareCore(source, stage, native) {
 
 export function prepareCandidateCore(source, stage, native) {
   prepareTarget('candidate', source, stage, native)
-  const exports = execFileSync('nm', ['-gjU', join(stage, 'bridge.dylib')], {encoding:'utf8'})
-    .trim().split('\n')
+  const args = linux ? ['-D', '--defined-only', '--format=just-symbols'] : ['-gjU']
+  const exports = execFileSync('nm', [...args, join(stage, 'bridge.dylib')], {encoding:'utf8'})
+    .trim().split('\n').map(name => linux ? '_' + name : name)
   if (!exports.includes('_gba_build') ||
       exports.some(name => !name.startsWith('_gba_') || name === '_gba_volume'))
     throw Error('Unexpected candidate bridge exports.')
@@ -157,9 +159,10 @@ function stageAudio(stage) {
   for (const [name, bytes] of Object.entries(audioInputs()))
     fs.writeFileSync(join(stage, name), bytes, {flag: 'wx'})
   const cc = args => execFileSync('cc', args, {cwd: stage, stdio: 'inherit'})
-  cc([...audioOptions.probe, 'audio-probe.c', '-o', 'audio-probe'])
+  const libs = audioOptions.libs ?? []
+  cc([...audioOptions.probe, 'audio-probe.c', ...libs, '-o', 'audio-probe'])
   cc([...audioOptions.library, '-DTAMES_AUDIO_INPUTS=' + JSON.stringify(expectedAudioBuild.inputs),
-    'audio-build.c', 'sound.c', '-o', 'audio.dylib'])
+    'audio-build.c', 'sound.c', ...libs, '-o', 'audio.dylib'])
 }
 
 function verifyStagedAudio(stage) {
@@ -170,8 +173,9 @@ function verifyStagedAudio(stage) {
       (stat.mode & 0o022) || !(stat.mode & 0o100) || fs.realpathSync(probe) !== probe)
     throw Error('Invalid staged audio probe.')
   // A Core Audio query can fail even for a good build. Inspect the binary offline.
-  const symbols = execFileSync('nm', ['-arch', 'arm64', '-g', probe], {encoding: 'utf8'})
-  if (!/ T _main$/m.test(symbols) || !/ U _AudioObjectGetPropertyData$/m.test(symbols))
+  const symbols = execFileSync('nm', ['-g', probe], {encoding: 'utf8'})
+  const required = linux ? / U SDL_OpenAudioDevice$/m : / U _AudioObjectGetPropertyData$/m
+  if (!(linux ? / T main$/m : / T _main$/m).test(symbols) || !required.test(symbols))
     throw Error('Invalid staged audio probe.')
   const result = execFileSync(process.execPath, ['--experimental-ffi', '--input-type=module', '-e',
     "import {inspectAudioStage} from './src/app/probe.mjs'; " +
@@ -219,7 +223,7 @@ if (import.meta.main) {
   else {
     stageAudio(stage)
     prepareCandidateCore(source, stage, native)
-    prepareGbCore(source, stage, native)
+    if (!linux) prepareGbCore(source, stage, native)
     verifyStagedAudio(stage)
   }
 }
