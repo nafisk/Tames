@@ -4,11 +4,17 @@ import {join} from 'node:path'
 import {test} from 'node:test'
 import {Worker} from 'node:worker_threads'
 import {parseCandidateCommand} from '../../../src/app/cli.mjs'
+import {openPlayerRunner} from '../../../src/app/controller.mjs'
 import {inspectCommand} from '../../../src/app/inspection.mjs'
-import {resolveLaunchV2} from '../../../src/app/launch.mjs'
+import {launchResolved, resolveLaunchV2} from '../../../src/app/launch.mjs'
+import {candidateLibrary} from '../../../src/app/library.mjs'
 import {previewImports, withCatalogWriter} from '../../../src/app/reconcile.mjs'
+import {boundaryIdentity} from '../../../src/contracts/records.mjs'
+import {timedCapture} from '../../../src/contracts/snapshot.mjs'
+import {previewServiceV2, verifiedProgress} from '../../../src/data/preview.mjs'
 import {removeGameV2} from '../../../src/data/library/activity.mjs'
 import {gameKey, libraryEntry, peekCatalogV2, previewCatalogV2, updateCatalog} from '../../../src/data/library/catalog.mjs'
+import {encodeCatalogV2} from '../../../src/data/library/catalog-records.mjs'
 import {saveConsoleView} from '../../../src/data/library/query.mjs'
 import {inspectSelection} from '../../../src/data/library/selection.mjs'
 import {lockGame, lockUpgrade} from '../../../src/data/lock.mjs'
@@ -17,13 +23,17 @@ import {openSettingsV2} from '../../../src/data/settings-writer.mjs'
 import {stageGeneration} from '../../../src/data/storage/generation.mjs'
 import {checkpointIndex, initializeIndex, publishIndex} from '../../../src/data/storage/index.mjs'
 import {pruneGenerationsV2} from '../../../src/data/storage/retention.mjs'
+import {emptyIndexV2, indexV2Codec} from '../../../src/data/storage/schema.mjs'
 import {openWriter, verifyFormat} from '../../../src/data/upgrade/replay.mjs'
 import {testRom} from '../../../src/diagnostics/test-rom.mjs'
 import {checkpointService} from '../../../src/runtime/checkpoints.mjs'
 import {trialOwner} from '../../../src/runtime/trial.mjs'
+import {readGba} from '../../../src/systems/identity.mjs'
+import {openAdapter} from '../../../src/systems/mgba/load.mjs'
 import {candidateBuild, expectedBuild} from '../../../src/systems/mgba/compat.mjs'
 import {registry} from '../../../src/systems/registry.mjs'
 import {candidateTrial} from '../../fixtures/candidate-trial.mjs'
+import {memoryPaint} from '../../fixtures/presentation.mjs'
 import {game, savedMoment} from '../../fixtures/records.mjs'
 import {snapshot, storageFixture} from '../../fixtures/storage.mjs'
 import {createV1} from '../../fixtures/v1.mjs'
@@ -154,6 +164,93 @@ test('both candidate names can inspect new and v1 homes without starting convers
     assert.equal(menu.screen,'library')
     assert.equal(menu.catalog.entries.length,dir === root ? 1 : 0)
     assert.deepEqual(snapshot(root),before)
+  }
+})
+
+async function priorSave(t) {
+  const {root,path} = home(t)
+  const {rom,identity:game} = readGba(path)
+  await updateCatalog(root,data => { data.entries.push(libraryEntry(game,path,1)) })
+  const lock = lockGame(game,root)
+  const player = openAdapter(boundaryIdentity(game,expectedBuild),rom)
+  try {
+    for (let i=0; i<47; i++) player.step(['a'])
+    const saved = timedCapture(player.capture(),{frameNumber:47,activeMs:735,capturedAt:1700000000000})
+    const base = initializeIndex(lock)
+    const ref = stageGeneration(lock,saved)
+    const index = checkpointIndex(base,expectedBuild,ref)
+    publishIndex(lock,base,index)
+    return {root,dir:lock.dir,saved,ref,revision:index.revision}
+  } finally { player.close(); lock.close() }
+}
+
+test('library Resume previews v1 without writes and launches the exact selected frame', async t => {
+  const {root,saved,ref,revision} = await priorSave(t)
+  const before = snapshot(root)
+  const {catalog} = await resolveLaunchV2({kind:'library'},{root})
+  const page = candidateLibrary({root,catalog,system:'gba'})
+  t.after(() => page.close())
+  await page.ready
+  assert.equal(page.model.items[0].action,'Resume')
+  assert.deepEqual(Buffer.from(page.model.aside.frame.pixels.buffer),saved.payloads.frame)
+  assert.equal(verifiedProgress(root,catalog.entries[0]),false)
+  assert.deepEqual(snapshot(root),before)
+
+  const request = await page.handle({type:'ui',key:{name:'return'}})
+  assert.equal(request.kind,'play')
+  assert.deepEqual(request.ref,ref)
+  assert.equal(request.revision,revision)
+  const options = {root,inspect:async () => ({status:'ready'})}
+  assert.equal((await resolveLaunchV2({...request,revision:revision+1},options)).screen,'library')
+  const destination = await resolveLaunchV2(request,options)
+  assert.equal(destination.screen,'ready')
+  assert.deepEqual(destination.route.expectedPosition,{ref,revision})
+  assert.deepEqual(snapshot(root),before)
+  let first
+  const result = await launchResolved(openPlayerRunner,destination,{
+    scripted:true,audioSink:'silent',pane:{epoch:1},view:{request(action,picture) {
+      first = picture
+      return memoryPaint(picture)
+    }}
+  })
+  if (result.runner) t.after(() => result.runner.disconnect())
+  assert.equal(result.screen,'game',result.message)
+  assert.equal(first.frameNumber,saved.frameNumber)
+  assert.deepEqual(Buffer.from(first.frame.pixels.buffer),saved.payloads.frame)
+  assert.equal(verifyFormat(root),true)
+  assert.equal((await result.runner.close()).code,0)
+})
+
+test('v1 Resume rejects upgrade markers, mixed copies and damaged progress without repair', async t => {
+  const {root,dir,ref} = await priorSave(t)
+  const catalog = previewCatalogV2(root)
+  const [row] = catalog.entries
+  const preview = previewServiceV2(root)
+  const tag = preview.tagFor(row)
+  async function rejects(name) {
+    const before = snapshot(root)
+    const view = await preview.read(row,tag,new AbortController().signal)
+    assert.equal(view.action,'Recover',name)
+    assert.deepEqual(snapshot(root),before)
+  }
+  for (const name of ['upgrade.json','.upgrade-next','format.json','.format-next','catalog.pending.json','transition.json']) {
+    const path = join(name === 'transition.json' ? dir : root,name)
+    fs.writeFileSync(path,'{}',{mode:0o600,flag:'wx'})
+    await rejects(name)
+    fs.unlinkSync(path)
+  }
+  const previous = join(dir,'game.previous.json')
+  fs.writeFileSync(previous,indexV2Codec.encode(emptyIndexV2(row.game)),{mode:0o600,flag:'wx'})
+  await rejects('mixed indexes')
+  fs.unlinkSync(previous)
+  const frame = join(dir,'generations',ref.id,'frame.bin')
+  const bytes = fs.readFileSync(frame)
+  fs.writeFileSync(frame,'damaged')
+  await rejects('changed frame')
+  fs.writeFileSync(frame,bytes)
+  for (const name of ['library.json','library.backup.json']) {
+    fs.writeFileSync(join(root,name),encodeCatalogV2(catalog))
+    await rejects(name)
   }
 })
 

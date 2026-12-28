@@ -1,9 +1,7 @@
 import {existsSync, realpathSync} from 'node:fs'
 import {extname, join} from 'node:path'
 import {isDeepStrictEqual} from 'node:util'
-import {libraryPreviewV2} from '../data/library/preview.mjs'
-import {inspectIndexesV2} from '../data/storage/index.mjs'
-import {positionReader} from '../data/storage/read.mjs'
+import {previewReaderV2} from '../data/preview.mjs'
 import {home} from '../data/root.mjs'
 import {descriptorForExtension, resolveSystem, v2Registry} from '../systems/registry.mjs'
 import {testRom} from '../diagnostics/test-rom.mjs'
@@ -216,7 +214,7 @@ export async function resolveLaunchV2(request, {
     if (catalog && peek().revision !== catalog.revision) return changed()
     const build = descriptor.defaultBuild
     if (kind === 'play' || (kind === 'resume' && !flat && !entry.activity)) {
-      const reader = libraryPreviewV2(inspectIndexesV2, positionReader(build))
+      const reader = previewReaderV2(root,entry,build)
       const current = reader.read({root, row:entry})
       if (kind === 'resume') {
         if (current.action === 'Play') return noHistory()
