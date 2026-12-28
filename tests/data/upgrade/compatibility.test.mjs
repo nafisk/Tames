@@ -3,11 +3,16 @@ import {candidateTrial as run} from '../../fixtures/candidate-trial.mjs'
 import fs, {readFileSync} from 'node:fs'
 import {basename, join} from 'node:path'
 import {test} from 'node:test'
+import {pathToFileURL} from 'node:url'
+import {Worker} from 'node:worker_threads'
 import {boundaryIdentity, checksum, fingerprintId} from '../../../src/contracts/records.mjs'
 import {generationSnapshot, timedCapture} from '../../../src/contracts/snapshot.mjs'
 import {lockGame} from '../../../src/data/lock.mjs'
 import {prepareGenerationV2} from '../../../src/data/storage/generation.mjs'
 import {positionReader, readGeneration} from '../../../src/data/storage/read.mjs'
+import {inspectRecoveryV2, readResumeV2} from '../../../src/data/storage/recovery.mjs'
+import {saveWriterV2} from '../../../src/data/storage/writer.mjs'
+import {libraryPreviewV2} from '../../../src/data/library/preview.mjs'
 import {decodeLegacy} from '../../../src/data/upgrade/legacy.mjs'
 import {readGba} from '../../../src/systems/identity.mjs'
 import {candidateBuild, compatibleSources, expectedBuild} from '../../../src/systems/mgba/compat.mjs'
@@ -18,11 +23,11 @@ import {openAdapter, openCandidateAdapter, loadCandidateAdapter} from '../../../
 import {decodeCheckpoint} from '../../../src/systems/mgba/state.mjs'
 import {storageFixture} from '../../fixtures/storage.mjs'
 import {createV1, inputs} from '../../fixtures/v1.mjs'
-import {archivedPlayer} from '../../fixtures/archived-v1.mjs'
+import {archivedPhase0, archivedPlayer} from '../../fixtures/archived-v1.mjs'
 import {createV1Homes} from '../../fixtures/v1-homes.mjs'
-import {reconcileGame} from '../../../src/data/launch.mjs'
+import {changeFromLibraryV2, reconcileGame} from '../../../src/data/launch.mjs'
 import {openSettings} from '../../../src/data/settings.mjs'
-import {ownedIndexesV2} from '../../../src/data/storage/index.mjs'
+import {inspectIndexesV2, ownedIndexesV2} from '../../../src/data/storage/index.mjs'
 import {candidateRecovery} from '../../../src/app/recovery.mjs'
 import {trialService, upgradeAutomatic} from '../../../src/data/storage/trial.mjs'
 import {beginUpgrade} from '../../../src/data/upgrade/convert.mjs'
@@ -107,7 +112,7 @@ async function upgradeHomes(t) {
       settings = archive.settings.openSettings({lock:old}).edit('user','volume',37)
       assert.equal(settings.temporaryOnly,false)
     } finally { old.close() }
-    homes.push({...home,name,dir,prior})
+    homes.push({...home,name,dir,prior,settings})
     const [{fingerprint,current:ref}] = prior.histories
     if (name === 'mixed') {
       assert.notDeepEqual(ref,prior.migration.ref)
@@ -142,6 +147,9 @@ async function upgradeHomes(t) {
 }
 
 const systems = createRegistry([loadCandidateAdapter().descriptor])
+const phase0Id = '208a0c17c5d339ba4063fbeea73c999f0eb4eac5a3c6289628c0ab299d538341'
+const positions = positionReader(candidateBuild)
+const preview = libraryPreviewV2(inspectIndexesV2, positions)
 
 async function present(picture) {
   let pending
@@ -177,10 +185,13 @@ function replay(data, point, rom, build, open) {
 
 test('only proven GBA fingerprints have directed restore paths', () => {
   const installed = fingerprintId(expectedBuild), next = fingerprintId(candidateBuild)
+  assert.equal(next, phase0Id)
+  assert.equal(candidateBuild.abi, 4)
   const routes = id => compatibleSources('gba', id).map(x => x.fingerprint)
   assert.deepEqual(routes(installed), [installed])
   assert.deepEqual(routes(next), [installed, next])
   assert.deepEqual(compatibleSources('gb', next), [])
+  assert.deepEqual(compatibleSources('gbc', next), [])
   for (const field of ['patch', 'options', 'revision', 'abi', 'serialization']) {
     const prior = candidateBuild[field]
     const value = typeof prior === 'number' ? prior + 1 : '0'.repeat(prior.length)
@@ -188,9 +199,9 @@ test('only proven GBA fingerprints have directed restore paths', () => {
   }
 })
 
-test('upgrade the active position only after a matching first frame', async t => {
+test('GBA upgrades keep the active picture across archived and current players', async t => {
   const homes = await upgradeHomes(t)
-  for (const home of homes) await t.test(home.name, async () => {
+  for (const home of homes) await t.test(`direct v1 upgrade after a matching first frame (${home.name})`, async () => {
     const rom = readFileSync(home.path)
     let writer = await openWriter(home.dir)
     try {
@@ -198,9 +209,13 @@ test('upgrade the active position only after a matching first frame', async t =>
       const index = () => ownedIndexesV2(lock).current
       const before = index()
       const settings = openSettings({lock}).describe()
-      const positions = positionReader(candidateBuild)
       const read = target => positions.read(lock.dir, index(), target)
       const source = read()
+      const shown = preview.read({root:home.dir, row:home})
+      assert.equal(shown.action, 'Resume')
+      assert.deepEqual(shown.ref, source.ref)
+      assert.equal(source.source, fingerprintId(expectedBuild))
+      assert.equal(source.destination, phase0Id)
       const migration = before.migration?.ref
       const pin = migration && readGeneration(lock, migration)
       for (const [build, open] of [[expectedBuild, openAdapter], [candidateBuild, openCandidateAdapter]]) {
@@ -291,4 +306,162 @@ test('upgrade the active position only after a matching first frame', async t =>
       }
     } finally { writer.close({abandon:true}) }
   })
+
+  const phase0 = archivedPhase0(t)
+  const {withPhase0} = await phase0.load('tests/fixtures/phase-0.mjs')
+  await t.test('direct Phase 0 upgrade restores all seven positions', () => withPhase0(directPhase0))
+  for (const home of homes.filter(home => home.name !== 'manual'))
+    await t.test(`v1 through Phase 0 and back after newer play (${home.name})`, async t => {
+      const dir = join(fs.realpathSync(storageFixture(t).root), 'sequence')
+      fs.cpSync(join(home.dir, 'rollback/v1'), dir, {recursive:true})
+      const copy = {...home, dir}
+      const advanced = await play(phase0.source, copy, home.automatic.saved, 10)
+      const latest = await play(join(import.meta.dirname, '../../..'), copy, advanced, 20)
+      await play(phase0.source, copy, latest)
+      await checkPhase0(copy, async ({lock, index, resume, rom, view}) => {
+        const prior = readGeneration(lock, index.fallback.ref)
+        assert.equal(prior.manifest.parent, home.prior.histories[0].current.id)
+        assert.deepEqual(prior.payloads, advanced.payloads)
+        assert.equal(resume.manifest.parent, index.fallback.ref.id)
+        assert.deepEqual(resume.payloads, latest.payloads)
+        assert.deepEqual(index.slots, [...home.prior.slots, null])
+        assert.deepEqual(index.undo, home.prior.undo)
+        assert.deepEqual(openSettings({lock}).describe(), home.settings)
+        if (home.prior.migration) {
+          assert.deepEqual(index.migration, {...home.prior.migration, phase:'verified', revision:index.migration.revision})
+          readGeneration(lock, index.migration.ref)
+        }
+        for (const [i, point] of home.slots.entries())
+          replay(positions.read(lock.dir, index, i+1), point, rom, candidateBuild, openCandidateAdapter)
+        if (home.before) {
+          replay(positions.read(lock.dir, index, 'undo'), {saved:home.before}, rom, candidateBuild, openCandidateAdapter)
+          await syntheticDestination(lock, index, rom)
+          assert.equal(view().action, 'Recover')
+        }
+      })
+    })
 })
+
+// Use the worker, adapter and trial runner from the same source, even when
+// the two native fingerprints match. Compare the live picture before stepping.
+async function play(source, {dir, game, path}, prior, second) {
+  const load = file => import(pathToFileURL(join(source, 'src', file)))
+  const {checkpointService} = await load('runtime/checkpoints.mjs')
+  const {runPlayerTrial, trialOwner} = await load('runtime/trial.mjs')
+  const {openCandidateAdapter, probeCandidateBuild} = await load('systems/mgba/load.mjs')
+  const {build, buildId} = probeCandidateBuild('gba')
+  assert.equal(buildId, phase0Id)
+  assert.deepEqual(build, candidateBuild)
+  const saves = await checkpointService(null, {root:dir, game, build, session:'sequence',
+    route:{direct:true, path, resume:true}, trials:trialOwner(runPlayerTrial),
+    launch:workerData => new Worker(join(source, 'src/data/player-worker.mjs'), {workerData})})
+  let player
+  try {
+    const {snapshot, frameNumber, activeMs} = saves.takeResume()
+    assert.equal(frameNumber, prior.frameNumber)
+    assert.equal(activeMs, prior.activeMs)
+    assert.deepEqual(snapshot.build, prior.build)
+    assert.deepEqual(snapshot.payloads, prior.payloads)
+    assert.equal(saves.preparation.settings.choices.user.overrides.volume, 37)
+    player = openCandidateAdapter(boundaryIdentity(game, build), readFileSync(path),
+      {civilTime:() => Date.UTC(2026,10,15,12,0,second ?? 0)})
+    assert.equal(checksum(player.restore(snapshot).pixels), checksum(prior.payloads.frame))
+    const {payloads} = player.capture()
+    for (const part of ['frame','battery','clock']) assert.deepEqual(payloads[part], prior.payloads[part], part)
+    if (second === undefined) return
+    saves.attach(player)
+    assert.equal((await saves.publish({frameNumber, activeMs})).status, 'target')
+    for (let i=0; i<8; i++) player.step([])
+    const next = {...player.capture(), frameNumber:frameNumber+8, activeMs:activeMs+8*17}
+    assert.notEqual(next.hashes.frame, checksum(prior.payloads.frame))
+    assert.equal((await saves.detach(next, 'detach')).outcome, 'committed')
+    return next
+  } finally {
+    player?.close()
+    await saves.close({abandon:true})
+  }
+}
+
+async function checkPhase0({dir, game, path}, check) {
+  const writer = await openWriter(dir)
+  try {
+    const lock = writer.claim({games:[game], existing:true}).sessions.get(gameKey(game))
+    const index = ownedIndexesV2(lock).current
+    const rom = readFileSync(path)
+    const view = () => preview.read({root:dir, row:{game, path}})
+    assert.equal(view().action, 'Resume')
+    const resume = readResumeV2(lock, positions, inspectRecoveryV2(lock, positions))
+    assert.equal(resume.source, phase0Id)
+    assert.deepEqual(view().ref, resume.ref)
+    const before = inventoryTree(dir)
+    for (let retry=0; retry<2; retry++) {
+      const result = await upgradeAutomatic(lock, {systems, rom, run:assert.fail, present:assert.fail})
+      assert.equal(result.outcome, 'unchanged')
+      assert.deepEqual(inventoryTree(dir), before)
+    }
+    await check({lock, index, resume, rom, view})
+  } finally { writer.close({abandon:true}) }
+}
+
+async function directPhase0({dir, copy, path, game, index:original, expected, buildId}) {
+  assert.equal(buildId, phase0Id)
+  const before = inventoryTree(dir)
+  await checkPhase0({dir:copy, path, game}, async ({lock, index, resume, rom, view}) => {
+    assert.deepEqual(index, original)
+    for (const target of ['automatic','preReset','undo',1,2,3,4]) {
+      const point = expected.find(item => item.target === target)
+      let data = resume
+      if (target !== 'automatic') {
+        const shown = view()
+        const action = target === 'preReset' ? 'restore' : target === 'undo' ? 'undo' : 'load'
+        const command = {action, confirmed:action, number:action === 'load' ? target : undefined}
+        const {result} = await changeFromLibraryV2(lock, positions, {systems, rom, run, present,
+          shown:{...shown, automatic:shown.ref}, command})
+        assert.equal(result.outcome, 'completed')
+        const {current} = ownedIndexesV2(lock)
+        assert.deepEqual(current.slots, original.slots)
+        if (action === 'restore') assert.deepEqual(current.undo, original.undo)
+        data = positions.read(lock.dir, current)
+      }
+      assert.equal(data.manifest.frameNumber, point.frameNumber)
+      const saved = generationSnapshot(data, data.ref)
+      for (const part of ['frame','battery','clock']) assert.equal(saved.hashes[part], point[part])
+      replay(data, {saved}, rom, candidateBuild, openCandidateAdapter)
+    }
+  })
+  assert.deepEqual(inventoryTree(dir), before)
+}
+
+// A third identity belongs only to this reader. Keep the real ABI 4 table closed.
+async function syntheticDestination(lock, index, rom) {
+  const build = {...candidateBuild, options:checksum('test destination')}
+  const id = fingerprintId(build)
+  const routes = [fingerprintId(expectedBuild), phase0Id, id].map(fingerprint => ({fingerprint, loader:'gba-v11'}))
+  const synthetic = positionReader(build, (system, dest) => system === 'gba' && dest === id ? routes : [])
+  assert.deepEqual(compatibleSources('gba', id), [])
+  assert.equal(synthetic.read(lock.dir, index, 'undo').source, fingerprintId(expectedBuild))
+  const source = synthetic.read(lock.dir, index)
+  assert.equal(source.source, phase0Id)
+  assert.equal(source.destination, id)
+  const snapshot = generationSnapshot(source, source.ref)
+  for (const [part, offset] of [['state',0], ['clock',3]]) {
+    const damaged = structuredClone(snapshot)
+    damaged.payloads[part][offset] ^= 1
+    damaged.hashes[part] = checksum(damaged.payloads[part])
+    const player = openCandidateAdapter(boundaryIdentity(index.game, candidateBuild), rom)
+    try { assert.throws(() => player.restore(damaged), /memory disagree|clock format/) }
+    finally { player.close() }
+  }
+  const writer = saveWriterV2(lock, {positions:synthetic})
+  const result = await writer.submit({...writer.status(), sequence:1, kind:'detach',
+    snapshot:timedCapture({...snapshot, build}, source.manifest)})
+  assert.equal(result.outcome, 'committed')
+  const {current} = ownedIndexesV2(lock)
+  assert.deepEqual(current.fallback, index.automatic)
+  assert.equal(synthetic.read(lock.dir, current).manifest.parent, source.ref.id)
+  assert.equal(current.automatic.fingerprint, id)
+  assert.equal(inspectRecoveryV2(lock, positions).reason, 'incompatible')
+  await assert.rejects(upgradeAutomatic(lock, {systems, rom, run:assert.fail, present:assert.fail}),
+    {code:'EINCOMPATIBLE'})
+  assert.deepEqual(ownedIndexesV2(lock).current, current)
+}

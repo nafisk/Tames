@@ -10,9 +10,9 @@ import {writerHistory} from '../../scripts/history.mjs'
 const coreRevision = '0756cfb071bf1031b60777cfa02efa360a015c32'
 const fingerprint = '8d97d2147564111db91b53c859ad4af3b2a6c47150274da094ee7737f6a52a8d'
 
-export async function archivedPlayer(t) {
-  const root = join(import.meta.dirname, '../..')
-  const {threeSlot} = writerHistory(root)
+const root = join(import.meta.dirname, '../..')
+
+function buildArchive(t, {revision, tree}) {
   const scratch = mkdtempSync(join(tmpdir(), 'tames-archive-'))
   t.after(() => rmSync(scratch, {recursive:true, force:true}))
   const source = join(scratch, 'source')
@@ -36,7 +36,10 @@ export async function archivedPlayer(t) {
     throw Error('The archived player requires its pinned local mGBA source.')
   symlinkSync(core, join(home, 'Developer', 'termgba-mgba'))
   env.SDKROOT = run('xcrun', ['--sdk', 'macosx', '--show-sdk-path']).toString().trim()
-  const archive = run('git', ['archive', '--format=tar', threeSlot.revision], {cwd:root})
+  run('git', ['merge-base', '--is-ancestor', revision, 'HEAD'], {cwd:root})
+  if (run('git', ['rev-parse', revision+'^{tree}'], {cwd:root}).toString().trim() !== tree)
+    throw Error('Archived player source changed.')
+  const archive = run('git', ['archive', '--format=tar', revision], {cwd:root})
   run('tar', ['-xf', '-'], {input:archive})
   run('npm', ['ci', '--offline', '--ignore-scripts', '--no-audit', '--no-fund'])
   run('npm', ['run', 'core'])
@@ -44,6 +47,19 @@ export async function archivedPlayer(t) {
   // Only pinned modules belong here. In particular, a future storage codec
   // must never create the data used to test its own migration.
   const load = path => import(pathToFileURL(join(source, path)))
+  return {source, env, load}
+}
+
+export function archivedPhase0(t) {
+  return buildArchive(t, {
+    revision:'4f35c835a421abab2d5be01b2295d24c16537c30',
+    tree:'28e3d2efc7250130d7114701961408376e5add10'
+  })
+}
+
+export async function archivedPlayer(t) {
+  const {threeSlot} = writerHistory(root)
+  const {source, env, load} = buildArchive(t, threeSlot)
   const {mgba, nativeBuild} = await load('mgba.mjs')
   const schema = await load('storage/schema.mjs')
   const build = nativeBuild()
