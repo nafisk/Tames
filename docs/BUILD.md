@@ -57,6 +57,16 @@ Game volume starts at 60%. Core Audio converts mGBA's sample rate to the default
 
 Record `git rev-parse HEAD` before testing. To reproduce a build in a new clone, run `git switch --detach <revision>` with the recorded commit before installing dependencies. Stop all players before running the full checks.
 
+For quick feedback on menu size, Pause, controls, key input and paths, run this selection after building the native libraries.
+
+```sh
+node --experimental-ffi --test --test-concurrency=2 \
+  tests/ui/large-menu.test.mjs tests/ui/pause.test.mjs tests/ui/controls.test.mjs \
+  tests/terminal/input.test.mjs tests/data/paths.test.mjs
+```
+
+Use the full suite before merging. It also exercises native publication, historical saves and crash recovery.
+
 Tames uses Node's experimental FFI. From the installed checkout, run the automated checks with Python 3 available.
 
 ```sh
