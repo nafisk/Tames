@@ -17,8 +17,9 @@ export function consoleMenu({selectedSystem = 'gba', back = 'home', pane, gbaCou
   })
 
   let index = Math.max(0, items.findIndex(item => item.id === selectedSystem))
-  const initial = items[index].disabled ? 'gba' : items[index].id
-  if (profiles && items[index].disabled) index = 0
+  const fallback = items.find(item => !item.disabled)?.id ?? 'gba'
+  const initial = items[index].disabled ? fallback : items[index].id
+  if (profiles && !available.has(items[index].id)) index = Math.max(0, items.findIndex(item => !item.disabled))
   let notice = '', top = 0
   // Let layout() decide graphical deck vs stacked fallback from live dimensions.
   const hasGraphics = ['kitty', 'sixel'].includes(pane?.protocol)

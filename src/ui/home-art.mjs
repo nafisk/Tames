@@ -509,7 +509,7 @@ function brandLockup(wordmark, tag) {
 const painters = {
   logo, tagline:subtitleArt, banner:() => brandLockup(homeArt.logo, homeArt.tagline),
   gba, gbc:() => upright(true,highPass()), gb:() => upright(false,beacon()),
-  cartGBA:() => cart('GBA'),
+  cartGBA:() => cart('GBA'), cartGBC:() => cart('GBC'), cartGB:() => cart('GB'),
   traveler() {
     const hero = drawing(23,24)
     hero.blit(traveler(11,22,true),0,0)

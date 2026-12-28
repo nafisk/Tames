@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
+import {gameAudio, stereoOutput} from '../../src/runtime/audio.mjs'
 import {gameRunner} from '../../src/runtime/runner.mjs'
 import {gba} from '../../src/systems/profile.mjs'
 import {simulated, testConsole} from '../fixtures/console.mjs'
@@ -79,6 +80,37 @@ test('mGBA follows civil time across accelerated frames and a long sleep', async
   assert.ok(clock.status().frameNumber - old <= 6)
   assert.equal(latch(), BigInt(Math.floor((start + now) / 1000)))
   assert.equal(clock.status().activeMs, 600)
+})
+
+test('GB and GBC reserve a full native stereo batch while GBA keeps its frame limit', () => {
+  for (const system of ['gb', 'gbc', 'gba']) {
+    const limit = system === 'gba' ? 1130 : 4096
+    const sampleRate = system === 'gba' ? 65536 : 131072
+    const player = {describe: () => ({system, sampleRate, fps: gba.fps}), resetAudio() {}}
+    let room = limit - 1
+    const submitted = []
+    const output = stereoOutput('offline', () => ({lib: {close() {}}, functions: {
+      sound_capacity: () => 16384, sound_start: () => 0, sound_close() {},
+      sound_device_changed: () => false, sound_room: () => room,
+      sound_submit(bytes, length) { submitted.push(length / 4); return 0 }
+    }}))
+    output.metrics = () => null
+    const audio = gameAudio(player, {output})
+    audio.pause(false)
+    assert.equal(audio.canStep(), false)
+    room++
+    assert.ok(audio.canStep())
+    const frames = system === 'gba' ? [limit] : [2048, 2560, 3072, 2560 - 7, limit]
+    for (const count of frames) audio.write(new Int16Array(count * 2))
+    assert.throws(() => audio.write(new Int16Array(3)), /stereo/)
+    assert.throws(() => audio.write(new Uint16Array(2)), /stereo/)
+    assert.throws(() => audio.write(new Int16Array(new SharedArrayBuffer(4))), /stereo/)
+    assert.ok(audio.status().running)
+    audio.write(new Int16Array((limit + 1) * 2))
+    assert.ok(audio.status().failed)
+    assert.deepEqual(submitted, frames)
+    audio.close()
+  }
 })
 
 test('audio capacity limits each burst without changing the outstanding game interval', async () => {

@@ -32,13 +32,17 @@ export function pictures(renderer, state, metrics) {
       const target = blocked ? {...pane, protocol: 'blocks', reason: 'Upload failed'} : pane
       const info = screen.draw({layout, video, smooth}, frameNumber, hideHud, force || attempt, target)
       const blockToast = hideHud && info.protocol==='blocks' && !!toast
-      const feedback = [info.reason && info.method.replace('retry G','retry '+retryKey),
+      const method = info.reason && info.method.replace('retry G','retry '+retryKey)
+      const feedback = [method,
         info.box.reason || (info.box.gridAdjusted?'Adjusted to grid':'')].filter(Boolean).join(' · ')
       const tools=cellTools(renderer.widthMethod)
       let text = [feedback,blockToast?toast:label].filter(Boolean).join('   ') || info.method
       if (!blockToast && shortLabel && tools.width(text)>renderer.width) {
-        const tight = [feedback,shortLabel].filter(Boolean).join(' ')
-        text = feedback && renderer.width < 60 ? shortLabel : tight
+        // Keep wake, pause and detach readable before spending cells on grid rounding.
+        const tight = [method || info.box.reason, shortLabel].filter(Boolean).join(' ')
+        const retry = method && info.protocol === 'blocks' && 'Blocks · retry '+retryKey+' '+shortLabel
+        text = tools.width(tight) <= renderer.width ? tight
+          : retry && tools.width(retry) <= renderer.width ? retry : shortLabel
       }
       footer.visible = !hideHud || !!info.notice || blockToast || !!info.box.reason
       footer.content = tools.clip(

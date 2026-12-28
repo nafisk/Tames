@@ -5,8 +5,8 @@ import {lstatSync} from 'node:fs'
 import {basename, join} from 'node:path'
 import {writerHistory} from './history.mjs'
 
-export const recordedStep = 122
-const steps = [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, 32, 37, 38, 39, 40, 41, 42, 43, 46, 47, 49, 50, 51, 55, 56, 57, 59, 61, 63, 65, 71, 75, 76, 80, 83, 86, 87, 89, 90, 91, 92, 93, 94, 97, 100, 101, 102, 103, 104, 105, 106, 116, 117, 118, 119, 120, 121, 122]
+export const recordedStep = 123
+const steps = [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, 32, 37, 38, 39, 40, 41, 42, 43, 46, 47, 49, 50, 51, 55, 56, 57, 59, 61, 63, 65, 71, 75, 76, 80, 83, 86, 87, 89, 90, 91, 92, 93, 94, 97, 100, 101, 102, 103, 104, 105, 106, 116, 117, 118, 119, 120, 121, 122, 123]
 
 // Step, destination directory, original paths. Zero keeps the entire path.
 const originals = [
@@ -195,7 +195,8 @@ const additions = [
   [0, '', 'src/systems/mgba/gb.mjs tests/systems/gb-adapter.test.mjs', 119],
   [0, '', 'src/systems/mgba/gb-memory.mjs tests/systems/gb-memory.test.mjs', 120],
   [0, '', 'src/systems/mgba/gb-clock.mjs tests/systems/gb-clock.test.mjs', 121],
-  [0, '', 'tests/app/profile-routing.test.mjs', 122]
+  [0, '', 'tests/app/profile-routing.test.mjs', 122],
+  [0, '', 'tests/ui/handhelds.test.mjs tests/fixtures/switch-pty.py', 123]
 ]
 
 export function sourcePath(file) {

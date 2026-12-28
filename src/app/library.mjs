@@ -7,7 +7,7 @@ import {home} from '../data/root.mjs'
 import {editCatalogV2, gameKey, peekCatalog as peek, previewCatalogV2} from '../data/library/catalog.mjs'
 import {locateGameV2, removeGame, removeGameV2} from '../data/library/activity.mjs'
 import {displayNameForPath} from '../data/library/managed.mjs'
-import {browse, consoleQuery, locate as locateGame, rememberView, saveConsoleView} from '../data/library/query.mjs'
+import {browse, consoleQuery, locate as locateGame, rememberView, resolveLastPlayableSystem, saveConsoleView} from '../data/library/query.mjs'
 import {pastedPath} from '../data/library/import.mjs'
 import {loadPreview, previewSelection as preview, previewTag, previewServiceV2} from '../data/preview.mjs'
 import {repairLibrary as repair} from '../data/launch.mjs'
@@ -191,7 +191,7 @@ export function candidateLibrary({catalog, system, root = home, lease, build, av
     remove:row => withCatalogWriter(root,owner => removeGameV2(owner,row)),
     rememberView:view => lease ? saveConsoleView(lease,system,view,config) :
       withCatalogWriter(root,writer => saveConsoleView(writer,system,view,config)),
-    ...previewServiceV2(root,{build,available}), ...options})
+    ...previewServiceV2(root,{build:build ?? systems.resolve(system).defaultBuild,available}), ...options})
 }
 
 // Only the private composition supplies the candidate settings and save pages.
@@ -200,7 +200,7 @@ export function candidatePages({settingsMenu:openSettings, positions, systems = 
   if (typeof openSettings !== 'function') throw TypeError('Supply a settings page.')
   const pages = libraryActions({...services, profiles:systems.systems, guidance:menuGuidance, decorateHome:homeShortcuts,
     setup:({liveBuild = {}}) => menuGuidance.launch(liveBuild)})
-  return {...pages, positions,
+  return {...pages, systems, positions,
     addGameScreen({root = home, cwd, system = 'gba', ...options} = {}) {
       const extensions = [systems.profile(system).extension,'.zip']
       const browser = directoryBrowser({cwd,extensions})
@@ -228,9 +228,11 @@ export function launchPagesV2({systems = v2Registry, inspectCore = inspectCandid
     if (result.screen === 'home') {
       // Start the slow child probe alongside first paint, before the selection key.
       for (const system of systems.ids) void inspectMenu({system})
-      return homeMenu({damaged:result.damaged,
+      const page = homeMenu({damaged:result.damaged,
         warning:result.damaged ? pages.guidance.catalog : undefined,
         art:['kitty','sixel'].includes(pane?.protocol)},homeShortcuts)
+      if (result.catalog) page.selectedSystem = resolveLastPlayableSystem(result.catalog,{registry:systems})
+      return page
     }
     if (result.screen === 'setup') return pages.guidance.launch(result.report)
     if (result.screen !== 'library' || result.error) return result
@@ -288,7 +290,7 @@ export function launchPagesV2({systems = v2Registry, inspectCore = inspectCandid
       try { status = (await inspectMenu({system})).status }
       catch { status = 'failed' }
       if (status !== 'ready') return pages.consoleMenu({...options,selectedSystem:system})
-      return candidateLibrary({...options,systems,build:systems.resolve(system).defaultBuild})
+      return candidateLibrary({...options,systems})
     },
     async repairFromMenu({root = home,back = 'home',...options}) {
       try {

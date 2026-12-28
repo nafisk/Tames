@@ -58,7 +58,8 @@ export function inventory(source = root) {
     return [file,digest(readFileSync(path))]
   })
   // These three PTYs run under the CLI, lifecycle and stall drivers.
-  const covered = new Set(['tests/fixtures/inspection-pty.py','tests/fixtures/shutdown-pty.py',
+  // The switch driver requires a three-profile rehearsal in a separate copy.
+  const covered = new Set(['tests/fixtures/switch-pty.py','tests/fixtures/inspection-pty.py','tests/fixtures/shutdown-pty.py',
     'tests/fixtures/stall-pty.py', ...installed.flat()])
   if (files.some(file => file.endsWith('-pty.py') && !covered.has(file)))
     throw Error('Missing terminal check')

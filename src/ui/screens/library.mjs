@@ -4,6 +4,7 @@ import {decision, libraryDecision} from '../decision.mjs'
 import {libraryPositionMenu} from './slots.mjs'
 
 const consoleTitles = {gba:'Game Boy Advance', gbc:'Game Boy Color', gb:'Game Boy'}
+const cartArt = {gba:'cartGBA', gbc:'cartGBC', gb:'cartGB'}
 const paint = {kind:'paint'}
 
 function formatPlayTime(ms) {
@@ -573,7 +574,7 @@ export function libraryV2({system, query, rememberView, selected, search, back =
     const aside = frame ? {art:'frame',frame,
       label:'Saved '+new Date(frame.capturedAt).toISOString().slice(0,16).replace('T',' ')+' UTC',
       duration:'Played '+formatPlayTime(frame.activeMs)}
-      : action.verb === 'Play' ? {art:'cartGBA'} : undefined
+      : action.verb === 'Play' ? {art:cartArt[system] ?? 'cartGBA'} : undefined
     const enter = action.verb && {key:'Enter',label:child?.verb ?? action.verb}
     const exit = {key:'Esc',label:branch ? 'Close' : field ? 'Clear search' : 'Back'}
     const toggle = branch ? {key:'←',label:'Close'} : !field && positions(preview).length ? {key:'→',label:'Saves'} : undefined
