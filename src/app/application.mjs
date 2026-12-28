@@ -63,7 +63,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
   function changed(current,next) {
     if (!current || page!==current) return
     feedback?.update(next ?? current,play,focused)
-    if (!next || current===next) return redraw()
+    if (!next || current===next) return redraw(current.screen === 'console')
     enqueue(()=>{ if (page===current) return action(next) })
   }
 
@@ -80,7 +80,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
   function enqueue(operation) {
     queue=queue.then(()=>{if (!closing) return operation()}).catch(problem)
   }
-  function paint() {
+  function paint(keepFocus = false) {
     if (closing || checking || !pane || !focus.status().focused || waitingForPane && !focus.status().tiny) return
     if (!page && !focus.status().tiny) return
     const current=page
@@ -88,11 +88,11 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     if (!model.items) model.items=[]
     if (current && pages.shortcuts) model.shortcuts ??= pages.shortcuts(current.screen, model)
     if ((pane.protocol==='blocks' || request.flags?.video==='blocks') && model.aside?.art) model.aside=undefined
-    return paintScreen(owner.view,focus,model).then(result=>{
+    return paintScreen(owner.view,focus,model,{keepFocus}).then(result=>{
       if (current===page) current?.painted?.(result)
     })
   }
-  function redraw() { paint()?.catch(problem) }
+  function redraw(keepFocus = false) { paint(keepFocus)?.catch(problem) }
   function frame() {
     if (!checking && !page && play && !closing && focus.status().owner==='play')
       play.draw().catch(problem)
@@ -101,7 +101,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     if (next && !feedback) feedback=openFeedback?.({root})
     feedback?.update(next,play,focused)
     if (page!==next) {
-      if (['library','add','import'].includes(page?.screen) && page!==interrupted) page.close?.()
+      if (['console','library','add','import'].includes(page?.screen) && page!==interrupted) page.close?.()
       clearInterval(padTimer)
       page=next
       // Never let the expiry timer supersede an unacknowledged first
@@ -292,7 +292,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
       case 'resume': await play.resume(); return show(undefined)
       case 'paint':
         if (focus.status().owner!==(page.owner ?? 'menu')) focus.show(page.owner ?? 'menu')
-        return redraw()
+        return redraw(page?.screen === 'console' && !!page.animating)
       case 'retry-video': await refresh(); return
     }
     const result=await nav.route(next,page)
@@ -323,7 +323,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     const active=play,source=page
     const accepted=performance.now()
     const at=game?.runner.now() ?? accepted
-    const command=focus.route(event,at)
+    const command=focus.route(event,at,source?.screen==='console')
     if (!command) return
     if (command.type==='key' && command.data.action==='detach' && (question || returningHome)) {
       focus.cancelExit()
@@ -410,7 +410,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     clearInterval(timer)
     clearInterval(padTimer)
     game?.delivery.close()
-    if (['library','add','import'].includes(page?.screen)) page.close?.()
+    if (['console','library','add','import'].includes(page?.screen)) page.close?.()
     if (interrupted?.screen==='library') interrupted.close?.()
     try { await nav.dispose() }
     finally { await feedback?.close() }
