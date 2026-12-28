@@ -1,4 +1,4 @@
-// The installed runner and worker do not accept manual launch requests.
+// Exercise the candidate worker against the separate slot launch fixture.
 import {isMainThread, parentPort, workerData, Worker} from 'node:worker_threads'
 import {createRegistry} from '../../src/systems/registry.mjs'
 import {candidateTrial} from './candidate-trial.mjs'

@@ -7,32 +7,77 @@ import {join} from 'node:path'
 import {EventEmitter} from 'node:events'
 import {PassThrough} from 'node:stream'
 import {shortcutWarning, supervise} from '../../../src/app/supervisor.mjs'
-import {storageFixture} from '../../fixtures/storage.mjs'
+import {saveFault, storageFixture} from '../../fixtures/storage.mjs'
+import {playerServices} from '../../../src/app/app.mjs'
 import {openVerified} from '../../../src/app/controller.mjs'
 import {keypadRom, keypadLog} from '../../fixtures/keypad.mjs'
 import {parseCommand} from '../../../src/app/cli.mjs'
 import {lockGame} from '../../../src/data/lock.mjs'
 import {readBackup} from '../../../src/data/storage/portable.mjs'
-import {peekCatalog} from '../../../src/data/library/catalog.mjs'
-import {initializeIndex} from '../../../src/data/storage/index.mjs'
+import {peekCatalog, peekCatalogV2} from '../../../src/data/library/catalog.mjs'
+import {initializeIndex, inspectIndexesV2} from '../../../src/data/storage/index.mjs'
 import {readGeneration} from '../../../src/data/storage/generation.mjs'
 
+for (const mode of ['stage','sync']) test('installed player retries a failed detach once and restores the exact frame and SRAM: '+mode,
+  {timeout:15000}, async t => {
+    const f = storageFixture(t)
+    const root = fs.realpathSync(f.dir), path = join(f.root,'Input.gba')
+    const rom = keypadRom({animate:true})
+    fs.writeFileSync(path,rom)
+    const fail = saveFault(t,root)
+    const {pages,openRunner} = await playerServices()
+    let pixels
+    async function open(args) {
+      const result = await openVerified(parseCommand(args),{root,resolve:pages.resolve,openRunner,
+        scripted:true,audioSink:'silent',pane:{epoch:1},view:{request(_,message) {
+          pixels = message.frame.pixels
+          return memoryPaint(message)
+        }}})
+      if (result.runner) t.after(() => result.runner.disconnect())
+      assert.equal(result.screen,'game',result.message)
+      return result
+    }
+    const {runner,game} = await open([path])
+    const before = peekCatalogV2(root)
+    assert.equal(before.target.order,1)
+    await runner.request('key',{action:'a',down:true})
+    const exact = await runner.request('advance',{},180)
+    const memory = (await runner.request('memory')).result
+    assert.equal(keypadLog(memory).samples.at(-1),1)
+    fail(mode)
+    await assert.rejects(runner.close())
+    const {saves} = await runner.request('status')
+    assert.equal(saves.recovery.reason,mode === 'sync' ? 'uncertain' : 'save-failed')
+    assert.throws(() => lockGame(game,root),{code:'EBUSY'})
+    assert.equal((await runner.request('advance',{},1000)).status.frameNumber,exact.status.frameNumber)
+    const page = await recoveryMenu({runner,report:saves.recovery})
+    const retry = await page.handle({type:'ui',key:{name:'return'}})
+    assert.equal(retry.kind,'detach')
+    assert.equal((await runner.close()).code,0)
+    assert.deepEqual(runner.receipt,retry.response.result)
+    assert.equal(runner.receipt.sequence,1)
+    const {current,previous} = inspectIndexesV2(join(root,'games','gba',game.digest),game)
+    assert.equal(previous.revision,1)
+    assert.equal(current.revision,2)
+    assert.equal(runner.receipt.revision,current.revision)
+    assert.deepEqual(peekCatalogV2(root),before)
+    const resumed = await open(['--resume-paused'])
+    assert.equal(resumed.first.status.frameNumber,exact.status.frameNumber)
+    assert.deepEqual(resumed.first.status.reasons,['wake'])
+    assert.deepEqual(pixels,exact.result.frame.pixels)
+    assert.deepEqual((await resumed.runner.request('memory')).result,memory)
+    assert.equal((await resumed.runner.close()).code,0)
+    assert.deepEqual(fs.readFileSync(path),rom)
+  })
+
+// Historical runner coverage.
 function setup(t) {
   const f = storageFixture(t)
   const path = join(f.root, 'fixture.gba')
   fs.writeFileSync(path,keypadRom())
-  const fail = mode => fs.writeFileSync(join(f.dir,'test-save-fault'), mode, {flag:'wx'})
+  const fail = saveFault(t,f.dir)
   const frozen = Promise.withResolvers()
   async function open(during, audioSink = 'offline') {
-    const options = '--import=' + new URL('../../fixtures/save-fault.mjs', import.meta.url)
-    for (const [name, value] of Object.entries({NODE_OPTIONS: options, TAMES_HOME: f.dir})) {
-      const previous = process.env[name]
-      process.env[name] = value
-      t.after(() => {
-        if (previous === undefined) delete process.env[name]
-        else process.env[name] = previous
-      })
-    }
     const result = await openVerified(parseCommand([path],'tames'), {openRunner,root:f.dir, scripted:true, audioSink,
       pane:{epoch:1}, onSaveFailure:frozen.resolve, view:{async request(_, msg) {
         during?.()

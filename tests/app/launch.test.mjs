@@ -8,13 +8,14 @@ import {createV1} from '../fixtures/v1.mjs'
 import {keypadRom} from '../fixtures/keypad.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
 import {openRunner} from '../fixtures/legacy-runner.mjs'
+import {playerServices} from '../../src/app/app.mjs'
 import {openVerified, runnerFactory} from '../../src/app/controller.mjs'
 import {launchResolved,launchSlot} from '../../src/app/launch.mjs'
 import {fork} from 'node:child_process'
 import {createRegistry} from '../../src/systems/registry.mjs'
 import {loadCandidateAdapter,openAdapter} from '../../src/systems/mgba/load.mjs'
-import {reconcileLibrary} from '../../src/app/reconcile.mjs'
-import {hideGame} from '../../src/data/library/activity.mjs'
+import {reconcileLibrary,withCatalogWriter} from '../../src/app/reconcile.mjs'
+import {hideGame,removeGameV2} from '../../src/data/library/activity.mjs'
 import {browse} from '../../src/data/library/query.mjs'
 import {peekCatalog, gameKey} from '../../src/data/library/catalog.mjs'
 import {lockGame, lockGuard} from '../../src/data/lock.mjs'
@@ -445,7 +446,7 @@ test('Open game launches a quoted local path through the verified runner and res
 })
 
 import {keypadLog} from '../fixtures/keypad.mjs'
-import {playSession,recoveryMenu,slotsMenu} from '../../src/app/routes.mjs'
+import {navigation,playSession,recoveryMenu,slotsMenu} from '../../src/app/routes.mjs'
 
 function playFixture(result,source='kitty') {
   let clock=0
@@ -1685,6 +1686,56 @@ test('v2 failed checkpoint preserves the frozen copy, ownership and Home intent 
   await active.close()
   const reopened = await f.start(f.path,{direct:false,resume:true})
   assert.equal(reopened.info.resume.frameNumber,55)
+})
+
+test('installed menu repair preserves hidden games, resume by ID and the next launch order', async t => {
+  const f = launchHome(t)
+  const {pages,openRunner} = await playerServices()
+  const options = {root:f.root,resolve:pages.resolve,openRunner,audioSink:'silent'}
+  await finish(await f.run([f.other],options))
+  const [other] = f.catalog().entries
+  await withCatalogWriter(f.root,lease => removeGameV2(lease,other))
+  const before = await f.edit(catalog => {
+    catalog.entries.push(libraryEntryV2(f.game,f.path,catalog.revision + 1,{ordinal:2}))
+  })
+  assert.equal(before.entries[0].hidden,true)
+  const damage = () => fs.writeFileSync(join(f.root,'library.json'),'damaged')
+  const started = await f.run([f.path],{...options,view:{request(_,picture) {
+    damage()
+    return memoryPaint(picture)
+  }}})
+  check(started)
+  assert.equal(started.first.activity.status,'library-failed')
+  const exact = await started.runner.request('advance',{},180)
+  await finish(started)
+  const key = gameKey(f.game)
+  const {order,visibility} = inspectIndexesV2(join(f.root,'games',key),f.game).current.activity
+  assert.equal(order,before.nextOrder)
+  assert.equal(visibility,before.entries[1].visibility)
+
+  const nav = navigation({root:f.root,pages,context:() => ({}),open:assert.fail})
+  t.after(() => nav.dispose())
+  async function repair() {
+    const home = await nav.route({kind:'home'})
+    const confirm = await nav.route(chooseItem(home,'repair'),home)
+    const repaired = await nav.route(chooseItem(confirm,'repair-library'),confirm)
+    assert.equal(repaired.screen,'home')
+    return f.catalog()
+  }
+  const after = await repair()
+  assert.deepEqual(after.entries[0],before.entries[0])
+  assert.equal(after.cleared,before.cleared)
+  assert.equal(after.nextOrder,order + 1)
+  // Menu repair restores the mirror but misses the checkpoint's newer activity.
+  const resumed = await f.run(['resume','gba:'+f.game.digest],options)
+  check(resumed)
+  assert.equal(resumed.first.status.frameNumber,exact.status.frameNumber)
+  assert.deepEqual(f.pictures.at(-1).pixels,exact.result.frame.pixels)
+  await finish(resumed)
+  const latest = f.catalog()
+  assert.deepEqual(latest.target,{key,order:order + 1})
+  damage()
+  assert.deepEqual(await repair(),latest)
 })
 
 async function pendingActivity(t, {played = false, first} = {}) {

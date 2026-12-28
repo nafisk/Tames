@@ -7,7 +7,7 @@ import {keypadRom,keypadLog} from '../fixtures/keypad.mjs'
 import {simulated} from '../fixtures/console.mjs'
 import {testRunner} from '../fixtures/runner.mjs'
 import {memoryPaint} from '../fixtures/presentation.mjs'
-import {storageFixture} from '../fixtures/storage.mjs'
+import {saveFault, storageFixture} from '../fixtures/storage.mjs'
 import {gba} from '../../src/systems/profile.mjs'
 import {systems} from '../../src/systems/registry.mjs'
 import {openPlayerRunner,openVerified,openView} from '../../src/app/controller.mjs'
@@ -274,16 +274,34 @@ test('installed recovery confirms an earlier picture and reopens the selected li
   assert.equal((await resumed.runner.close()).code,0)
 })
 
-test('installed live save failure retries on the running game', async t => {
-  const {pages} = await playerServices()
-  const calls = []
-  const runner = {request(type,data) { calls.push([type,data.action]); return {saves:{closed:false}} }}
-  const nav = navigation({pages,context:() => ({runner,play:{}}),open:assert.fail})
+test('installed live save failure retries on the running game', {timeout:10000}, async t => {
+  const f = storageFixture(t)
+  const root = fs.realpathSync(f.dir), path = join(f.root,'Input.gba')
+  fs.writeFileSync(path,keypadRom())
+  const fail = saveFault(t,root)
+  const frozen = Promise.withResolvers()
+  const {pages,openRunner} = await playerServices()
+  const game = await openVerified({kind:'open',path,flags:{}}, {
+    root,resolve:pages.resolve,openRunner,scripted:true,audioSink:'silent',
+    onSaveFailure:frozen.resolve,pane:{epoch:1},view:{request:(_,msg) => memoryPaint(msg)}
+  })
+  assert.equal(game.screen,'game',game.message)
+  const {runner} = game
+  t.after(() => runner.disconnect())
+  const step = await runner.request('advance',{},180)
+  fail('stage')
+  await runner.request('event',{type:'blur'})
+  const {saves} = await frozen.promise
+  assert.equal(saves.recovery.reason,'save-failed')
+  const nav = navigation({pages,context:() => ({root,runner,play:{}}),open:assert.fail})
   t.after(() => nav.dispose())
-  const page = await nav.recovery(undefined,recoveryFailure('save-failed'),true)
+  const page = await nav.recovery(undefined,saves.recovery,true)
   assert.equal(page.model.failed,true)
   assert.equal((await page.handle({type:'ui',key:{name:'return'}})).kind,'recovered')
-  assert.deepEqual(calls,[['recover','retry']])
+  const retry = await runner.request('status')
+  assert.equal(retry.saves.failed,false)
+  assert.equal(retry.status.frameNumber,step.status.frameNumber)
+  assert.equal((await runner.close()).code,0)
 })
 
 test('paused v2 slot changes require the live view and reopen the exact position before detach',
