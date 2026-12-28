@@ -298,8 +298,23 @@ function positions(preview) {
 export function libraryV2({system, query, rememberView, selected, search, back = 'console',
   read, tagFor = row => row.key, changed = () => {}, locate, remove, flags = {}, notice:initialNotice,
   unavailable = 'The emulator is unavailable. Run npm run core and try again.'}) {
-  let {rows, sort, index, scroll} = query({selectedKey:selected})
+  // A save without a ROM cannot be attributed to a neighboring game.
+  // The group remembers a real catalog key and never goes to the reader.
+  let unlinkedOpen = false
   let field = search ? textField('', 256) : undefined
+  function gameList(options) {
+    const result = query(options)
+    if (field || !result.rows.some(row => row.path === null)) return result
+    const games = result.rows.filter(row => row.path !== null)
+    const missing = result.rows.filter(row => row.path === null)
+    const focus = result.rows[result.index]
+    const group = {label:'Unlinked saves ('+missing.length+')',unlinked:true,
+      key:focus.path === null ? focus.key : missing[0].key}
+    const rows = unlinkedOpen ? [...games,group,...missing] : [...games,group]
+    const index = focus.path === null && !unlinkedOpen ? games.length : rows.indexOf(focus)
+    return {...result,rows,index,scroll:Math.min(index,result.scroll)}
+  }
+  let {rows, sort, index, scroll} = gameList({selectedKey:selected})
   let choices, warning, count = 12
   const key = () => rows[index]?.key ?? null
   let anchor = {selectedKey:key(), scroll, count}
@@ -325,11 +340,11 @@ export function libraryV2({system, query, rememberView, selected, search, back =
   }
   function inspect(force = false, retry = true) {
     const row = rows[index]
-    if (closed || !read || (!force && request && request.key === key())) return
+    if (closed || !read || (!force && !row?.unlinked && request && request.key === key())) return
     request?.controller.abort()
     collapse()
     preview = notice = request = undefined
-    if (!row) return
+    if (!row || row.unlinked) return
     const job = request = {key:row.key,controller:new AbortController()}
     job.ready = (async () => {
       let result
@@ -434,9 +449,9 @@ export function libraryV2({system, query, rememberView, selected, search, back =
       top = anchor.scroll
       count = anchor.count
     }
-    const view = query({sort:next, selectedKey:anchor.selectedKey, previousIndex:index, pageSize:count,
+    const result = gameList({sort:next, selectedKey:anchor.selectedKey, previousIndex:index, pageSize:count,
       scroll:top, search:field?.value})
-    ;({rows, sort, index, scroll} = view)
+    ;({rows, sort, index, scroll} = result)
     inspect()
     return paint
   }
@@ -460,6 +475,11 @@ export function libraryV2({system, query, rememberView, selected, search, back =
     return warning ? paint : action
   }
 
+  function toggleUnlinked() {
+    unlinkedOpen = !unlinkedOpen
+    return refresh()
+  }
+
   async function handle(command) {
     if (closed || !command) return
     if (prompt) {
@@ -476,6 +496,7 @@ export function libraryV2({system, query, rememberView, selected, search, back =
     }
     if (command.type === 'cancel') {
       if (branch) return collapse()
+      if (!field && unlinkedOpen) return toggleUnlinked()
       if (field) {
         field = undefined
         count = anchor.count
@@ -487,6 +508,10 @@ export function libraryV2({system, query, rememberView, selected, search, back =
     if (field && !['up','down','pageup','pagedown','return'].includes(name) &&
         field.handle(command) !== undefined) return refresh()
     if (command.type !== 'ui' || ctrl || meta) return
+    if (!field && !warning && !command.repeated) {
+      if (name === 'left' && unlinkedOpen) return toggleUnlinked()
+      if (rows[index]?.unlinked && (name === 'return' || name === 'right')) return toggleUnlinked()
+    }
     if (name === 'right' && !branch && !command.repeated) return expand()
     if (branch) {
       if (name === 'left') return collapse()
@@ -503,6 +528,10 @@ export function libraryV2({system, query, rememberView, selected, search, back =
       warning = undefined
       collapse()
       index = Math.max(0, Math.min(rows.length - 1, move[name]))
+      if (unlinkedOpen && rows[index].path) {
+        unlinkedOpen = false
+        return refresh()
+      }
       scroll = Math.min(index, Math.max(scroll, index - count + 1))
       inspect()
       return paint
@@ -517,10 +546,11 @@ export function libraryV2({system, query, rememberView, selected, search, back =
     if (name === 'r' && canRemove()) return reviewRemoval(rows[index])
     if (name === '/') {
       collapse()
+      unlinkedOpen = false
       warning = undefined
       anchor = {selectedKey:key(), scroll, count}
       field = textField('', 256)
-      return paint
+      return refresh()
     }
     if (name === 's') {
       collapse()
@@ -547,12 +577,15 @@ export function libraryV2({system, query, rememberView, selected, search, back =
     const radius = Math.max(64, count)
     const start = Math.max(0, index - radius)
     const items = rows.slice(start, index + radius + 1).map(row => ({
-      label:row.duplicate ? row.label + ' · ' + row.id : row.label, libraryTitle:true
+      label:(unlinkedOpen && row.path === null ? '  ' : '') +
+        (row.duplicate ? row.label + ' · ' + row.id : row.label), libraryTitle:true,
+      ...(row.unlinked && {action:unlinkedOpen ? '↓' : '→'})
     }))
     const row = rows[index]
-    const action = row ? libraryDecision(preview) : !field ? {verb:'Add'} : {}
-    if (row) items[index-start].action = action.label
-    else if (!field) items.push({label:'+ Add game', accent:true})
+    const action = row?.unlinked ? {verb:unlinkedOpen ? 'Close' : 'Open'}
+      : row ? libraryDecision(preview) : !field ? {verb:'Add'} : {}
+    if (row && !row.unlinked) items[index-start].action = branch ? '↓' : action.label
+    if (!row && !field) items.push({label:'+ Add game', accent:true})
     const child = branch?.children[branch.offset-1]
     if (branch) {
       const firstAction = branch.children.findIndex(({target}) => ['undo','preReset','reset'].includes(target))
@@ -561,15 +594,18 @@ export function libraryV2({system, query, rememberView, selected, search, back =
       }))
       items.splice(index-start+1,0,...nested)
     }
-    const frame = (!child || child.target === 'automatic') &&
-      (action.verb === 'Resume' || action.kind === 'saves') && preview.frame
+    const frame = child && child.target !== 'automatic'
+      ? preview.thumbnails?.[child.target]
+      : (action.verb === 'Resume' || action.kind === 'saves') && preview.frame
     const aside = frame ? {art:'frame',frame,
       label:'Saved '+new Date(frame.capturedAt).toISOString().slice(0,16).replace('T',' ')+' UTC',
       duration:'Played '+formatPlayTime(frame.activeMs)}
-      : action.verb === 'Play' ? {art:cartArt[system] ?? 'cartGBA'} : undefined
+      : row ? {art:cartArt[system] ?? 'cartGBA',
+        label:row.unlinked || action.kind === 'locate' ? 'Locate the matching game file' : undefined} : undefined
     const enter = action.verb && {key:'Enter',label:child?.verb ?? action.verb}
-    const exit = {key:'Esc',label:branch ? 'Close' : field ? 'Clear search' : 'Back'}
-    const toggle = branch ? {key:'←',label:'Close'} : !field && positions(preview).length ? {key:'→',label:'Saves'} : undefined
+    const expanded = branch || unlinkedOpen
+    const exit = {key:'Esc',label:expanded ? 'Close' : field ? 'Clear search' : 'Back'}
+    const toggle = expanded ? {key:'←',label:'Close'} : !field && positions(preview).length ? {key:'→',label:'Saves'} : undefined
     const add = !field && row && !child && {key:'A',label:'Add'}
     const removal = canRemove() && {key:'R',label:'Remove'}
     const footer = warning ? [{key:'Enter', label:'Retry'}, {key:'Esc', label:'Leave anyway'}] :
@@ -581,7 +617,7 @@ export function libraryV2({system, query, rememberView, selected, search, back =
       selected:Math.max(0, index) + (branch?.offset ?? 0), top:branch?.top ?? scroll,
       subtitle:!rows.length ? (field ? 'No matching games' : 'Choose a .'+system+' file.') : undefined,
       field:field?.cursor, placeholder:'Filter games…',
-      aside, notice, footer, shortcuts:{full:footer,short:warning ? footer : [enter,toggle,add,removal,exit].filter(Boolean),
+      libraryPreview:true, aside, notice, footer, shortcuts:{full:footer,short:warning ? footer : [enter,toggle,add,removal,exit].filter(Boolean),
         minimal:!warning && add ? [enter,add,exit].filter(Boolean) : undefined}
     }
   }

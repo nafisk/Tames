@@ -528,6 +528,8 @@ test('v2 preview isolates a broken slot and rechecks the game after reading slot
   assert.deepEqual(view.ref, active)
   assert.deepEqual(view.slots, [null, {...lost, damaged:true}, null,
     {...index.slots[3], capturedAt:moment.capturedAt}])
+  assert.equal(view.thumbnails[2],undefined)
+  assert.equal(view.thumbnails[4].id,index.slots[3].ref.hash)
   assert.deepEqual(view.undo.ref, index.undo)
   assert.deepEqual(view.preReset.ref, index.preReset)
   assert.deepEqual(io.snapshot(), before)
