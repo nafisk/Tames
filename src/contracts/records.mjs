@@ -22,13 +22,18 @@ export const gbaSave = Object.freeze({
   maxima: Object.freeze({state: stateBytes(battery), frame: width * height * 4, battery, clock: 20})
 })
 
-// The GB v3 state is a fixed machine image. Cartridge data travels separately.
+// Only battery-backed banks are eligible for a cold boot. Volatile banks
+// belong to the running machine and follow its fixed GB v3 image.
+const gbMemorySizes = Object.freeze({
+  none: Object.freeze([0]), mbc1: Object.freeze([8192, 32768]),
+  mbc3: Object.freeze([8192, 32768, 65536]), mbc5: Object.freeze([8192, 32768, 65536, 131072])
+})
 function handheldSave(system) {
-  const stateBase = 0x11800
+  const stateBase = 0x11800, battery = Math.max(...gbMemorySizes.mbc5)
   return Object.freeze({
     system, width: 160, height: 144, stateBase, stateBytes: () => stateBase,
-    clockFormat: 'none', memorySizes: Object.freeze({none: Object.freeze([0])}),
-    maxima: Object.freeze({state: stateBase, frame: 160 * 144 * 4, battery: 0, clock: 0})
+    clockFormat: 'none', memorySizes: gbMemorySizes,
+    maxima: Object.freeze({state: stateBase + battery, frame: 160 * 144 * 4, battery, clock: 0})
   })
 }
 const gbSave = handheldSave('gb'), gbcSave = handheldSave('gbc')
@@ -207,9 +212,11 @@ function payloadLayout(system, {build, width, height, format, cartridge, clock, 
   expect(format === 'xrgb8888-le', 'frame format')
   expect(clock === 'none' || clock === profile.clockFormat, 'clock policy')
   token(cartridge)
+  const volatile = profile.memorySizes === gbMemorySizes && !size && cartridge !== 'none'
+    ? (payloads?.state?.byteLength ?? payloads?.state?.decoded) - profile.stateBase : 0
   expect(Object.hasOwn(profile.memorySizes, cartridge) &&
-    profile.memorySizes[cartridge].includes(size), 'cartridge')
-  const lengths = {state: profile.stateBytes(size), frame: profile.maxima.frame}
+    profile.memorySizes[cartridge].includes(size || volatile), 'cartridge')
+  const lengths = {state: profile.stateBytes(size) + volatile, frame: profile.maxima.frame}
   if (size) lengths.battery = size
   if (clock !== 'none') lengths.clock = profile.maxima.clock
   fields(payloads, Object.keys(lengths))
