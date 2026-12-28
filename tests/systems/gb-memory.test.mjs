@@ -243,7 +243,14 @@ test('raw seeds require a single exact private mapping before any step and no cl
   } finally { player.close() }
   for (const [type, ramSize] of [[0x0f, 0], [0x10, 3]]) {
     const timed = handheld({type, ramSize, model: 'dual'})
-    for (const profile of [gb, gbc])
-      assert.throws(() => openGb(() => assert.fail('Bound a clock cartridge'), profile, timed), {code: 'ECLOCK'})
+    for (const profile of [gb, gbc]) {
+      const timer = open(profile, timed)
+      try {
+        assert.equal(timer.describe().clock, true)
+        for (const action of ['seed-memory', 'import-memory', 'export-memory'])
+          assert.equal(timer.capability(action).enabled, false)
+        assert.throws(() => timer.seedMemory(Buffer.alloc(ramSize ? 32768 : 0)), {code: 'EUNSUPPORTED'})
+      } finally { timer.close() }
+    }
   }
 })

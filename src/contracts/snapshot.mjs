@@ -1,4 +1,4 @@
-import {checkCapture, checkGame, checkRef, checksum, fingerprintId, manifestCodec} from './records.mjs'
+import {checkCapture, checkGame, checkRef, checksum, fingerprintId, manifestCodec, saveProfile} from './records.mjs'
 
 function damaged() {
   return Object.assign(Error('Damaged checkpoint. Keep the previous copy.'), {code: 'ECHECKPOINT'})
@@ -26,7 +26,9 @@ export function verifySnapshot(snapshot, game, info) {
     throw Object.assign(Error('Checkpoint requires a different build.'),
       {code: 'EINCOMPATIBLE', requiredBuild: snapshot.build})
   if (snapshot.width !== info.width || snapshot.height !== info.height ||
-      (snapshot.clock !== 'none') !== info.clock || snapshot.payloads?.state?.length > info.maxStateBytes)
+      typeof info.clock !== 'boolean' ||
+      snapshot.clock !== (info.clock ? saveProfile(game.system, info.build).clockFormat : 'none') ||
+      snapshot.payloads?.state?.length > info.maxStateBytes)
     throw damaged()
   for (const [name, digest] of Object.entries(hashes(snapshot))) {
     if (digest !== snapshot.hashes?.[name]) throw damaged()

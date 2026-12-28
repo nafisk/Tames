@@ -5,6 +5,7 @@ import {ownedGame} from '../lock.mjs'
 import {checkPrivateDirectory, readPrivate} from '../files.mjs'
 import {checkGame, checkRef, checksum, filenames, fingerprintId, limits, manifestPart} from '../../contracts/records.mjs'
 import {compatibleSources} from '../../systems/mgba/compat.mjs'
+import {checkGbClockState} from '../../systems/mgba/gb-clock.mjs'
 import {validateState} from '../../systems/mgba/state.mjs'
 import {decodeRecord, indexV2Codec, requireHistoryRoom} from './schema.mjs'
 
@@ -85,6 +86,8 @@ export function verifyGeneration(dir, game, ref) {
   }
   if (fs.readdirSync(dir).length !== Object.keys(manifest.payloads).length + 1)
     throw Error('Unexpected generation files')
+  if (game.system !== 'gba' && payloads.clock)
+    checkGbClockState(game.system, payloads.state, payloads.clock)
   return {manifest, payloads}
 }
 

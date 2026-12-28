@@ -22,18 +22,23 @@ export const gbaSave = Object.freeze({
   maxima: Object.freeze({state: stateBytes(battery), frame: width * height * 4, battery, clock: 20})
 })
 
+export const gbClockBytes = 26
+export const gbClockFormat = 'mbc3-v1'
+
 // Only battery-backed banks are eligible for a cold boot. Volatile banks
 // belong to the running machine and follow its fixed GB v3 image.
+const mbc3Sizes = Object.freeze([8192, 32768, 65536])
 const gbMemorySizes = Object.freeze({
   none: Object.freeze([0]), mbc1: Object.freeze([8192, 32768]),
-  mbc3: Object.freeze([8192, 32768, 65536]), mbc5: Object.freeze([8192, 32768, 65536, 131072])
+  mbc3: mbc3Sizes, 'mbc3-rtc': mbc3Sizes, 'mbc3-rtc-only': Object.freeze([0]),
+  mbc5: Object.freeze([8192, 32768, 65536, 131072])
 })
 function handheldSave(system) {
   const stateBase = 0x11800, battery = Math.max(...gbMemorySizes.mbc5)
   return Object.freeze({
     system, width: 160, height: 144, stateBase, stateBytes: () => stateBase,
-    clockFormat: 'none', memorySizes: gbMemorySizes,
-    maxima: Object.freeze({state: stateBase + battery, frame: 160 * 144 * 4, battery, clock: 0})
+    clockFormat: gbClockFormat, memorySizes: gbMemorySizes,
+    maxima: Object.freeze({state: stateBase + battery, frame: 160 * 144 * 4, battery, clock: gbClockBytes})
   })
 }
 const gbSave = handheldSave('gb'), gbcSave = handheldSave('gbc')
@@ -212,7 +217,9 @@ function payloadLayout(system, {build, width, height, format, cartridge, clock, 
   expect(format === 'xrgb8888-le', 'frame format')
   expect(clock === 'none' || clock === profile.clockFormat, 'clock policy')
   token(cartridge)
-  const volatile = profile.memorySizes === gbMemorySizes && !size && cartridge !== 'none'
+  const timer = cartridge === 'mbc3-rtc' || cartridge === 'mbc3-rtc-only'
+  if (profile.memorySizes === gbMemorySizes) expect(timer === (clock !== 'none'), 'clock policy')
+  const volatile = profile.memorySizes === gbMemorySizes && !timer && !size && cartridge !== 'none'
     ? (payloads?.state?.byteLength ?? payloads?.state?.decoded) - profile.stateBase : 0
   expect(Object.hasOwn(profile.memorySizes, cartridge) &&
     profile.memorySizes[cartridge].includes(size || volatile), 'cartridge')
