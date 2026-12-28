@@ -1,5 +1,20 @@
 #!/usr/bin/env -S node --experimental-ffi
+import {fstatSync} from 'node:fs'
 import {parseCommand, help} from './src/app/cli.mjs'
+
+// Node 26 gives FFI no warning code. Filter only its default printer,
+// keeping user warning listeners and all other diagnostics intact.
+if (import.meta.url.endsWith('?screen')) {
+  const print = process.rawListeners('warning').find(fn => fn.name === 'onWarning')
+  if (print) {
+    process.off('warning', print)
+    process.prependListener('warning', warning => {
+      if (warning.name === 'ExperimentalWarning' && warning.code === undefined &&
+          warning.message === 'FFI is an experimental feature and might change at any time') return
+      print(warning)
+    })
+  }
+}
 
 async function main() {
   const request = parseCommand(process.argv.slice(2), process.argv[1])
@@ -25,7 +40,11 @@ async function main() {
   // Keep our PID while leaving the older player's command names behind.
   const {fileURLToPath}=await import('node:url')
   const entry=fileURLToPath(new URL('./src/app/app.mjs',import.meta.url))
-  process.execve(process.execPath,[process.execPath,'--experimental-ffi',entry,'controller',...process.argv.slice(1)],process.env)
+  // The controller's ESM workers inherit --import even though their stderr is a pipe.
+  const args = [process.execPath, '--experimental-ffi']
+  if (request.kind !== 'recover' && process.stderr.isTTY && fstatSync(1).rdev === fstatSync(2).rdev)
+    args.push('--import=' + import.meta.url + '?screen')
+  process.execve(process.execPath,[...args,entry,'controller',...process.argv.slice(1)],process.env)
 }
 
 if (import.meta.main) main().catch(error => {

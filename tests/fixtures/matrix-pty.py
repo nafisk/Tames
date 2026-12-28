@@ -134,9 +134,12 @@ def controls(home):
     config = home/'data'/'config.json'
     # A config in an unmarked directory is an upgrade input. Let the installed
     # player initialize the v2 root before introducing a conflicting GBA key.
-    with Player(env, ['--menu']) as p:
+    # The real shell puts both streams on the same terminal. Inspect every
+    # write, including late warnings that a later repaint would hide.
+    with Matrix(env, ['--menu'], shared_stderr=True) as p:
         p.expect('Select console')
         p.quit_home()
+        assert b'ExperimentalWarning: FFI' not in p.wire
     assert json.loads((config.parent/'format.json').read_bytes())['version'] == 2
     conflict = b'{"version":2,"overrides":{"systems":{"gba":{"bindings":{"a":"x"}}}}}'
     config.write_bytes(conflict)
