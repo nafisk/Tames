@@ -31,7 +31,7 @@ Use a game you have permission to play. Tames leaves your original file in place
 
 In Finder, select the file and press <kbd>Option</kbd> + <kbd>Command</kbd> + <kbd>C</kbd> to copy its path.
 
-In **Add game**, press <kbd>Enter</kbd> at the empty prompt to browse. Use <kbd>Up</kbd> for Places, <kbd>Tab</kbd> to complete a path, or type `cd ~/Games` to change folders. Press <kbd>I</kbd> to review a highlighted folder before importing. On a file or `../`, this previews the current folder instead.
+**Add game** opens Downloads or the last folder you imported from on this console. Press <kbd>Enter</kbd> to review the highlighted game, then <kbd>Enter</kbd> again to add it. Use <kbd>P</kbd> for Places. Paste a path anywhere in the picker or press <kbd>/</kbd> to type one. Press <kbd>Tab</kbd> to complete a path or type `cd ~/Games` to change folders. Press <kbd>I</kbd> to review a highlighted folder before importing. On a file or `../`, this previews the current folder instead.
 
 In the library, press <kbd>/</kbd> to search, <kbd>S</kbd> to sort or <kbd>Right</kbd> to see a game's saves. Press <kbd>R</kbd> and confirm to remove the library copy. Add the same game again to reconnect its saves.
 

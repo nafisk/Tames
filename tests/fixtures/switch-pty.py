@@ -80,9 +80,9 @@ def choose_console(p, system, action=None):
 
 def add(p, system, again=False):
     filename = system.upper() + '.' + system
-    p.step('enter', 'Tab Complete', '|Path', '.' + system + ' .zip')
-    p.paste(filename)
-    p.step('enter', filename, 'Enter Add to library', 'Esc Back')
+    p.step('enter', 'Add to ' + TITLES[system], 'Places', '.' + system + ' .zip')
+    p.paste('~/' + filename)
+    p.step('enter', filename, 'Enter Add game', 'Esc Back')
     action = 'Resume' if again else 'Play'
     p.step('enter', 'Added · Save restored' if again else 'Game added',
              '▸ ' + system.upper() + ' ' + action, 'Enter ' + action)

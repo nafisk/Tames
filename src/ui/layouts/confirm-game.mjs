@@ -40,8 +40,9 @@ export function confirmGameLayout(model, {columns, rows, width, wrap, put, finis
     const height = Math.floor(artWidth/2)
     art = {[image]:{image, x:left, y:Math.floor((rows-height)/2), width:artWidth, height, card:true}}
   }
+  let titleStarted = false
   for (const {line,tone} of lines) {
-    if (tone === 'title') y += gap
+    if (tone === 'title' && !titleStarted) { y += gap; titleStarted = true }
     put(x,y++,line,tone)
   }
   y += gap

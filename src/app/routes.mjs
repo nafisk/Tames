@@ -224,7 +224,7 @@ export function navigation({root = home, flags, context, open, changed, refresh,
       case 'add':
         if (action.system) selection.choose(action.system)
         return addGameScreen({
-          root, changed, cwd:action.cwd,
+          root, changed, cwd:action.cwd, restore:action.restore,
           system: selection.system,
           value: action.value ?? '',
           warning: action.warning,

@@ -15,7 +15,7 @@ function pickerLayout(model,surface) {
     ? 'No ' + model.extensions.join(' or ') + ' files here' : ''
   const stride = large && total <= 12 ? 2 : 1
   const required = 3 + Number(split) + warning.length + Number(!!hint)
-  const lead = model.prompt && rows >= required+3 ? (rows >= 14 ? 3 : 2) : 0
+  const lead = model.prompt && rows >= required+3 ? (rows >= 14 ? 3 : 2) : Number(!model.locating)
   const overhead = required + lead
   const capacity = Math.floor((rows-overhead)/stride)
   if (room < 5 || capacity < 1) {
@@ -29,6 +29,8 @@ function pickerLayout(model,surface) {
   const start = Math.max(0,Math.floor((rows-overhead-count*stride-1)/2)) + lead
   if (lead) {
     put(left,start-lead,model.title,'title',size)
+  }
+  if (lead > 1) {
     const help = 'Paste or drag a ROM path'
     const instruction = help + (model.locating ? '.' : ', then press Enter to preview.')
     put(left,start-lead+1,width(instruction) <= size ? instruction : help,'detail',size)
@@ -36,6 +38,7 @@ function pickerLayout(model,surface) {
   put(left,start,fitTitle(clean(model.directory),room,width),lead ? 'quiet' : 'title',room)
   put(left+size-width(types),start,types,'quiet')
   if (model.places) put(left,start+1,'Places','detail')
+  else if (model.listing && !model.locating) put(left,start+1,'P Places · / Path · Paste a path','detail',size)
   else {
     put(left,start+1,'›',model.listing ? 'quiet' : 'detail')
     putInput(left+1,start+1,size-1,model.field,model.listing ? undefined : 'Path or cd <folder>')

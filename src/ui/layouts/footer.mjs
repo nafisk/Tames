@@ -12,7 +12,8 @@ export function renderFooter(put, width, x, y, usable, model, overrideFooter) {
     // The live deck layout knows which direction its cards move.
     const wide = overrideFooter?.[0]?.key === '← →'
     const pairs = wide ? full.map(pair => pair.key === '↑ ↓' ? {...pair, key:'← →'} : pair) : full
-    specs = [pairs, short, shortcuts.minimal, exit && [exit]]
+    specs = [pairs, model.libraryPreview && pairs.map(pair => pair.key === 'A' ? {...pair,label:'Add'} : pair),
+      short, shortcuts.minimal, exit && [exit]]
   }
   for (const entries of specs) {
     if (!Array.isArray(entries) || !entries.length) continue

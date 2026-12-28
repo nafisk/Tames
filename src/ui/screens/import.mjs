@@ -131,7 +131,7 @@ function confirmGame(item, directory, system) {
   const member = token?.archive ? token.name : undefined
   const detail = reason === member || reason === 'Copy into Tames.' || reason === 'Copy into Tames library'
     ? undefined : reason
-  const label = 'Add to library'
+  const label = 'Add game'
   return {
     mode:'confirm-game',
     subtitle:[consoleName, folder].filter(Boolean).join(' · '),
@@ -167,6 +167,18 @@ export function reviewSelections({rows, preview, folder, directory, system = 'gb
   }
 
   const {counts} = preview
+  const duplicate = !folder && preview.items.length === 1 && preview.items[0].status === 'duplicate' && preview.items[0].key
+  if (duplicate) {
+    const page = menu('import', {
+      title:'Already in your library', subtitle:preview.items[0].label,
+      items:[{id:'show',label:'Show game'}],
+      footer:[{key:'Enter',label:'Show game'}, {key:'Esc',label:'Back'}]
+    }, {select:() => ({kind:'library',system,selected:duplicate})})
+    const handle = page.handle
+    page.close = preview.cancel
+    page.handle = command => command?.type === 'cancel' ? back() : handle(command)
+    return page
+  }
   const summary = counts.new + ' new · ' + counts.duplicate + ' duplicate · ' +
     counts.unsupported + ' unsupported · ' + counts.skipped + ' skipped'
   const fileItems = preview.items.map(item => ({
