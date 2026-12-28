@@ -1,4 +1,5 @@
 import {basename, extname, join} from 'node:path'
+import {v2Registry} from '../systems/registry.mjs'
 import {doctor} from './doctor.mjs'
 import {peekCatalog, previewCatalogV2} from '../data/library/catalog.mjs'
 import {browse} from '../data/library/query.mjs'
@@ -14,20 +15,24 @@ function gameSummary({title, path, id, activity}) {
   if (id.split(':')[1].length === 64) throw Error('No safe short ID')
   const name = title?.replace(/[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]/gu, '').trim()
   const derived = path && basename(path, extname(path))
-  const unsafe = !name || name === derived || /[\\/]|[0-9a-f]{32}|\.gba$/i.test(name)
+  const unsafe = !name || name === derived || /[\\/]|[0-9a-f]{32}|\.gb[ac]?$/i.test(name)
   return {id, title: unsafe ? (activity ? 'Saved game' : 'Game') : name, played: !!activity}
 }
 
-function setupText(report) {
+function setupText({builds, build, ...report}) {
   const lines = []
-  for (const [field, info] of Object.entries(report)) {
-    let detail = info.status
-    if (info.adapter) detail += ' · mGBA ' + info.revision + ' · ABI ' + info.abi + ' · state ' + info.serialization
-    if (info.location) detail += ' · ' + info.location
-    if (info.width) detail += ' · ' + info.width + ' × ' + info.height
-    lines.push(field.padEnd(10) + detail + (info.fix ? ' · ' + info.fix : ''))
-  }
+  for (const [system,info] of Object.entries(builds))
+    lines.push((system.toUpperCase() + ' build').padEnd(10) + describe(info))
+  for (const [field,info] of Object.entries(report)) lines.push(field.padEnd(10) + describe(info))
   return lines.join('\n')
+}
+
+function describe(info) {
+  let detail = info.status
+  if (info.adapter) detail += ' · mGBA ' + info.revision + ' · ABI ' + info.abi + ' · state ' + info.serialization
+  if (info.location) detail += ' · ' + info.location
+  if (info.width) detail += ' · ' + info.width + ' × ' + info.height
+  return detail + (info.fix ? ' · ' + info.fix : '')
 }
 
 function configText({actual, requested, source, reasons}) {
@@ -59,7 +64,7 @@ function configProblem({field, code, scope, system}) {
 
 // The candidate supplies enabled profiles and, only in a selected session,
 // a game identity. A plain config command never consults the resume target.
-export function inspectCandidateConfig(request, {root, systems = ['gba'], game}) {
+export function inspectCandidateConfig(request, {root, systems = v2Registry.ids, game}) {
   if (request.kind !== 'config' || !['show', 'check'].includes(request.operation))
     return {error: 'Use config show or config check.'}
   if (!Array.isArray(systems) || !systems.length || systems.some(id => !configSystems.includes(id)) ||

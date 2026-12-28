@@ -1,7 +1,8 @@
 import {extname} from 'node:path'
 import {boundaryIdentity, checkBoundary, checkBuildId, checkSystem, fields,
-  fingerprintId, gbaSave, hash} from '../contracts/records.mjs'
-import {candidateBuild, expectedBuild} from './mgba/compat.mjs'
+  fingerprintId, gbaSave, hash, saveProfile} from '../contracts/records.mjs'
+import {candidateBuild, expectedBuild, gbBuild} from './mgba/compat.mjs'
+import {gb, gbc} from './gb-profile.mjs'
 import {gba, timing} from './profile.mjs'
 
 const bridgeBasename = /^[a-z0-9][a-z0-9-]{0,63}\.dylib$/
@@ -227,8 +228,18 @@ export const gbaDescriptor = systemDescriptor({
 })
 
 // Keep launch identities distinct from the earlier save and regression reader.
-export const v2Registry = createRegistry([{profile:gba,model:'gba',factory:'mgba-gba-candidate',
-  bridge:'bridge.dylib',builds:[candidateBuild],clockFormat:gbaSave.clockFormat,memorySizes:gbaSave.memorySizes}])
+const playerGba = systemDescriptor({profile: gba, factory: 'mgba-gba-candidate',
+  bridge: 'bridge.dylib', builds: [candidateBuild], clockFormat: gbaSave.clockFormat,
+  memorySizes: gbaSave.memorySizes})
+
+function playerHandheld(profile) {
+  const {clockFormat, memorySizes} = saveProfile(profile.id, gbBuild)
+  return systemDescriptor({profile, factory: 'mgba-gb', bridge: 'gb-bridge.dylib',
+    builds: [gbBuild], clockFormat,
+    memorySizes: Object.fromEntries(profile.memory.map(kind => [kind, memorySizes[kind]]))})
+}
+
+export const v2Registry = createRegistry([playerGba])
 export const registry = createRegistry([gbaDescriptor])
 export const systems = registry.systems
 export const descriptors = registry.descriptors

@@ -5,8 +5,8 @@ import {ownedGame} from '../lock.mjs'
 import {checkPrivateDirectory, readPrivate} from '../files.mjs'
 import {checkGame, checkRef, checksum, filenames, fingerprintId, limits, manifestPart} from '../../contracts/records.mjs'
 import {compatibleSources} from '../../systems/mgba/compat.mjs'
-import {checkGbClockState} from '../../systems/mgba/gb-clock.mjs'
-import {validateState} from '../../systems/mgba/state.mjs'
+import {v2Registry} from '../../systems/registry.mjs'
+import {validatePosition} from '../../systems/mgba/state.mjs'
 import {decodeRecord, indexV2Codec, requireHistoryRoom} from './schema.mjs'
 
 // Pins outliving the owner are part of both durable indexes. A live
@@ -86,8 +86,7 @@ export function verifyGeneration(dir, game, ref) {
   }
   if (fs.readdirSync(dir).length !== Object.keys(manifest.payloads).length + 1)
     throw Error('Unexpected generation files')
-  if (game.system !== 'gba' && payloads.clock)
-    checkGbClockState(game.system, payloads.state, payloads.clock)
+  if (game.system === 'gb' || game.system === 'gbc') validatePosition(manifest,payloads)
   return {manifest, payloads}
 }
 
@@ -126,11 +125,19 @@ export function positionReader(build, sources = compatibleSources) {
   function route(index, manifest, fingerprint) {
     checkGame(manifest.game, index.game)
     const source = fingerprintId(manifest.build)
-    const matches = sources(index.game.system, destination).filter(item => item.fingerprint === source)
-    if ((fingerprint && source !== fingerprint) || matches.length !== 1 ||
-        matches[0].loader !== 'gba-v11' || index.game.system !== 'gba' || manifest.build.serialization !== 11)
-      throw Object.assign(Error('Unsupported save build.'), {code: 'EINCOMPATIBLE'})
-    return {source, destination, loader: matches[0].loader}
+    const {system} = index.game
+    if (!fingerprint || source === fingerprint) {
+      if (system === 'gba' && manifest.build.serialization === 11) {
+        const matches = sources(system,destination).filter(item => item.fingerprint === source)
+        if (matches.length === 1 && matches[0].loader === 'gba-v11')
+          return {source,destination,loader:'gba-v11'}
+      }
+      // No cross-build conversion is approved for either GB profile.
+      if ((system === 'gb' || system === 'gbc') && manifest.build.serialization === 3 &&
+          source === destination && v2Registry.has(system) && v2Registry.resolve(system).defaultBuildId === source)
+        return {source,destination,loader:'gb-v3'}
+    }
+    throw Object.assign(Error('Unsupported save build.'), {code:'EINCOMPATIBLE'})
   }
 
   function tag(index) {
@@ -142,7 +149,7 @@ export function positionReader(build, sources = compatibleSources) {
 
   function check(index, {manifest, payloads}, fingerprint) {
     const path = route(index, manifest, fingerprint)
-    validateState(payloads.state, payloads.battery ?? Buffer.alloc(0), payloads.clock, manifest.cartridge)
+    validatePosition(manifest,payloads)
     return path
   }
 
@@ -154,9 +161,10 @@ export function positionReader(build, sources = compatibleSources) {
     const folder = join(dir, 'generations')
     checkPrivateDirectory(folder)
     const data = verifyGeneration(join(folder, ref.id), index.game, ref)
-    const path = check(index, data, fingerprint)
+    // verifyGeneration already checked the GB model and clock.
+    const path = index.game.system === 'gba' ? check(index,data,fingerprint) : route(index,data.manifest,fingerprint)
     return {...data, ...path, ref: {...ref}, revision: index.revision}
   }
 
-  return Object.freeze({destination, tag, read, route, check})
+  return Object.freeze({build:Object.freeze({...build}), destination, tag, read, route, check})
 }

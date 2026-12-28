@@ -1,6 +1,6 @@
 import {isAbsolute, posix} from 'node:path'
 import {checkGame, checksum} from '../../contracts/records.mjs'
-import {registry as defaultRegistry} from '../../systems/registry.mjs'
+import {v2Registry as defaultRegistry} from '../../systems/registry.mjs'
 
 export const catalogLimit = 16 << 20
 const maxTimestamp = 8640000000000000

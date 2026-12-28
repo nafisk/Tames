@@ -3,7 +3,7 @@ import {checkBoundary, checkGame, checksum, fields, fingerprintId, limits} from 
 import {generationSnapshot, timedCapture, verifySnapshot} from '../../contracts/snapshot.mjs'
 import {acceptsPresentation, isPackedPicture} from '../../contracts/receipt.mjs'
 import {registry} from '../../systems/registry.mjs'
-import {adoptionPrompt} from '../../systems/cartridge.mjs'
+import {adoptionPrompt, canTravel} from '../../systems/cartridge.mjs'
 import {ownedGame} from '../lock.mjs'
 import {classifyIndexes, classifyIndexesV2, ownedIndexesV2} from './index.mjs'
 import {positionReader} from './read.mjs'
@@ -66,7 +66,7 @@ export function trialService(run, session = randomUUID(), branch = () => 0, syst
     }
     if (adopt) {
       fields(snapshot,['game','build','width','height','format','cartridge','clock','payloads','hashes'])
-      if (!['sram','eeprom','flash'].includes(expected.cartridge) ||
+      if (!canTravel(expected) ||
           result.seeded !== checksum(input.battery) || result.seeded !== expected.payloads.battery.hash ||
           result.frames !== Math.ceil(profile.fps * 2) || result.capturedAt !== expected.capturedAt ||
           result.size !== input.battery.length || result.cartridge !== expected.cartridge ||

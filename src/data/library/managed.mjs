@@ -5,7 +5,7 @@ import {isDeepStrictEqual} from 'node:util'
 import {gameKey, isManagedProofShape} from './catalog-records.mjs'
 import {peekCatalogV2, publishImportV2} from './catalog.mjs'
 import {beginImportIntent} from './import-intent.mjs'
-import {profileFor, registry as defaultRegistry} from '../../systems/registry.mjs'
+import {v2Registry as defaultRegistry} from '../../systems/registry.mjs'
 import {checkPrivateDirectory, createPrivate, hashPrivateFile, renameExclusive,
   syncDirectory, writeNew} from '../files.mjs'
 import {lockGuard, ownedGame, O_NOFOLLOW_ANY, privateDirectory} from '../lock.mjs'
@@ -25,7 +25,7 @@ function resolvedRoot(root) {
 // Compute the canonical path for a Tames-owned managed ROM copy.
 export function managedRomPath(root, game) {
   checkGame(game)
-  const profile = profileFor(game.system)
+  const profile = defaultRegistry.profile(game.system)
   return join(resolvedRoot(root), 'roms', game.system, game.digest + profile.extension)
 }
 
@@ -39,7 +39,7 @@ export function isManagedCopy(root, game, candidatePath) {
     const dir = join(realRoot, 'roms', game.system)
     checkPrivateDirectory(join(realRoot, 'roms'))
     checkPrivateDirectory(dir)
-    const expected = join(dir, game.digest + profileFor(game.system).extension)
+    const expected = join(dir, game.digest + defaultRegistry.profile(game.system).extension)
     if (resolve(candidatePath) !== expected) return false
     const stat = fs.lstatSync(expected)
     return stat.isFile() && !stat.isSymbolicLink() && stat.nlink === 1 && stat.uid === process.getuid()
@@ -52,7 +52,7 @@ export function isManagedCopy(root, game, candidatePath) {
 export function verifyManagedCopy(root, game, candidatePath) {
   if (!isManagedCopy(root, game, candidatePath)) return false
   try {
-    const profile = profileFor(game.system)
+    const profile = defaultRegistry.profile(game.system)
     const target = managedRomPath(root, game)
     checkGame(profile.probe(target, {noFollow: true}).identity, game)
     return true
@@ -65,7 +65,7 @@ export function verifyManagedCopy(root, game, candidatePath) {
 // fsync, full readback verification and atomic publish.
 export function copyManagedRom(root, game, romBytes) {
   checkGame(game)
-  const profile = profileFor(game.system)
+  const profile = defaultRegistry.profile(game.system)
   const dir = privateDirectory(root, 'roms', game.system)
   const dest = join(dir, game.digest + profile.extension)
   const existing = fs.lstatSync(dest, {throwIfNoEntry: false})
@@ -240,12 +240,17 @@ export function stageManagedImport(lease, lock, {game, rom}, {expectedRevision, 
   signal?.throwIfAborted()
   const owner = ownedGame(lock)
   checkGame(game, owner)
-  const profile = profileFor(owner.system)
+  const profile = defaultRegistry.profile(owner.system)
   checkGame(profile.identify(rom), owner)
   const key = gameKey(owner)
   const root = lease.dir
   const path = managedRomPath(root, owner)
-  const dir = dirname(path)
+  // The v1 upgrade only creates the GBA parent. A new profile first
+  // needs its private ROM directory when a managed import is committed.
+  lease.assertHeld()
+  const creating = !lookup(dirname(path))
+  const dir = privateDirectory(root, 'roms', owner.system)
+  if (creating) syncDirectory(dirname(dir))
   const operation = randomUUID()
   const stage = join(dir, '.import-' + operation + profile.extension)
   lease.assertHeld()

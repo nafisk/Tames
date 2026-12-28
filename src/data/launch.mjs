@@ -17,9 +17,10 @@ import {activityForVisibility, classifyIndexes, ownedIndexesV2, retryPublication
 import {resetSlotsV2, resolveTransition, transitionServiceV2} from './storage/transition.mjs'
 import {preparePositionV2, prepareSlotOpenV2, slotPositionV2, slotServiceV2} from './storage/slot-service.mjs'
 import {saveWriterV2} from './storage/writer.mjs'
+import {positionReader} from './storage/read.mjs'
 import {trialService} from './storage/trial.mjs'
 import {inspectRecovery, recoveryFailure} from './storage/recovery.mjs'
-import {profileFor} from '../systems/registry.mjs'
+import {profileFor, v2Registry} from '../systems/registry.mjs'
 import {lockGuard, ownedGame, publicationPending} from './lock.mjs'
 import {checkGame, checksum} from '../contracts/records.mjs'
 import {generationSnapshot} from '../contracts/snapshot.mjs'
@@ -29,6 +30,7 @@ export const repairLibrary = root => repair(readActivity, root)
 
 export async function repairActivityV2(lease, lock, positions) {
   const game = ownedGame(lock)
+  positions ??= positionReader(v2Registry.resolve(game.system).defaultBuild)
   if (dirname(dirname(dirname(lock.dir))) !== lease.dir) throw Error('Wrong library owner.')
   // Verify the complete checkpoint outside the shared catalog lock. The
   // game lock stays held while we wait and recheck the committed index.
@@ -45,7 +47,8 @@ export async function repairActivityV2(lease, lock, positions) {
 // Candidate launch and offline restore use the same identity and lock order.
 // The caller retains the writer lease until the game has been closed.
 export async function reconcileGame(writer, game, path, verify, build, held) {
-  const file = profileFor(game.system).probe(path)
+  if (game.system !== 'gba') throw Object.assign(Error('Expected a GBA legacy save.'), {code:'EIDENTITY'})
+  const file = v2Registry.profile(game.system).probe(path)
   checkGame(file.identity,game)
   const key = gameKey(game)
   const lock = held ?? writer.claim({games:[game]}).sessions.get(key)
@@ -334,7 +337,7 @@ async function prepareArchive(lease,lock,route,fresh) {
 export async function prepareLaunchV2(lease, lock, positions, route, report) {
   const game = ownedGame(lock)
   let archive = route.archive && await prepareArchive(lease,lock,route,report.reason === 'new')
-  const file = route.demo || archive ? null : profileFor(game.system).probe(route.path)
+  const file = route.demo || archive ? null : v2Registry.profile(game.system).probe(route.path,{noFollow:true})
   if (file) checkGame(file.identity, game)
   if (route.resume && report.reason !== 'ready') refuse(recoveryFailure('missing-checkpoint'))
   let slot
@@ -396,7 +399,7 @@ export async function prepareLaunchV2(lease, lock, positions, route, report) {
         throw Error('Launch changed during publication.')
     } else {
       try {
-        const profile = profileFor(game.system)
+        const profile = v2Registry.profile(game.system)
         if (file) checkGame(profile.probe(file.location).identity,game)
         if (!file || (!ticket.unlisted && ticket.path !== file.location))
           checkGame(profile.probe(ticket.path,{noFollow:true}).identity,game)

@@ -1,6 +1,7 @@
 import {fork} from 'node:child_process'
 import {realpathSync} from 'node:fs'
 import {dirname, join} from 'node:path'
+import {inspectCandidateBuild} from './probe.mjs'
 import {trialOwner} from '../runtime/trial.mjs'
 import {trialService} from '../data/storage/trial.mjs'
 import {generationSnapshot} from '../contracts/snapshot.mjs'
@@ -42,7 +43,7 @@ async function existingSave(root, entry, systems) {
     const lock = lease.claim({games:[game], existing:true}).sessions.get(gameKey(game))
     function readRom() {
       lock.assertHeld()
-      const file = profile.probe(path)
+      const file = profile.probe(path,{noFollow:true})
       checkGame(file.identity, game)
       return file.rom
     }
@@ -53,15 +54,22 @@ async function existingSave(root, entry, systems) {
   }
 }
 
+async function ready(game, inspect) {
+  try { return (await inspect({system:game.system})).status === 'ready' }
+  catch { return false }
+}
+
 // Keep ownership across recovery prompts and uncertain retries. A launch
 // takes the game back only after the selected change has been resolved.
-export async function candidatePosition({entry,shown,command}, {root,systems,run,present,flags}) {
+export async function candidatePosition({entry,shown,command}, {root,systems,run,present,flags,inspect = inspectCandidateBuild}) {
   const key = gameKey(entry.game)
   const library = notice => ({kind:'library',system:entry.game.system,selected:key,notice})
   if (command.action === 'load' && !shown.automatic) {
     if (command.confirmed !== 'load') return library()
     return {kind:'slot',key,slot:command.number,expectedRevision:shown.revision,confirmed:'load',flags}
   }
+  if (['load','undo','reset','restore'].includes(command.action) && !await ready(entry.game,inspect))
+    return library('Emulator unavailable. Run npm run core from the Tames checkout.')
   const {lock,defaultBuild,readRom,close} = await existingSave(root,entry,systems)
   try {
     const current = peekCatalogV2(root).entries.find(row => gameKey(row.game) === key)
@@ -106,7 +114,7 @@ export async function candidatePosition({entry,shown,command}, {root,systems,run
   }
 }
 
-export async function candidateRecovery({root, entry, systems, run, present, back, inspectOnly = false}) {
+export async function candidateRecovery({root, entry, systems, run, present, back, inspectOnly = false, inspect = inspectCandidateBuild}) {
   const {lock,game,path,profile,defaultBuild,readRom,close} = await existingSave(root,entry,systems)
   try {
     // A late v1 index or an unavailable trial can never authorize a write.
@@ -114,7 +122,8 @@ export async function candidateRecovery({root, entry, systems, run, present, bac
     if (classifyIndexes(lock).usable) report = {reason:'lost-indexes',
       explanation:'This save uses an older format. Inspect the files or save a copy.'}
     else if (inspectOnly) report = recoveryFailure('busy')
-    else if (typeof run !== 'function' || typeof present !== 'function') report = recoveryFailure('setup')
+    else if (typeof run !== 'function' || typeof present !== 'function' || !await ready(game,inspect))
+      report = recoveryFailure('setup')
     else {
       try { readRom() }
       catch (error) { report = recoveryFailure(!path || error.code === 'ENOENT' ? 'missing-game' : 'wrong-game') }

@@ -1,6 +1,6 @@
 import {dirname, extname} from 'node:path'
 import {isDeepStrictEqual} from 'node:util'
-import {profileFor} from '../../systems/registry.mjs'
+import {v2Registry} from '../../systems/registry.mjs'
 import {sourceGuard} from './source.mjs'
 import {libraryEntryV2, nextOrdinal} from './catalog-records.mjs'
 import {editCatalogV2, gameKey, guardedCatalogV2, libraryEntry, peekCatalog, updateCatalog} from './catalog.mjs'
@@ -223,7 +223,7 @@ export async function removeGameV2(lease,selected) {
 export async function locateGameV2(lease,selected,path) {
   const {game} = selected
   const key = gameKey(game)
-  const profile = profileFor(game.system)
+  const profile = v2Registry.profile(game.system)
   if (extname(path).toLowerCase() !== profile.extension) return {status:'mismatch'}
   const check = sourceGuard(path)
   const file = profile.probe(path,{noFollow:true})

@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import {dirname, join} from 'node:path'
 import {isDeepStrictEqual as equal} from 'node:util'
-import {profileFor} from '../../systems/registry.mjs'
+import {v2Registry} from '../../systems/registry.mjs'
 import {emptyCatalogV2, isManagedProofShape, validateCatalogV2} from './catalog-records.mjs'
 import {checkGame, checksum, fields, number} from '../../contracts/records.mjs'
 import {ownedGame} from '../lock.mjs'
@@ -110,7 +110,7 @@ export function beginImportIntent(lease, lock, initial) {
 export function readImportIntent(lease,lock) {
   if (!exists(join(lock.dir,'import.json')) && !exists(join(lock.dir,'.import-next'))) return null
   const {game,key,file,next,dir,assertOwner,remove} = journalFiles(lease,lock)
-  const ext = profileFor(game.system).extension
+  const ext = v2Registry.profile(game.system).extension
   function read(path) {
     const before = fs.lstatSync(path,{bigint:true,throwIfNoEntry:false})
     if (!before) return null

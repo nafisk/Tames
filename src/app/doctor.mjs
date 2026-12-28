@@ -1,5 +1,6 @@
 import {accessSync, constants, lstatSync, statSync} from 'node:fs'
 import {dirname, resolve} from 'node:path'
+import {v2Registry} from '../systems/registry.mjs'
 import {storageRoot} from '../data/root.mjs'
 import {inspectBuild, inspectAudio} from './probe.mjs'
 
@@ -56,9 +57,13 @@ async function component(probe, fix) {
 export async function doctor({env = process.env, root = storageRoot(env), terminal = {}, probes = {},
   liveAudio, liveBuild} = {}) {
   const {audio:audioPath,...coreProbes} = probes
-  const [build, audio] = await Promise.all([
-    component(() => liveBuild ?? inspectBuild(coreProbes), 'Run npm run core from the Tames checkout.'),
+  const [results, audio] = await Promise.all([
+    Promise.all(v2Registry.ids.map(system => component(() =>
+      liveBuild && system === (liveBuild.system ?? 'gba') ? liveBuild : inspectBuild({...coreProbes,system}),
+      'Run npm run core from the Tames checkout.'))),
     component(() => liveAudio ?? inspectAudio({audio:audioPath,run:probes.run}), 'Run npm run core and check Mac sound settings.')
   ])
-  return {build, storage: storage(env, root), ...terminalReport(terminal), audio}
+  // Preserve the original GBA field for version 1 diagnostic clients.
+  const builds = Object.fromEntries(v2Registry.ids.map((system,i) => [system,results[i]]))
+  return {build:builds.gba, builds, storage: storage(env, root), ...terminalReport(terminal), audio}
 }

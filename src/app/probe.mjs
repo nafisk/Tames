@@ -50,11 +50,12 @@ export async function inspectGbStage(name) {
   return probeStagedGbBuild(name)
 }
 
-export async function inspectBuild({system = 'gba', run = capture, ...extra} = {}) {
-  try { v2Registry.verifyProbeRequest({system,...extra}) }
+export async function inspectBuild({run = capture, ...request} = {}) {
+  let system
+  try { system = v2Registry.verifyProbeRequest(Object.keys(request).length ? request : 'gba').system }
   catch { return {status:'incompatible'} }
   const result = await run(process.execPath, ['--experimental-ffi', local('./probe.mjs'), system])
-  if (result.status !== 'ok') return {status: result.status}
+  if (result.status !== 'ok') return {status: ['missing','timeout'].includes(result.status) ? result.status : 'failed'}
   try {
     const {adapter, revision, abi, serialization} = v2Registry.verifyBuild(system, JSON.parse(result.output)).build
     return {status: 'ready', adapter, revision: revision.slice(0, 12), abi, serialization}

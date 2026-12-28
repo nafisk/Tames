@@ -132,7 +132,7 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner, 
     report ??= v2 ? inspectRecoveryV2(lock, positions) : inspectRecovery(lock, build)
     if (fromSlot ? report.reason !== 'missing-checkpoint' : !['new', 'ready'].includes(report.reason))
       throw Object.assign(Error('Recovery required.'), {code:'ERECOVERY',report})
-    if ((report.reason === 'new' || fromSlot) && ['.json', '.srm'].some(ext =>
+    if (game.system === 'gba' && (report.reason === 'new' || fromSlot) && ['.json', '.srm'].some(ext =>
       lstatSync(join(root, game.digest + ext), {throwIfNoEntry: false})))
       throw Object.assign(Error('Legacy progress needs migration.'), {code: 'ERECOVERY'})
     let resume

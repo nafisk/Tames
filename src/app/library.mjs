@@ -13,7 +13,7 @@ import {loadPreview, previewSelection as preview, previewTag, previewServiceV2} 
 import {repairLibrary as repair} from '../data/launch.mjs'
 import {resolveLaunch,resolveLaunchV2} from './launch.mjs'
 import {inspectBuild,inspectCandidateBuild,menuBuildStatus} from './probe.mjs'
-import {registry,systems} from '../systems/registry.mjs'
+import {v2Registry} from '../systems/registry.mjs'
 import {reconcileLibrary,withCatalogWriter} from './reconcile.mjs'
 import {openVerified} from './controller.mjs'
 import {candidateRecovery} from './recovery.mjs'
@@ -54,7 +54,7 @@ export function libraryActions({resolve = resolveLaunch, exists = existsSync, pe
   repairLibrary = repair, list = choices, inspect = inspectPath, previewSelection = preview,
   locate = locateGame, rows = browse, remove = removeGame, remember = rememberView,
   tagFor = previewTag, readPreview = loadPreview, inspectCore = inspectBuild,
-  reconcileHome = reconcileLibrary, setup = checkSetup, open = openVerified, guidance, decorateHome} = {}) {
+  reconcileHome = reconcileLibrary, profiles = v2Registry.systems, setup = checkSetup, open = openVerified, guidance, decorateHome} = {}) {
   async function openMenu(request, options = {}) {
     const {root = home, inspect = inspectCore, reconcile = reconcileHome, runner, pane} = options
     let build
@@ -116,15 +116,15 @@ export function libraryActions({resolve = resolveLaunch, exists = existsSync, pe
   }
 
   async function consolePicker(catalog, options) {
-    const profiles = new Map()
-    for (const {id} of systems) {
+    const available = new Map()
+    for (const {id} of profiles) {
       let status
-      try { status = options.runner ? 'ready' : (await inspectCore({system:id})).status }
+      try { status = (await inspectCore({system:id})).status }
       catch { status = 'failed' }
       const count = catalog?.entries.filter(row => !row.hidden && row.game.system === id).length ?? 0
-      profiles.set(id,{count, repair:status === 'ready' ? undefined : guidance.emulator(status)})
+      available.set(id,{count, repair:status === 'ready' ? undefined : guidance.emulator(status,id)})
     }
-    return consoles({...options, profiles})
+    return consoles({...options, profiles:available})
   }
 
   function picker(mode, options = {}) {
@@ -185,7 +185,7 @@ export function libraryActions({resolve = resolveLaunch, exists = existsSync, pe
 
 export const libraryPages = libraryActions()
 
-export function candidateLibrary({catalog, system, root = home, lease, build, available, systems = registry, ...options}) {
+export function candidateLibrary({catalog, system, root = home, lease, build, available, systems = v2Registry, ...options}) {
   const config = {registry:systems}
   return libraryV2({system, query:consoleQuery(catalog,system,config),
     remove:row => withCatalogWriter(root,owner => removeGameV2(owner,row)),
@@ -195,10 +195,10 @@ export function candidateLibrary({catalog, system, root = home, lease, build, av
 }
 
 // Only the private composition supplies the candidate settings and save pages.
-export function candidatePages({settingsMenu:openSettings, positions, systems = registry,
+export function candidatePages({settingsMenu:openSettings, positions, systems = v2Registry,
   previewAdd = previewFiles, ...services}) {
   if (typeof openSettings !== 'function') throw TypeError('Supply a settings page.')
-  const pages = libraryActions({...services, guidance:menuGuidance, decorateHome:homeShortcuts,
+  const pages = libraryActions({...services, profiles:systems.systems, guidance:menuGuidance, decorateHome:homeShortcuts,
     setup:({liveBuild = {}}) => menuGuidance.launch(liveBuild)})
   return {...pages, positions,
     addGameScreen({root = home, cwd, system = 'gba', ...options} = {}) {
@@ -217,10 +217,12 @@ export function candidatePages({settingsMenu:openSettings, positions, systems = 
 
 // Private player composition. Never run the installed catalog reconciler
 // while deciding what to show in a v2 menu.
-export function launchPagesV2({systems = registry, inspectCore = inspectCandidateBuild, ...services}) {
+export function launchPagesV2({systems = v2Registry, inspectCore = inspectCandidateBuild, ...services}) {
   const resolve = (request,options) => resolveLaunchV2(request,{systems,inspect:inspectCore,...options})
   const inspectMenu = menuBuildStatus(inspectCore)
-  const pages = candidatePages({...services,systems,resolve,inspectCore:inspectMenu,peekCatalog:root => previewCatalogV2(root,{registry:systems})})
+  const pages = candidatePages({...services,systems,resolve,inspectCore:inspectMenu,
+    positions:services.positions && {...services.positions,systems,inspect:inspectCore},
+    peekCatalog:root => previewCatalogV2(root,{registry:systems})})
   async function openMenu(request,{root = home,pane,rememberConsole = true} = {}) {
     const result = await resolve(request,{root})
     if (result.screen === 'home') {
@@ -244,7 +246,7 @@ export function launchPagesV2({systems = registry, inspectCore = inspectCandidat
     return result
   }
   return {...pages,resolve,openMenu,
-    recoverHistory:options => candidateRecovery({systems,...options,...pages.positions}),
+    recoverHistory:options => candidateRecovery({systems,inspect:inspectCore,...options,...pages.positions}),
     recoveredPlay(root,{entry,ref},paused) {
       const {game} = entry
       // The owner has released its lock. Pin the returned reference so launch
@@ -286,8 +288,7 @@ export function launchPagesV2({systems = registry, inspectCore = inspectCandidat
       try { status = (await inspectMenu({system})).status }
       catch { status = 'failed' }
       if (status !== 'ready') return pages.consoleMenu({...options,selectedSystem:system})
-      return candidateLibrary({...options,systems,
-        build:systems === registry ? undefined : systems.resolve(system).defaultBuild})
+      return candidateLibrary({...options,systems,build:systems.resolve(system).defaultBuild})
     },
     async repairFromMenu({root = home,back = 'home',...options}) {
       try {

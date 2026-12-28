@@ -1,12 +1,11 @@
 import {existsSync, realpathSync} from 'node:fs'
 import {extname, join} from 'node:path'
 import {isDeepStrictEqual} from 'node:util'
-import {candidateBuild} from '../systems/mgba/compat.mjs'
 import {libraryPreviewV2} from '../data/library/preview.mjs'
 import {inspectIndexesV2} from '../data/storage/index.mjs'
 import {positionReader} from '../data/storage/read.mjs'
 import {home} from '../data/root.mjs'
-import {descriptorForExtension, registry, resolveSystem} from '../systems/registry.mjs'
+import {descriptorForExtension, resolveSystem, v2Registry} from '../systems/registry.mjs'
 import {testRom} from '../diagnostics/test-rom.mjs'
 import {gameKey, peekCatalog, peekCatalogV2, previewCatalogV2, readCatalog} from '../data/library/catalog.mjs'
 import {resolveId, resolveLastPlayableSystem} from '../data/library/query.mjs'
@@ -26,7 +25,7 @@ function unavailable(request, report) {
 }
 function recovery(error, entry, request = {kind:'play'}) {
   if (['EINCOMPATIBLE','EUNSUPPORTED'].includes(error.code))
-    return unavailable(request,{status:'incompatible'})
+    return unavailable(request,{status:'incompatible',system:entry?.game.system ?? error.system})
   if (error.code === 'ESETTINGS') return {screen:'settings-choice', settings:error.settings, entry}
   if (error.code === 'ECATALOG') return {screen:'repair', error:true}
   const report = error.report ?? (error.code === 'EMEMORY' ? recoveryFailure('memory-mismatch')
@@ -116,12 +115,22 @@ export async function resolveLaunch(request, {root = home, inspect = inspectBuil
 // Resolve a single target. The worker owns reservations and the final
 // checkpoint verification under the game lock.
 export async function resolveLaunchV2(request, {
-  root = home, systems = registry, inspect = inspectCandidateBuild, choice,
+  root = home, systems = v2Registry, inspect = inspectCandidateBuild, choice,
   interactive = !!(process.stdin.isTTY && process.stdout.isTTY), signal, changed:notify
 } = {}) {
   const {kind, flags = {}} = request
-  if (kind === 'slot') return launchSlot(request.key,request.slot,request.expectedRevision,
-    {root,systems,confirmed:request.confirmed,flags,choice})
+  async function preflight(system) {
+    let report
+    try { report = await inspect({system}) }
+    catch { report = {status:'failed'} }
+    if (report.status !== 'ready') return unavailable(request,{...report,system})
+  }
+  if (kind === 'slot') {
+    const target = launchSlot(request.key,request.slot,request.expectedRevision,
+      {root,systems,confirmed:request.confirmed,flags,choice})
+    if (target.screen !== 'ready') return target
+    return await preflight(target.system) ?? target
+  }
   const direct = kind === 'open', demo = kind === 'demo'
   if (demo && request.demo === 'preview') return {screen:'preview', flags}
   if (demo && request.demo !== 'stripe-v1') throw Error('Unknown demo.')
@@ -190,11 +199,8 @@ export async function resolveLaunchV2(request, {
       const {staleSession} = await import('../data/storage/offline.mjs')
       if (staleSession(root,file.identity)) return recovery({report:recoveryFailure('old-session')})
     }
-    let report
-    try { report = await inspect({system}) }
-    catch { report = {status:'failed'} }
-    if (report.status !== 'ready') return {...unavailable(request, report),
-      message:'Emulator unavailable. Run npm run core from the Tames checkout.'}
+    const blocked = await preflight(system)
+    if (blocked) return blocked
 
     if (direct) {
       // S7 permits an unlisted open with a damaged catalog, never a hidden game.
@@ -208,8 +214,7 @@ export async function resolveLaunchV2(request, {
       } catch (error) { if (file.archive || error.code !== 'ECATALOG') throw error }
     }
     if (catalog && peek().revision !== catalog.revision) return changed()
-    // The legacy test registry still pins ABI 3. A format 2 launch uses ABI 4.
-    const build = systems === registry ? candidateBuild : descriptor.defaultBuild
+    const build = descriptor.defaultBuild
     if (kind === 'play' || (kind === 'resume' && !flat && !entry.activity)) {
       const reader = libraryPreviewV2(inspectIndexesV2, positionReader(build))
       const current = reader.read({root, row:entry})
@@ -248,17 +253,17 @@ export function videoOptions(settings, pane) {
 
 // The library supplies an identity and revision, never a generation path.
 // Confirm before probing the file or claiming a session.
-export function launchSlot(key, slot, expectedRevision, {confirmed,root = home,systems,flags,choice} = {}) {
+export function launchSlot(key, slot, expectedRevision, {confirmed,root = home,systems = v2Registry,flags,choice} = {}) {
   if (confirmed !== 'load') return {screen:'library'}
   let entry
   try {
-    entry = peekCatalogV2(root).entries.find(item => !item.hidden && gameKey(item.game) === key)
+    entry = peekCatalogV2(root,{registry:systems}).entries.find(item => !item.hidden && gameKey(item.game) === key)
     if (!entry) return {screen:'library'}
     const {system} = entry.game
     const {profile,defaultBuildId} = systems.resolve(system)
     const file = profile.probe(entry.path,{noFollow:true})
     checkGame(file.identity,entry.game)
-    const identity = boundaryIdentity(entry.game,systems === registry ? candidateBuild : defaultBuildId)
+    const identity = boundaryIdentity(entry.game,defaultBuildId)
     return {screen:'ready',entry,root,system,identity,
       rom:file.rom,route:{path:file.location,flags,choice,direct:false,launchSlot:{key,slot,expectedRevision,confirmed}}}
   } catch (error) { return recovery(error,entry) }
@@ -301,8 +306,8 @@ export async function launchResolved(openRunner, destination, options) {
     // Only a catalog row is a valid target for Locate. A failed direct
     // launch still needs its identity to inspect or copy surviving files.
     const failure=recovery(error,entry)
-    if (!entry && route?.path && failure.screen==='recovery') {
-      failure.entry={game:{system:system ?? 'gba',digest:checksum(rom)},path:route.archive?.path ?? route.path}
+    if (!entry && system && route?.path && failure.screen==='recovery') {
+      failure.entry={game:{system,digest:checksum(rom)},path:route.archive?.path ?? route.path}
       if (failure.report.reason==='missing-game') {
         failure.report=recoveryFailure('conflict')
         failure.message=failure.report.explanation
