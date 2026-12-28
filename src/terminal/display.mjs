@@ -47,7 +47,8 @@ export function display(renderer, game) {
     }
     renderer.root.add(surface)
   }
-  function publish(size, smooth, padding) {
+  function publish(size, smooth, box, geometry) {
+    const {padding, left, top, width, height} = box
     const next = [size.width, size.height, smooth, padding?.left, padding?.top,
       padding?.right, padding?.bottom].join('/')
     if (next !== planKey) {
@@ -59,8 +60,10 @@ export function display(renderer, game) {
     }
     const pixels = raster.render(game.pixels)
     const frame = pool.publishPixels(pixels, {format:'bgra8', alpha:'opaque'})
-    if (!frame) return false // Retry the newest picture when a slot is free.
+    if (frame === null) return false
     try {
+      // Keep the last surface, even across layout changes, until we own a slot.
+      if (last?.geometry !== geometry) replace({left,top,width,height}, true)
       surface.source = frame
       return true
     } finally { frame.dispose() }
@@ -99,10 +102,9 @@ export function display(renderer, game) {
     if (redraw) {
       if (graphics) {
         try {
-          if (last?.geometry !== geometry) replace({left,top,width,height}, true)
           const size = box.padding ? {width:contentWidth,height:contentHeight} :
             uploadSize(box, video, nativeWidth, nativeHeight)
-          skipped = !publish(size, smooth, box.padding)
+          skipped = !publish(size, smooth, box, geometry)
         } catch {
           // A failed allocation or protocol switch must not take the emulator down.
           failed = true
@@ -117,7 +119,7 @@ export function display(renderer, game) {
       }
       if (!skipped) source.copy(previous)
     }
-    last = {geometry, key, frames}
+    if (!skipped) last = {geometry, key, frames}
     const output = graphics && pixelWidth ? contentWidth+'×'+contentHeight : width+'×'+height+' cells'
     const method = graphics ? (protocol === 'kitty' ? 'Kitty' : 'Sixel')+' '+
       video+(reason ? ' ('+reason+')' : '')+(smooth?' Scale2x':'') :

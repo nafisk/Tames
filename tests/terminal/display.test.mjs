@@ -8,6 +8,8 @@ import {join} from 'node:path'
 import {createTestRenderer} from '@opentui/core/testing'
 import {ImageRenderable, NativeImagePool, rgbToHex} from '@opentui/core'
 import {showPreview} from '../fixtures/preview.mjs'
+import {memoryPaint} from '../fixtures/presentation.mjs'
+import {frameDelivery} from '../../src/runtime/frames.mjs'
 import {playback} from '../../src/runtime/playback.mjs'
 import {attach} from '../fixtures/v1-attach.mjs'
 import {display, pictureSize, viewport, uploadSize} from '../../src/terminal/display.mjs'
@@ -59,7 +61,7 @@ test('Blocks centers the rendered frame within the visible grid when a shared PT
     const [left,game,right] = view.captureSpans().lines[4].spans
     assert.equal(rgbToHex(game.bg),'#123456')
     assert.equal(left.text.length + game.text.length + right.text.length,visible)
-    assert.ok(Math.abs(left.text.length - right.text.length) <= 1)
+    assert.ok(Math.abs(left.text.length - right.text.length) <= 1, JSON.stringify({visible, cols:renderer.width, left:left.text.length,right:right.text.length,box:out.box}))
   }
 })
 
@@ -208,17 +210,84 @@ test('historical preview retries a busy slot on redraw and cycles to Fast after 
   assert.equal(player.game.pixels[0],0x123456)
 })
 
-for (const [fault, publish, reason, skipped] of [
-  ['a busy slot', () => null, 'Upload failed', 1],
-  ['an image error', () => { throw Error('simulated image failure') }, 'Image failed', 0]
-]) test('play keeps Blocks after '+fault+' until G retries Sharp', async t => {
+async function gamePicture(t, readState) {
   const {view,renderer,image,player} = await fixture(t)
   const writer = renderer.nativeSession
   const metrics = videoCounters()
-  const state = () => writer.renderLib.sessionGetRendererState(writer.context,writer.session)
+  const state = readState ?? (() => writer.renderLib.sessionGetRendererState(writer.context,writer.session))
   const screen = pictures(renderer,state,metrics)
   const frame = {width:240,height:160,aspect:1.5,pixels:player.game.pixels}
-  const pane = {source:'kitty',protocol:'kitty',pixels:rex,state:{columns:209,rows:56}}
+  const pane = {epoch:1,source:'kitty',protocol:'kitty',pixels:rex,state:{columns:209,rows:56}}
+  const footer = () => view.captureCharFrame().split('\n')[renderer.height-1].trim()
+  t.after(() => screen.clear())
+  return {view,image,frame,pane,screen,metrics,footer,state}
+}
+
+test('a busy pool skips only the ordinary picture and retries the newest pixels in Sharp', async t => {
+  const {screen,frame,pane,metrics,image,footer,state} = await gamePicture(t)
+  const delivery = frameDelivery({async request(type,data) {
+    assert.equal(type,'frame')
+    const output = await screen.show(data)
+    return {...memoryPaint(data),...output,accepts:output.submitted}
+  }},metrics)
+  const target = delivery.bind({session:'play',branch:'a',geometry:pane.epoch})
+  let ticket = 0, frameNumber = 1
+  const show = (label,layout='Fit') =>
+    delivery.offer(target,{pane,frame,frameNumber,label,layout,ticket:++ticket})
+  let current = await show('Initial')
+  assert.equal(current.submitted,true)
+  for (const layout of ['Fit','Fill','Fit']) {
+    ++frameNumber
+    const previous = image(), caption = footer(), count = state().frameCount
+    const stub = t.mock.method(NativeImagePool.prototype,'publishPixels',() => null)
+    frame.pixels.fill(0xabcdef)
+    const miss = await show('Dropped',layout)
+    assert.deepEqual([miss.outcome,miss.submitted,miss.skipped,miss.protocol,miss.video],
+      ['busy',false,true,'kitty','Sharp'])
+    assert.equal(delivery.isCurrentPicture(miss),false)
+    assert.equal(delivery.isCurrentPicture(current),true)
+    assert.equal(stub.mock.callCount(),1)
+    assert.equal(state().frameCount,count)
+    assert.equal(image(),previous)
+    assert.equal(footer(),caption)
+    stub.mock.restore()
+
+    frame.pixels.fill(0x445566 + frameNumber)
+    current = await show('Newest',layout)
+    assert.equal(delivery.isCurrentPicture(current),true)
+    assert.deepEqual([current.submitted,current.skipped,current.protocol,current.video],[true,false,'kitty','Sharp'])
+    assert.deepEqual([image().width,image().height],layout === 'Fill' ? [1672,880] : [1320,880])
+    assert.match(footer(),/Newest/)
+    assert.doesNotMatch(footer(),/retry G/)
+    verifyNearest(image().raw(),frame.pixels,240,160)
+  }
+  assert.deepEqual(metrics.report(),{submitted:4,skipped:3,bytes:0,peakPending:0})
+})
+
+for (const kind of ['first','error']) test('a busy pool still submits a complete '+kind+' picture', async t => {
+  const {screen,frame,pane,metrics,image,footer,view} = await gamePicture(t)
+  t.mock.method(NativeImagePool.prototype,'publishPixels',() => null)
+  const result = await screen.show({kind,pane,frame,frameNumber:1,force:true,label:'Required'})
+  assert.deepEqual([result.submitted,result.skipped,result.protocol],[true,false,'blocks'])
+  assert.equal(metrics.report().submitted,1)
+  assert.equal(metrics.report().skipped,1)
+  assert.ok(!image())
+  assert.match(footer(),/Blocks · Upload failed · retry G.*Required/)
+  assert.ok(view.captureSpans().lines[27].spans.some(span=>rgbToHex(span.bg)==='#123456'))
+})
+
+test('a busy pool and a stalled Blocks writer cannot confirm the first picture', async t => {
+  const {screen,frame,pane,metrics} = await gamePicture(t,() => ({frameCount:0n}))
+  t.mock.method(NativeImagePool.prototype,'publishPixels',() => null)
+  await assert.rejects(screen.show({kind:'first',pane,frame,frameNumber:1}),/No complete terminal picture/)
+  assert.equal(metrics.report().submitted,0)
+})
+
+for (const [fault, publish, reason, skipped] of [
+  ['three consecutive busy slots', () => null, 'Upload failed', 3],
+  ['an image error', () => { throw Error('simulated image failure') }, 'Image failed', 0]
+]) test('play keeps Blocks after '+fault+' until G retries Sharp', async t => {
+  const {view,image,frame,pane,screen,metrics,footer} = await gamePicture(t)
   const status = {reasons:[],speed:1}
   let frameNumber = 0, command
   const play = playSession({
@@ -233,13 +302,20 @@ for (const [fault, publish, reason, skipped] of [
     }}
   },{pane})
 
+  const initial = await play.draw()
+  assert.equal(initial.video,'Sharp')
   const stub = t.mock.method(NativeImagePool.prototype,'publishPixels',publish)
+  frame.pixels[0] = 0x998877
+  for (let i = 1; i < skipped; ++i) {
+    assert.equal((await play.draw()).outcome,'busy')
+    assert.equal(play.output,initial)
+    assert.equal(metrics.report().submitted,1)
+  }
   const fallback = await play.draw()
   stub.mock.restore()
   assert.equal(metrics.report().skipped,skipped)
   assert.deepEqual([fallback.submitted,fallback.protocol,fallback.reason],[true,'blocks',reason])
   assert.ok(!image())
-  const footer = () => view.captureCharFrame().split('\n')[renderer.height-1].trim()
   assert.match(footer(),new RegExp('Blocks · '+reason+' · retry G'))
   assert.ok(view.captureSpans().lines[27].spans.some(span=>rgbToHex(span.bg)==='#123456'),
     'Blocks should show the game color in the middle row')
@@ -258,7 +334,6 @@ for (const [fault, publish, reason, skipped] of [
   assert.doesNotMatch(footer(),/retry G/)
   assert.deepEqual([image().width,image().height],[1320,880])
   verifyNearest(image().raw(),frame.pixels,240,160)
-  screen.clear()
 })
 
 test('saved layout and HUD survive detach while video capabilities are negotiated afresh',async t=>{

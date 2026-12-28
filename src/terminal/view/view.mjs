@@ -198,7 +198,7 @@ export async function createView({width, height, measure}) {
         art.clear()
         body.content = ''
         const output = await picture.show(data)
-        const accepts = renderer.width === columns && renderer.height === rows
+        const accepts = output.submitted && renderer.width === columns && renderer.height === rows
         return {...output, action:type, session, branch, geometry, sequence, ticket, kind,
           epoch, paneRevision, columns, rows, tiny, accepts}
       }

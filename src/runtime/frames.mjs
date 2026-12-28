@@ -12,6 +12,45 @@ function samePicture(a, b) {
     x.aspect === y.aspect && bytes(x.pixels).equals(bytes(y.pixels))
 }
 
+// A busy upload is a miss, never a receipt. Only the view counts this skip.
+function ordinaryMiss(data, reply) {
+  const state = data.pane.state
+  return data.kind === 'ordinary' && reply.kind === data.kind && reply.action === 'frame' &&
+    sameTarget(data, reply) && reply.sequence === data.sequence && reply.ticket === data.ticket &&
+    reply.epoch === data.epoch && reply.paneRevision === data.paneRevision &&
+    reply.submitted === false && reply.skipped === true && reply.accepts === false &&
+    reply.tiny === false && !reply.failed && Number.isSafeInteger(reply.columns) && reply.columns >= 12 &&
+    Number.isSafeInteger(reply.rows) && reply.rows >= 5 &&
+    (!state || state.columns === reply.columns && state.rows === reply.rows) &&
+    ['kitty', 'sixel'].includes(reply.protocol) && ['Sharp', 'Fast'].includes(reply.video)
+}
+
+// Wait only on the presentation path. Skip missed deadlines instead of
+// polling a busy writer or trying to replay frames after a stall.
+export function frameTimer(draw, problem, now = () => performance.now()) {
+  let timer, generation = 0
+  function stop() {
+    ++generation
+    clearTimeout(timer)
+  }
+  async function tick(id, deadline) {
+    const start = now()
+    const frame = await draw()
+    if (id !== generation) return
+    const graphics = frame?.protocol === 'kitty' || frame?.protocol === 'sixel'
+    const hz = graphics && frame.fps > 0 && frame.outcome !== 'busy' ? frame.fps : 30
+    if (start - deadline > 500 / hz) deadline = start
+    const end = now()
+    const slots = Math.max(1, Math.ceil((end - deadline) * hz / 1000))
+    deadline += slots * 1000 / hz
+    timer = setTimeout(() => tick(id, deadline).catch(problem), Math.max(1, Math.ceil(deadline - end)))
+  }
+  return {stop, start() {
+    stop()
+    tick(generation, now()).catch(problem)
+  }}
+}
+
 // Only request the next live frame when the view can accept it. Pulling
 // also bounds the runner's outbound IPC during long pauses in the view.
 export function frameDelivery(view, metrics) {
@@ -54,6 +93,10 @@ export function frameDelivery(view, metrics) {
         force: !last || data.force || last.frameNumber === data.frameNumber})
       if (token !== target) return
       if (!current(token) || data.pane.epoch !== data.paneRevision) return result.resolve(skip('stale'))
+      if (reply?.outcome === 'busy') {
+        if (!ordinaryMiss(data, reply)) throw Error('Incomplete terminal presentation.')
+        return result.resolve(reply)
+      }
       if (!acceptsPresentation(data, reply)) throw Error('Incomplete terminal presentation.')
       last = data
       result.resolve({...reply, outcome: 'submitted'})
