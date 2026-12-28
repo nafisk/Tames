@@ -258,7 +258,8 @@ test('v2 four named slots, locks and independent confirmations use only the priv
   const play = {info:{snapshots:true},slots:request => run({...request,
     snapshot:request.action === 'replace' ? moment(33) : undefined})}
   const owner = navigation({context:() => ({play}), pages:{slotsMenu:candidateSlotsMenu}})
-  let page = await owner.route({kind:'slots'})
+  const manual = async () => (await owner.route({kind:'slots'})).handle({type:'ui',key:{name:'right'}})
+  let page = await manual()
   assert.match(page.model.warning,/four slots are locked.*Unlock/)
   assert.deepEqual(page.model.items.map(item => item.id),[1,2,3,4,'auto'])
   const locked = chooseSlot(page,4)
@@ -279,7 +280,7 @@ test('v2 four named slots, locks and independent confirmations use only the priv
   assert.equal((await send('replace',4,{confirmed:'replace',snapshot:savedMoment(expectedBuild,2,
     {clock:true,badMemory:true})})).status,'unavailable')
   assert.deepEqual(ownedIndexesV2(lock).current,before)
-  page = await owner.route({kind:'slots'})
+  page = await manual()
   const stale = chooseSlot(chooseSlot(page,4),'delete')
   page = await chooseSlot(chooseSlot(chooseSlot(page,4),'replace'),'accept')
   const after = ownedIndexesV2(lock).current
@@ -287,7 +288,7 @@ test('v2 four named slots, locks and independent confirmations use only the priv
   assert.deepEqual(positions.read(lock.dir,after,4).payloads,moment(33).payloads)
   assert.match((await chooseSlot(stale,'accept')).model.warning,/changed/)
   assert.deepEqual(ownedIndexesV2(lock).current,after)
-  page = await owner.route({kind:'slots'})
+  page = await manual()
   await chooseSlot(chooseSlot(chooseSlot(page,4),'delete'),'accept')
   assert.deepEqual(ownedIndexesV2(lock).current.slots,[...full.slots.slice(0,3),null])
   assert.equal((await commit(writer,42)).outcome,'committed')
@@ -303,7 +304,7 @@ test('v2 Slot 4 stays writable beside isolated damage and stale same-revision ed
     assert.equal((await send(action,2,{confirmed:action})).status,'unavailable')
   assert.equal((await send('save',4,{snapshot:moment(4)})).status,'committed')
   const page = await candidateSlotsMenu({support:{enabled:true}, slots:run},
-    {recover:request => recoverSlotV2(lock,positions,request)})
+    {manual:true, recover:request => recoverSlotV2(lock,positions,request)})
   assert.equal(page.model.items[1].action,'Recover')
   assert.equal(chooseSlot(page,2).model.title,'Recover Slot 2')
   assert.deepEqual(current().slots[1],slot)
@@ -314,6 +315,49 @@ test('v2 Slot 4 stays writable beside isolated damage and stale same-revision ed
   fs.writeFileSync(join(lock.dir,'game.json'),indexV2Codec.encode(index))
   assert.equal((await run({action:'delete',confirmed:'delete',number:4,revision,stamp})).status,'stale')
   assert.deepEqual(current(),index)
+})
+
+test('v2 Keep in slot validates the displayed autosave and only pins an empty destination', async t => {
+  const lock = slotFixture(t)
+  const writer = saveWriterV2(lock,{positions})
+  const {run} = slotServiceV2({lock,writer,positions})
+  const {send,list} = slotRequests(run)
+  await commit(writer,1)
+  assert.deepEqual((await list()).autosaves,[])
+  assert.equal((await send('load','autosave:1',{confirmed:'load'})).status,'unavailable')
+  assert.equal((await send('keep','autosave:1',{copyTo:1})).status,'unavailable')
+  for (let i=1; i<=5; i++) await commit(writer,625*i)
+  const {autosaves,revision,stamp} = await list()
+  assert.deepEqual(autosaves.map(slot=>slot.frameNumber),[3125,2500,1875,1250,625])
+  for (const [i,slot] of autosaves.entries()) {
+    assert.equal(slot.number,'autosave:'+(i+1))
+    assert.equal(slot.target,slot.number)
+    assert.equal(slot.capturedAt,moment(slot.frameNumber).capturedAt)
+    assert.deepEqual(slot.frame,moment(slot.frameNumber).payloads.frame)
+  }
+  for (const number of [1,'automatic','undo','preReset','autosave:0','autosave:6','autosave:01']) {
+    assert.equal((await send('keep',number,{copyTo:2})).status,'unavailable')
+    if (typeof number === 'string')
+      assert.equal((await send('load',number,{confirmed:'load'})).status,'unavailable')
+  }
+  assert.equal((await send('load','autosave:5')).status,'confirm')
+  const keep = copyTo => send('keep','autosave:5',{copyTo})
+  for (const copyTo of [undefined,'2',0,5,1.5]) assert.equal((await keep(copyTo)).status,'unavailable')
+  const before = ownedIndexesV2(lock).current
+  assert.equal((await keep(2)).status,'committed')
+  const saved = {ref:autosaves[4].ref,locked:false,name:'From autosave'}
+  assert.deepEqual(ownedIndexesV2(lock).current,{...before,revision:revision+1,slots:[null,saved,null,null]})
+  assert.equal((await run({action:'keep',number:'autosave:1',copyTo:3,stamp,revision})).status,'stale')
+  for (const locked of [false,true]) {
+    if (locked) assert.equal((await send('lock',2)).status,'committed')
+    assert.equal((await send('keep','autosave:1',{copyTo:2})).status,'unavailable')
+    assert.deepEqual(ownedIndexesV2(lock).current.slots[1],{...saved,locked})
+  }
+  await commit(writer,3750)
+  await commit(writer,4375)
+  const next = await list()
+  assert.ok(!next.autosaves.some(slot=>slot.ref.id===saved.ref.id))
+  assert.deepEqual(next.slots[1].frame,autosaves[4].frame)
 })
 
 test('v2 a failed edit barrier drains on retry without performing the abandoned edit',async t => {
@@ -582,6 +626,49 @@ test('v2 an unavailable core keeps the save locked until retry or a separate con
   const reopened = await slotRunner(t,dir,rom)
   assert.equal(reopened.position().manifest.frameNumber,4)
   assert.equal(reopened.position('undo').manifest.frameNumber,7)
+})
+
+test('v2 Pause keeps and restores the selected autosave and can undo after reopening', async t => {
+  const {dir} = storageFixture(t)
+  const rom = clockRom()
+  const first = await slotRunner(t,dir,rom)
+  const saved = first.advance(590)
+  await first.automatic()
+  first.advance(590,['a'])
+  await first.automatic()
+  const frozen = first.advance(7,['b','select'])
+  const open = player => candidateSlotsMenu({support:{enabled:true},slots:player.run})
+  const history = first.current().autosaves
+  const page = await open(first)
+  const actions = chooseSlot(page,'autosave:2')
+  assert.deepEqual(Buffer.from(actions.model.aside.frame.pixels.buffer),saved.payloads.frame)
+  const kept = await chooseSlot(chooseSlot(actions,'keep'),3)
+  assert.equal(kept.model.selected,2)
+  assert.deepEqual(kept.model.items[2].slot.ref,history[1].ref)
+  assert.deepEqual(first.events,[])
+  const recent = kept.handle({type:'ui',key:{name:'left'}})
+  const prompt = chooseSlot(chooseSlot(recent,'autosave:2'),'load')
+  assert.equal(prompt.model.selected,0)
+  const cancelled = await chooseSlot(prompt,'cancel')
+  assert.equal(cancelled.model.selected,1)
+  assert.deepEqual(first.events,[])
+  const confirmed = chooseSlot(chooseSlot(cancelled,'autosave:2'),'load')
+  const restored = await chooseSlot(confirmed,'accept')
+  assert.deepEqual(first.pictures[0].frame,saved.payloads.frame)
+  assert.deepEqual(first.current().automatic.ref,history[1].ref)
+  assert.deepEqual(first.current().autosaves,history)
+  assert.deepEqual(first.position('undo').payloads,frozen.payloads)
+  assertReopened(first.advance(0),saved)
+  assert.ok(restored.model.items.some(item=>item.id==='undo'))
+  await first.close()
+  const second = await slotRunner(t,dir,rom)
+  const undo = (await open(second)).handle({type:'ui',key:{name:'u'}})
+  assert.equal(undo.model.selected,0)
+  assert.deepEqual(Buffer.from(undo.model.aside.frame.pixels.buffer),frozen.payloads.frame)
+  await chooseSlot(undo,'accept')
+  assertReopened(second.advance(0),frozen)
+  assert.equal(second.current().undo,null)
+  assert.deepEqual(second.current().slots[2].ref,history[1].ref)
 })
 
 test('v2 reloads an active Slot 4 and undoes the exact intervening frame after autosaves and restart',

@@ -12,7 +12,7 @@ from candidate import (CONSOLES, ROOT, Player, cartridge, environment, expected_
 
 NAMES = ('Dock', 'Lake', 'Tower', 'Pass')
 PAUSE = ('Resume Esc', 'Save & return home H', 'Save & detach Ctrl+D',
-         'Save slots', 'Restart…', 'Settings')
+         'Saves', 'Restart…', 'Settings')
 
 
 def picker(p, system):
@@ -55,9 +55,10 @@ def save_slots(p):
     p.step('esc', 'Paused', *PAUSE)
     p.step('/', 'Esc Close search')
     p.paste('slots')
-    p.expect('▸ Save slots', 'Enter Open', gone='Save & detach')
+    p.expect('▸ Saves', 'Enter Open', gone='Save & detach')
     p.step('esc', *PAUSE, gone='Close search')
-    rows = p.choose('Save slots', 'Automatic progress View', 'Enter Save')
+    p.choose('Saves', 'Autosaves', 'Manual slots')
+    rows = p.step('right', 'Automatic progress View', 'Enter Save')
     assert [line.removeprefix('▸ ') for line in rows if 'Slot ' in line] == [
         f'Slot {i} Empty' for i in range(1, 5)], rows
     for i, name in enumerate(NAMES, 1):
@@ -132,13 +133,15 @@ def restart_and_undo(p, folder, undo, slots):
     p.step('enter', *PAUSE)
     assert index() == pins
 
-    p.choose('Save slots', 'Automatic progress View', 'Before Start fresh', 'Undo Load')
+    p.choose('Saves', 'Autosaves', 'Manual slots')
+    p.step('right', 'Automatic progress View', 'Before Start fresh', 'Undo Load')
     p.choose('Before Start fresh', '▸ Restore', 'Dismiss')
     p.choose('Restore', '▸ Cancel', 'This uses the backup.')
     p.choose('Restore', *PAUSE)
     assert record(folder) == paused
     assert index()['preReset'] is None and index()['undo'] == undo
-    p.choose('Save slots', 'Automatic progress View', 'Dismiss undo')
+    p.choose('Saves', 'Autosaves', 'Manual slots')
+    p.step('right', 'Automatic progress View', 'Dismiss undo')
     p.choose('Undo Load', '▸ Cancel', 'clear Undo Load')
     p.choose('Undo Load', 'Automatic progress View')
     assert record(folder) == generation(folder, undo) and index()['undo'] is None

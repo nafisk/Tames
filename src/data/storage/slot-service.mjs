@@ -1,5 +1,6 @@
 import {randomUUID} from 'node:crypto'
 import {readSlots,editSlot,loadSlot,undoLoad,dismissUndo,editSlotV2,readSlotsV2} from './slots.mjs'
+import {isAutosave} from './read.mjs'
 import {archiveSlot,backupGame,exportFrozen,readBackup,prepareAdoption,restoreSlotFiles} from './portable.mjs'
 import {initializeIndex,ownedIndexesV2,retryPublication,classifyIndexesV2,
   checkpointIndex,verifyPositionsV2,publishSlotRecovery,publishSlotOpenV2} from './index.mjs'
@@ -225,7 +226,7 @@ export function slotServiceV2({lock, writer, positions, verify}) {
         return {status:'prepared'}
       }
       if (action === 'load' || action === 'undo' || action === 'restore') {
-        if (action === 'load' ? !Number.isInteger(number) : number !== undefined) return unavailable
+        if (action === 'load' ? !Number.isInteger(number) && !isAutosave(number) : number !== undefined) return unavailable
         if (!positions.read(lock.dir, pair.current)) return unavailable
         const target = action === 'load' ? number : action === 'undo' ? 'undo' : 'preReset'
         const data = positions.read(lock.dir, pair.current, target)
@@ -234,7 +235,7 @@ export function slotServiceV2({lock, writer, positions, verify}) {
         choice = {action, target, state, index:pair.current, rom:request.rom, stamp}
         return {status:'prepared'}
       }
-      if (!['save','replace','delete','rename','lock','unlock','dismiss','dismiss-reset'].includes(action)) return unavailable
+      if (!['save','replace','delete','rename','lock','unlock','keep','dismiss','dismiss-reset'].includes(action)) return unavailable
       return await edit(request, state, pair)
     } catch { return pending ? uncertain : unavailable }
   }

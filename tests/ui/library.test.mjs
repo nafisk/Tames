@@ -173,9 +173,9 @@ function draw(page) {
   return screen.plain.join('\n')
 }
 
-test('one expanded game keeps five positions separate from undo and restart',async () => {
+test('inline Resume and four manual positions stay separate from rolling autosaves, undo and restart',async () => {
   const manual = {...frame,capturedAt:frame.capturedAt-10000}
-  const page = library({read:() => ({...saved,thumbnails:{1:manual}})},['Map','Ship'])
+  const page = library({read:() => ({...saved,autosaves:[slot(7),slot(8)],thumbnails:{1:manual}})},['Map','Ship'])
   await page.ready
   assert.match(draw(page),/→ Saves/)
   await press(page,'right')

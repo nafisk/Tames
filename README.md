@@ -55,7 +55,7 @@ Each game keeps its own position. Detaching saves that position and stops the em
 
 [![Tames paused on Moving Stripe with Resume selected, followed by Save & return home, Save & detach, Save slots, Restart and Settings.](docs/screens/pause.svg)](docs/screens/pause.svg)
 
-Before a tricky fight, open **Save slots** and save to one of the four manual slots. These stay separate from automatic saves. If you load the wrong slot, **Undo Load** takes you back to the position you left.
+Open **Saves** in Pause to browse the last five autosaves. Tames keeps one every ten seconds of play. Press <kbd>Right</kbd> for the four manual slots, or choose **Keep in slot** on an autosave to keep it in an empty slot. **Undo Load** takes you back to the position you left.
 
 </details>
 

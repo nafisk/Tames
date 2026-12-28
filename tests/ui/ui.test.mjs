@@ -515,7 +515,7 @@ function restartFixture({backup = true, full = false, fail = false} = {}) {
   const {nav,pages} = menuFixture({}, {play})
   const open = label => nav.route(chooseItem(pages.pauseMenu({}),label))
   return {calls, state, time:new Date(prior.capturedAt).toLocaleString().replace(/\s+/g,' '),
-    restart:() => open('Restart…'), slots:() => open('Save slots')}
+    restart:() => open('Restart…'), slots:() => open('Saves')}
 }
 
 test('installed Pause still opens three slots and Portable saves without a candidate receipt', async () => {
@@ -566,7 +566,7 @@ test('four locked slots allow only cancellation or explicit backup replacement',
   const prompt = await restart()
   const text = cancelSelected(prompt)
   assert.ok(text.includes(time))
-  assert.match(text,/All four slots are locked.*Save slots.*unlock/)
+  assert.match(text,/All four slots are locked.*Saves.*unlock/)
   assert.deepEqual(prompt.model.items.map(item => item.label),['Cancel','Replace backup only'])
   assert.equal((await cancel(prompt)).kind,'pause')
   assert.deepEqual(calls,[])
@@ -596,7 +596,7 @@ test('Before Start fresh dates and confirms Restore and Dismiss independently of
   }
 })
 
-test('a failed Restore keeps the backup and undo visible in Save slots', async () => {
+test('a failed Restore keeps the backup and undo visible in Saves', async () => {
   const {slots} = restartFixture({fail:true})
   const backup = chooseItem(await slots(),'Before Start fresh')
   const result = await chooseItem(chooseItem(backup,'Restore'),'Restore')

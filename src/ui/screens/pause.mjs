@@ -40,7 +40,7 @@ function buildPause({title, system, frame, activeMs = 0, legacy, focus, warning,
     : {id:'return-home-unsaved', label:'Return home'}
   const exit = snapshots ? {id:'detach', label:'Save & detach'} : {id:'leave', label:'Leave without saving'}
   const more = []
-  if (snapshots) more.push({id:'slots', label:'Save slots'})
+  if (snapshots) more.push({id:'slots', label:candidate ? 'Saves' : 'Save slots'})
   if (candidate && snapshots) more.push({id:'restart', label:'Restart…'})
   if (candidate || snapshots) more.push({id:'settings', label:'Settings'})
   const available = [resume, home, exit, ...more]
@@ -51,6 +51,7 @@ function buildPause({title, system, frame, activeMs = 0, legacy, focus, warning,
   function filter() {
     const query = field?.value.trim().toLowerCase()
     const items = field ? available.filter(item => item.label.toLowerCase().includes(query) ||
+      (item.id === 'slots' && 'save slots'.includes(query)) ||
       (item.id === 'restart' && 'restart / start fresh'.includes(query))) : actions
     const elapsed = formatPlayTime(activeMs)
     const kicker = 'Paused · ' + elapsed

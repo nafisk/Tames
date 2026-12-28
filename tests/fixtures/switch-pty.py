@@ -95,7 +95,7 @@ def controls(p, system, swapped):
     if system == 'gba':
         p.choose('Settings', 'Menu audio')
     else:
-        p.step('esc', 'Save slots')
+        p.step('esc', 'Saves')
         p.choose('Settings', 'Apply to', 'This game')
         p.step('right', 'Apply to < All games >')
     p.step('end', '▸ Controls')
@@ -117,7 +117,7 @@ def controls(p, system, swapped):
     if system == 'gba':
         p.step('esc', '▸ Select console')
     else:
-        p.step('esc', 'Save slots')
+        p.step('esc', 'Saves')
         p.step('esc', 'Resumed', 'Ctrl+D Detach')
 
 
@@ -400,10 +400,10 @@ def check(home, name, other, order):
         p.expect('Resumed', 'Ctrl+D Detach')
         first_picture(p, saved[twin], twin)
         released(p, None)
-        p.step('esc', 'Save slots', 'Restart…')
+        p.step('esc', 'Saves', 'Restart…')
         check_audio(home, twin)
         p.choose('Restart…', 'Start fresh?', '▸ Cancel', 'Before Start fresh')
-        p.choose('Start fresh', 'Save slots', 'Save & return home')
+        p.choose('Start fresh', 'Saves', 'Save & return home')
         backup = generation(folder, _record(folder / 'game.json', 'index')['preReset'])
         boot = record(folder)
         assert boot['activeMs'] == 0 and 0 < boot['frameNumber'] < backup['frameNumber']

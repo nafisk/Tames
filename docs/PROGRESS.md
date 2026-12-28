@@ -11,8 +11,9 @@ Tames identifies a game by the SHA-256 digest of its contents. A different revis
 ## Get back to an earlier position
 
 - **Last game.** Run `tames --resume-paused` to open your last game paused. Run `tames list` for game IDs and `tames resume <id>` with an ID from the list to resume a specific game.
-- **Manual save.** Press <kbd>Esc</kbd> and choose **Save slots**. Each game has four manual slots. Loading one keeps the position you leave under **Undo Load**, even after detaching. Loading another slot replaces the previous undo.
-- **Restart.** Choose **Restart…** and confirm **Start fresh** to boot the game with its in-game saves intact. Use **Before Start fresh** in **Save slots** to restore the earlier position.
+- **Autosaves.** Open **Saves** in Pause to browse the last five ten-second checkpoints for this game. Use **Keep in slot** to keep one in a free manual slot. Your latest Resume position still updates when you leave.
+- **Manual save.** Press <kbd>Esc</kbd> and choose **Saves**, then press <kbd>Right</kbd> for Manual slots. Each game has four manual slots. Loading one keeps the position you leave under **Undo Load**, even after detaching. Loading another slot replaces the previous undo.
+- **Restart.** Choose **Restart…** and confirm **Start fresh** to boot the game with its in-game saves intact. Use **Before Start fresh** in **Saves** to restore the earlier position.
 - **Removed game.** Add the same ROM again to reconnect the saved positions. Removing the library copy leaves your original and saves in place.
 
 Automatic checkpoints include emulator state, the picture, cartridge memory and clock data where applicable. Preferences are separate. Play resumes at normal speed. The built-in demos store their progress under `demos/` and don't replace the last game you played.

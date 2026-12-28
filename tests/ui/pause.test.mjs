@@ -45,7 +45,7 @@ test('candidate Pause aligns three subdued badges without changing installed Pau
     {id:'resume', label:'Resume', action:'Esc'},
     {id:'return-home', label:'Save & return home', action:'H'},
     {id:'detach', label:'Save & detach', action:'Ctrl+D'},
-    {id:'slots', label:'Save slots'},
+    {id:'slots', label:'Saves'},
     {id:'restart', label:'Restart…'},
     {id:'settings', label:'Settings'}
   ])
@@ -150,7 +150,7 @@ test('Pause search owns edits and paste, then Esc closes one layer at a time', (
 
 test('Enter selects the filtered action and leaves Resume for the focus controller', () => {
   for (const [text, kind] of [['Start fresh','restart'], ['fresh','restart'], ['Restart','restart'],
-    ['slots','slots'], ['settings','settings'], ['home','return-home'], ['detach','detach'], ['resume','resume']]) {
+    ['slots','slots'], ['Saves','slots'], ['settings','settings'], ['home','return-home'], ['detach','detach'], ['resume','resume']]) {
     const {focus, choose} = paused()
     assert.equal(choose(text).kind, kind)
     if (kind === 'resume') assert.equal(focus.resume().data.type, 'resume')
@@ -289,10 +289,10 @@ test('full Pause and Library prompts explain how to make room without offering a
     state.slots = [1,2,3,4].map(number => ({...state.slots[1], number, locked}))
     const play = {support:{enabled:true},
       slots:() => ({...state, status:'ready', stamp:'shown', automatic:{ref:state.automatic}})}
-    const list = await candidateSlotsMenu(play)
+    const list = press(await candidateSlotsMenu(play),'right')
     assert.match(compactMenu(list), locked ? /locked.*Unlock/ : /full.*unlocked slot.*Replace/)
     for (const page of [await candidateSlotsMenu(play, {restart:true}), open('reset')]) {
-      assert.match(compactMenu(page), locked ? /locked.*Save slots.*unlock/ : /full.*Save slots.*Delete/)
+      assert.match(compactMenu(page), locked ? /locked.*Saves.*unlock/ : /full.*Saves.*Delete/)
       assert.deepEqual(page.model.items.map(item => item.label), ['Cancel','Replace backup only'])
     }
     assert.equal(await escape(open('reset')), back)
@@ -300,4 +300,62 @@ test('full Pause and Library prompts explain how to make room without offering a
     await accept(open('reset'))
     assert.deepEqual(calls, [{action:'reset', confirmed:'reset', replaceBackup:true}])
   }
+})
+
+test('Saves shows the selected capture, counted tabs and safe actions through compact resizes', async t => {
+  const now = Date.UTC(2026,11,28,14,20)
+  t.mock.method(Date,'now',()=>now)
+  const autosaves = [1,2,3,4,5].map(n => ({number:'autosave:'+n, ref:{hash:'image'+n},
+    width:1, height:1, frame:Uint8Array.of(n,0,0,255), capturedAt:now-10000*n}))
+  const slots = [1,2,3,4].map(number => number%2 ? {...autosaves[0],number,locked:number===1}
+    : {number,ref:null,locked:false})
+  const play = {support:{enabled:true},slots({action}) {
+    assert.equal(action,'read')
+    return {status:'ready',stamp:'receipt',revision:3,slots,autosaves}
+  }}
+  let page = await candidateSlotsMenu(play)
+  assert.match(compactMenu(page),/Saves .*\[Autosaves 5\/5\] Manual slots 2\/4.*10 sec ago Latest.*50 sec ago/)
+  assert.equal(page.handle({type:'ui',key:{name:'right'},repeated:true}),undefined)
+  press(page,'end')
+  const draw = (page,columns,rows) => {
+    const {screen,model} = page
+    return layout({...model,shortcuts:menuShortcuts(screen,model)},{columns,rows,protocol:'kitty'})
+  }
+  assert.ok(draw(page,120,32).art.frame)
+  assert.equal(page.model.aside.frame.pixels[0],0xff000005)
+  assert.equal(page.model.subtitle,new Date(now-50000).toLocaleString())
+  for (const columns of [40,32]) {
+    const pane = draw(page,columns,12)
+    assert.ok(pane.accepts)
+    assert.match(pane.plain[pane.selectedRow],/50 sec ago/)
+    assert.match(pane.plain.join(' '),/←→ Tab · Enter Open · Esc Back/)
+  }
+  const actions = press(page,'return')
+  const confirm = press(actions,'return')
+  assert.equal(confirm.model.aside.frame.id,'image5')
+  assert.match(compactMenu(confirm),/Load autosave\?.*Undo Load.*Cancel/)
+  assert.equal(draw(confirm,40,12).accepts,true)
+  assert.equal(draw(confirm,20,8).accepts,false)
+  assert.equal((await escape(confirm)).model.selected,4)
+  press(actions,'down')
+  const copy = press(actions,'return')
+  assert.deepEqual(copy.model.items.map(row=>row.id),[2,4,'cancel'])
+  assert.equal(escape(copy).model.title,'Autosave')
+  page = press(page,'right')
+  assert.match(compactMenu(page),/Autosaves 5\/5 \[Manual slots 2\/4\].*Slot 1 Locked.*Slot 2 Empty/)
+  press(page,'down')
+  assert.equal(page.model.aside,undefined)
+  assert.equal(press(page,'return').screen,'slot-name')
+  assert.equal(escape(press(page,'left')).kind,'pause')
+  for (const slot of slots) slot.ref ??= {hash:'occupied'+slot.number}
+  assert.deepEqual(press(await candidateSlotsMenu(play),'return').model.items.map(row=>row.id),['load','cancel'])
+  autosaves[0] = {number:'autosave:1',ref:autosaves[0].ref,damaged:true}
+  page = await candidateSlotsMenu(play)
+  assert.equal(page.model.aside,undefined)
+  assert.match((await press(page,'return')).model.warning,/Could not verify this autosave/)
+  autosaves.length = 0
+  page = await candidateSlotsMenu(play)
+  assert.match(compactMenu(page),/Every 10 seconds.*Autosaves 0\/5.*No autosaves yet/)
+  assert.equal(press(page,'return'),undefined)
+  assert.equal(press(page,'left').model.items[0].id,1)
 })
