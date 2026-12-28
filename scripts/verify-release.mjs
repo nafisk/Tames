@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import {homedir, tmpdir} from 'node:os'
 import {join, resolve} from 'node:path'
 import {candidateBuild as expectedBuild} from '../src/systems/mgba/compat.mjs'
-import {verifyCandidateInputs, verifyNativeInputs} from './inputs.mjs'
+import {verifyCandidateInputs, verifyGbInputs, verifyNativeInputs} from './inputs.mjs'
 import {countResults} from './suites.mjs'
 import {inventory, playWindows} from './acceptance.mjs'
 import {sourcePath} from './verify-layout.mjs'
@@ -106,6 +106,7 @@ try {
   stage='native inputs'
   verifyNativeInputs(source)
   verifyCandidateInputs(source)
+  verifyGbInputs(source)
   stage='release inventory'
   const plan=inventory(source)
   if (plan.sha256!==inventory(root).sha256) throw new Failure('release inputs differ')

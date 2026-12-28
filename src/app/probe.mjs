@@ -45,6 +45,11 @@ export async function inspectStage(name) {
 
 export const inspectCandidateStage = inspectStage
 
+export async function inspectGbStage(name) {
+  const {probeStagedGbBuild} = await import('../systems/mgba/load.mjs')
+  return probeStagedGbBuild(name)
+}
+
 export async function inspectBuild({system = 'gba', run = capture, ...extra} = {}) {
   try { v2Registry.verifyProbeRequest({system,...extra}) }
   catch { return {status:'incompatible'} }

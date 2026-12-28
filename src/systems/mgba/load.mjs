@@ -1,13 +1,14 @@
 import {basename, dirname, join, resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
-import {checkBoundary, fingerprintId} from '../../contracts/records.mjs'
+import {checkBoundary, checksum, fingerprintId} from '../../contracts/records.mjs'
 import {checkBridgeName, v2Registry, verifyBoundary, verifyBuildFor, verifyProbeRequest} from '../registry.mjs'
-import {lstatSync, realpathSync} from 'node:fs'
+import {lstatSync, readFileSync, realpathSync} from 'node:fs'
 import {dlopen} from 'node:ffi'
 import {adapterFor} from '../adapter.mjs'
 import {gba} from '../profile.mjs'
 import {loadedBuild, openGba} from './mgba.mjs'
 import {loadedCandidateBuild, openCandidateGba} from './candidate.mjs'
+import {gbBridgeHash, verifyGbBuild} from './compat.mjs'
 
 const nativeDir = resolve(fileURLToPath(new URL('../../../.native', import.meta.url)))
 const legacyDir = join(nativeDir, 'legacy')
@@ -98,6 +99,19 @@ export function probeStagedBuild(name) {
 export function probeStagedCandidateBuild(name) {
   const file = stagedBridge(name, v2Registry.verifyProbeRequest(gba.id))
   return v2Registry.verifyBuild(gba.id, nativeCandidateBuild(file)).build
+}
+
+// This is a build-time check only. It never registers a playable profile.
+export function probeStagedGbBuild(name) {
+  const file = stagedBridge(name, {bridge: 'gb-bridge.dylib'})
+  if (checksum(readFileSync(file)) !== gbBridgeHash) throw Error('Unexpected GB bridge fingerprint.')
+  const {functions, lib} = dlopen(file, {gb_build:bufferLen})
+  try {
+    const bytes = Buffer.alloc(1024)
+    const n = functions.gb_build(bytes, bytes.length)
+    if (n < 1 || n >= bytes.length) throw Error('Invalid GB build report.')
+    return verifyGbBuild(JSON.parse(bytes.toString('utf8', 0, n)))
+  } finally { lib.close() }
 }
 
 // ABI 3 lives only in the explicitly built regression fixture.

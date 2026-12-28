@@ -4,13 +4,15 @@ import {execFileSync} from 'node:child_process'
 import {basename, join} from 'node:path'
 import {checksum, fingerprintId} from '../src/contracts/records.mjs'
 import {bridgeFlags, bridgeFrameworks, candidateBuild, candidateFlags, candidateFrameworks, cmakeOptions,
-  expectedBuild, patchBattery, patchCandidateRestore, patchRestore} from '../src/systems/mgba/compat.mjs'
-import {audioInputs, stageCandidateInputs, stageNativeInputs, verifyCandidateInputs, verifyNativeInputs,
-  verifyStagedCandidateInputs, verifyStagedInputs} from './inputs.mjs'
+  expectedBuild, gbArchiveHash, gbBridgeHash, gbBuild, gbSettings, patchGbCore,
+  patchBattery, patchCandidateRestore, patchRestore} from '../src/systems/mgba/compat.mjs'
+import {audioInputs, stageCandidateInputs, stageGbInputs, stageNativeInputs, verifyCandidateInputs, verifyGbInputs,
+  verifyNativeInputs, verifyStagedCandidateInputs, verifyStagedGbInputs, verifyStagedInputs} from './inputs.mjs'
 
 const targets = Object.freeze({
   abi3: Object.freeze({
     build: expectedBuild,
+    patchCore: patchRestore,
     flags: bridgeFlags,
     frameworks: bridgeFrameworks,
     sources: Object.freeze(['bridge.c', 'sound.c']),
@@ -19,15 +21,28 @@ const targets = Object.freeze({
   }),
   candidate: Object.freeze({
     build: candidateBuild,
+    patchCore: patchCandidateRestore,
     flags: candidateFlags,
     frameworks: candidateFrameworks,
     sources: Object.freeze(['bridge-v4.c']),
     stage: stageCandidateInputs,
     verifyStaged: verifyStagedCandidateInputs
+  }),
+  gb: Object.freeze({
+    build: gbBuild,
+    patchCore: patchGbCore,
+    flags: gbSettings.flags,
+    frameworks: gbSettings.frameworks,
+    sources: Object.freeze(['gb-bridge.c']),
+    stage: stageGbInputs,
+    verifyStaged: verifyStagedGbInputs,
+    cmakeOptions: gbSettings.cmakeOptions,
+    output: 'gb-bridge.dylib',
+    archiveHash: gbArchiveHash
   })
 })
 
-function cachedArchive(dir, key) {
+function cachedArchive(dir, key, expectedHash) {
   if (!fs.lstatSync(dir, {throwIfNoEntry: false})?.isDirectory()) return false
   const file = join(dir, 'mgba_libretro.a')
   const receipt = join(dir, 'receipt.json')
@@ -37,7 +52,9 @@ function cachedArchive(dir, key) {
   }
   if (fs.statSync(receipt).size > 512) return false
   const bytes=fs.readFileSync(file)
-  return fs.readFileSync(receipt, 'utf8') === JSON.stringify({key, hash: checksum(bytes)}) && bytes
+  const hash = checksum(bytes)
+  return (!expectedHash || hash === expectedHash) &&
+    fs.readFileSync(receipt, 'utf8') === JSON.stringify({key, hash}) && bytes
 }
 
 export function verifyCache(dir, key) {
@@ -50,6 +67,11 @@ export function verifyCandidateCache(dir, key) {
   return key === fingerprintId(candidateBuild) && !!cachedArchive(dir, key)
 }
 
+export function verifyGbCache(dir, key) {
+  verifyGbInputs()
+  return key === fingerprintId(gbBuild) && !!cachedArchive(dir, key, gbArchiveHash)
+}
+
 function prepareTarget(name, source, stage, native) {
   const spec = targets[name]
   if (!spec) throw Error('Unknown native build target.')
@@ -58,6 +80,11 @@ function prepareTarget(name, source, stage, native) {
   const env = {...process.env, GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1'}
   for (const key of ['CFLAGS', 'CXXFLAGS', 'CPPFLAGS', 'LDFLAGS', 'CMAKE_TOOLCHAIN_FILE',
     'CMAKE_GENERATOR', 'CMAKE_BUILD_TYPE', 'CC', 'CXX']) delete env[key]
+  if (name === 'gb') {
+    // Keep the enclosing Tames revision and timestamps out of the GB image.
+    env.GIT_CEILING_DIRECTORIES = stage
+    env.ZERO_AR_DATE = '1'
+  }
   function run(cmd, ...args) { execFileSync(cmd, args, {stdio: 'inherit', env}) }
   const src = join(stage, 'src')
   const archive = join(stage, 'source.tar')
@@ -67,35 +94,38 @@ function prepareTarget(name, source, stage, native) {
   run('git', '-C', source, 'archive', '--output=' + archive, revision)
   run('tar', 'xf', archive, '-C', src)
   const libretro = join(src, 'src/platform/libretro/libretro.c')
-  const patchCore = name === 'candidate' ? patchCandidateRestore : patchRestore
-  fs.writeFileSync(libretro, patchCore(fs.readFileSync(libretro, 'utf8')))
-  const battery = join(src, 'src/gba/savedata.c')
-  fs.writeFileSync(battery, patchBattery(fs.readFileSync(battery, 'utf8')))
+  fs.writeFileSync(libretro, spec.patchCore(fs.readFileSync(libretro, 'utf8')))
+  if (name !== 'gb') {
+    const battery = join(src, 'src/gba/savedata.c')
+    fs.writeFileSync(battery, patchBattery(fs.readFileSync(battery, 'utf8')))
+  }
   if (checksum(fs.readFileSync(libretro)) !== patch) throw Error('Unexpected restore patch fingerprint')
   spec.verifyStaged(stage)
   const key = fingerprintId(spec.build)
   const cache = join(native, 'core-' + key)
   const dest = join(stage, 'mgba_libretro.a')
-  const verified=cachedArchive(cache,key)
+  const verified = cachedArchive(cache, key, spec.archiveHash)
   if (verified) {
     fs.writeFileSync(dest,verified,{flag:'wx'})
-    console.log('Verified cached mGBA archive', key)
+    console.log(name === 'gb' ? 'Reused verified GB archive' : 'Verified cached mGBA archive', key)
   } else {
     const work = join(stage, 'core')
-    run('cmake', '-S', src, '-B', work, ...cmakeOptions)
+    run('cmake', '-S', src, '-B', work, ...(spec.cmakeOptions ?? cmakeOptions))
     run('cmake', '--build', work, '--target', 'mgba_libretro', '--parallel', '6')
     fs.copyFileSync(join(work, 'mgba_libretro.a'), dest)
+    const hash = checksum(fs.readFileSync(dest))
+    if (spec.archiveHash && hash !== spec.archiveHash) throw Error('Unexpected GB archive fingerprint: ' + hash)
     const fresh = join(stage, 'cache')
     fs.mkdirSync(fresh)
     fs.copyFileSync(dest, join(fresh, 'mgba_libretro.a'))
-    fs.writeFileSync(join(fresh, 'receipt.json'), JSON.stringify({key, hash: checksum(fs.readFileSync(dest))}))
+    fs.writeFileSync(join(fresh, 'receipt.json'), JSON.stringify({key, hash}))
     if (!fs.lstatSync(cache, {throwIfNoEntry: false})) fs.renameSync(fresh, cache)
     else console.warn('Ignored a stale native cache. Kept the original for inspection.')
   }
   spec.verifyStaged(stage)
   run('cc', ...spec.flags, '-I' + stage, '-I' + join(src, 'src/platform/libretro'),
     ...spec.sources.map(file => join(stage, file)), dest,
-    ...spec.frameworks.flatMap(framework => ['-framework', framework]), '-o', join(stage, 'bridge.dylib'))
+    ...spec.frameworks.flatMap(framework => ['-framework', framework]), '-o', join(stage, spec.output ?? 'bridge.dylib'))
 }
 
 export function prepareCore(source, stage, native) {
@@ -109,6 +139,17 @@ export function prepareCandidateCore(source, stage, native) {
   if (!exports.includes('_gba_build') ||
       exports.some(name => !name.startsWith('_gba_') || name === '_gba_volume'))
     throw Error('Unexpected candidate bridge exports.')
+}
+
+export function prepareGbCore(source, stage, native) {
+  // Separate generated header, archive, toolchain state and patched mGBA tree.
+  const dir = join(stage, 'gb')
+  fs.mkdirSync(dir, {mode: 0o700})
+  prepareTarget('gb', source, dir, native)
+  const file = join(dir, 'gb-bridge.dylib')
+  const hash = checksum(fs.readFileSync(file))
+  if (hash !== gbBridgeHash) throw Error('Unexpected GB bridge fingerprint: ' + hash)
+  fs.renameSync(file, join(stage, 'gb-bridge.dylib'))
 }
 
 // Check sound without an emulator archive or a working output device.
@@ -178,6 +219,7 @@ if (import.meta.main) {
   else {
     stageAudio(stage)
     prepareCandidateCore(source, stage, native)
+    prepareGbCore(source, stage, native)
     verifyStagedAudio(stage)
   }
 }

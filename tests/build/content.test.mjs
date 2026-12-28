@@ -7,7 +7,7 @@ import {deflateRawSync} from 'node:zlib'
 import {inspectFile, inspectSource, inspectTree, verifyReplacement} from '../../scripts/inspect-content.mjs'
 import {fingerprintId} from '../../src/contracts/records.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
-import {candidateBuild, expectedBuild} from '../../src/systems/mgba/compat.mjs'
+import {candidateBuild, expectedBuild, gbBuild} from '../../src/systems/mgba/compat.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
 
 const generator = 'src/diagnostics/test-rom.mjs'
@@ -257,6 +257,19 @@ for (const [dir, build] of [['.native', candidateBuild], ['.native/legacy', expe
   })
 }
 
+test('GB bridge and archive must match their independent reviewed bytes', () => {
+  for (const file of ['.native/gb-bridge.dylib', '.native/core-' + fingerprintId(gbBuild) + '/mgba_libretro.a']) {
+    const bytes = source(file)
+    for (const scope of ['native', 'archive']) {
+      inspectFile(scope, file, bytes)
+      const changed = Buffer.from(bytes)
+      changed[changed.length - 1] ^= 1
+      assert.throws(() => inspectFile(scope, file, changed), /Unreviewed GB core/)
+      assert.throws(() => inspectFile(scope, file, Buffer.concat([bytes,game])), /Unreviewed GB core/)
+    }
+  }
+})
+
 test('only the native build accepts the two exact launcher links', t => {
   const {root} = storageFixture(t)
   const native = join(root, '.native')
@@ -266,11 +279,13 @@ test('only the native build accepts the two exact launcher links', t => {
   fs.writeFileSync(join(native, 'bridge.dylib'), source('.native/bridge.dylib'))
   assert.throws(() => inspectTree(native, 'native'), /Incomplete/)
   fs.writeFileSync(join(native, 'audio.dylib'), source('.native/audio.dylib'))
-  assert.equal(inspectTree(root, 'archive'), 3)
+  assert.throws(() => inspectTree(native, 'native'), /Incomplete/)
+  fs.writeFileSync(join(native, 'gb-bridge.dylib'), source('.native/gb-bridge.dylib'))
+  assert.equal(inspectTree(root, 'archive'), 4)
   for (const name of ['tames', 'termgba']) {
     const link = join(bin, name)
     fs.symlinkSync('../../terminal.mjs', link)
-    assert.equal(inspectTree(native, 'native'), 2)
+    assert.equal(inspectTree(native, 'native'), 3)
     assert.throws(() => inspectTree(root, 'archive'), /Unexpected link/)
     fs.unlinkSync(link)
     fs.symlinkSync('../../other.mjs', link)
