@@ -7,6 +7,7 @@ import {shortcutWarning} from './supervisor.mjs'
 import {openRunner as productionRunner,openVerified} from './controller.mjs'
 import {resolveLaunch,launchResolved,videoOptions} from './launch.mjs'
 import {switchGame} from './switch.mjs'
+import {textField} from '../ui/field.mjs'
 import {inputFocus} from '../ui/controls/focus.mjs'
 import {paintScreen} from '../ui/screen.mjs'
 import {leaveDecision} from '../ui/screens/pause.mjs'
@@ -43,6 +44,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
   if (explicit && initial.error && ['open','library','home','setup'].includes(initial.screen))
     usage(initial.message ?? 'Run tames doctor and check the game path.')
   let owner,game,play,pane,page,interrupted,question,closing=false,focused=true,checking=true,returningHome=false
+  let searchDraft
   let failed=explicit && !!initial.error,timer,padTimer,fatal,queue=Promise.resolve()
   let waitingForPane,lastHold,feedback
   let theme = 'amber'
@@ -108,6 +110,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
       play.draw().catch(problem)
   }
   function show(next) {
+    searchDraft=undefined
     if (next && !feedback) feedback=openFeedback?.({root})
     feedback?.update(next,play,focused)
     if (page!==next) {
@@ -306,6 +309,9 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
       case 'retry-video': await refresh(); return
     }
     const result=await nav.route(next,page)
+    if (next.kind==='search' && searchDraft?.epoch===focus.status().epoch &&
+        result?.screen==='library' && result.owner==='field' && searchDraft.field.value)
+      await result.handle({type:'paste',text:searchDraft.field.value})
     if (result?.runner) return adopt(result)
     if (result?.handle) return show(result)
     if (result) return action(result)
@@ -334,6 +340,14 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     const accepted=performance.now()
     const at=game?.runner.now() ?? accepted
     const command=focus.route(event,at,source?.screen==='console')
+    // Home search can take a catalog read. Carry literal edits only, never
+    // actions or input from a previous focus or terminal size.
+    if (searchDraft && searchDraft.epoch!==focus.status().epoch) searchDraft=undefined
+    if (searchDraft) {
+      if (event.type==='paste') searchDraft.field.handle(event)
+      else if (command?.type==='ui') searchDraft.field.handle(command)
+      return
+    }
     if (!command) return
     if (command.type==='key' && command.data.action==='detach' && (question || returningHome)) {
       focus.cancelExit()
@@ -360,7 +374,14 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
           } else await action(next)
         })
       }).catch(problem)
-    } else if (source) enqueue(async()=>{
+      return
+    }
+    if (!source) return
+    if (!active && source.screen==='home' && command.type==='ui' && command.key.name==='/' &&
+        !command.key.ctrl && !command.key.meta && !command.repeated) {
+      searchDraft={epoch:focus.status().epoch,field:textField('',256)}
+    }
+    enqueue(async()=>{
       if (source!==page || active!==play) return
       const cue=feedback?.begin(source,command,accepted)
       const intent=await source.handle(command)

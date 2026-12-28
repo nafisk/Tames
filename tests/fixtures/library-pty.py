@@ -90,10 +90,16 @@ def check(home,name,systems):
     before=listing()
     assert len(before)==999 and not any(g['played'] for g in before)
     assert all(g['id']!='gba:'+original[home/'Title 5.gba'][:8] for g in before)
-    with Player(env,['library'],name=name,size=(90,36)) as p:
-        p.expect('Game Boy Advance', 'Enter Play')
-        p.step('/', 'Clear search')
-        p.paste('Same edition')
+    with Player(env,['--menu'] if name=='tames' else ['library'],name=name,size=(90,36)) as p:
+        if name=='tames':
+            p.expect('Select console','Settings')
+            # One write forces the paste to arrive before the library is drawn.
+            p.send(b'\x1b[47;1:1u\x1b[47;1:3u\x1b[200~Same edition\x1b[201~')
+            p.expect('Clear search','Same edition|',gone='Title 0')
+        else:
+            p.expect('Game Boy Advance', 'Enter Play')
+            p.step('/', 'Clear search')
+            p.paste('Same edition')
         p.expect(*('Same edition · gba:'+original[home/f'Title {i}.gba'][:8] for i in (7,8)))
         p.step('esc','Search',gone='Clear search')
         p.step('a','Places','▸ Downloads',gone='Title 0.gba')
