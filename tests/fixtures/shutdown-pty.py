@@ -10,6 +10,7 @@ import struct
 import subprocess
 import sys
 import termios
+import time
 
 node, fixture, root, case = sys.argv[1:]
 master, slave = pty.openpty()
@@ -17,6 +18,7 @@ fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 80, 640, 384))
 before = termios.tcgetattr(slave)
 os.set_blocking(master, False)
 data = bytearray()
+reports = bytearray()
 
 
 def drain():
@@ -36,18 +38,25 @@ def attach():
 
 
 def line():
-    for _ in range(120):
+    deadline = time.monotonic() + 12
+    while b'\n' not in reports:
+        remaining = deadline - time.monotonic()
+        assert remaining > 0, ('report timeout', reports[-180:])
         readers = [child.stderr]
         if master >= 0:
             readers.append(master)
-        active = select.select(readers, [], [], 0.1)[0]
+        active = select.select(readers, [], [], remaining)[0]
         if master in active:
-            drain()
+            data.extend(os.read(master, 16384))
         if child.stderr in active:
-            line = child.stderr.readline()
-            assert line.startswith(b'{'), line
-            return json.loads(line)
-    raise AssertionError('timeout')
+            chunk = os.read(child.stderr.fileno(), 16384)
+            assert chunk, ('incomplete report', reports[-180:])
+            reports.extend(chunk)
+    end = reports.index(b'\n') + 1
+    report = reports[:end]
+    del reports[:end]
+    assert report.startswith(b'{'), report
+    return json.loads(report)
 
 
 if case in ('interrupt', 'double-term'):

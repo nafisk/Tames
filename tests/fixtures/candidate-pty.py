@@ -1,5 +1,5 @@
 """Exercise both installed launchers from outside the checkout."""
-from candidate import ROOT, Terminal, environment, expected_systems, record, text, _record
+from candidate import ROOT, Player, Terminal, environment, expected_systems, record, _record
 from pathlib import Path
 import hashlib
 import json
@@ -41,23 +41,24 @@ def inspect(env,name,checkout=ROOT,missing=False):
     return listing["games"]
 
 def preview_and_demo(env):
-    with Terminal(env,["--preview"],name="termgba") as p:
-        p.wait("Field")
-        p.press("v")
-        p.wait("Battle")
+    with Player(env,["--preview"],name="termgba") as p:
+        p.expect("Field")
+        p.step("v","Battle")
         p.resize(40,4)
-        p.wait("Enlarge pane")
+        p.expect("Enlarge pane")
         p.resize(80,24)
-        p.wait("Battle")
+        p.expect("Battle")
         p.key("d")
         p.exit()
-    with Terminal(env,["--preview"],graphics=False,releases=False) as p:
-        p.wait("Battle")
+    with Player(env,["--preview"],graphics=False,releases=False) as p:
+        p.expect("Battle")
         p.key("ctrl+d")
         p.exit()
-    with Terminal(env,["--test-rom"]) as p:
+    with Player(env,["--test-rom"]) as p:
         p.wait(b"a=t,")
-        p.press("ctrl+d")
+        p.wait(b"\x1b\\")
+        p.expect("Detach")
+        p.key("ctrl+d")
         p.exit()
 
 def check_missing(tmp,env,path,root):
@@ -83,11 +84,10 @@ def check_missing(tmp,env,path,root):
                 assert b"Emulator unavailable" in error and b"npm run core" in error
                 assert b"--candidate" not in error
                 assert b"\x1b[?1049h" not in p.output
-        with Terminal(env,name=name,checkout=folder) as p:
-            p.wait("Cannot start game")
-            p.press("esc",.5)
-            p.wait("Select console")
-            p.press("q")
+        with Player(env,name=name,checkout=folder) as p:
+            p.expect("Cannot start game")
+            p.step("esc","▸ Select console")
+            p.key("q")
             p.exit()
     assert files(root)==before
     print("Missing bridge · passive CLI, explicit errors, automatic repair guidance, unchanged files")
@@ -101,35 +101,26 @@ def failed_switch(tmp,name):
         import {writeFileSync} from 'node:fs'
         writeFileSync(process.argv[1],testRom())""",env,a)
     digest=hashlib.sha256(a.read_bytes()).hexdigest()
-    with Terminal(env,[a.name],name=name,size=(120,36)) as p:
-        p.wait("Detach")
+    with Player(env,[a.name],name=name,size=(120,36)) as p:
+        p.expect("Detach")
+        def fail_return():
+            p.step("esc","▸ Resume","Save & return home")
+            p.step("down","▸ Save & return home")
+            marker.write_text("stage")
+            p.step("enter","Saving failed","▸ Retry")
+            assert not marker.exists()
+
         # First fault: Return to play at 1× keeps the live owner and unbound wake works.
-        p.press("esc")
-        p.wait("Save & return home")
-        p.press("down")
-        marker.write_text("stage")
-        p.press("enter")
-        p.wait("Saving failed")
-        assert not marker.exists()
-        p.press("down")
-        p.press("down")
-        p.press("enter")
-        p.wait("Save & return home")
-        p.press("esc")
-        p.wait("Press a key")
-        p.press("j")  # An unbound key must wake the runner.
-        p.wait("Detach")
+        fail_return()
+        p.step("down","▸ Save a copy")
+        p.step("down","▸ Return to play at 1×")
+        p.step("enter","Save & return home")
+        p.step("esc","Press a key")
+        p.step("j","Detach",gone="Press a key")  # An unbound key must wake the runner.
         # Second fault: Retry durably saves, clears auto-launch target, and returns Home.
-        p.press("esc")
-        p.wait("Save & return home")
-        p.press("down")
-        marker.write_text("stage")
-        p.press("enter")
-        p.wait("Saving failed")
-        assert not marker.exists()
-        p.press("enter")
-        p.wait("Select console")
-        p.press("q")
+        fail_return()
+        p.step("enter","▸ Select console")
+        p.key("q")
         p.exit()
     assert record(Path(env["TAMES_HOME"])/"games"/"gba"/digest)["frameNumber"] > 0
     catalog=json.loads((Path(env["TAMES_HOME"])/"library.json").read_bytes())["record"]
@@ -145,27 +136,22 @@ def check(tmp):
          writeFileSync(process.argv[1],testRom())""",env,path)
     digest=hashlib.sha256(path.read_bytes()).hexdigest()
     folder=root/"games"/"gba"/digest
-    with Terminal(env,[path.name],name="termgba",size=(120,36)) as p:
-        p.wait("Detach")
+    with Player(env,[path.name],name="termgba",size=(120,36)) as p:
+        p.expect("Detach")
         for name in ("tames","termgba"):
             entries=inspect(env,name)
             assert len(entries)==1 and entries[0]["id"]=="gba:"+digest[:8] and entries[0]["played"]
-        p.press("esc")
-        p.wait("Save slots")
-        p.press("down")
-        p.press("down")
-        p.press("down")
-        p.press("enter")
-        p.wait("Automatic progress")
-        p.press("enter")
-        p.wait("Name slot")
-        p.send(b"\x1b[200~Pier\x1b[201~")
-        p.press("enter",.45)
-        p.wait("Pier")
-        p.press("esc")
-        p.press("esc")
-        p.wait("Resumed")
-        p.press("m",.35)
+        p.step("esc","▸ Resume","Save slots")
+        p.step("down","▸ Save & return home")
+        p.step("down","▸ Save & detach")
+        p.step("down","▸ Save slots")
+        p.step("enter","Automatic progress","▸ Slot 1 Empty")
+        p.step("enter","Name slot 1")
+        p.paste("Pier")
+        p.step("enter","▸ Slot 1 · Pier Saved")
+        p.step("esc","▸ Resume","Save slots")
+        p.step("esc","Resumed")
+        p.step("m","Muted")
         p.key("ctrl+d")
         p.exit()
     saved=record(folder)
@@ -179,17 +165,17 @@ def check(tmp):
     assert {k:v for k,v in files(root).items() if not k.startswith("demos/")}==personal
     assert record(root/"demos"/"stripe-v2"/"games"/"gba"/digest)["build"]["abi"]==4
     assert (root/"demos"/"preview"/"preview.json").is_file()
-    with Terminal(env,["--resume-paused"],name="tames") as p:
-        p.wait("Press a key")
-        p.press("ctrl+d")
+    with Player(env,["--resume-paused"],name="tames") as p:
+        p.expect("Press a key")
+        p.key("ctrl+d")
         p.exit()
     current=record(folder)
     for key in ("activeMs","frameNumber"):
         assert current[key]==saved[key]
     assert current["payloads"]["frame"]["hash"]==saved["payloads"]["frame"]["hash"]
-    with Terminal(env,["resume",entries[0]["id"]],name="termgba") as p:
-        p.wait("Detach")
-        p.press("ctrl+d")
+    with Player(env,["resume",entries[0]["id"]],name="termgba") as p:
+        p.expect("Detach")
+        p.key("ctrl+d")
         p.exit()
     print("Both commands · active diagnostics, Pause, slot, mute, demo isolation, exact resume")
     check_missing(tmp,env,path,root)
@@ -203,90 +189,72 @@ def menus(tmp):
          import {writeFileSync} from 'node:fs'
          writeFileSync(process.argv[1],testRom())""",env,path)
     def launch(name,*args):
-        return Terminal(env,args,name=name,size=(120,36))
-    def screen(p, title):
-        captured = p.wait(title)
-        p.settle(.12)
-        visible = text(captured + p.output)
+        return Player(env,args,name=name,size=(120,36))
+    def screen(p, *labels, key=None):
+        lines = p.step(key,*labels) if key else p.expect(*labels)
+        visible = ''.join(''.join(lines).split()).lower()
         for label in ('Checksetup','Reloadsettings','Devicepicker','MacAudio','Focus tracking','Kitty','Sixel'):
-            assert label.lower().replace(' ','') not in visible.lower(), (title,label)
-        return visible
+            assert label.lower().replace(' ','') not in visible, (labels,label)
     with launch('tames') as p:
-        screen(p,'Select console')
-        p.press('down')
-        p.press('enter')
-        settings = screen(p,'Menu audio')
-        assert 'Controls' in settings
-        p.press('esc')
-        screen(p,'Select console')
-        p.press('enter')
-        screen(p,'Game Boy Advance')
-        p.output.clear()
+        screen(p,'▸ Select console')
+        p.step('down','▸ Settings')
+        screen(p,'Menu audio','Controls',key='enter')
+        screen(p,'▸ Select console',key='esc')
+        screen(p,'▸ Game Boy Advance',key='enter')
         p.resize(40,18)  # Force the disabled notice onto two lines.
         # OpenTUI can repaint the previous list before the resize probe.
         # Only the menu painted after that probe owns navigation keys.
         p.wait(b'\x1b[?1004$p')
-        p.wait('1 / 17')
-        p.press('end')
-        p.wait('Wii')
-        p.press('enter')
-        p.wait('Wii is coming soon. Choose another console.')
+        p.expect('1 / 17','▸ Game Boy Advance')
+        p.step('end','▸ Wii','17 / 17')
+        p.step('enter','Wii is coming soon. Choose another console.')
         p.resize(64,20)
         p.wait(b'\x1b[?1004$p')
-        screen(p,'17 / 17')
-        p.output.clear()
+        screen(p,'17 / 17','▸ Wii')
         p.send(b'\x1b[57356;1:1u\x1b[57356;1:3u')  # Kitty Home press and release.
-        screen(p,'Game Boy Advance')
-        p.press('enter')
-        screen(p,'Add game')
-        p.press('esc')
-        screen(p,'Select console')
-        p.press('esc')
-        screen(p,'Settings')
-        p.press('q')
+        screen(p,'▸ Game Boy Advance','1 / 17')
+        screen(p,'▸ + Add game',key='enter')
+        screen(p,'Select console','▸ Game Boy Advance',key='esc')
+        screen(p,'Settings','▸ Select console',key='esc')
+        p.key('q')
         p.exit()
     assert not any((root/'games'/'gba').iterdir())
     with launch('termgba',path.name) as p:
-        p.wait('Detach')
-        p.press('esc')
-        paused = screen(p,'Save slots')
-        for label in ('Resume', 'Save&returnhome', 'Save&detach', 'Restart…', 'Settings', 'Ctrl+D'):
-            assert label in paused, (label, paused[-300:])
-        p.press('/')
-        p.press('h')
-        p.press('ctrl+d')
+        p.expect('Detach')
+        screen(p,'▸ Resume', 'Save & return home', 'Save & detach', 'Save slots',
+               'Restart…', 'Settings', 'Ctrl+D', key='esc')
+        p.step('/','Esc Close search')
+        p.step('h','h|')
+        p.key('ctrl+d')
+        p.settle(.15)  # Detach must stay inactive while the search field owns input.
         p.send(b'\x1b[200~settings\x1b[201~')
-        p.wait('No matching actions')
-        p.press('esc')
-        p.wait('Save slots')
-        p.press('esc')
-        p.wait('Resumed')
-        p.press('ctrl+d')
+        p.expect('hsettings|','No matching actions')
+        p.step('esc','Save slots',gone='Close search')
+        p.step('esc','Resumed')
+        p.key('ctrl+d')
         p.exit()
     def catalog():
         return json.loads((root/'library.json').read_bytes())['record']
     assert catalog()['target']
     with launch('tames') as p:
-        p.wait('Detach')
-        p.press('menu')
-        screen(p,'Save slots')
-        p.press('h')
-        screen(p,'Select console')
+        p.expect('Detach')
+        screen(p,'▸ Resume','Save slots',key='menu')
+        screen(p,'▸ Select console',key='h')
         assert catalog()['target'] is None
-        p.press('q')
+        p.key('q')
         p.exit()
     with launch('tames',path.name) as p:
-        p.wait('Detach')
+        p.expect('Detach')
         target = catalog()['target']
         assert target
         p.resize(11,4)
-        p.settle(.4)
+        p.expect('Enlarge')
         p.send(b'\x1b[100;5:1u\x1b[100;5:2u\x1b[100;5:3u')
         p.exit()
         assert catalog()['target'] == target
     with launch('termgba') as p:
-        p.wait('Detach')
-        p.press('cmd+d')
+        p.expect('Detach')
+        p.key('cmd+d')
         p.exit()
     # Only this simulated profile can exercise leaving without checkpoint support.
     memory_home=home/'Memory only'
@@ -296,24 +264,22 @@ def menus(tmp):
     env.update(TERMGBA_HOME=str(root),NODE_NO_WARNINGS='1')
     args=['--experimental-ffi','tests/fixtures/menus.mjs','memory']
     for shortcut in ('h','ctrl+d'):
-        with Terminal(env,args,executable='node',size=(120,36)) as p:
-            p.wait('Leave')
-            p.press('esc')
-            screen(p,'Leave without saving')
+        with Player(env,args,executable='node',size=(120,36)) as p:
+            p.expect('Leave')
+            screen(p,'▸ Resume','Leave without saving',key='esc')
             memory = next((root/'games'/'simulated').glob('*/session.lock')).with_name('memory.srm')
             memory.write_bytes(b'prior')
             for blocked in (True,False):
-                p.press(shortcut)
-                screen(p,'Cancel')
-                p.press('down')
-                p.press('enter')
+                screen(p,'▸ Cancel','Leave without saving?',key=shortcut)
+                p.step('down','▸ Leave without saving')
+                p.key('enter')
                 if blocked:
                     screen(p,'Cartridge save failed')
                     assert memory.read_bytes() == b'prior'
                     memory.unlink()
             if shortcut == 'h':
                 screen(p,'Select console')
-                p.press('q')
+                p.key('q')
             p.exit()
             assert len(memory.read_bytes()) == 1
     print('Menus, Pause search, Home, 11 x 4 detach, forwarded Command+D and cartridge retry verified')

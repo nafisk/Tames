@@ -1,5 +1,5 @@
 """Exercise a snapshot-free game, return Home, resume and locate a missing game."""
-from candidate import Terminal, command, environment, ROOT, text
+from candidate import Player, Terminal, command, environment, ROOT
 from pathlib import Path
 import json
 import os
@@ -46,18 +46,18 @@ def check_entries(home):
             assert os.readlink(exe)=="../../terminal.mjs"
         args=["--",path.name]
         trace.write_text("")
-        with Terminal(env,args,executable=exe,checkout=home) as p:
-            p.wait("Detach")
-            p.press("ctrl+d")
+        with Player(env,args,executable=exe,checkout=home) as p:
+            p.expect("Detach")
+            p.key("ctrl+d")
             p.exit()
         rows=[json.loads(line) for line in trace.read_text().splitlines()]
         assert [p.child.pid,writer,"controller",exe,*args] in rows
         assert any(row[1:]==[str(ROOT/"src/runtime/runner-entry.mjs"),"runner"] for row in rows)
 
     trace.write_text("")
-    with Terminal(env,["--menu"],executable=command("tames"),checkout=home) as p:
-        p.wait("Select console")
-        p.press("q")
+    with Player(env,["--menu"],executable=command("tames"),checkout=home) as p:
+        p.expect("▸ Select console")
+        p.key("q")
         p.exit()
     rows=[json.loads(line) for line in trace.read_text().splitlines()]
     assert [p.child.pid,writer,"controller",command("tames"),"--menu"] in rows
@@ -79,7 +79,9 @@ def check(home):
     env=environment(home)
     # Replay the same inputs as the memory sink through a real PTY. Node
     # asserts frame, stereo, identity, input log and save memory equality.
-    with Terminal(env,["--experimental-ffi","tests/app/host.test.mjs"],
+    # Keep stdout on this PTY. The serial suite covers the other host tests.
+    with Terminal(env,["--experimental-ffi","--test-name-pattern=^OpenTUI and memory replay",
+                       "tests/app/host.test.mjs"],
                   executable="node",graphics=False,size=(100,32)) as replay:
         replay.wait("Leave without saving",timeout=20)
         replay.wait("pictures",timeout=20)
@@ -101,77 +103,50 @@ def check(home):
         if ((await result.runner.close()).code!==0) throw Error('Could not seed GBA save.')
     """,path],env=env,cwd=ROOT,check=True)
 
-    def wait_for_missing(p):
-        # The async preview replaces Resume with Locate. OpenTUI can
-        # reuse the final "e" instead of sending it a second time.
-        page = text(p.wait("Locat"))
-        assert "Bridge" in page and ("Locate" in page or "Resume" in page), page[-160:]
-
     def session(graphics=False):
-        return Terminal(env,["--experimental-ffi","--input-type=module","-e",entry],
-                        executable="node",graphics=graphics,size=(120,36))
+        return Player(env,["--experimental-ffi","--input-type=module","-e",entry],
+                      executable="node",graphics=graphics,size=(120,36))
+
+    def return_home(p):
+        p.step("down","▸ Return home")
+        p.step("enter","Leave without saving?","▸ Cancel")
+        p.step("down","▸ Leave without saving")
+        p.step("enter","Select console","Settings")
+        p.step("enter","▸ Game Boy Advance")
 
     with session(graphics=True) as p:
-        p.wait("Leave")
-        p.press("ctrl+d")
-        p.wait("Leave without saving?")
-        p.press("enter")
-        p.wait("checkpoints")
-        p.press("down")
-        p.press("enter")
-        p.wait("Leave without saving?")
-        p.press("esc")
-        p.wait("checkpoints")
-        p.press("down")
-        p.press("enter")
-        p.wait("Leave without saving?")
-        p.press("down")
-        p.press("enter")
-        p.wait("Select console")
-        p.press("enter")
-        p.wait("Game Boy Advance")
-        p.press("enter")
-        # The provisional row also says Resume. Only a verified saved
-        # preview includes the played time alongside the picture.
-        page = text(p.wait("Played"))
-        assert "Bridge" in page and "Resume" in page, page[-200:]
-        p.press("enter")
-        p.wait("Detach")
-        p.press("ctrl+d")
+        p.expect("Leave")
+        p.step("ctrl+d","Leave without saving?","▸ Cancel")
+        p.step("enter","checkpoints","▸ Resume")
+        p.step("down","▸ Return home")
+        p.step("enter","Leave without saving?","▸ Cancel")
+        p.step("esc","checkpoints","▸ Resume")
+        return_home(p)
+        # Only a verified saved preview includes the played time.
+        p.step("enter","▸ Bridge Resume","Played")
+        p.step("enter","Detach")
+        p.key("ctrl+d")
         p.exit()
     with session() as p:
-        p.wait("Leave")
-        p.press("esc")
-        p.wait("checkpoints")
+        p.expect("Leave")
+        p.step("esc","checkpoints","▸ Resume")
         missing=path.with_suffix(".moved")
         path.rename(missing)
-        p.press("down")
-        p.press("enter")
-        p.wait("Leave without saving?")
-        p.press("down")
-        p.press("enter")
-        p.wait("Select console")
-        p.press("enter")
-        p.wait("Game Boy Advance")
-        p.press("enter")
-        wait_for_missing(p)
-        p.press("enter")
-        p.wait("Choose the original file")
-        p.press("esc")
-        wait_for_missing(p)
-        p.press("esc")
-        p.wait("Select console")
-        p.press("esc")
-        p.wait("Settings")
-        p.press("q")
+        return_home(p)
+        # Replay the incremental paint. Locate can reuse the final e of Resume.
+        p.step("enter","▸ Bridge Locate","Enter Locate")
+        p.step("enter","Choose the original file")
+        p.step("esc","▸ Bridge Locate","Enter Locate")
+        p.step("esc","Select console","▸ Game Boy Advance")
+        p.step("esc","Settings")
+        p.key("q")
         p.exit()
         missing.rename(path)
     with session() as p:
-        p.wait("Leave")
-        p.press("ctrl+d")
-        p.wait("Leave without saving?")
-        p.press("down")
-        p.press("enter")
+        p.expect("Leave")
+        p.step("ctrl+d","Leave without saving?","▸ Cancel")
+        p.step("down","▸ Leave without saving")
+        p.key("enter")
         p.exit()
     print("OpenTUI · cancel, confirmed return-home, GBA resume, missing Locate, confirmed exit")
 

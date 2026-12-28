@@ -17,6 +17,8 @@ import time
 import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
+replay = run_path(str(ROOT / 'tests/fixtures/settings-pty.py'))
+TTY_PART = replay['TTY_PART']
 QUERY = re.compile(rb"\x1b_G(?=[^\x1b]*a=q)[^\x1b]*?i=(\d+)[^\x1b]*\x1b\\|\x1b\[(14t|\?u|\?1004\$p|\?1004h|c)")
 CONTROL = re.compile(rb"\x1b[_P\]][^\x1b]*\x1b\\|\x1b\[[0-?]*[ -/]*[@-~]")
 
@@ -257,24 +259,46 @@ class Terminal:
 
     def wait(self, expected, timeout=8):
         end = time.monotonic()+timeout
-        while time.monotonic()<end:
-            self.read()
-            if (expected in self.output if isinstance(expected,bytes) else
-                    expected.replace(" ","") in text(self.output)):
-                data = bytes(self.output)
-                self.output.clear()
+        # Keep the raw offset even for labels split by cursor and style changes.
+        offset = 0
+        visible = bytearray()
+        if isinstance(expected, str):
+            label = expected.replace(" ", "").encode()
+        while True:
+            if isinstance(expected, bytes):
+                start = self.output.find(expected)
+                offset = start + len(expected) if start >= 0 else 0
+                found = start >= 0
+            else:
+                found = False
+                while part := TTY_PART.match(self.output, offset):
+                    offset = part.end()
+                    token = part[0]
+                    if not token.startswith(b"\x1b") and not token.decode().isspace():
+                        visible.extend(token)
+                        if visible.endswith(label):
+                            found = True
+                            break
+            if found:
+                data = bytes(self.output[:offset])
+                del self.output[:offset]
                 return data
-            if self.child.poll() is not None:
+            remaining = end - time.monotonic()
+            if remaining <= 0:
                 break
+            if self.child.poll() is not None and not select.select([self.master],[],[],0)[0]:
+                break
+            self.read(min(.05, remaining))
         errors = self.errors()[-250:] if self.child.poll() is not None else b""
         raise AssertionError((expected,self.child.poll(),text(self.output)[-240:],errors))
 
     def settle(self, seconds=.10):
         end = time.monotonic()+seconds
-        while time.monotonic()<end:
-            self.read(.01)
+        while (remaining := end-time.monotonic()) > 0:
+            self.read(min(.01,remaining))
 
-    def press(self,key,seconds=.15):
+    def press(self,key,seconds=0):
+        # Raw callers can match a label mid-paint, before input is enabled.
         self.settle(.06)
         self.output.clear()
         self.key(key)
@@ -307,42 +331,52 @@ class Terminal:
 
 class Player(Terminal):
     """Read the current screen, including incremental menu paints."""
-    def __init__(self, env, args=(), **options):
-        replay = run_path(str(ROOT / 'tests/fixtures/settings-pty.py'))
-        self.token = replay['TTY_PART']
-        super().__init__(env, args, **options)
-        self.screen = replay['Screen'](self.cols, self.rows)
+    def resize(self, cols, rows, notify=True):
+        super().resize(cols, rows, notify)
+        self.screen = replay['Screen'](cols, rows)
         self.screen.touched = set()
         self.screen.clears = self.screen.switches = 0
 
-    def expect(self, *labels, gone=None):
-        # Replay complete tokens only. A previous repaint must not satisfy a new action.
-        end = time.monotonic() + 8
-        while time.monotonic() < end:
-            self.read()
-            offset = 0
-            while part := self.token.match(self.output, offset):
-                self.screen.apply(part[0])
-                offset = part.end()
-            del self.output[:offset]
-            lines = [' '.join(line.split()) for line in self.screen.lines()]
+    def lines(self):
+        offset = 0
+        while part := TTY_PART.match(self.output, offset):
+            self.screen.apply(part[0])
+            offset = part.end()
+        del self.output[:offset]
+        return [' '.join(line.split()) for line in self.screen.lines()]
+
+    def expect(self, *labels, gone=None, before=None, timeout=8):
+        end = time.monotonic() + timeout
+        while True:
+            lines = self.lines()
             visible = ' '.join(filter(None, lines))
-            if not self.screen.synced and all(label in visible for label in labels) and (
-                    not gone or gone not in visible):
+            if not self.screen.synced and lines != before and all(
+                    any(label in line for line in lines) if label.startswith('▸ ') else label in visible
+                    for label in labels) and (not gone or gone not in visible):
                 assert 'Check setup' not in visible and 'Reload settings' not in visible, lines
-                self.settle(.06)  # Let the controller receive the paint acknowledgement.
+                # The controller receives the paint receipt on private IPC after the
+                # terminal write. Immediate input can still be rejected in that gap.
+                self.settle(.06)
                 return lines
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                raise AssertionError((labels, gone, visible))
             if self.child.poll() is not None:
                 raise AssertionError((labels, visible, self.errors()[-400:]))
-        raise AssertionError((labels, gone, visible))
+            self.read(min(.05, remaining))
 
-    def step(self, key, *labels, gone=None):
+    def step(self, key, *labels, gone=None, timeout=8):
+        self.read(0)
+        before = self.lines()
+        if key in ('up','down','end') and gone is None and any(label.startswith('▸ ') for label in labels):
+            gone = next((line for line in before if line.startswith('▸ ')), None)
         self.key(key)
-        return self.expect(*labels, gone=gone)
+        return self.expect(*labels, gone=gone, before=before, timeout=timeout)
 
     def paste(self, value):
+        before = self.lines()
         self.send(b'\x1b[200~' + value.encode() + b'\x1b[201~')
-        self.expect(value + '|')
+        self.expect(value + '|', before=before)
 
     def focus(self, label):
         lines = self.expect('▸ ', label)
@@ -365,3 +399,27 @@ class Player(Terminal):
         self.focus('Quit')
         self.key('enter')
         self.exit()
+
+
+if __name__ == '__main__':
+    import sys
+    import tempfile
+    from unittest import TestCase
+
+    with tempfile.TemporaryDirectory() as home, Player(
+            environment(home), ['-c', 'input()'], executable=sys.executable) as p:
+        # Force a split escape and two markers in the same read.
+        p.output.extend(b'First\x1b[3')
+        os.write(p.slave, b'1m row\x1b[0mSecond')
+        assert p.wait('First row') == b'First\x1b[31m row'
+        assert p.wait(b'\x1b[0m') == b'\x1b[0m'
+        assert p.wait('Second') == b'Second'
+
+        p.output.extend('▸ First\r\n  Second'.encode())
+        p.expect('▸ First')
+        for label in ('▸ First', '▸ Second'):
+            with TestCase().assertRaises(AssertionError):
+                p.step('down', label, timeout=.03)
+        p.output.extend(b'\x1b[1;1H \x1b[2;1H\xe2')
+        os.write(p.slave, b'\x96\xb8')
+        p.expect('▸ Second', timeout=1)
