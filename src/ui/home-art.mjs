@@ -463,29 +463,73 @@ function logo(){
   return canvas
 }
 
-function subtitleArt(){
-  // Seven-pixel lettering with the same stepped shadow as the Tames wordmark.
-  const glyphs={
-    G:[15,16,16,23,17,17,15], T:[31,4,4,4,4,4,4],
-    a:[0,0,14,1,15,17,15],e:[0,0,14,17,31,16,15],
-    f:[3,4,15,4,4,4,4],i:[1,0,1,1,1,1,1],l:[2,2,2,2,2,2,3],
-    m:[0,0,26,21,21,21,21],n:[0,0,30,17,17,17,17],
-    o:[0,0,14,17,17,17,14],r:[0,0,11,12,8,8,8],
-    s:[0,0,15,16,14,1,30],u:[0,0,17,17,17,17,15],
-    y:[0,0,17,17,17,17,15,1,14]
+// Seven-pixel type shared by the tagline and the large Home controls.
+const glyphs={
+  G:[15,16,16,23,17,17,15], T:[31,4,4,4,4,4,4],
+  a:[0,0,14,1,15,17,15],e:[0,0,14,17,31,16,15],
+  f:[3,4,15,4,4,4,4],i:[1,0,1,1,1,1,1],l:[2,2,2,2,2,2,3],
+  m:[0,0,26,21,21,21,21],n:[0,0,30,17,17,17,17],
+  o:[0,0,14,17,17,17,14],r:[0,0,11,12,8,8,8],
+  s:[0,0,15,16,14,1,30],u:[0,0,17,17,17,17,15],
+  y:[0,0,17,17,17,17,15,1,14],
+  S:[15,16,16,14,1,1,30], Q:[14,17,17,17,21,18,13],
+  E:[31,16,16,30,16,16,31], M:[17,27,21,21,17,17,17],
+  O:[14,17,17,17,17,17,14], R:[30,17,17,30,20,18,17],
+  b:[16,16,30,17,17,17,30],c:[0,0,15,16,16,16,15],
+  g:[0,0,15,17,17,17,15,1,14],h:[16,16,30,17,17,17,17],
+  p:[0,0,30,17,17,17,30,16,16],t:[4,4,15,4,4,4,3],
+  v:[0,0,17,17,17,10,4], w:[0,0,17,17,21,21,10],
+  '▸':[0,8,12,14,12,8,0], '·':[0,0,0,1,0,0,0],
+  '↑':[4,14,21,4,4,4,4], '↓':[4,4,4,4,21,14,4], '/':[1,1,2,4,8,16,16]
+}
+
+function lettering(text, draw) {
+  let x = 0
+  for (const ch of text) {
+    if (ch === ' ') { x += 4; continue }
+    const rows = glyphs[ch]
+    if (!rows) return Infinity
+    const width = Math.max(...rows).toString(2).length
+    if (draw) rows.forEach((bits, y) => {
+      for (let j = 0; j < width; j++)
+        if (bits & (1 << (width - 1 - j))) draw(x + j, y)
+    })
+    x += width + 1
   }
+  return x
+}
+
+// Use whole device pixels per stroke. Leave the terminal row intact if the
+// text is unknown or the measured cells cannot fit a larger face.
+export function homeLine(runs, {width, height}, footer) {
+  const parts = runs.map(({text, tone}) => ({text:text.trim(), tone})).filter(r => r.text)
+  const active = parts[0]?.tone === 'pill'
+  const span = parts.reduce((sum, part) => sum + lettering(part.text) + 4, -4)
+  const scale = Math.floor(Math.min(height / (footer ? 18 : 13), width / (footer ? Math.max(225, span) : 104)))
+  if (scale < 2 || !parts.length || !Number.isFinite(span) || !footer && span > 90) return
+  const {canvas, rect} = drawing(width, height)
+  const start = Math.floor((width - 104 * scale) / 2)
+  if (active) rect(start, Math.floor((height - 13 * scale) / 2), 104 * scale, 13 * scale, '#ffbf6b')
+  let x = footer ? Math.floor((width - span * scale) / 2) : start + (active ? 5 : 14) * scale
+  const top = Math.floor((height - 8 * scale) / 2)
+  for (const part of parts) {
+    const ink = active ? BG : part.tone === 'hint' ? '#a3b5c1' : part.tone === 'muted' ? '#778b9b' : '#fff6e5'
+    const advance = lettering(part.text, (dx, dy) => rect(x + dx * scale, top + dy * scale, scale, scale, ink))
+    x += (advance + 4) * scale
+  }
+  return {...canvas, id:JSON.stringify(['home', footer, parts])}
+}
+
+function subtitleArt(){
   const temp = drawing(140,10)
   let x=0, inTerminal=false
   for(const ch of 'Games for your Terminal'){
     if(ch===' '){x+=4;continue}
     if(ch==='T') inTerminal=true
-    const rows=glyphs[ch]
-    const width=Math.max(...rows).toString(2).length
-    for(const shift of [1,0])rows.forEach((v,y)=>{
-      for(let col=0;col<width;col++)if(v&(1<<(width-1-col)))
-        temp.rect(x+col,y+shift,1,1,shift?'#564944':inTerminal?'#ffc269':'#fff0cb')
+    for(const shift of [1,0]) lettering(ch,(dx,dy)=>{
+      temp.rect(x+dx,dy+shift,1,1,shift?'#564944':inTerminal?'#ffc269':'#fff0cb')
     })
-    x+=width+1
+    x+=lettering(ch)
   }
   temp.rect(x+1,6,5,1,'#86ebca')
   const out = drawing(x+6,10)

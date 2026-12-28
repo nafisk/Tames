@@ -10,11 +10,13 @@ export function compactHome(model, surface) {
   const room = rows - notes.length - 1
   const roomy = !notes.length && columns >= 94 && rows >= 22
   const graphics = roomy && model.aside?.art === 'home' && model.color !== false
-  // Scale the pixel banner from 36x7 at 94x22 up to 72x14 in large panes.
+  // Extend the lockup past its usual 72 × 14 only when both axes have room.
+  const limit = surface.protocol === 'kitty'
+    ? Math.max(14, Math.min(21, Math.floor(columns / 14), Math.floor(rows / 4))) : 14
   const bannerH = graphics
-    ? Math.max(7, Math.min(14, Math.floor(Math.min(72, Math.floor(columns * 0.48)) * 7 / 36), Math.floor(rows * 0.28)))
+    ? Math.max(7, Math.min(limit, Math.floor(columns * 0.48 * 7 / 36), Math.floor(rows * 0.28)))
     : 0
-  const bannerW = graphics ? Math.min(72, Math.round(bannerH * 36 / 7)) : 0
+  const bannerW = Math.round(bannerH * 36 / 7)
   const usable = Math.min(columns - 2, Math.max(54, bannerW))
   // Never split the wordmark from its subtitle. Give focus and Esc priority.
   const header = graphics ? bannerH : room >= 3 && width(subtitle) <= usable ? 2 : 0
@@ -23,7 +25,7 @@ export function compactHome(model, surface) {
   const maxList = rows - 1 - before - gap
   let {top, count, stride, itemsSpan} = listWindow(model, surface, maxList)
   if (roomy && count === items.length && count > 1 && stride === 2 && rows >= 34 && (count - 1) * 3 + 1 <= maxList) {
-    stride = 3
+    stride = Math.max(3, Math.ceil(bannerH / 5))
     itemsSpan = (count - 1) * stride + 1
   }
   const y = Math.max(0, Math.floor((rows - before - itemsSpan - gap - 1) / 2))
@@ -47,6 +49,14 @@ export function compactHome(model, surface) {
     ? Math.min(usable, Math.max(labelW + 10, graphics ? Math.round(bannerW * 0.5) : 32))
     : Math.min(usable, 2 + labelW)
   const left = center(size)
+  // Reserve extra space for the controls at larger zooms. The original
+  // rows remain available when a terminal cannot fit the graphics.
+  const lettering = graphics && surface.protocol === 'kitty' && bannerH >= 12 && stride >= 3 ? [] : null
+  function largeText(row, footer = false) {
+    if (!lettering) return
+    const width = footer ? Math.max(64, bannerW) : Math.ceil(bannerW * 0.62)
+    lettering.push({row, footer, left:center(width), top:row - Math.floor(stride / 2), width, height:stride})
+  }
   for (let i = top; i < top + count; i++) {
     const row = first + (i - top) * stride
     const {id, label} = items[i]
@@ -58,10 +68,13 @@ export function compactHome(model, surface) {
       if (i === selected) put(left, row, '▸', 'selected')
       put(left + 2, row, text, i === selected ? 'selected' : 'text', size - 2)
     }
+    largeText(row)
   }
-  renderFooter(put, width, center(usable), first + itemsSpan + gap, usable, model)
+  const footer = first + itemsSpan + gap
+  renderFooter(put, width, center(usable), footer, usable, model)
+  largeText(footer, true)
   const selectedRow = first + (selected - top) * stride
-  return finish({wide:graphics, accepts:true, top, count, selected, selectedRow, left, first, stride, art})
+  return finish({wide:graphics, accepts:true, top, count, selected, selectedRow, left, first, stride, art, lettering})
 }
 
 // Compact panes draw the wordmark as terminal cells.
