@@ -33,6 +33,27 @@ import {checkpointIndex, initializeIndexV2, publishIndexV2} from '../../src/data
 import {testRegistry} from '../fixtures/console.mjs'
 import {savedMoment} from '../fixtures/records.mjs'
 
+test('the screen printer keeps unrelated diagnostics and user warning listeners', () => {
+  const preload = new URL('../../terminal.mjs?screen',import.meta.url).href
+  const probe = `
+    process.on('warning', warning => console.log(warning.message))
+    await import('node:ffi')
+    process.emitWarning('other experiment','ExperimentalWarning')
+    process.emitWarning('unrelated diagnostic')
+    console.error('startup failure')
+    process.exitCode = 7
+  `
+  const {status,stdout,stderr} = spawnSync(process.execPath,
+    ['--experimental-ffi','--import',preload,'--input-type=module','-e',probe],
+    {encoding:'utf8',env:{PATH:process.env.PATH}})
+  assert.equal(status,7)
+  assert.match(stdout,/FFI is an experimental feature/)
+  assert.doesNotMatch(stderr,/ExperimentalWarning: FFI/)
+  assert.match(stderr,/ExperimentalWarning: other experiment/)
+  assert.match(stderr,/Warning: unrelated diagnostic/)
+  assert.match(stderr,/startup failure/)
+})
+
 const flags = {}
 for (const name of ['tames', 'termgba']) {
   test(name + ' resolves every entry route before touching a service', () => {

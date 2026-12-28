@@ -137,7 +137,7 @@ class Terminal:
     echo_focus = False
 
     def __init__(self, env, args=(), name="tames", size=(80,24), graphics=True, releases=True, checkout=ROOT,
-                 executable=None,cell=(8,16),cwd=None):
+                 executable=None,cell=(8,16),cwd=None,shared_stderr=False):
         self.master,self.slave = pty.openpty()
         self.original = termios.tcgetattr(self.slave)
         self.pending,self.output = bytearray(),bytearray()
@@ -147,7 +147,8 @@ class Terminal:
         if cwd is None:
             cwd = checkout if executable else env["HOME"]
         self.child = subprocess.Popen([executable or checkout/".native"/"bin"/name, *args], cwd=cwd, env=env, stdin=self.slave,
-            stdout=self.slave, stderr=subprocess.PIPE, start_new_session=True)
+            stdout=self.slave, stderr=subprocess.STDOUT if shared_stderr else subprocess.PIPE,
+            start_new_session=True)
 
     def resize(self, cols, rows, notify=True):
         self.cols,self.rows = cols,rows
@@ -172,6 +173,9 @@ class Terminal:
         else:
             self.send({"up":b"\x1b[A","down":b"\x1b[B","left":b"\x1b[D","right":b"\x1b[C",
                        "enter":b"\r","esc":b"\x1b","menu":b"\x1bOP","end":b"\x1b[F"}.get(key,key.encode()))
+
+    def errors(self):
+        return self.child.stderr.read() if self.child.stderr else self.output
 
     def read(self, timeout=.05):
         if not select.select([self.master],[],[],timeout)[0]:
@@ -212,7 +216,7 @@ class Terminal:
                 return data
             if self.child.poll() is not None:
                 break
-        errors = self.child.stderr.read()[-250:] if self.child.poll() is not None else b""
+        errors = self.errors()[-250:] if self.child.poll() is not None else b""
         raise AssertionError((expected,self.child.poll(),text(self.output)[-240:],errors))
 
     def settle(self, seconds=.10):
@@ -230,7 +234,7 @@ class Terminal:
         end = time.monotonic()+6
         while self.child.poll() is None and time.monotonic()<end:
             self.read()
-        assert self.child.wait(timeout=1)==code, (self.child.returncode,self.child.stderr.read()[-300:])
+        assert self.child.wait(timeout=1)==code, (self.child.returncode,self.errors()[-300:])
         assert termios.tcgetattr(self.slave)==self.original, "raw terminal after exit"
         try:
             os.killpg(self.child.pid,0)
@@ -245,7 +249,8 @@ class Terminal:
         if self.child.poll() is None:
             os.killpg(self.child.pid,signal.SIGKILL)
             self.child.wait()
-        self.child.stderr.close()
+        if self.child.stderr:
+            self.child.stderr.close()
         os.close(self.master)
         os.close(self.slave)
 
@@ -278,7 +283,7 @@ class Player(Terminal):
                 self.settle(.06)  # Let the controller receive the paint acknowledgement.
                 return lines
             if self.child.poll() is not None:
-                raise AssertionError((labels, visible, self.child.stderr.read()[-400:]))
+                raise AssertionError((labels, visible, self.errors()[-400:]))
         raise AssertionError((labels, gone, visible))
 
     def step(self, key, *labels, gone=None):
