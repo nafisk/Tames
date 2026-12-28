@@ -2,7 +2,9 @@ import {StyledText, bold, bg, fg} from '@opentui/core'
 import {cellTools, clean} from './width.mjs'
 import {compactHome, homeLayout} from './home.mjs'
 import {consoleLayout} from './consoles.mjs'
+import {confirmGameLayout} from './confirm-game.mjs'
 import {menuLayout} from './menu.mjs'
+import {pauseLayout} from './pause.mjs'
 
 export {cellTools}
 
@@ -112,6 +114,8 @@ export function layout(model, {columns, rows, widthMethod, protocol}) {
   const surface = {columns, rows, width, wrap, put, putPill, putInput, finish, selected, total, protocol}
   if (model.mode === 'home') return model.shortcuts ? compactHome(model, surface) : homeLayout(model, surface)
   if (model.mode === 'deck') return consoleLayout(model, surface)
+  if (model.mode === 'confirm-game') return confirmGameLayout(model, surface)
+  if (model.mode === 'pause') return pauseLayout(model, surface)
   return menuLayout(model, surface)
 }
 

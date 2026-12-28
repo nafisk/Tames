@@ -250,7 +250,7 @@ def menus(tmp):
         p.wait('Detach')
         p.press('esc')
         paused = screen(p,'Save slots')
-        for label in ('Resume', 'Save&returnhome', 'Save&detach', 'Restart/Startfresh', 'Settings', 'Ctrl+D'):
+        for label in ('Resume', 'Save&returnhome', 'Save&detach', 'Restart…', 'Settings', 'Ctrl+D'):
             assert label in paused, (label, paused[-300:])
         p.press('/')
         p.press('h')

@@ -4,11 +4,18 @@ import {fitTitle, listWindow, previewPanel} from './library.mjs'
 
 function pickerLayout(model,surface) {
   const {columns,rows,width,put,putInput,finish,total,selected,wrap} = surface
-  const size = Math.min(72,columns-2), left = Math.floor((columns-size)/2)
+  const large = columns >= 120 && rows >= 32
+  const size = Math.min(large ? 96 : 72,columns-2), left = Math.floor((columns-size)/2)
   const types = model.extensions.join('  ')
   const room = size-width(types)-2
   const warning = wrap(clean(model.warning),size) ?? []
-  const capacity = rows-4-warning.length
+  const {full,short} = model.shortcuts
+  const split = width(full.map(p => p.key+' '+p.label).join(' · ')) > size && size >= 32
+  const hint = model.busy ? 'Reading…' : model.empty && !warning.length
+    ? 'No ' + model.extensions.join(' or ') + ' files here' : ''
+  const stride = large && total <= 12 ? 2 : 1
+  const overhead = 3 + Number(split) + warning.length + Number(!!hint)
+  const capacity = Math.floor((rows-overhead)/stride)
   if (room < 5 || capacity < 1) {
     put(left,1,'Enlarge','hint',size)
     renderFooter(put,width,left,rows-1,size,model)
@@ -17,23 +24,33 @@ function pickerLayout(model,surface) {
   const top = Math.max(model.itemOffset,selected-capacity+1,
     Math.min(model.top,selected,Math.max(0,total-capacity)))
   const count = Math.min(capacity,model.itemOffset+model.items.length-top)
-  const start = Math.max(0,Math.floor((rows-4-Math.max(count,1)-warning.length)/2))
+  const start = Math.max(0,Math.floor((rows-overhead-count*stride-1)/2))
   put(left,start,fitTitle(clean(model.directory || 'Add game'),room,width),'title',room)
   put(left+size-width(types),start,types,'quiet')
-  put(left,start+1,'›',model.listing ? 'quiet' : 'detail')
-  putInput(left+1,start+1,size-1,model.field,model.listing ? undefined : 'Path or cd <folder>')
+  if (model.places) put(left,start+1,'Places','detail')
+  else {
+    put(left,start+1,'›',model.listing ? 'quiet' : 'detail')
+    putInput(left+1,start+1,size-1,model.field,model.listing ? undefined : 'Path or cd <folder>')
+  }
   for (const [i,line] of warning.entries()) put(left,start+2+i,line,'error',size)
   const first = start+2+warning.length
   for (let i=0;i<count;i++) {
     const entry = model.items[top+i-model.itemOffset]
     const current = model.listing && selected === top+i
-    if (current) put(left,first+i,'▸','selected')
-    put(left+2,first+i,fitTitle(clean(entry.label),size-2,width),
+    const y = first+i*stride
+    if (current) put(left,y,'▸','selected')
+    put(left+2,y,fitTitle(clean(entry.label),size-2,width),
       current ? 'selected' : entry.id === 'folder' ? 'detail' : 'text',size-2)
   }
-  if (!count || model.busy) put(left,first+count,model.busy ? 'Reading…' : 'No matching files','quiet',size)
-  renderFooter(put,width,left,Math.min(rows-1,first+Math.max(count,1)+1),size,model)
-  return finish({accepts:true,top,count,selected,first,left,stride:1,selectedRow:first+selected-top})
+  let bottom = first+count*stride
+  if (hint) put(left,bottom++,hint,'quiet',size)
+  const footer = Math.min(rows-1-Number(split),bottom+1)
+  if (split) {
+    const cut = model.listing ? 2 : 3
+    renderFooter(put,width,left,footer,size,{shortcuts:{full:full.slice(0,cut),short:short.slice(0,-1)}})
+    renderFooter(put,width,left,footer+1,size,{shortcuts:{full:full.slice(cut),short:short.slice(-1)}})
+  } else renderFooter(put,width,left,footer,size,model)
+  return finish({accepts:true,top,count,selected,first,left,stride,selectedRow:first+(selected-top)*stride})
 }
 
 export function menuLayout(model, surface, footer) {
@@ -44,10 +61,11 @@ export function menuLayout(model, surface, footer) {
   const wide = Boolean(columns >= 96 && rows >= 22 && hasAside)
   const isForm = model.mode === 'form'
   const shortMenu = !wide && !isForm && items.length <= 6 && !model.field && !model.requireDescription
+  const large = model.shortcuts && columns >= 140 && rows >= 36
   const stageW = wide
-    ? Math.min(columns - 4, 100)
+    ? Math.min(columns - 4, large ? 124 : 100)
     : isForm ? Math.min(columns - 2, 56)
-    : shortMenu || model.catalog ? Math.min(columns - 2, columns >= 74 ? 50 : 46)
+    : shortMenu || model.catalog ? Math.min(columns - 2, large ? 64 : columns >= 74 ? 50 : 46)
     : Math.min(columns - 2, 72)
 
   const left = Math.floor((columns - stageW) / 2)
@@ -63,7 +81,7 @@ export function menuLayout(model, surface, footer) {
   const showSubtitle = Boolean(model.subtitle && rows >= 8 && !(kickerFits && clean(model.subtitle) === kr))
 
   const details = []
-  if (showSubtitle) details.push({text:model.subtitle, tone:'quiet'})
+  if (showSubtitle) details.push({text:model.pathSubtitle ? fitTitle(clean(model.subtitle),size,width) : model.subtitle, tone:'quiet'})
   if (model.description && !model.fixedNote && (rows >= 8 || model.requireDescription)) {
     const message = clean(model.description)
     const wrapped = wrap(message, size)
@@ -108,7 +126,7 @@ export function menuLayout(model, surface, footer) {
   // Compose stage height tightly around actual content (and preview when wide)
   const previewH = wide ? (model.aside.pairs?.length
     ? Math.min(18, model.aside.pairs.length * 2 - 1 + (model.aside.label ? 2 : 0))
-    : Math.min(rows - 7, 16)) : 0
+    : Math.min(rows - 7, large ? 24 : 16)) : 0
   const bodyH = wide ? Math.max(leftBlockH, previewH + (model.aside.label ? 2 : 0)) : leftBlockH
   const totalStageH = bodyH + footerGap + 1
   const stageTop = Math.max(rows >= 14 ? 1 : 0, Math.floor((rows - totalStageH) / 2))

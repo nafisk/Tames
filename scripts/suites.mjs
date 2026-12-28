@@ -61,6 +61,7 @@ const parallel = [
   'tests/data/directory.test.mjs',
   'tests/data/paths.test.mjs',
   'tests/ui/library.test.mjs',
+  'tests/ui/large-menu.test.mjs',
   'tests/data/storage/reset.test.mjs',
   'tests/ui/pause.test.mjs',
   'tests/terminal/view.test.mjs',

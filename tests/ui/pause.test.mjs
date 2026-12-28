@@ -39,14 +39,14 @@ function paused(snapshots = true) {
   return {focus, page, paint, tap, press, choose}
 }
 
-test('candidate Pause adds Start fresh and aligns three subdued badges without changing installed Pause', () => {
+test('candidate Pause aligns three subdued badges without changing installed Pause', () => {
   const {page, paint, press} = paused()
   assert.deepEqual(page.model.items, [
     {id:'resume', label:'Resume', action:'Esc'},
     {id:'return-home', label:'Save & return home', action:'H'},
     {id:'detach', label:'Save & detach', action:'Ctrl+D'},
     {id:'slots', label:'Save slots'},
-    {id:'restart', label:'Restart / Start fresh'},
+    {id:'restart', label:'Restart…'},
     {id:'settings', label:'Settings'}
   ])
   const screen = paint()
@@ -64,6 +64,50 @@ test('candidate Pause adds Start fresh and aligns three subdued badges without c
   assert.ok(installed.model.items.every(item => !item.action))
   for (const raw of ['h', '\x04', '\x1b[100;9u']) assert.equal(installed.handle({type:'ui', key:key(raw)}), undefined)
   assert.deepEqual(pauseMenu({snapshots:false}).model.items.map(item => item.id), ['resume','return-home-unsaved','leave'])
+})
+
+for (const size of [{columns:32, rows:12}, compact, {columns:80, rows:24}, {columns:209, rows:56}]) {
+  test('Pause centers the title, actions and footer without rendering the frozen frame at ' +
+    size.columns + ' × ' + size.rows, () => {
+    const frame = {id:17}
+    const page = candidatePauseMenu({frame, title:'Harbor', activeMs:3723000})
+    for (const [index, item] of page.model.items.entries()) {
+      const model = page.model
+      const screen = layout(model, {...size, protocol:'kitty'})
+      const lines = screen.plain.filter(Boolean)
+      assert.equal(model.aside.frame, frame)
+      assert.equal(screen.art, undefined)
+      assert.equal(screen.preview, undefined)
+      assert.equal(screen.count, 6)
+      assert.equal(lines.length, 9)
+      assert.match(lines[0].trim(), /^Ⅱ Paused +01:02:03$/)
+      assert.equal(lines[0].length, lines[2].trimEnd().length)
+      const header = screen.plain.indexOf(lines[0])
+      assert.deepEqual(screen.lines[header].map(run => run.tone), ['detail', 'quiet'])
+      assert.equal(screen.lines[header + 1][0].tone, 'title')
+      assert.equal(lines[1].trim(), 'Harbor')
+      assert.equal(lines.at(-1).trim(), 'Enter Select · / Search')
+      assert.equal(screen.plain[screen.selectedRow], lines[index + 2])
+      assert.ok(lines[index + 2].trim().startsWith('▸ ' + item.label))
+      assert.equal(screen.lines[screen.selectedRow][1].tone, 'pill')
+      assert.equal(screen.plain.indexOf(lines[5]) - screen.plain.indexOf(lines[4]), screen.stride + 1)
+      assert.ok(Math.abs(header - (size.rows - 1 - screen.plain.indexOf(lines.at(-1)))) <= 1)
+      assert.ok(Math.abs(screen.left - (size.columns - lines[index + 2].length)) <= 1)
+      page.handle({type:'ui', key:{name:'down'}})
+    }
+  })
+}
+
+test('Pause keeps warnings and checkpoint restrictions visible together and blocks clipped warnings', () => {
+  const warning = 'Audio off · Retry with M. Temporary settings in effect until the next launch.'
+  const {model} = candidatePauseMenu({warning, snapshots:false})
+  const screen = layout(model, compact)
+  assert.ok(screen.accepts)
+  assert.equal(screen.lines.flat().filter(run => run.tone === 'error').map(run => run.text.trim()).join(' '), warning)
+  assert.match(screen.plain.join(' '), /cannot save checkpoints, slots or undo/)
+  const small = layout({...model, warning:warning.repeat(20)}, compact)
+  assert.equal(small.accepts, false)
+  assert.match(small.plain.join(' '), /Enlarge/)
 })
 
 test('Pause accepts fresh H, Ctrl+D and forwarded Command+D only on active controls', () => {
@@ -94,6 +138,7 @@ test('Pause search owns edits and paste, then Esc closes one layer at a time', (
   assert.equal(page.handle(focus.route(held, 0)).kind, 'paint')
   assert.equal(page.handle(focus.route(held, 1)).kind, 'paint')
   assert.equal(page.model.field.before, 'homehh')
+  assert.match(paint().plain.join(' '), /No matching actions.*Esc Close search/)
   assert.equal(press('\r'), undefined)
   assert.equal(press('\x1b').kind, 'paint')
   assert.equal(page.owner, 'pause')
@@ -104,8 +149,8 @@ test('Pause search owns edits and paste, then Esc closes one layer at a time', (
 })
 
 test('Enter selects the filtered action and leaves Resume for the focus controller', () => {
-  for (const [text, kind] of [['fresh','restart'], ['slots','slots'], ['settings','settings'],
-    ['home','return-home'], ['detach','detach'], ['resume','resume']]) {
+  for (const [text, kind] of [['Start fresh','restart'], ['fresh','restart'], ['Restart','restart'],
+    ['slots','slots'], ['settings','settings'], ['home','return-home'], ['detach','detach'], ['resume','resume']]) {
     const {focus, choose} = paused()
     assert.equal(choose(text).kind, kind)
     if (kind === 'resume') assert.equal(focus.resume().data.type, 'resume')

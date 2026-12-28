@@ -124,7 +124,30 @@ function importOutcome({count,selected,failures,restored},system,back) {
   return page
 }
 
-export function reviewSelections({rows, preview, folder, directory, system = 'gba', back, changed, direct = false}) {
+function confirmGame(item, directory, system) {
+  const {token, reason} = item
+  const consoleName = token?.consoleName ?? item.consoleName ?? {gba:'Game Boy Advance', gbc:'Game Boy Color', gb:'Game Boy'}[system]
+  const folder = directory?.split('/').filter(Boolean).at(-1) ?? (directory ? '/' : undefined)
+  const member = token?.archive ? token.name : undefined
+  const detail = reason === member || reason === 'Copy into Tames.' || reason === 'Copy into Tames library'
+    ? undefined : reason
+  const label = 'Add to library'
+  return {
+    mode:'confirm-game',
+    subtitle:[consoleName, folder].filter(Boolean).join(' · '),
+    title:item.label ?? token?.path?.split('/').at(-1) ?? token?.name ?? item.title,
+    member,
+    warning:detail ?? (item.restored ? 'Restore game and saved progress' : undefined),
+    description:'Tames keeps a copy. Your original stays in place.',
+    aside:{art:'cart' + system.toUpperCase()},
+    items:[{id:'confirm', label}],
+    footer:[{key:'Enter', label}, {key:'Esc', label:'Back'}]
+  }
+}
+
+export function reviewSelections({rows, preview, folder, directory, system = 'gba', back, changed, onAdded, direct = false}) {
+  const count = (preview?.items ?? rows).length
+  const scope = folder ? count + (count === 1 ? ' matching file' : ' matching files') + ' · This folder only' : undefined
   if (!preview) {
     const items = rows.map(row => ({id:'file', label:row.label, action:row.token ? 'Ready' : 'Skipped',
       reason:row.reason ?? row.token?.name}))
@@ -132,7 +155,7 @@ export function reviewSelections({rows, preview, folder, directory, system = 'gb
     const page = menu('import', {
       warning,
       title:folder ? 'Preview folder' : 'Preview game',
-      subtitle:folder ? rows.length + ' matching files · This folder only' : directory,
+      subtitle:directory || scope, kickerRight:scope,
       items:[{id:'edit',label:direct ? 'Close' : 'Back to files'}, ...items],
       footer:[{key:'↑ ↓',label:'Review'}, {key:'Esc',label:direct ? 'Close' : 'Back'}]
     }, {select:item => item.id === 'edit' ? back() : undefined,
@@ -154,6 +177,7 @@ export function reviewSelections({rows, preview, folder, directory, system = 'gb
   }))
   const items = [{id:'edit', label:'Back to files'}, ...fileItems]
   if (counts.new) items.push({id:'confirm', label:counts.new === 1 ? 'Add 1 game' : 'Add ' + counts.new + ' games'})
+  const single = !folder && counts.new === 1 && preview.items.length === 1 && preview.items[0].status === 'new'
   const controller = new AbortController()
   let work, closed = false
   function close() {
@@ -165,15 +189,16 @@ export function reviewSelections({rows, preview, folder, directory, system = 'gb
   async function commit() {
     try {
       const result = await preview.confirm({signal:controller.signal})
+      if (result.status === 'added' && result.count > 0) onAdded?.()
       return result.status === 'cancelled' ? back() : importOutcome(result,system,back)
     } catch {
       return back('Could not verify this import. Check the library before retrying.')
     }
   }
 
-  const page = menu('import', {
+  const page = menu('import', single ? confirmGame(preview.items[0], directory, system) : {
     title:folder ? 'Preview folder' : 'Preview game',
-    subtitle:folder ? fileItems.length + ' matching files · This folder only' : directory,
+    subtitle:directory || scope, kickerRight:scope, pathSubtitle:folder,
     items,
     requireDescription:true,
     footer:[
@@ -190,6 +215,7 @@ export function reviewSelections({rows, preview, folder, directory, system = 'gb
           footer:[{key:'Esc', label:'Cancel'}]
         }
       }
+      if (single) return
       if (item?.id === 'confirm') {
         const copyNote = counts.new === 1
           ? 'Copies this game into Tames. Your original stays where it is.'

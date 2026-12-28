@@ -84,7 +84,8 @@ export function picker(mode,options={}) {
 export function directoryPicker({browser,extensions,resolve,display,review,changed,
   value='',warning,back='library',system,locating=false}) {
   let field = textField(value), listing = false, selected = 0, top = 0, count = 24
-  let entries = [], directory, pending, inspection, started = false, closed = false
+  let entries = [], places, directory, pending, inspection, started = false, closed = false
+  let hasFiles = false
   const paint = {kind:'paint'}
   function cancel() {
     inspection?.abort()
@@ -101,11 +102,20 @@ export function directoryPicker({browser,extensions,resolve,display,review,chang
     if (result.kind === 'error') warning = result.message
     if (result.kind === 'completion') field = textField(result.text)
     if (result.kind === 'listing') {
+      const previous = directory
       directory = result.directory
-      entries = result.entries
-      if (resolve(directory,'..') !== directory) entries = [{name:'..',directory:true},...entries]
+      const files = result.entries.filter(item => !item.directory)
+      hasFiles = files.length > 0
+      entries = files.concat(result.entries.filter(item => item.directory))
+      const parent = resolve(directory,'..') !== directory
+      if (parent) entries.unshift({name:'..',directory:true})
       selected = top = 0
-      listing = false
+      if (listing && entries.length) {
+        const returning = previous && resolve(previous,'..') === directory
+          ? entries.findIndex(item => resolve(directory,item.name) === previous) : -1
+        selected = returning >= 0 ? returning : parent && entries.length > 1 ? 1 : 0
+      }
+      places = undefined
     }
     return paint
   }
@@ -116,7 +126,7 @@ export function directoryPicker({browser,extensions,resolve,display,review,chang
       if (result.kind === 'path') {
         inspection = new AbortController()
         const next = await review({path:result.path,directory,signal:inspection.signal,
-          input:field.value,system,folder:!!result.folder,entries:browser.current?.entries})
+          input:field.value,system,folder:!!result.folder,entries:result.entries})
         return next?.kind === 'error' ? show(next) : next
       }
       if (result.kind === 'listing') field = textField()
@@ -140,6 +150,20 @@ export function directoryPicker({browser,extensions,resolve,display,review,chang
     })
     return changed ? paint : work
   }
+  async function previewFolder(item) {
+    const target = item?.directory && item.name !== '..'
+      ? await browser.inspect(resolve(directory,item.name)) : browser.current
+    if (target?.kind !== 'listing') return target
+    return {kind:'path',path:target.directory,folder:true,entries:target.entries}
+  }
+  function toPrompt() {
+    listing = false
+    if (places) {
+      selected = places.selected
+      top = places.top
+      places = undefined
+    }
+  }
   function prompt(method) {
     const text = field.value
     const job = page.ready.then(() => {
@@ -152,7 +176,7 @@ export function directoryPicker({browser,extensions,resolve,display,review,chang
     if (command.type === 'cancel') {
       cancel()
       warning = undefined
-      if (listing) listing = false
+      if (listing) toPrompt()
       else if (field.value) field = textField()
       else { close(); return {kind:back,system} }
       return paint
@@ -161,20 +185,31 @@ export function directoryPicker({browser,extensions,resolve,display,review,chang
     const name = key && !key.ctrl && !key.meta && !key.super && !key.hyper ? key.name : undefined
     if (command.repeated && ['return','tab','i'].includes(name) && (listing || name !== 'i')) return
     if (listing) {
+      const list = places?.items ?? entries
+      const item = list[selected]
       if (name === 'tab' || name === '/' || (name === 'up' && selected === 0)) {
         cancel()
-        listing = false
+        toPrompt()
       } else if (pending) return
-      else if (!locating && name === 'i') {
-        return begin(Promise.resolve({kind:'path',path:directory,folder:true}))
-      } else if (name === 'return' && entries[selected]) {
-        const item = entries[selected], path = resolve(directory,item.name)
+      else if (!locating && !places && name === 'i') {
+        return begin(previewFolder(item))
+      } else if (name === 'return' && item) {
+        if (places) return begin(browser.open(item.path))
+        const path = resolve(directory,item.name)
         return begin(item.directory ? browser.open(path) : Promise.resolve({kind:'path',path}))
       } else {
-        const step = {up:-1,down:1,pageup:-count,pagedown:count,home:-entries.length,end:entries.length}[name]
+        const step = {up:-1,down:1,pageup:-count,pagedown:count,home:-list.length,end:list.length}[name]
         if (!Number.isInteger(step)) return
-        selected = Math.max(0,Math.min(entries.length-1,selected+step))
+        selected = Math.max(0,Math.min(list.length-1,selected+step))
       }
+      warning = undefined
+      return paint
+    }
+    if (name === 'up' && started && browser.places?.length) {
+      cancel()
+      places = {items:browser.places,selected,top}
+      selected = top = 0
+      listing = true
       warning = undefined
       return paint
     }
@@ -206,19 +241,24 @@ export function directoryPicker({browser,extensions,resolve,display,review,chang
     get model() {
       const span = Math.max(count,24)
       const start = Math.max(0,selected-span)
-      const end = Math.min(entries.length,selected+span+1)
-      const items = entries.slice(start,end).map(item => ({
-        label:item.name+(item.directory ? '/' : ''), id:item.directory ? 'folder' : 'file'
-      }))
+      const list = places?.items ?? entries
+      const end = Math.min(list.length,selected+span+1)
+      const items = list.slice(start,end).map(item => places
+        ? {id:'folder',label:item.name === 'Last import' ? item.name + ' · ' + display(item.path) : item.name}
+        : {label:item.name+(item.directory ? '/' : ''),id:item.directory ? 'folder' : 'file'})
       const exit = {key:'Esc',label:listing ? 'Prompt' : field.value ? 'Clear' : 'Back'}
-      const enter = {key:'Enter',label:listing && !entries[selected]?.directory ? (locating ? 'Locate' : 'Preview') : 'Open'}
+      const enter = {key:'Enter',label:listing && !places && !entries[selected]?.directory ? (locating ? 'Locate' : 'Preview') : 'Open'}
       const folder = {key:'I',label:'Preview folder'}
       const tab = {key:'Tab',label:'Complete'}
-      const full = listing ? (locating ? [enter,exit] : [enter,folder,exit]) : [enter,tab,{key:'↓',label:'Browse'},exit]
+      const browse = {key:'↓',label:'Browse'}
+      const full = places ? [{key:'↑ ↓',label:'Move'},enter,exit]
+        : listing ? (locating ? [enter,exit] : [enter,folder,exit])
+        : [{key:'↑',label:'Places'},browse,enter,tab,exit]
       return {mode:'picker',title:locating ? 'Locate game' : 'Add game',directory:directory ? display(directory) : '',extensions,
         field:listing ? field.value : field.cursor,listing,warning,busy:!started || !!pending,
-        items,total:entries.length,itemOffset:start,selected,top,
-        shortcuts:{full,short:[listing ? (locating ? enter : folder) : tab,exit]}}
+        places:!!places,empty:started && !places && !hasFiles,
+        items,total:list.length,itemOffset:start,selected,top,
+        shortcuts:{full,short:listing ? [enter,exit] : [browse,enter,exit]}}
     }}
   page.ready = browser.start().then(result => {
     started = true

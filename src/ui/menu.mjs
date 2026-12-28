@@ -5,14 +5,17 @@ export function menuShortcuts(screen, model) {
   const enter = label => ({key:'Enter', label})
   const esc = label => ({key:'Esc', label})
   if (screen === 'pause') {
-    const exit = esc(model.field ? 'Close search' : 'Resume')
+    if (!model.field) {
+      const action = enter('Select')
+      return {full:[action, {key:'/', label:'Search'}], short:[action]}
+    }
+    const exit = esc('Close search')
     if (!item) return {full:[exit], short:[exit]}
     const verb = {settings:'Open', slots:'Open', restart:'Review', leave:'Review',
       'return-home-unsaved':'Review'}[item.id] ?? item.label
     const action = enter(verb)
-    const full = model.field ? [action, {key:'Ctrl+U', label:'Clear'}, exit]
-      : [action, {key:'/', label:'Search'}, exit]
-    if (model.field && model.items.length > 1) full.unshift({key:'↑ ↓', label:'Move'})
+    const full = [action, {key:'Ctrl+U', label:'Clear'}, exit]
+    if (model.items.length > 1) full.unshift({key:'↑ ↓', label:'Move'})
     return {full, short:[action, exit]}
   }
   let full = model.footer

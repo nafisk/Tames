@@ -12,7 +12,7 @@ from candidate import (CONSOLES, ROOT, Player, cartridge, environment, expected_
 
 NAMES = ('Dock', 'Lake', 'Tower', 'Pass')
 PAUSE = ('Resume Esc', 'Save & return home H', 'Save & detach Ctrl+D',
-         'Save slots', 'Restart / Start fresh', 'Settings')
+         'Save slots', 'Restart…', 'Settings')
 
 
 def picker(p, directory, entry, system):
@@ -89,8 +89,8 @@ def readd(p, source, managed, system):
     p.key('a')
     picker(p, '~', 'Incoming/', system)
     p.paste('Incoming/' + source.name)
-    p.step('enter', 'Preview game', 'Re-add removed game.', 'Add 1 game')
-    p.choose('Add 1 game', 'Added · Save restored', '▸ South Resume', 'Enter Resume')
+    p.step('enter', source.name, 'Re-add removed game.', 'Enter Add to library', 'Esc Back')
+    p.step('enter', 'Added · Save restored', '▸ South Resume', 'Enter Resume')
     assert managed.read_bytes() == source.read_bytes()
 
 
@@ -123,7 +123,7 @@ def restart_and_undo(p, folder, undo, slots):
     p.expect('Resumed', 'Ctrl+D Detach')
     p.settle(.2)
     p.step('esc', *PAUSE)
-    p.choose('Restart / Start fresh', 'Start fresh?', '▸ Cancel', 'Before Start fresh')
+    p.choose('Restart…', 'Start fresh?', '▸ Cancel', 'Before Start fresh')
     p.choose('Start fresh', *PAUSE)
     pins = index()
     assert pins['undo'] == undo
@@ -131,7 +131,7 @@ def restart_and_undo(p, folder, undo, slots):
     boot = record(folder)
     assert boot['activeMs'] == 0 and 0 < boot['frameNumber'] < paused['frameNumber']
     assert paused['frameNumber'] > generation(folder, undo)['frameNumber']
-    p.choose('Restart / Start fresh', 'All four slots are full.', 'Replace backup only', '▸ Cancel')
+    p.choose('Restart…', 'All four slots are full.', 'Replace backup only', '▸ Cancel')
     p.step('enter', *PAUSE)
     assert index() == pins
 

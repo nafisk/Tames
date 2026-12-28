@@ -3,24 +3,35 @@ import {renderFooter} from './footer.mjs'
 import {listWindow} from './library.mjs'
 
 export function compactHome(model, surface) {
-  const {columns, rows, width, wrap, put, finish, selected} = surface
+  const {columns, rows, width, wrap, put, putPill, finish, selected} = surface
   const {items, subtitle, title} = model
-  const usable = Math.min(columns - 2, 54)
   const center = cells => Math.floor((columns - cells) / 2)
-  const notes = (wrap(clean(model.warning), usable) ?? []).slice(0, rows - 2)
+  const notes = (wrap(clean(model.warning), Math.min(columns - 2, 54)) ?? []).slice(0, rows - 2)
   const room = rows - notes.length - 1
-  const graphics = model.aside?.art === 'home' && model.color !== false && !notes.length &&
-    columns >= 94 && rows >= 22
+  const roomy = !notes.length && columns >= 94 && rows >= 22
+  const graphics = roomy && model.aside?.art === 'home' && model.color !== false
+  // Scale the pixel banner from 36x7 at 94x22 up to 72x14 in large panes.
+  const bannerH = graphics
+    ? Math.max(7, Math.min(14, Math.floor(Math.min(72, Math.floor(columns * 0.48)) * 7 / 36), Math.floor(rows * 0.28)))
+    : 0
+  const bannerW = graphics ? Math.min(72, Math.round(bannerH * 36 / 7)) : 0
+  const usable = Math.min(columns - 2, Math.max(54, bannerW))
   // Never split the wordmark from its subtitle. Give focus and Esc priority.
-  const header = graphics ? 7 : room >= 3 && width(subtitle) <= usable ? 2 : 0
-  const gap = room >= header + 8 ? 2 : 0
+  const header = graphics ? bannerH : room >= 3 && width(subtitle) <= usable ? 2 : 0
+  const gap = !roomy ? (room >= header + 8 ? 2 : 0) : rows >= 42 ? 4 : rows >= 30 ? 3 : 2
   const before = header + (header ? gap : 0) + notes.length + (gap && notes.length ? 1 : 0)
-  const {top, count, stride, itemsSpan} = listWindow(model, surface, rows - 1 - before - gap)
-  const y = Math.floor((rows - before - itemsSpan - gap - 1) / 2)
+  const maxList = rows - 1 - before - gap
+  let {top, count, stride, itemsSpan} = listWindow(model, surface, maxList)
+  if (roomy && count === items.length && count > 1 && stride === 2 && rows >= 34 && (count - 1) * 3 + 1 <= maxList) {
+    stride = 3
+    itemsSpan = (count - 1) * stride + 1
+  }
+  const y = Math.max(0, Math.floor((rows - before - itemsSpan - gap - 1) / 2))
   const first = y + before
   let art
   if (graphics) {
-    art = {banner:{image:'banner', x:center(36), y, width:36, height:header, align:'center'}}
+    // Allow Sixel to scale down to imageBudget instead of dropping the banner.
+    art = {banner:{image:'banner', x:center(bannerW), y, width:bannerW, height:bannerH, align:'center', card:true}}
   } else if (header) {
     const x = center(width(title)), sx = center(width(subtitle))
     put(x, y, title[0], 'brandT')
@@ -30,14 +41,23 @@ export function compactHome(model, surface) {
     put(sx + width(subtitle.slice(0, split)), y + 1, subtitle.slice(split), 'tagGold')
   }
   notes.forEach((line, i) => put(center(width(line)), y + header + (header ? gap : 0) + i, line, 'error'))
-  const size = Math.min(usable, 2 + Math.max(...items.map(item => width(item.label))))
+  const labelW = Math.max(0, ...items.map(item => width(item.label)))
+  const pill = roomy && model.color !== false
+  const size = pill
+    ? Math.min(usable, Math.max(labelW + 10, graphics ? Math.round(bannerW * 0.5) : 32))
+    : Math.min(usable, 2 + labelW)
   const left = center(size)
   for (let i = top; i < top + count; i++) {
     const row = first + (i - top) * stride
     const {id, label} = items[i]
-    const text = width(label) <= size - 2 ? label : {console:'Consoles', repair:'Repair'}[id] ?? label
-    if (i === selected) put(left, row, '▸', 'selected')
-    put(left + 2, row, text, i === selected ? 'selected' : 'text', size - 2)
+    const text = width(label) <= size - (pill ? 4 : 2) ? label : {console:'Consoles', repair:'Repair'}[id] ?? label
+    if (pill) {
+      if (i === selected) putPill(left, row, size, '▸', text)
+      else put(left + 3, row, text, 'text', size - 3)
+    } else {
+      if (i === selected) put(left, row, '▸', 'selected')
+      put(left + 2, row, text, i === selected ? 'selected' : 'text', size - 2)
+    }
   }
   renderFooter(put, width, center(usable), first + itemsSpan + gap, usable, model)
   const selectedRow = first + (selected - top) * stride

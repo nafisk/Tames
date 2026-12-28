@@ -76,7 +76,11 @@ Press **Esc** to pause, save & return home to pick another game, or press **Ctrl
 | M | Mute or restore game audio, or retry if the output device failed |
 | − / + | Lower or raise game volume by 10 percentage points. The equals key works too. |
 
-Use `tames --menu` for Home (**Select console**, **Settings**, **Quit**) and `tames library` for the Game Boy Advance list. Press **A** to add a game. Paste a path, browse with the arrows or enter `cd ~/Games`. **Tab** completes a path. Choose a game inside a ZIP if prompted. Tames keeps a local copy and leaves your original alone.
+Use `tames --menu` for Home (**Select console**, **Settings**, **Quit**) and `tames library` for the Game Boy Advance list. Press **A** to add a game. Press **Up** for Places, choose Downloads, then press **Enter**. **Down** browses the current directory. You can also paste a path or enter `cd ~/Games`. **Tab** completes a path. Choose a game inside a ZIP if prompted.
+
+Press **Enter** on a file to preview it, then **Enter** again to add it or **Esc** to go back. Tames keeps a local copy and leaves your original alone.
+
+In the list, **I** previews the highlighted folder. On a file or `../`, it previews the current directory. Review the list before adding. The last folder you imported from appears in Places for this console until you quit.
 
 Use **S** to sort, **/** to filter and **Right** to see a game's saves. **R** removes a managed copy after confirmation. Your original and saved progress stay available. Add the same game again to reconnect its saves.
 
@@ -121,7 +125,7 @@ The session stops when detached. No background server is needed. The player save
 
 The default data directory is `~/Library/Application Support/termgba`. The ROM's SHA-256 digest identifies its files. Keep the ROM available. For a full backup, detach first and copy the entire directory. Set `TAMES_HOME` to use a different location. The older `TERMGBA_HOME` still works when `TAMES_HOME` is unset or empty.
 
-**Save slots** keeps four manual positions separate from automatic progress. Loading a slot protects the position you leave. **Undo Load** survives detach. **Restart / Start fresh** boots the game with its in-game saves intact. Use **Before Start fresh** to recover the prior position. Clock games require complete checkpoints. Recovery can inspect surviving files and copy them to a new folder. A loose `.srm` cannot establish the game identity. Keep it with its original files.
+**Save slots** keeps four manual positions separate from automatic progress. Loading a slot protects the position you leave. **Undo Load** survives detach. **Restart…** opens the **Start fresh** confirmation. Confirming boots the game with its in-game saves intact. Use **Before Start fresh** to recover the prior position. Clock games require complete checkpoints. Recovery can inspect surviving files and copy them to a new folder. A loose `.srm` cannot establish the game identity. Keep it with its original files.
 
 ## Build and verify
 
