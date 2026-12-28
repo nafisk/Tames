@@ -77,6 +77,8 @@ export function previewPanel(model, {put, width}, {left, size, gutter, usable, s
       const ly = Math.min(bottom - 2, ruleEnd + 2)
       put(x + 3, ly, model.aside.label, 'muted', w - 3)
     }
+  } else if (model.aside.pending) {
+    // Keep the preview panel reserved without flashing fallback cartridge art.
   } else if (model.aside.art) {
     const imgH = Math.max(4, h - (model.libraryPreview || model.aside.duration ? 3 : 2))
     const imgArea = {image:model.aside.art, x, y:topPanel, width:w, height:imgH, align:'center'}

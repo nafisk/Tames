@@ -846,7 +846,7 @@ test('Check setup uses the live terminal and device readings, displays fixes and
   assert.equal(page.model.items[3].action,'1672 × 896')
   press(page,'end')
   const text = layout(page.model,{columns:64,rows:20}).plain.join(' ').replace(/\s+/g,' ')
-  assert.match(text,/Choose an output device in System Settings and retry sound\./)
+  assert.match(text,/Choose an output device in your system settings and retry sound\./)
   press(page,'up')
   assert.match(page.model.description,/repeat controls/)
   assert.equal(press(page,'return').kind,'retry-setup')

@@ -3,7 +3,9 @@ import assert from 'node:assert/strict'
 import {parseKeypress} from '@opentui/core'
 import {bindings} from '../../src/ui/controls/bindings.mjs'
 import {inputFocus} from '../../src/ui/controls/focus.mjs'
-import {layout} from '../../src/ui/layouts/layout.mjs'
+import {layout, menuPage, palette} from '../../src/ui/layouts/layout.mjs'
+import {homeArt, homeLine, menuArt, menuLine} from '../../src/ui/home-art.mjs'
+import {homeMenu, homeShortcuts} from '../../src/ui/screens/home.mjs'
 import {menuShortcuts} from '../../src/ui/menu.mjs'
 import {candidatePauseMenu, pauseMenu} from '../../src/ui/screens/pause.mjs'
 import {candidateSlotsMenu, libraryPositionMenu} from '../../src/ui/screens/slots.mjs'
@@ -358,4 +360,186 @@ test('Saves shows the selected capture, counted tabs and safe actions through co
   assert.match(compactMenu(page),/Every 10 seconds.*Autosaves 0\/5.*No autosaves yet/)
   assert.equal(press(page,'return'),undefined)
   assert.equal(press(page,'left').model.items[0].id,1)
+})
+
+test('Pause entrance beats reveal header, primary actions and full screen at fixed positions', () => {
+  const warning = 'Audio off · Retry with M.'
+  const page = candidatePauseMenu({title:'Harbor', activeMs:3723000, warning})
+  const fullModel = page.model
+
+  for (const [label, render, size] of [
+    ['text 64x20', layout, compact],
+    ['large Kitty 200x56', menuPage, {columns:200, rows:56, protocol:'kitty'}]
+  ]) {
+    const full = render(fullModel, size)
+    const beat0 = render({...fullModel, pauseBeat:0}, size)
+    const beat1 = render({...fullModel, pauseBeat:1}, size)
+    const beatUndef = render({...fullModel, pauseBeat:undefined}, size)
+
+    assert.deepEqual(beatUndef.plain, full.plain, label)
+    assert.equal(beat0.accepts, true, label)
+    assert.equal(beat1.accepts, true, label)
+    assert.equal(beat0.first, full.first, label)
+    assert.equal(beat1.first, full.first, label)
+    assert.equal(beat0.selectedRow, full.selectedRow, label)
+    assert.equal(beat1.selectedRow, full.selectedRow, label)
+
+    const text0 = beat0.plain.join('\n')
+    const text1 = beat1.plain.join('\n')
+    assert.match(text0, /Ⅱ Paused/)
+    assert.match(text0, /Harbor/)
+    assert.match(text0, /Audio off/)
+    assert.match(text0, /▸ Resume/)
+    assert.doesNotMatch(text0, /Save & return home|Save & detach|Saves|Restart|Settings|\/ Search/)
+
+    assert.match(text1, /▸ Resume/)
+    assert.match(text1, /Save & return home/)
+    assert.match(text1, /Save & detach/)
+    assert.doesNotMatch(text1, /Saves|Restart|Settings|\/ Search/)
+
+    for (let row = 0; row < full.plain.length; row++) {
+      if (beat0.plain[row]) assert.equal(beat0.plain[row], full.plain[row], `${label} beat0 row ${row}`)
+      if (beat1.plain[row]) assert.equal(beat1.plain[row], full.plain[row], `${label} beat1 row ${row}`)
+    }
+
+    if (full.labels) {
+      assert.ok(beat0.labels.length < beat1.labels.length && beat1.labels.length < full.labels.length)
+      for (const item of beat0.labels) {
+        const match = full.labels.find(entry => entry.top === item.top && entry.left === item.left)
+        assert.deepEqual(item, match, `${label} beat0 label`)
+        assert.ok(menuLine(item.runs, palette))
+      }
+      for (const item of beat1.labels) {
+        const match = full.labels.find(entry => entry.top === item.top && entry.left === item.left)
+        assert.deepEqual(item, match, `${label} beat1 label`)
+        assert.ok(menuLine(item.runs, palette))
+      }
+    }
+  }
+
+  // Hidden actions stay non-actionable visually even if selected points past the visible beat.
+  const hiddenFocus = layout({...fullModel, pauseBeat:0, selected:2}, compact)
+  assert.doesNotMatch(hiddenFocus.plain.join('\n'), /Save & detach|Ctrl\+D/)
+  assert.equal(hiddenFocus.selectedRow, undefined)
+
+  // Search feedback stays immediate even if pauseBeat is still active.
+  const searching = layout({...fullModel, pauseBeat:0, field:{before:'s', after:''}}, compact)
+  assert.match(searching.plain.join('\n'), /s\|/)
+  assert.match(searching.plain.join('\n'), /Settings/)
+})
+
+test('Pause caret nudge shifts only the caret while preserving pill geometry and Kitty menu art', () => {
+  const page = candidatePauseMenu({title:'Harbor', activeMs:60000})
+  for (const selected of [0, 3]) {
+    const baseModel = {...page.model, selected}
+    const rest = layout(baseModel, compact)
+    const nudged = layout({...baseModel, nudge:true}, compact)
+    assert.equal(nudged.selectedRow, rest.selectedRow)
+    assert.equal(nudged.plain[nudged.selectedRow].length, rest.plain[rest.selectedRow].length)
+    assert.equal(rest.plain[rest.selectedRow].indexOf('▸'), rest.left + 1)
+    assert.equal(nudged.plain[nudged.selectedRow].indexOf('▸'), rest.left + 2)
+    const label = baseModel.items[selected].label
+    assert.equal(nudged.plain[nudged.selectedRow].indexOf(label), rest.plain[rest.selectedRow].indexOf(label))
+    if (baseModel.items[selected].action) {
+      const action = baseModel.items[selected].action
+      assert.equal(nudged.plain[nudged.selectedRow].lastIndexOf(action), rest.plain[rest.selectedRow].lastIndexOf(action))
+    }
+
+    const kitty = {columns:200, rows:56, protocol:'kitty'}
+    const restKitty = menuPage(baseModel, kitty)
+    const nudgedKitty = menuPage({...baseModel, nudge:true}, kitty)
+    const restLabel = restKitty.labels.find(entry => entry.top === restKitty.selectedRow)
+    const nudgedLabel = nudgedKitty.labels.find(entry => entry.top === nudgedKitty.selectedRow)
+    assert.equal(nudgedLabel.left, restLabel.left)
+    assert.equal(nudgedLabel.top, restLabel.top)
+    assert.equal(nudgedLabel.width, restLabel.width)
+    assert.equal(nudgedLabel.height, restLabel.height)
+    const restImg = menuLine(restLabel.runs, palette)
+    const nudgedImg = menuLine(nudgedLabel.runs, palette)
+    assert.equal(nudgedImg.width, restImg.width)
+    assert.equal(nudgedImg.height, restImg.height)
+    assert.notDeepEqual(nudgedImg.pixels, restImg.pixels)
+  }
+})
+
+test('Home tagline cursor blink and caret nudge preserve layout positions across Kitty and text', () => {
+  const home = homeMenu({art:true}, homeShortcuts)
+  const kitty = {columns:200, rows:56, protocol:'kitty'}
+
+  const restKitty = layout(home.model, kitty)
+  const cursorOff = layout({...home.model, cursorHidden:true}, kitty)
+  assert.equal(restKitty.art.banner.image, 'banner')
+  assert.equal(cursorOff.art.banner.image, 'bannerNoCursor')
+  assert.equal(cursorOff.art.banner.x, restKitty.art.banner.x)
+  assert.equal(cursorOff.art.banner.y, restKitty.art.banner.y)
+  assert.equal(cursorOff.art.banner.width, restKitty.art.banner.width)
+  assert.equal(cursorOff.art.banner.height, restKitty.art.banner.height)
+  assert.deepEqual(cursorOff.plain, restKitty.plain)
+
+  // Default amber and themed banners differ only in the tagline cursor pixels.
+  for (const activePalette of [palette, layout({...home.model, theme:'pocket'}, kitty).palette]) {
+    const on = menuArt('banner', activePalette)
+    const off = menuArt('bannerNoCursor', activePalette)
+    assert.equal(off.width, on.width)
+    assert.equal(off.height, on.height)
+    assert.notEqual(off.id, on.id)
+    const baseInk = 0xff000000 + Number.parseInt(activePalette.base.slice(1), 16)
+    const diffs = []
+    for (let i = 0; i < on.pixels.length; i++) {
+      if (on.pixels[i] !== off.pixels[i]) {
+        assert.equal(off.pixels[i], baseInk)
+        diffs.push(Math.floor(i / on.width))
+      }
+    }
+    assert.ok(diffs.length >= 4 && new Set(diffs).size === 1)
+  }
+  assert.equal(homeArt.bannerNoCursor.width, homeArt.banner.width)
+  assert.equal(homeArt.bannerNoCursor.height, homeArt.banner.height)
+
+  // Large Kitty Home caret nudge keeps pill bounds and label columns identical.
+  const nudgedKitty = layout({...home.model, nudge:true}, kitty)
+  assert.equal(nudgedKitty.selectedRow, restKitty.selectedRow)
+  assert.equal(nudgedKitty.plain[nudgedKitty.selectedRow].indexOf('▸'), restKitty.left + 2)
+  assert.equal(
+    nudgedKitty.plain[nudgedKitty.selectedRow].indexOf('Select console'),
+    restKitty.plain[restKitty.selectedRow].indexOf('Select console')
+  )
+  const box = restKitty.lettering[0]
+  const size = {width:box.width * 8, height:box.height * 16}
+  const restRowImg = homeLine(restKitty.lines[box.row], size, false)
+  const nudgedRowImg = homeLine(nudgedKitty.lines[box.row], size, false)
+  assert.equal(nudgedRowImg.width, restRowImg.width)
+  assert.equal(nudgedRowImg.height, restRowImg.height)
+  assert.notEqual(nudgedRowImg.id, restRowImg.id)
+  const pillCaretMinX = img => {
+    let pillLeft = img.width, pillRight = 0, pillTop = img.height, pillBottom = 0
+    for (let y = 0; y < img.height; y++) {
+      for (let x = 0; x < img.width; x++) {
+        if (img.pixels[y * img.width + x] === 0xffffbf6b) {
+          if (x < pillLeft) pillLeft = x
+          if (x > pillRight) pillRight = x
+          if (y < pillTop) pillTop = y
+          if (y > pillBottom) pillBottom = y
+        }
+      }
+    }
+    let min = pillRight
+    for (let y = pillTop; y <= pillBottom; y++) {
+      for (let x = pillLeft; x <= pillRight; x++) {
+        if (img.pixels[y * img.width + x] === 0xff0e171e && x < min) min = x
+      }
+    }
+    return min
+  }
+  assert.ok(pillCaretMinX(nudgedRowImg) > pillCaretMinX(restRowImg), 'expected caret pixels to move right during nudge')
+
+  // Compact text Home caret nudge keeps label position fixed without clipping.
+  const restText = layout(home.model, {columns:80, rows:24})
+  const nudgedText = layout({...home.model, nudge:true}, {columns:80, rows:24})
+  assert.equal(restText.plain[restText.selectedRow].indexOf('▸'), restText.left)
+  assert.equal(nudgedText.plain[nudgedText.selectedRow].indexOf('▸'), restText.left + 1)
+  assert.equal(
+    nudgedText.plain[nudgedText.selectedRow].indexOf('Select console'),
+    restText.plain[restText.selectedRow].indexOf('Select console')
+  )
 })

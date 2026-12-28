@@ -293,7 +293,7 @@ class Screen:
             yield when, self.lines(), not self.synced
         assert offset == end == len(data) and not self.synced, "incomplete writer trace"
 
-    def trace(self, data, writes, viewPid, row, label, value, keyMs=None, changed_preview=None, meter=None, **_):
+    def trace(self, data, writes, viewPid, row, label, value, keyMs=None, changed_preview=None, meter=None, size=None, **_):
         assert isinstance(viewPid, int) and viewPid > 0, "invalid view pid"
         assert 1 <= row <= len(self.grid), "row out of range"
         before = self.lines()
@@ -306,7 +306,9 @@ class Screen:
         expected = " ".join(x for x in (label, meter, value) if x).split()
 
         def matches(line):
-            # The right-hand help column in Blocks shares the row.
+            # The Blocks preview caption can share a row without the help divider.
+            if size:
+                line = line.removesuffix(f"240×160 → {size} · Blocks")
             return line.partition("┆")[0].strip().removeprefix("▸").split() == expected
 
         for when, lines, visible in self.frames(data, writes):
@@ -664,8 +666,10 @@ def measured_settings(home, graphics):
         ("volume", 60, 70),
         ("muted", False, True),
         ("menuAudio", True, False),
+        ("menuMusic", True, False),
         ("speedMode", "hold", "toggle"),
         ("muteFastForward", False, True),
+        ("reducedMotion", False, True),
     ]
     with Terminal(env, args, executable="node", graphics=graphics, size=size) as tty:
         screen = Screen(*size)
@@ -730,8 +734,8 @@ def measured_settings(home, graphics):
         tty.exit()
         saved = json.loads((Path(env["TAMES_HOME"]) / "config.json").read_text())
         assert saved["version"] == 2 and saved["overrides"].get("video", "sharp") == "sharp"
-        assert "menuAudio" not in saved["overrides"]
-        assert len(edits) == 90
+        assert not {"menuAudio", "menuMusic", "reducedMotion"}.intersection(saved["overrides"])
+        assert len(edits) == 10 * len(fields)
         failures = violations(edits)
         print(json.dumps(dict(settings=mode, samples=len(edits), p95Ms=p95(edits),
                               maxBytes=max(s["countedBytes"] for s in edits),

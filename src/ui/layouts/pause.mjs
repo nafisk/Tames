@@ -25,6 +25,8 @@ export function pauseLayout(model, surface) {
   const gap = large && spare >= 4 ? 2 : spare >= 2 ? 1 : 0
   const stride = rows >= 20 && spare >= total - 1 + gap * 2 ? 2 : 1
   const height = required + Math.max(0, total - 1) * (stride - 1) + gap * 2
+  const beat = !field && (model.pauseBeat === 0 || model.pauseBeat === 1) ? model.pauseBeat : undefined
+  const visible = beat === 0 ? Math.min(1, total) : beat === 1 ? Math.min(3, total) : total
   let y = Math.floor((rows - height) / 2)
   put(left, y, 'Ⅱ Paused', 'detail')
   put(right - width(elapsed), y++, elapsed, 'quiet')
@@ -37,16 +39,29 @@ export function pauseLayout(model, surface) {
   for (const [i, {label, action}] of items.entries()) {
     if (i) y += stride
     if (split && i === 3) y++
+    if (i >= visible) continue
     if (i === selected) {
       selectedRow = y
-      putPill(left, y, size, '▸', label, action)
+      if (model.nudge) {
+        const cleanLabel = clean(label)
+        const actText = action ? clean(action) : ''
+        const rightLen = actText ? width(actText) + 1 : 0
+        const leftW = size - rightLen
+        const pad = Math.max(actText ? 1 : 0, leftW - 3 - width(cleanLabel))
+        put(left, y, '  ▸' + cleanLabel + ' '.repeat(pad), 'pill', leftW)
+        if (actText) put(left + leftW, y, actText + ' ', 'pillAction', rightLen)
+      } else {
+        putPill(left, y, size, '▸', label, action)
+      }
     } else {
       put(left + 3, y, label)
       if (action) put(right - width(action), y, action, 'quiet')
     }
   }
   if (total) y++
-  for (const line of note) put(left, y++, line, 'quiet', size)
-  renderFooter(put, width, left, y + gap, size, model)
+  if (beat === undefined) {
+    for (const line of note) put(left, y++, line, 'quiet', size)
+    renderFooter(put, width, left, y + gap, size, model)
+  }
   return finish({wide:false, accepts:true, top:0, count:total, selected, selectedRow, left, first, stride})
 }

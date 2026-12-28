@@ -334,6 +334,27 @@ test('v2 limits appearance to a known user theme', () => {
   assert.throws(() => editSettingsV2({},{scope:'game',changes:{theme:'amber'}}),{field:'theme'})
 })
 
+test('Reduced motion defaults off and accepts only global user booleans', () => {
+  const base = resolveSettingsV2()
+  assert.equal(base.actual.reducedMotion, false)
+  assert.equal(base.source.reducedMotion, 'built-in')
+  const changes = {reducedMotion: true}
+  const user = editSettingsV2({}, {scope: 'user', changes})
+  assert.deepEqual(user, changes)
+  for (const system of ['gba', 'gb', 'gbc']) {
+    const report = resolveSettingsV2({user}, {}, system)
+    assert.equal(report.requested.reducedMotion, true)
+    assert.equal(report.actual.reducedMotion, true)
+    assert.equal(report.source.reducedMotion, 'user')
+  }
+  assert.deepEqual(editSettingsV2({user}, {scope:'user', changes:{reducedMotion:false}}), {})
+  for (const reducedMotion of [0, 1, null, 'false', [], {}])
+    assert.throws(() => resolveSettingsV2({user:{reducedMotion}}), {field:'reducedMotion', scope:'user'})
+  assert.throws(() => resolveSettingsV2({user:{systems:{gba:changes}}}), {field:'reducedMotion'})
+  assert.throws(() => resolveSettingsV2({game:changes}), {field:'reducedMotion', scope:'game'})
+  assert.throws(() => editSettingsV2({}, {scope:'game', changes}), {field:'reducedMotion'})
+})
+
 test('v2 resolves six layers with shared then console-specific user values and exact sources', () => {
   const base = resolveSettingsV2()
   assert.equal(base.requested.menuAudio, true)

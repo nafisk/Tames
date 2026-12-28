@@ -33,7 +33,8 @@ export function compactHome(model, surface) {
   let art
   if (graphics) {
     // Allow Sixel to scale down to imageBudget instead of dropping the banner.
-    art = {banner:{image:'banner', x:center(bannerW), y, width:bannerW, height:bannerH, align:'center', card:true}}
+    const image = model.cursorHidden ? 'bannerNoCursor' : 'banner'
+    art = {banner:{image, x:center(bannerW), y, width:bannerW, height:bannerH, align:'center', card:true}}
   } else if (header) {
     const x = center(width(title)), sx = center(width(subtitle))
     put(x, y, title[0], 'brandT')
@@ -62,10 +63,17 @@ export function compactHome(model, surface) {
     const {id, label} = items[i]
     const text = width(label) <= size - (pill ? 4 : 2) ? label : {console:'Consoles', repair:'Repair'}[id] ?? label
     if (pill) {
-      if (i === selected) putPill(left, row, size, '▸', text)
-      else put(left + 3, row, text, 'text', size - 3)
+      if (i === selected) {
+        if (model.nudge) {
+          const cleanText = clean(text)
+          const pad = Math.max(0, size - 3 - width(cleanText))
+          put(left, row, '  ▸' + cleanText + ' '.repeat(pad), 'pill', size)
+        } else {
+          putPill(left, row, size, '▸', text)
+        }
+      } else put(left + 3, row, text, 'text', size - 3)
     } else {
-      if (i === selected) put(left, row, '▸', 'selected')
+      if (i === selected) put(left + (model.nudge ? 1 : 0), row, '▸', 'selected')
       put(left + 2, row, text, i === selected ? 'selected' : 'text', size - 2)
     }
     largeText(row)
@@ -120,9 +128,9 @@ export function homeLayout(model, {columns, rows, width, wrap, put, finish, sele
     const handheldH = Math.min(bodyH + 2, 17)
     const handheldY = contentTop + Math.floor((bodyH - handheldH) / 2)
     const art = {
-      banner: {image:'banner', x:left, y:contentTop, width:Math.min(leftW, 36), height:bannerH, align:'left'},
+      banner: {image:model.cursorHidden ? 'bannerNoCursor' : 'banner', x:left, y:contentTop, width:Math.min(leftW, 36), height:bannerH, align:'left'},
       handheld: {image:'handheld', x:rightX, y:handheldY, width:rightW, height:handheldH, align:'center'},
-      traveler: {image:'traveler', x:left, y:Math.max(topY, selectedRow - 1), width:6, height:3, align:'center'}
+      traveler: {image:'traveler', x:left + (model.nudge ? 1 : 0), y:Math.max(topY, selectedRow - 1), width:6, height:3, align:'center'}
     }
     return finish({wide:true, accepts:true, top:0, count:items.length, selected, selectedRow, left, first, stride, art})
   }
@@ -169,7 +177,7 @@ export function homeLayout(model, {columns, rows, width, wrap, put, finish, sele
     const current = i === selected
     if (current) {
       selectedRow = ry
-      put(left, ry, '▸', 'selected', 2)
+      put(left + (model.nudge ? 1 : 0), ry, '▸', 'selected', 2)
       put(left + 2, ry, items[i].label, 'selected', stageW - 2)
     } else {
       put(left + 2, ry, items[i].label, 'text', stageW - 2)

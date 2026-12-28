@@ -13,9 +13,10 @@ const fields = {
   menuAudio: 'Menu audio',
   menuMusic: 'Menu music',
   speedMode: 'Fast-forward',
-  muteFastForward: 'Mute at 4×'
+  muteFastForward: 'Mute at 4×',
+  reducedMotion: 'Reduced motion'
 }
-const groupStarts = new Set(['volume', 'speedMode', 'controls'])
+const groupStarts = new Set(['volume', 'speedMode', 'reducedMotion', 'controls'])
 const options = {layout:['fit', 'fill', 'integer'], video:['sharp', 'fast', 'blocks'], speedMode:['hold', 'toggle']}
 const capitalize = s => s[0].toUpperCase() + s.slice(1)
 const scopeLabel = scope => scope === 'user' ? 'All games' : 'This game'
@@ -27,7 +28,8 @@ function outputNote(report, preview, id) {
     flags:'Command line'}[report.source[id]] ?? report.source[id]
   const reason = preview.reasons[id]
   const notice = reason ? 'Active: ' + active + ' · ' + reason.split(' · ')[0] : ''
-  return [notice, preview.size, source].filter(Boolean).join(' · ')
+  const tip = id === 'layout' && !reason && preview.integerAvailable && 'Integer keeps movement crisp.'
+  return [notice, preview.size, source, tip].filter(Boolean).join(' · ')
 }
 
 function volumeMeter(percent) {
@@ -104,7 +106,7 @@ export async function settingsMenu({playing, frame, access, previewFor, legacy, 
   let report = await access({op:'read'})
   let stable, revision = 0, writing = false, pending = Promise.resolve()
   if (!report.choices[scope]) scope = 'user'
-  const menuSetting = field => field === 'menuAudio' || field === 'menuMusic'
+  const menuSetting = field => field === 'menuAudio' || field === 'menuMusic' || field === 'reducedMotion'
   const fieldScope = field => menuSetting(field) ? 'user' : scope
 
   function render(field, problem) {
@@ -129,7 +131,7 @@ export async function settingsMenu({playing, frame, access, previewFor, legacy, 
     }
     const theme = report.actual.theme ?? 'amber'
     if (project) items.push({id:'appearance', label:scope === 'game' ? 'Appearance · All games' : 'Appearance',
-      groupBreak:true, action:themes[theme].name + ' ↵'})
+      action:themes[theme].name + ' ↵'})
     items.push({id:'controls', label:'Controls', groupBreak:!project, action:'↵'})
     if (!project) items.push({id:'setup', label:'Check setup', action:'↵'})
     if (!project) items.push({id:'reload', label:'Reload settings'})

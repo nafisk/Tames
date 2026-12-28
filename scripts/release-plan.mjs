@@ -78,6 +78,8 @@ export function inventory(source = root, systems = ['gba']) {
   // These three PTYs run under the CLI, lifecycle and stall drivers.
   const covered = new Set(['tests/fixtures/inspection-pty.py','tests/fixtures/shutdown-pty.py',
     'tests/fixtures/stall-pty.py', ...installed.flat()])
+  // The Linux adapter runs separately on x64 with SDL dummy output.
+  covered.add('tests/fixtures/linux-pty.py')
   // The two extra profiles are prerequisites for running this driver.
   if (systems.length === 1) covered.add('tests/fixtures/switch-pty.py')
   if (files.some(file => file.endsWith('-pty.py') && !covered.has(file)))
