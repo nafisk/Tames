@@ -1,3 +1,11 @@
+export function formatPlayTime(ms = 0) {
+  const sec = Number.isFinite(ms) ? Math.max(0, Math.floor(ms / 1000)) : 0
+  const h = Math.floor(sec / 3600)
+  const m = Math.floor((sec % 3600) / 60)
+  const s = sec % 60
+  return [h, m, s].map(n => String(n).padStart(2, '0')).join(':')
+}
+
 // Use the page's action, including the library's current preview decision.
 // Older prompts supply a hint alone. Never invent an exit for a failed save.
 export function menuShortcuts(screen, model) {

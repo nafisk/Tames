@@ -55,14 +55,14 @@ export async function previewFiles({root = home, path, directory, system, input,
         try { token = await inspectSelection(file, {system, registry, interactive:true, signal}) }
         catch (error) {
           signal?.throwIfAborted()
-          rows.push({label, status:error?.code === 'EUNSUPPORTED' ? 'unsupported' : 'skipped',
+          rows.push({label,
             ...(error?.code && {code:error.code}), reason:guidance(error)})
         }
         if (token?.kind === 'choose') {
           return pick(token, {back, changed,
             accept(selected, active) { rows.push({label, token:selected}); return next(active) },
-            reject(reason, active) { rows.push({label, status:'skipped', reason}); return next(active) },
-            skip:folder && (active => { rows.push({label, status:'skipped', reason:'Skipped by choice.'}); return next(active) })
+            reject(reason, active) { rows.push({label, reason}); return next(active) },
+            skip:folder && (active => { rows.push({label, reason:'Skipped by choice.'}); return next(active) })
           })
         }
         if (token) rows.push({label, token})

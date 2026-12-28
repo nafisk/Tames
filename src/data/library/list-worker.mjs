@@ -1,10 +1,9 @@
 import {lstatSync,readdirSync,realpathSync,statSync} from 'node:fs'
 import {extname,isAbsolute,join,sep} from 'node:path'
 import {parentPort,workerData} from 'node:worker_threads'
-import {completePathPrompt,parsePathPrompt} from './paths.mjs'
+import {completePathPrompt,parsePathPrompt,safeText} from './paths.mjs'
 
 const order = new Intl.Collator('en',{numeric:true,sensitivity:'base'})
-const safeName = name => name.isWellFormed() && !/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/u.test(name)
 const error = message => ({kind:'error',message})
 
 function listing(path,extensions,from) {
@@ -17,7 +16,7 @@ function listing(path,extensions,from) {
   const entries = []
   for (const item of readdirSync(directory,{withFileTypes:true,encoding:'buffer'})) {
     const name = item.name.toString()
-    if (!safeName(name) || (name.includes('\uFFFD') && !item.name.equals(Buffer.from(name)))) continue
+    if (!safeText(name) || (name.includes('\uFFFD') && !item.name.equals(Buffer.from(name)))) continue
     let folder = item.isDirectory()
     if (item.isSymbolicLink()) {
       // File links are never candidates. An inaccessible link need not

@@ -1,7 +1,7 @@
 import {fixedExitKeys} from '../../contracts/bindings.mjs'
 import {chord} from '../controls/bindings.mjs'
 import {textField} from '../field.mjs'
-import {menu, menuShortcuts} from '../menu.mjs'
+import {formatPlayTime, menu, menuShortcuts} from '../menu.mjs'
 import {decision} from '../decision.mjs'
 
 export function leaveDecision(accept, cancel) {
@@ -21,14 +21,6 @@ const notes = {
   'slots': 'Manage three manual save slots and undo.',
   'restart': 'Start over and keep your in-game saves.',
   'settings': 'Adjust display, audio and controls.'
-}
-
-function formatTime(ms = 0) {
-  const sec = Math.max(0, Math.floor(ms / 1000))
-  const h = Math.floor(sec / 3600)
-  const m = Math.floor((sec % 3600) / 60)
-  const s = sec % 60
-  return [h, m, s].map(v => String(v).padStart(2, '0')).join(':')
 }
 
 export function pauseMenu(options) {
@@ -60,7 +52,7 @@ function buildPause({title, system, frame, activeMs = 0, legacy, focus, warning,
     const query = field?.value.trim().toLowerCase()
     const items = field ? available.filter(item => item.label.toLowerCase().includes(query) ||
       (item.id === 'restart' && 'restart / start fresh'.includes(query))) : actions
-    const elapsed = formatTime(activeMs)
+    const elapsed = formatPlayTime(activeMs)
     const kicker = 'Paused · ' + elapsed
     const footer = field
       ? [{key:'↑ ↓', label:'Move'}, {key:'Enter', label:'Choose'}, {key:'Esc', label:'Clear'}]
