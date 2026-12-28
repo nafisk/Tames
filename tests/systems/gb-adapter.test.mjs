@@ -203,7 +203,7 @@ test('each bad readback or callback stops before the first save and releases onl
   }
 })
 
-test('native callbacks reject invalid AV, pitch, first repeats and overflow before publication', t => {
+test('native callbacks reject invalid AV and bad memory maps before publication', t => {
   const {root: temp, snapshot} = storageFixture(t)
   const header = execFileSync('git', ['-C', join(homedir(), 'Developer/termgba-mgba'), 'show',
     gbBuild.revision + ':src/platform/libretro/libretro.h'],
@@ -231,7 +231,27 @@ static int16_t pcm[8], raw[] = {9, 8, 7, 6, 5, 4, 3, 2};
 int tames_gb_model(void) { return model; }
 int tames_gb_models(void) { return 1; }
 int tames_gb_reset_audio(int hardware) { return hardware ? 0 : prefix; }
-int tames_gb_state(void *b, unsigned n, int r) { (void)b; (void)n; (void)r; ++saves; return 1; }
+enum { BANK = 8192, GUARD = 8, RTC = 48 };
+static uint8_t area[GUARD + BANK + RTC + GUARD], bytes[BANK];
+static uint8_t *ram, *tail;
+static size_t length, capacity;
+static int controller, drift;
+int tames_gb_map(uint8_t **base, size_t *size) {
+    *base = ram; *size = capacity;
+    return controller;
+}
+size_t retro_get_memory_size(unsigned id) {
+    return id == RETRO_MEMORY_SAVE_RAM ? length : tail ? RTC : 0;
+}
+void *retro_get_memory_data(unsigned id) { return id == RETRO_MEMORY_SAVE_RAM ? ram : tail; }
+int tames_gb_state(void *b, unsigned n, int r) {
+    (void)b; (void)n; ++saves;
+    if (r && drift == 1) --length;
+    if (r && drift == 2) ++ram;
+    if (r && drift == 3) ++controller;
+    if (r && drift == 4) --capacity;
+    return 1;
+}
 unsigned retro_api_version(void) { return RETRO_API_VERSION; }
 void retro_get_system_info(struct retro_system_info *s) { s->valid_extensions = "gb|gbc"; }
 void retro_get_system_av_info(struct retro_system_av_info *s) { *s = info; }
@@ -317,6 +337,32 @@ int main(void) {
         assert(step() == -failures[mode]);
         assert(dst[0] == 111 && pcm[0] == 222 && gb_frame_status() == -1);
         assert(!gb_save(state, sizeof state) && !saves);
+        gb_close();
+    }
+    info = valid;
+    ram = area + GUARD; capacity = BANK; length = BANK - 1; controller = 1; tail = ram + BANK;
+    assert(start() == -MEMORY);
+    ++length; --tail;
+    assert(start() == -MEMORY);
+    ++tail;
+    memset(area, 0x5a, sizeof area);
+    memset(bytes, 0xff, sizeof bytes);
+    assert(start() == 1);
+    assert(gb_write_ram(3, bytes, BANK) == -MEMORY);
+    assert(gb_write_ram(1, bytes, BANK + RTC) == -MEMORY);
+    assert(gb_read_ram(1, bytes, BANK - 1) == -MEMORY);
+    assert(gb_write_ram(1, bytes, BANK) == 1);
+    assert(gb_write_ram(1, bytes, BANK) == -BUSY);
+    assert(!memcmp(ram, bytes, BANK));
+    gb_close();
+    for (drift = 0; drift <= 4; ++drift) {
+        ram = area + GUARD; capacity = length = BANK; controller = 1;
+        assert(start() == 1);
+        memset(ram, 0x55, BANK);
+        assert(gb_restore(state, sizeof state, 1, bytes, BANK, (uint8_t *)dst, sizeof dst)
+               == (drift ? -MEMORY : 1));
+        for (unsigned i = 0; i < sizeof area; ++i)
+            assert(area[i] == (i < GUARD || i >= GUARD + BANK ? 0x5a : drift ? 0x55 : 0xff));
         gb_close();
     }
     return 0;

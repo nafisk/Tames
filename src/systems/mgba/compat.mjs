@@ -206,13 +206,13 @@ export const gbSettings = Object.freeze({
     '-Wl,-exported_symbol,_gb_*']),
   frameworks: candidateFrameworks,
   models: Object.freeze({gb: 'DMG', gbc: 'CGB'}),
-  borders: false, bios: 'internal', state: 'gb-v3-raw', sampleRate: 131072
+  borders: false, bios: 'internal', state: 'gb-v3-raw', sampleRate: 131072, ram: 'mapped-banks-v1'
 })
 
-export const gbInputs = '6a7d29c41c79afb324ef9b34ba9be156c5bcc4666b1be9cbc01b9ec444861e74'
+export const gbInputs = 'b07d45a3f6d5a8e48060c5d2d3ac567e439eb9a3d3226d4242d0a4054f187f97'
 export const gbBuild = Object.freeze({
-  adapter: 'mgba-gb', revision: expectedBuild.revision, abi: 2, serialization: 3,
-  patch: '82e75e3d4bff87057cd6139591944b15435396bc61ef7c5a633f7a3142a70fab',
+  adapter: 'mgba-gb', revision: expectedBuild.revision, abi: 3, serialization: 3,
+  patch: 'd7c5e4e2571e31cbacd074ad71f538f4b7a338682ca2d419fe1c0254da8f8c68',
   options: checksum(JSON.stringify(gbSettings))
 })
 
@@ -227,8 +227,7 @@ export function patchGbCore(original) {
     .replace(/static void _updateLux\([\s\S]*?(?=static void _updateCamera\()/, '')
     .replace('static uint8_t luxLevel;\n', '')
     .replace('struct VFile* save = VFileFromMemory(savedata, GBA_SIZE_FLASH1M);', '')
-    .replace('core->reset(core);\n\t_setupMaps(core);',
-      'core->reset(core);\n\tsavedata = ((struct GB*) core->board)->memory.sram;\n\t_setupMaps(core);')
+    .replaceAll('core->reset(core);', 'core->reset(core);\n\tsavedata = ((struct GB*) core->board)->memory.sram;')
     .replace(/\tif \(!core->loadSave\(core, save\)\) \{[^}]*\}\n/, '')
     .replace(/\tsavedata = anonymousMemoryMap\(GBA_SIZE_FLASH1M\);\n[^\n]*\n/, '')
     .replace('mappedMemoryFree(savedata, GBA_SIZE_FLASH1M);', '')
@@ -261,6 +260,22 @@ int tames_gb_reset_audio(int hardware) {
     return gb->audio.sampleIndex;
 }
 
+// The active bank is a window onto the same allocation as the full save.
+int tames_gb_map(uint8_t** ram, size_t* size) {
+    if (!core || deferredSetup || core->platform(core) != mPLATFORM_GB) return -1;
+    const struct GB* gb = core->board;
+    const struct GBMemory* memory = &gb->memory;
+    if (gb->gbx.romSize || gb->sramVf || memory->mbcType == GB_MBC3_RTC) return -1;
+    if (gb->sramSize) {
+        if (!memory->sram || gb->sramSize % GB_SIZE_EXTERNAL_RAM ||
+            (size_t) memory->sramCurrentBank >= gb->sramSize / GB_SIZE_EXTERNAL_RAM ||
+            memory->sramBank != memory->sram + memory->sramCurrentBank * GB_SIZE_EXTERNAL_RAM) return -1;
+    } else if (memory->sram || memory->sramBank || memory->sramCurrentBank) return -1;
+    *ram = memory->sram;
+    *size = gb->sramSize;
+    return memory->mbcType;
+}
+
 // Keep battery banks and civil time outside the fixed-size machine state.
 int tames_gb_state(void* bytes, unsigned len, int restore) {
     if (!bytes || len != sizeof(struct GBSerializedState) || len != core->stateSize(core)) return 0;
@@ -272,8 +287,13 @@ int tames_gb_state(void* bytes, unsigned len, int restore) {
     }
     if (state->versionMagic != GBSavestateMagic + GBSavestateVersion ||
         state->romCrc32 != gb->romCrc32 || state->model != gb->model ||
-        state->audio2.sampleIndex >= GB_MAX_SAMPLES) return 0;
-    return core->loadState(core, bytes);
+        state->audio2.sampleIndex >= GB_MAX_SAMPLES ||
+        GBSerializedMemoryFlagsGetActiveRtcReg(state->memory.flags) >= sizeof(gb->memory.rtcRegs) ||
+        (gb->memory.mbcType == GB_MBC1 &&
+         state->memory.mbc1.multicartStride != gb->memory.mbcState.mbc1.multicartStride)) return 0;
+    const unsigned bank = state->memory.sramCurrentBank;
+    if (gb->sramSize ? bank >= gb->sramSize / GB_SIZE_EXTERNAL_RAM : bank != 0) return 0;
+    return core->loadState(core, bytes) && gb->memory.sramCurrentBank == (int) bank;
 }
 
 int tames_gb_models(void) {
@@ -292,5 +312,5 @@ export function verifyGbBuild(build) {
 
 // Independent of the writable cache receipt. Recheck both on this toolchain
 // when changing a native input, compiler, linker or SDK.
-export const gbArchiveHash = '048062f4428137b87e1d351c0c086f314ad075c0a9766d0113450d04a9726700'
-export const gbBridgeHash = '1520db68e5a9b6aaec6fba73bd438a594e4b8aacf74764ac818edd2c02c13de7'
+export const gbArchiveHash = 'f91d2193fcafc8ef8f9d737151b1193ab8ca222bf015b4375804a0ca807abd2a'
+export const gbBridgeHash = '5bc54e58711ed9bf9ce5582b37c285c2d53f95280356500cecee6e69dd39a212'

@@ -20,13 +20,13 @@ const cache = '.native/core-' + key
 const library = 'gb-bridge.dylib'
 
 test('GB identity covers the original core, private patch and both models without enabling them', () => {
-  assert.equal(key, 'ae1b337f04a4c6f1ff809a09a0046b60b3453644c0adabde89916d9b93cc490a')
+  assert.equal(key, '49c3deeaddec2d1a1c8ed7740ebca29b759e533f0d484a62f1e0042d997bed89')
   assert.equal(fingerprintId(candidateBuild), '208a0c17c5d339ba4063fbeea73c999f0eb4eac5a3c6289628c0ab299d538341')
   assert.equal(fingerprintId(expectedBuild), '8d97d2147564111db91b53c859ad4af3b2a6c47150274da094ee7737f6a52a8d')
   assert.deepEqual(v2Registry.ids, ['gba'])
   assert.equal(v2Registry.acceptsBuild('gba', key), false)
   assert.equal(gbBuild.revision, candidateBuild.revision)
-  assert.equal(gbBuild.abi, 2)
+  assert.equal(gbBuild.abi, 3)
   assert.equal(gbBuild.serialization, 3)
   assert.deepEqual(gbSettings.models, {gb:'DMG', gbc:'CGB'})
   assert.equal(gbSettings.borders, false)
@@ -112,8 +112,9 @@ test('the stage probe rejects links and stale binaries before binding the review
   const nm = args => execFileSync('nm', [...args, file], {encoding:'utf8'})
   const exported = nm(['-gjU']).trim().split('\n').sort()
   assert.deepEqual(exported, ['_gb_aspect', '_gb_build', '_gb_close', '_gb_fps', '_gb_frame_status',
-    '_gb_height', '_gb_model', '_gb_open', '_gb_read_frame', '_gb_reset', '_gb_reset_audio',
-    '_gb_restore', '_gb_sample_rate', '_gb_save', '_gb_state_size', '_gb_step', '_gb_width'])
+    '_gb_height', '_gb_model', '_gb_open', '_gb_ram_controller', '_gb_ram_size', '_gb_read_frame',
+    '_gb_read_ram', '_gb_reset', '_gb_reset_audio', '_gb_restore', '_gb_sample_rate', '_gb_save',
+    '_gb_state_size', '_gb_step', '_gb_width', '_gb_write_ram'])
   const symbols = nm(['-jU'])
   assert.match(symbols, /^_GBCoreCreate$/m)
   assert.match(symbols, /^_GBSavestateVersion$/m)

@@ -47,6 +47,7 @@ const candidateSymbols = {
 
 const status = {arguments:[],return:'int32'}
 const ratio = {arguments:[],return:'double'}
+const gbRam = {arguments:['int32','buffer','uint32'],return:'int32'}
 export const gbSymbols = Object.freeze({
   gb_build:bufferLen,
   gb_open:{arguments:['buffer','uint32','int32'],return:'int32'},
@@ -55,7 +56,8 @@ export const gbSymbols = Object.freeze({
   gb_step:{arguments:['uint32','buffer','uint32','buffer','uint32'],return:'int32'},
   gb_frame_status:status, gb_reset:status, gb_reset_audio:status,
   gb_state_size:size, gb_save:bufferLen, gb_read_frame:bufferLen,
-  gb_restore:{arguments:['buffer','uint32','buffer','uint32'],return:'int32'}
+  gb_ram_controller:status, gb_ram_size:size, gb_read_ram:gbRam, gb_write_ram:gbRam,
+  gb_restore:{arguments:['buffer','uint32','int32','buffer','uint32','buffer','uint32'],return:'int32'}
 })
 
 function nativeBuild(path) {

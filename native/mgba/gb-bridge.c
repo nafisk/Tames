@@ -16,6 +16,7 @@ extern const uint32_t GBSavestateMagic, GBSavestateVersion;
 extern int tames_gb_models(void);
 extern int tames_gb_model(void);
 extern int tames_gb_reset_audio(int hardware);
+extern int tames_gb_map(uint8_t **ram, size_t *size);
 extern int tames_gb_state(void *bytes, unsigned len, int restore);
 
 enum { DMG = 0, CGB = 0x80, WIDTH = 160, HEIGHT = 144, STATE_BYTES = 0x11800 };
@@ -41,7 +42,9 @@ int gb_build(uint8_t *dst, unsigned capacity) {
 static atomic_bool claimed;
 static struct {
     bool loaded, in_step, cold, model_set, borders_off, format_set;
-    int model, picture;
+    int model, picture, controller;
+    uint8_t *ram;
+    size_t ram_bytes;
     enum error error;
     enum software_format format;
     struct retro_system_av_info av;
@@ -186,12 +189,53 @@ static int reset_audio(int hardware) {
 
 int gb_reset_audio(void) { return reset_audio(0); }
 
+// Pin the allocation at power-on. A new bank window is legal, a changed
+// controller, base address or capacity invalidates the session.
+static bool mapped(void) {
+    if (!session.loaded || session.error || session.in_step) return false;
+    uint8_t *ram;
+    size_t size;
+    if (tames_gb_map(&ram, &size) != session.controller ||
+        ram != session.ram || size != session.ram_bytes ||
+        ram != retro_get_memory_data(RETRO_MEMORY_SAVE_RAM) ||
+        size != retro_get_memory_size(RETRO_MEMORY_SAVE_RAM)) return fail(MEMORY);
+    const size_t tail = retro_get_memory_size(RETRO_MEMORY_RTC);
+    if (size && tail) {
+        const uintptr_t base = (uintptr_t)ram, rtc = (uintptr_t)retro_get_memory_data(RETRO_MEMORY_RTC);
+        if (!rtc || (rtc >= base ? rtc - base < size : base - rtc < tail)) return fail(MEMORY);
+    }
+    return true;
+}
+
+int gb_ram_controller(void) { return mapped() ? session.controller : -1; }
+unsigned gb_ram_size(void) { return mapped() ? (unsigned)session.ram_bytes : 0; }
+
+int gb_read_ram(int controller, uint8_t *dst, unsigned length) {
+    if (!mapped() || controller != session.controller || length != session.ram_bytes ||
+        (length && !dst)) return -MEMORY;
+    if (length) memcpy(dst, session.ram, length);
+    return 1;
+}
+
+int gb_write_ram(int controller, const uint8_t *src, unsigned length) {
+    if (!session.cold) return -BUSY;
+    if (!mapped() || controller != session.controller || length != session.ram_bytes ||
+        (length && !src)) return -MEMORY;
+    session.cold = false;
+    if (length) memcpy(session.ram, src, length);
+    return 1;
+}
+
 static bool ready(int hardware) {
     if (!session.format_set) return fail(CALLBACK);
     if (!session.model_set || !session.borders_off || gb_model() != session.model) return fail(MODEL);
     struct retro_system_av_info av = {0};
     retro_get_system_av_info(&av);
-    return !session.error && accept_av(&av) && reset_audio(hardware);
+    if (session.controller < 0) {
+        session.controller = tames_gb_map(&session.ram, &session.ram_bytes);
+        if (session.controller < 0 || session.ram_bytes > (128u << 10)) return fail(MEMORY);
+    }
+    return !session.error && accept_av(&av) && mapped() && reset_audio(hardware);
 }
 
 static void release(void) {
@@ -215,6 +259,7 @@ int gb_open(const uint8_t *rom, unsigned length, int model) {
         (model == CGB && rom[0x143] != 0x80 && rom[0x143] != 0xc0)) return -MODEL;
     if (atomic_exchange(&claimed, true)) return -BUSY;
     session.model = model;
+    session.controller = -1;
     retro_set_environment(environment);
     retro_set_video_refresh(video);
     retro_set_audio_sample(audio);
@@ -266,15 +311,23 @@ int gb_step(unsigned buttons, uint32_t *out, unsigned out_bytes, int16_t *sample
 unsigned gb_state_size(void) { return session.loaded ? STATE_BYTES : 0; }
 
 int gb_save(uint8_t *dst, unsigned length) {
-    return gb_frame_status() > 0 && dst && length == STATE_BYTES &&
+    return gb_frame_status() > 0 && mapped() && dst && length == STATE_BYTES &&
            tames_gb_state(dst, length, 0) && !session.error;
 }
 
-int gb_restore(uint8_t *state, unsigned length, const uint8_t *frame, unsigned frame_bytes) {
-    if (!session.cold || session.error || !state || length != STATE_BYTES ||
-        !frame || frame_bytes != sizeof picture || state[8] != session.model) return 0;
+int gb_restore(uint8_t *state, unsigned length, int controller, const uint8_t *ram, unsigned ram_bytes,
+               const uint8_t *frame, unsigned frame_bytes) {
+    if (!session.cold) return -BUSY;
+    if (!state || length != STATE_BYTES || !frame || frame_bytes != sizeof picture ||
+        state[8] != session.model) return -FRAME;
+    if (!mapped() || controller != session.controller || ram_bytes != session.ram_bytes ||
+        (ram_bytes && !ram)) return -MEMORY;
     session.cold = false;
-    if (!tames_gb_state(state, length, 1) || !ready(0)) return 0;
+    if (!tames_gb_state(state, length, 1)) return fail(FRAME);
+    // Deserialization may select a different bank. Recheck the complete map
+    // before writing any save bytes or publishing the restored picture.
+    if (!ready(0)) return -(int)session.error;
+    if (ram_bytes) memcpy(session.ram, ram, ram_bytes);
     memcpy(picture, frame, frame_bytes);
     session.picture = 2;
     return 1;
