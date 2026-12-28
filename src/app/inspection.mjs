@@ -53,7 +53,7 @@ function configProblem({field, code, scope, system}) {
   const {bindings, ...defaults} = resolveSettings().actual
   const known = ['file', 'last-good', 'bindings', ...Object.keys(defaults),
     ...Object.keys(bindings).map(k => 'bindings.' + k)]
-  if (system !== undefined) known.push('systems', 'menuAudio', 'theme')
+  if (system !== undefined) known.push('systems', 'menuAudio', 'menuMusic', 'theme')
   const label = known.includes(field) ? field : 'unknown setting'
   const profile = system === undefined ? '' :
     ' · ' + (configSystems.includes(system) ? system.toUpperCase() : 'unknown system')

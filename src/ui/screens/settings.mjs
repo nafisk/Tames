@@ -11,6 +11,7 @@ const fields = {
   volume: 'Game volume',
   muted: 'Mute',
   menuAudio: 'Menu audio',
+  menuMusic: 'Menu music',
   speedMode: 'Fast-forward',
   muteFastForward: 'Mute at 4×'
 }
@@ -103,7 +104,8 @@ export async function settingsMenu({playing, frame, access, previewFor, legacy, 
   let report = await access({op:'read'})
   let stable, revision = 0, writing = false, pending = Promise.resolve()
   if (!report.choices[scope]) scope = 'user'
-  const fieldScope = field => field === 'menuAudio' ? 'user' : scope
+  const menuSetting = field => field === 'menuAudio' || field === 'menuMusic'
+  const fieldScope = field => menuSetting(field) ? 'user' : scope
 
   function render(field, problem) {
     const next = build(field, problem)
@@ -116,7 +118,7 @@ export async function settingsMenu({playing, frame, access, previewFor, legacy, 
     const preview = previewFor(report)
     const items = report.choices.game ? [{id:'scope', label:'Apply to', action:'< ' + scopeLabel(scope) + ' >'}] : []
     for (const [id, title] of Object.entries(fields)) {
-      if (!project && id === 'menuAudio') continue
+      if (!project && menuSetting(id)) continue
       const label = fieldScope(id) === scope ? title : title + ' · All games'
       const value = project ? report.requested[id] : preview.actual[id]
       items.push({id, label, groupBreak:groupStarts.has(id), ...formatField(id, value)})

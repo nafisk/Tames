@@ -224,7 +224,7 @@ test('pause and optional 4× mute keep volume edits silent until 1× playback', 
   t.mock.restoreAll()
   audio.speed(1)
   for (let i = 0; i < 3; ++i) audio.write(block)
-  assert.deepEqual([...output.read(1).pcm], [600, -300])
+  assert.deepEqual([...output.read(1).pcm], [360, -180])
 })
 
 test('M after unplug starts a fresh 4× stereo group at the selected volume', t => {
@@ -263,7 +263,7 @@ test('M after unplug starts a fresh 4× stereo group at the selected volume', t 
   audio.write(Int16Array.of(400, -800))
   const silence = new Int16Array(1000)
   for (let i = 0; i < 12; ++i) audio.write(silence)
-  assert.deepEqual([...output.read(2).pcm], [125, -250, 0, 0])
+  assert.deepEqual([...output.read(2).pcm], [62, -125, 0, 0])
 })
 
 test('a default-device change racing submit reopens once and discards the entire burst', t => {
@@ -339,10 +339,12 @@ test('volume and played pairs belong to the audio output even after the emulator
       assert.ok(output.write(samples))
     } finally { game.close() }
     const before = output.metrics().played
-    assert.ok(output.gain(65536,25))
-    assert.deepEqual([...output.read(1).pcm],[200,200])
+    for (const [level, sample] of [[10,8],[25,50],[50,200],[100,800]]) {
+      assert.ok(output.gain(65536,level))
+      assert.deepEqual([...output.read(1).pcm],[sample,sample])
+    }
     output.stop()
-    assert.equal(output.metrics().played,before+1)
+    assert.equal(output.metrics().played,before+4)
     assert.equal(output.metrics().depth,0)
   } finally { output.close() }
   output.close()
@@ -425,7 +427,7 @@ for (const bind of [loadSound, loadCandidateAudio]) test(
     assert.equal(audio.status().volume, 60)
     audio.pause(false)
     prefill()
-    assert.deepEqual([...output.read(1).pcm], [600, -300])
+    assert.deepEqual([...output.read(1).pcm], bind === loadSound ? [600, -300] : [360, -180])
     assert.equal(audio.action('mute').muted, true)
     assert.equal(audio.status().metrics.depth, 0)
     assert.deepEqual([...output.read(1).pcm], [0, 0])

@@ -10,6 +10,7 @@ const symbols = {
   sound_build: {arguments: ['buffer', 'uint32'], return: 'int32'},
   sound_capacity: size, sound_capacity_bytes: size,
   sound_menu_start: {arguments: ['uint32'], return: 'int32'},
+  sound_menu_music: {arguments: ['uint32'], return: 'void'},
   sound_menu_command: {arguments: ['uint32','uint32','uint32'], return: 'int32'},
   sound_menu_trace: {arguments: ['uint32','buffer','uint32'], return: 'int32'},
   sound_menu_now: {arguments: [], return: 'double'},
