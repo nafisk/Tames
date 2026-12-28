@@ -23,12 +23,12 @@ export async function settingsMenu({play, root, pane, frame, preferences, previe
 export function previewSettings(settings, pane = {}, frame = {width:240, height:160}) {
   const {video, layout, hideHud, smooth} = videoOptions(settings, pane)
   const {columns = 80, rows = 24, pixels, capacity} = pane.state ?? {}
-  function measure(hidden, exact = video === 'Sharp') {
-    const box = viewport(Math.max(1, columns), Math.max(1, rows), pixels, layout, hidden, frame, exact)
+  function measure(hidden, mode = layout, exact = video === 'Sharp') {
+    const box = viewport(Math.max(1, columns), Math.max(1, rows), pixels, mode, hidden, frame, exact)
     const plan = preflight({protocol:pane.protocol, video, columns, rows, capacity,
       reason:pane.reason?.split(' · ')[0], width:box.pixelWidth, height:box.pixelHeight,
       sourceWidth:frame.width, sourceHeight:frame.height})
-    if (box.layout === 'Integer' && plan.video !== 'Sharp') return measure(hidden, false)
+    if (box.layout === 'Integer' && plan.video !== 'Sharp') return measure(hidden, mode, false)
     return {box, plan}
   }
   // The display reserves a row for a renderer notice. A layout warning
@@ -52,7 +52,10 @@ export function previewSettings(settings, pane = {}, frame = {width:240, height:
   }
   const size = plan.protocol !== 'blocks' && box.pixelWidth
     ? box.contentWidth + '×' + box.contentHeight : box.width + '×' + box.height + ' cells'
-  return {box, plan, actual, reasons, size, caption:frame.width + '×' + frame.height + ' → ' + size + ' · ' + plan.video}
+  const integerAvailable = video === 'Sharp' &&
+    (layout === 'Integer' ? box : measure(hideHud, 'Integer').box).layout === 'Integer'
+  return {box, plan, actual, reasons, size, integerAvailable,
+    caption:frame.width + '×' + frame.height + ' → ' + size + ' · ' + plan.video}
 }
 
 function graphicsReason(reason) {

@@ -32,6 +32,7 @@ import {navigation} from '../../src/app/routes.mjs'
 import {layout, menuPage, palette} from '../../src/ui/layouts/layout.mjs'
 import {inputFocus} from '../../src/ui/controls/focus.mjs'
 import {menuLine} from '../../src/ui/home-art.mjs'
+import {libraryV2} from '../../src/ui/screens/library.mjs'
 
 const {openMenu, consoleMenu, library, addGameScreen} = libraryPages
 
@@ -794,4 +795,254 @@ test('resize ends motion and compact or reduced motion navigation is immediate',
   hit(reduced,'right')
   assert.equal(reduced.animating,false)
   assert.equal(reduced.model.selected,1)
+})
+
+test('focused console art lifts by one row when vertical space allows and stays flat at 94x22', async () => {
+  const page = await candidatePicker(undefined, {reducedMotion:true})
+  const tight = layout(page.model, {columns:94, rows:22, protocol:'kitty'})
+  const tightCards = Object.values(tight.art)
+  assert.equal(tightCards[0].y, tightCards[1].y)
+  assert.equal(tightCards[1].y, tightCards[2].y)
+
+  for (const [columns, rows] of [[100, 24], [120, 34], [200, 56]]) {
+    hit(page, 'home')
+    const at0 = layout(page.model, {columns, rows, protocol:'kitty'})
+    const cards0 = Object.values(at0.art)
+    const titleRow = at0.plain.findIndex(line => line.includes('Select console'))
+    assert.equal(cards0[0].y, cards0[1].y - 1, `${columns}x${rows} card 0 lifted`)
+    assert.equal(cards0[1].y, cards0[2].y, `${columns}x${rows} unfocused aligned`)
+    assert.ok(cards0[0].y >= titleRow + 2, `${columns}x${rows} leaves blank row under header`)
+
+    hit(page, 'right')
+    const at1 = layout(page.model, {columns, rows, protocol:'kitty'})
+    const cards1 = Object.values(at1.art)
+    assert.equal(cards1[1].y, cards1[0].y - 1, `${columns}x${rows} card 1 lifted`)
+    assert.equal(cards1[0].y, cards1[2].y)
+  }
+
+  hit(page, 'home')
+  const zoomed = menuPage(page.model, {columns:209, rows:56, protocol:'kitty'})
+  const zCards = Object.values(zoomed.art)
+  assert.ok(zCards[0].y < zCards[1].y)
+  assert.equal(zCards[1].y, zCards[2].y)
+  page.close()
+})
+
+test('console 90ms end bump avoids needless redraws, respects reducedMotion and preserves rapid input', async t => {
+  t.mock.timers.enable({apis:['setTimeout','Date']})
+  const pane = {columns:100, rows:24, protocol:'kitty'}
+  let paints = 0
+  const page = await candidatePicker(undefined, {pane, now:Date.now, changed() { paints++ }})
+  const frame = () => layout(page.model, pane)
+  const rest = frame()
+  const restMark = rest.plain[rest.markRow].indexOf('━')
+
+  // Left-edge bump starts immediately, stays in bounds, settles at 90ms with minimal redraws.
+  assert.deepEqual(hit(page, 'left'), {kind:'paint'})
+  assert.equal(page.animating, true)
+  const startBump = frame()
+  assert.ok(startBump.plain[startBump.markRow].indexOf('━') < restMark)
+  assert.ok(Object.values(startBump.art).every(c => c.x >= startBump.left && c.x + c.width <= pane.columns - startBump.left))
+  t.mock.timers.tick(32)
+  const peak = frame()
+  assert.ok(peak.plain[peak.markRow].indexOf('━') < restMark)
+  t.mock.timers.tick(57)
+  assert.equal(page.animating, true)
+  t.mock.timers.tick(1)
+  assert.equal(page.animating, false)
+  assert.equal(frame().plain[rest.markRow].indexOf('━'), restMark)
+  assert.ok(paints > 0 && paints <= 4, `expected <=4 redraws for 90ms bump, got ${paints}`)
+  const afterLeft = paints
+  t.mock.timers.tick(200)
+  assert.equal(paints, afterLeft)
+
+  // Repeated key at edge and Home at 0 do not re-trigger bump.
+  assert.equal(page.handle({type:'ui', key:{name:'left'}, repeated:true}), undefined)
+  assert.equal(page.animating, false)
+  assert.equal(hit(page, 'home'), undefined)
+  assert.equal(page.animating, false)
+
+  // Rapid reversal during left bump cancels bump and slides cleanly to index 1.
+  assert.deepEqual(hit(page, 'left'), {kind:'paint'})
+  assert.equal(page.animating, true)
+  t.mock.timers.tick(20)
+  assert.deepEqual(hit(page, 'right'), {kind:'paint'})
+  assert.equal(page.model.selected, 1)
+  assert.equal(page.model.carousel.bump, undefined)
+  const beforeSlide = paints
+  t.mock.timers.tick(215)
+  assert.equal(page.animating, false)
+  const slidePaints = paints - beforeSlide
+  assert.ok(slidePaints > 0 && slidePaints < 14, `expected tail redraws skipped on slide, got ${slidePaints}`)
+
+  // Right-edge bump at Wii (index 16) nudges right within bounds and settles on Return.
+  hit(page, 'end')
+  assert.equal(page.animating, false)
+  const endRest = frame()
+  const endMark = endRest.plain[endRest.markRow].indexOf('━')
+  assert.deepEqual(hit(page, 'right'), {kind:'paint'})
+  assert.equal(page.animating, true)
+  assert.ok(frame().plain[endRest.markRow].indexOf('━') > endMark)
+  assert.deepEqual(hit(page, 'return'), {kind:'paint'})
+  assert.equal(page.animating, false)
+  assert.match(page.model.notice, /Wii is coming soon/)
+  page.close()
+
+  // Reduced motion skips the end bump completely.
+  const reduced = await candidatePicker(undefined, {pane, now:Date.now, reducedMotion:true, changed() { paints++ }})
+  assert.equal(hit(reduced, 'left'), undefined)
+  assert.equal(reduced.animating, false)
+  hit(reduced, 'end')
+  assert.equal(hit(reduced, 'right'), undefined)
+  assert.equal(reduced.animating, false)
+  reduced.close()
+})
+
+test('libraryV2 avoids cartridge flashes between previews without showing wrong game', async () => {
+  const mkFrame = id => ({id, width:240, height:160, capturedAt:Date.UTC(2026,5,4,13,45), activeMs:60000})
+  const rows = [
+    {key:'gba/a', label:'Alpha', path:'/a.gba', game:{system:'gba', digest:'a'.repeat(64)}},
+    {key:'gba/b', label:'Beta', path:'/b.gba', game:{system:'gba', digest:'b'.repeat(64)}},
+    {key:'gba/c', label:'Gamma', path:'/c.gba', game:{system:'gba', digest:'c'.repeat(64)}},
+    {key:'gba/d', label:'Delta', path:'/d.gba', game:{system:'gba', digest:'d'.repeat(64)}}
+  ]
+  const reads = []
+  const page = libraryV2({
+    system:'gba',
+    query:({selectedKey, previousIndex = 0, scroll = 0}) => {
+      const idx = selectedKey ? Math.max(0, rows.findIndex(r => r.key === selectedKey)) : previousIndex
+      return {rows, sort:'last-played', index:idx, scroll}
+    },
+    rememberView() {},
+    changed() {},
+    read(row, tag, signal) {
+      const next = Promise.withResolvers()
+      reads.push({...next, row, signal})
+      return next.promise
+    }
+  })
+  const wide = () => layout(page.model, {columns:110, rows:28, protocol:'kitty'})
+
+  // Initial pending load reserves wide preview without flashing cartridge art.
+  const initial = wide()
+  assert.equal(initial.wide, true)
+  assert.equal(initial.art, undefined)
+  assert.equal(page.model.items[0].action, 'Checking…')
+
+  const frameA = mkFrame('A')
+  reads[0].resolve({action:'Resume', ref:{id:'a'}, revision:1, frame:frameA})
+  await page.ready
+  const settledA = wide()
+  assert.equal(settledA.art.frame.image, 'frame')
+  assert.equal(page.model.aside.frame, frameA)
+
+  // Moving to Beta updates selection immediately, clears Alpha's frame, and does not flash cartGBA.
+  await hit(page, 'down')
+  assert.equal(page.selected, 'gba/b')
+  assert.equal(page.model.items[1].action, 'Checking…')
+  assert.equal(page.model.aside.frame, undefined)
+  const pendingB = wide()
+  assert.equal(pendingB.wide, true)
+  assert.deepEqual(pendingB.preview, settledA.preview)
+  assert.equal(pendingB.art, undefined)
+
+  // Resolving Beta shows Beta's frame cleanly.
+  const frameB = mkFrame('B')
+  reads[1].resolve({action:'Resume', ref:{id:'b'}, revision:2, frame:frameB})
+  await page.ready
+  assert.equal(page.model.aside.frame, frameB)
+  assert.equal(wide().art.frame.image, 'frame')
+
+  // Moving to unplayed Gamma suppresses cartridge while pending, then renders cartGBA when Play resolves.
+  await hit(page, 'down')
+  assert.equal(wide().art, undefined)
+  assert.equal(page.model.aside.frame, undefined)
+  reads[2].resolve({action:'Play'})
+  await page.ready
+  assert.equal(wide().art.cartGBA.image, 'cartGBA')
+
+  // Moving from Play (cartridge already visible) to Delta keeps cartridge steady without blanking.
+  await hit(page, 'down')
+  assert.equal(wide().art.cartGBA.image, 'cartGBA')
+  reads[3].resolve({action:'Play'})
+  await page.ready
+  assert.equal(wide().art.cartGBA.image, 'cartGBA')
+  page.close()
+})
+
+test('libraryV2 80ms inline saves opening effect skips on input, clear, close and reducedMotion', async t => {
+  t.mock.timers.enable({apis:['setTimeout','Date']})
+  const frame = {id:'f1', width:240, height:160, capturedAt:Date.UTC(2026,5,4,13,45), activeMs:60000}
+  const slot = n => ({ref:{id:'m'+n}, name:'Slot '+n, capturedAt:frame.capturedAt})
+  const savedPreview = {
+    action:'Resume', ref:{id:'auto'}, revision:5, frame,
+    slots:[slot(1), slot(2), slot(3), slot(4)], undo:slot(5), preReset:slot(6)
+  }
+  const rows = [
+    {key:'gba/a', label:'Alpha', path:'/a.gba', game:{system:'gba', digest:'a'.repeat(64)}},
+    {key:'gba/b', label:'Beta', path:'/b.gba', game:{system:'gba', digest:'b'.repeat(64)}}
+  ]
+  const makeLib = (extra = {}) => libraryV2({
+    system:'gba',
+    query:({selectedKey, previousIndex = 0, scroll = 0}) => {
+      const idx = selectedKey ? Math.max(0, rows.findIndex(r => r.key === selectedKey)) : previousIndex
+      return {rows, sort:'last-played', index:idx, scroll}
+    },
+    rememberView() {},
+    read:() => savedPreview,
+    now:Date.now,
+    ...extra
+  })
+
+  // Unfolds over 80ms when changed is provided and reducedMotion is false.
+  let paints = 0
+  const page = makeLib({changed() { paints++ }})
+  await page.ready
+  const before = paints
+  assert.deepEqual(await hit(page, 'right'), {kind:'paint'})
+  assert.equal(page.animating, true)
+  assert.equal(page.model.items.filter(i => i.target !== undefined).length, 1)
+  t.mock.timers.tick(40)
+  const midCount = page.model.items.filter(i => i.target !== undefined).length
+  assert.ok(midCount > 1 && midCount < 8, `expected partial reveal at 40ms, got ${midCount}`)
+  t.mock.timers.tick(39)
+  assert.equal(page.animating, true)
+  t.mock.timers.tick(1)
+  assert.equal(page.animating, false)
+  assert.equal(page.model.items.filter(i => i.target !== undefined).length, 8)
+  const settled = paints
+  assert.ok(settled > before)
+  t.mock.timers.tick(200)
+  assert.equal(paints, settled)
+
+  // Any input during the 80ms opening skips straight to full reveal and executes immediately.
+  await hit(page, 'left')
+  await hit(page, 'right')
+  assert.equal(page.animating, true)
+  assert.equal(page.model.items.filter(i => i.target !== undefined).length, 1)
+  assert.deepEqual(await hit(page, 'down'), {kind:'paint'})
+  assert.equal(page.animating, false)
+  assert.equal(page.model.items.filter(i => i.target !== undefined).length, 8)
+  assert.equal(page.model.items[page.model.selected].target, 'automatic')
+
+  // clear() and close() stop active opening animation cleanly.
+  await hit(page, 'left')
+  await hit(page, 'right')
+  assert.equal(page.animating, true)
+  page.clear()
+  assert.equal(page.animating, false)
+  assert.equal(page.model.items.filter(i => i.target !== undefined).length, 8)
+  page.close()
+
+  // reducedMotion reveals all inline saves immediately without animating.
+  let reducedPaints = 0
+  const reduced = makeLib({reducedMotion:true, changed() { reducedPaints++ }})
+  await reduced.ready
+  const rBefore = reducedPaints
+  assert.deepEqual(await hit(reduced, 'right'), {kind:'paint'})
+  assert.equal(reduced.animating, false)
+  assert.equal(reduced.model.items.filter(i => i.target !== undefined).length, 8)
+  t.mock.timers.tick(200)
+  assert.equal(reducedPaints, rBefore)
+  reduced.close()
 })

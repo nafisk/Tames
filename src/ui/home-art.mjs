@@ -507,7 +507,10 @@ function lettering(text, draw) {
 export function homeLine(runs, {width, height}, footer, palette) {
   const parts = runs.map(({text, tone}) => ({text:text.trim(), tone})).filter(r => r.text)
   const active = parts[0]?.tone === 'pill'
-  const span = parts.reduce((sum, part) => sum + lettering(part.text) + 4, -4)
+  const pillRun = active ? runs.find(r => r.tone === 'pill') : null
+  const nudged = Boolean(pillRun && /^ {2,}▸/.test(pillRun.text) && parts[0].text.startsWith('▸'))
+  const label = nudged ? parts[0].text.slice(1).trimStart() : ''
+  const span = parts.reduce((sum, part, i) => sum + lettering(i === 0 && nudged ? '▸ ' + label : part.text) + 4, -4)
   const scale = Math.floor(Math.min(height / (footer ? 18 : 13), width / (footer ? Math.max(225, span) : 104)))
   if (scale < 2 || !parts.length || !Number.isFinite(span) || !footer && span > 90) return
   const {canvas, rect} = drawing(width, height, undefined, palette?.base)
@@ -515,16 +518,24 @@ export function homeLine(runs, {width, height}, footer, palette) {
   if (active) rect(start, Math.floor((height - 13 * scale) / 2), 104 * scale, 13 * scale, palette?.pillBg ?? '#ffbf6b')
   let x = footer ? Math.floor((width - span * scale) / 2) : start + (active ? 5 : 14) * scale
   const top = Math.floor((height - 8 * scale) / 2)
-  for (const part of parts) {
+  for (const [i, part] of parts.entries()) {
     const ink = active ? palette?.pillInk ?? BG : part.tone === 'hint' ? palette?.hint ?? '#a3b5c1'
       : part.tone === 'muted' ? palette?.muted ?? '#778b9b' : palette?.title ?? '#fff6e5'
+    if (i === 0 && nudged) {
+      const caretX = start + 8 * scale
+      lettering('▸', (dx, dy) => rect(caretX + dx * scale, top + dy * scale, scale, scale, ink))
+      const labelX = start + 14 * scale
+      const advance = lettering(label, (dx, dy) => rect(labelX + dx * scale, top + dy * scale, scale, scale, ink))
+      x = labelX + (advance + 4) * scale
+      continue
+    }
     const advance = lettering(part.text, (dx, dy) => rect(x + dx * scale, top + dy * scale, scale, scale, ink))
     x += (advance + 4) * scale
   }
-  return {...canvas, id:JSON.stringify(['home', palette?.base, footer, parts])}
+  return {...canvas, id:JSON.stringify(nudged ? ['home', palette?.base, footer, 'nudge', parts] : ['home', palette?.base, footer, parts])}
 }
 
-function subtitleArt(palette){
+function subtitleArt(palette, cursorHidden){
   const temp = drawing(140,10,undefined,palette?.base)
   let x=0, inTerminal=false
   for(const ch of 'Games for your Terminal'){
@@ -536,7 +547,7 @@ function subtitleArt(palette){
     })
     x+=lettering(ch)
   }
-  temp.rect(x+1,6,5,1,palette?.detail ?? '#86ebca')
+  if (!cursorHidden) temp.rect(x+1,6,5,1,palette?.detail ?? '#86ebca')
   const out = drawing(x+6,10)
   out.blit(temp.canvas,0,0,x+6,10)
   return out.canvas
@@ -557,6 +568,7 @@ function brandLockup(wordmark, tag, base) {
 // the catalog. Keep a stable bitmap identity when a card comes back.
 const painters = {
   logo, tagline:subtitleArt, banner:() => brandLockup(homeArt.logo, homeArt.tagline),
+  bannerNoCursor:() => brandLockup(homeArt.logo, subtitleArt(undefined, true)),
   gba, gbc:() => upright(true,highPass()), gb:() => upright(false,beacon()),
   cartGBA:() => cart('GBA'), cartGBC:() => cart('GBC'), cartGB:() => cart('GB'),
   traveler() {
@@ -583,11 +595,12 @@ Object.freeze(homeArt)
 const themed = new WeakMap()
 export function menuArt(key, palette) {
   const original = homeArt[key]
-  if (!original || !palette.shade) return original
+  if (!original || !palette?.shade) return original
   const cached = themed.get(original)
   if (cached?.base === palette.base) return cached
   const base = pixel(palette.base)
-  const canvas = key === 'banner' ? brandLockup(logo(palette),subtitleArt(palette),palette.base)
+  const canvas = key === 'banner' || key === 'bannerNoCursor'
+    ? brandLockup(logo(palette),subtitleArt(palette,key === 'bannerNoCursor'),palette.base)
     : {...original, pixels:original.pixels.map(ink => ink === BG ? base : ink)}
   const image = {...canvas, id:original.id + palette.base, base:palette.base}
   themed.set(original,image)

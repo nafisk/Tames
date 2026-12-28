@@ -6,6 +6,8 @@ import {libraryPositionMenu} from './slots.mjs'
 const consoleTitles = {gba:'Game Boy Advance', gbc:'Game Boy Color', gb:'Game Boy'}
 const cartArt = {gba:'cartGBA', gbc:'cartGBC', gb:'cartGB'}
 const paint = {kind:'paint'}
+const OPEN_MS = 80
+const FRAME_MS = 16
 
 export function differentGame(review) {
   return menu('mismatch', {
@@ -296,7 +298,8 @@ function positions(preview) {
 }
 
 export function libraryV2({system, query, rememberView, selected, search, back = 'console',
-  read, tagFor = row => row.key, changed = () => {}, locate, remove, flags = {}, notice:initialNotice,
+  read, tagFor = row => row.key, changed, locate, remove, flags = {}, notice:initialNotice,
+  reducedMotion = false, now = () => performance.now(),
   unavailable = 'The emulator is unavailable. Run npm run core and try again.'}) {
   // A save without a ROM cannot be attributed to a neighboring game.
   // The group remembers a real catalog key and never goes to the reader.
@@ -320,9 +323,54 @@ export function libraryV2({system, query, rememberView, selected, search, back =
   let anchor = {selectedKey:key(), scroll, count}
   let saved = {sort, selectedKey:key(), scroll}
 
-  let preview, request, notice, closed = false
-  let branch, prompt
+  let preview, request, notice, closed = false, showingCart = false
+  let branch, prompt, openMotion = null, openTimer = null
+  let lastCols = null, lastRows = null
+  const hasPreviewFrame = result => {
+    const info = libraryDecision(result)
+    return Boolean((info.verb === 'Resume' || info.kind === 'saves') && result?.frame)
+  }
+  function cancelOpenTimer() {
+    if (openTimer === null) return
+    clearTimeout(openTimer)
+    openTimer = null
+  }
+  function settleOpen() {
+    cancelOpenTimer()
+    openMotion = null
+    if (branch) delete branch.revealed
+  }
+  function sampleOpen(at = now()) {
+    if (!openMotion || !branch) {
+      settleOpen()
+      return
+    }
+    const elapsed = Math.max(0, at - openMotion.start)
+    const u = Math.min(1, elapsed / OPEN_MS)
+    if (u >= 1) {
+      settleOpen()
+      return
+    }
+    const total = branch.children.length
+    branch.revealed = Math.min(total, 1 + Math.floor(u * (total - 1)))
+  }
+  function scheduleOpen() {
+    cancelOpenTimer()
+    if (closed || !openMotion || !changed) return
+    const remaining = Math.max(1, openMotion.start + OPEN_MS - now())
+    openTimer = setTimeout(openTick, Math.min(FRAME_MS, remaining))
+  }
+  function openTick() {
+    openTimer = null
+    if (closed || !openMotion || !branch) return
+    const before = branch.revealed
+    sampleOpen(now())
+    const after = branch.revealed ?? branch.children.length
+    if (openMotion) scheduleOpen()
+    if (after !== before) changed?.()
+  }
   function collapse() {
+    settleOpen()
     branch = prompt = undefined
     notice = undefined
     return paint
@@ -335,7 +383,13 @@ export function libraryV2({system, query, rememberView, selected, search, back =
       count = anchor.count
       refresh(sort,anchor.scroll)
     }
+    settleOpen()
     branch = {children,offset:first ? 1 : 0,top:scroll}
+    if (changed && !reducedMotion && children.length > 1) {
+      openMotion = {start: now()}
+      branch.revealed = 1
+      scheduleOpen()
+    }
     return paint
   }
   function inspect(force = false, retry = true) {
@@ -344,7 +398,8 @@ export function libraryV2({system, query, rememberView, selected, search, back =
     request?.controller.abort()
     collapse()
     preview = notice = request = undefined
-    if (!row || row.unlinked) return
+    if (!row) { showingCart = false; return }
+    if (row.unlinked) { showingCart = true; return }
     const job = request = {key:row.key,controller:new AbortController()}
     job.ready = (async () => {
       let result
@@ -362,8 +417,9 @@ export function libraryV2({system, query, rememberView, selected, search, back =
       } catch { result = null }
       if (closed || request !== job) return
       preview = result ?? {action:'Recover'}
+      showingCart = !hasPreviewFrame(preview)
       if (preview.action === 'Busy') notice = 'The save is in use. Try again after detaching.'
-      changed()
+      changed?.()
     })()
   }
   inspect()
@@ -484,6 +540,13 @@ export function libraryV2({system, query, rememberView, selected, search, back =
 
   async function handle(command) {
     if (closed || !command) return
+    const skipped = Boolean(openMotion)
+    if (skipped) settleOpen()
+    const result = await dispatch(command)
+    return result ?? (skipped ? paint : undefined)
+  }
+
+  async function dispatch(command) {
     if (prompt) {
       if (command.repeated && prompt.owner === 'confirm') return
       const result = await prompt.handle(command)
@@ -573,6 +636,7 @@ export function libraryV2({system, query, rememberView, selected, search, back =
   }
 
   function model() {
+    sampleOpen()
     if (prompt) {
       const model = prompt.model
       return prompt.screen === 'confirm' ? {...model,shortcuts:menuShortcuts(prompt.screen,model)} : model
@@ -591,9 +655,10 @@ export function libraryV2({system, query, rememberView, selected, search, back =
     if (row && !row.unlinked) items[index-start].action = branch ? '↓' : action.label
     if (!row && !field) items.push({label:'+ Add game', accent:true})
     const child = branch?.children[branch.offset-1]
+    const visibleChildren = branch ? branch.children.slice(0, branch.revealed ?? branch.children.length) : []
     if (branch) {
-      const firstAction = branch.children.findIndex(({target}) => ['undo','preReset','reset'].includes(target))
-      const nested = branch.children.map(({target,label,verb},i) => ({
+      const firstAction = visibleChildren.findIndex(({target}) => ['undo','preReset','reset'].includes(target))
+      const nested = visibleChildren.map(({target,label,verb},i) => ({
         label:'  '+label,action:verb,target,groupBreak:i === firstAction
       }))
       items.splice(index-start+1,0,...nested)
@@ -601,10 +666,12 @@ export function libraryV2({system, query, rememberView, selected, search, back =
     const frame = child && child.target !== 'automatic'
       ? preview.thumbnails?.[child.target]
       : (action.verb === 'Resume' || action.kind === 'saves') && preview.frame
+    const pendingPreview = Boolean(row && !row.unlinked && request && !preview && !showingCart)
     const aside = frame ? {art:'frame',frame,
       label:'Saved '+new Date(frame.capturedAt).toISOString().slice(0,16).replace('T',' ')+' UTC',
       duration:'Played '+formatPlayTime(frame.activeMs)}
       : row ? {art:cartArt[system] ?? 'cartGBA',
+        ...(pendingPreview && {pending:true}),
         label:row.unlinked || action.kind === 'locate' ? 'Locate the matching game file' : undefined} : undefined
     const enter = action.verb && {key:'Enter',label:child?.verb ?? action.verb}
     const expanded = branch || unlinkedOpen
@@ -618,9 +685,9 @@ export function libraryV2({system, query, rememberView, selected, search, back =
     return {
       title:consoleTitles[system] ?? system.toUpperCase(),
       kickerRight:sorts.find(item => item.id === sort).label, warning,
-      items, itemOffset:start, total:(rows.length || items.length) + (branch?.children.length ?? 0),
+      items, itemOffset:start, total:(rows.length || items.length) + visibleChildren.length,
       selected:Math.max(0, index) + (branch?.offset ?? 0), top:branch?.top ?? scroll,
-      revealThrough:branch && index + branch.children.length,
+      revealThrough:branch && index + visibleChildren.length,
       subtitle:!rows.length ? (field ? 'No matching games' : 'Choose a .'+system+' file.') : undefined,
       field:field?.cursor, placeholder:'Filter games…',
       libraryPreview:true, aside, notice, footer, shortcuts:{full:footer,short:warning ? footer : [enter,toggle,add,removal,exit].filter(Boolean),
@@ -631,7 +698,9 @@ export function libraryV2({system, query, rememberView, selected, search, back =
   return {
     screen:'library', system, handle, remember,
     get ready() { return request?.ready },
-    close() { closed = true; request?.controller.abort() },
+    get animating() { sampleOpen(); return Boolean(openMotion) },
+    clear() { settleOpen() },
+    close() { closed = true; settleOpen(); request?.controller.abort() },
     get owner() { return prompt?.owner ?? (field ? 'field' : 'menu') },
     get selected() { return key() },
     get model() { return model() },
@@ -639,6 +708,13 @@ export function libraryV2({system, query, rememberView, selected, search, back =
       if (prompt) return prompt.painted?.(result)
       if (choices) return choices.painted(result)
       if (result.visible && result.accepts) {
+        const resized = lastCols !== null && (result.columns !== lastCols || result.rows !== lastRows)
+        lastCols = result.columns
+        lastRows = result.rows
+        if (resized && openMotion) {
+          settleOpen()
+          if (!closed) changed?.()
+        }
         if (branch) { branch.top = result.top; return }
         // A layout clamp alone must not overwrite another terminal's view.
         if (!field && unchanged(key(), scroll)) saved = {...saved, scroll:result.top}

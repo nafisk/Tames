@@ -45,3 +45,36 @@ async function submit(view,queue,job) {
     } else painters.delete(view)
   }
 }
+
+// These accents change only presentation. One timer belongs to the visible
+// page and a slow paint skips past expired beats instead of replaying them.
+const beats = {
+  home: [600,1020,1620,2040,2640,3060],
+  nudge: [55],
+  pause: [40,85]
+}
+
+export function menuMotion(redraw, now = () => performance.now()) {
+  let timer, kind, start
+  function stop() {
+    clearTimeout(timer)
+    timer = kind = undefined
+  }
+  function begin(next) {
+    stop()
+    kind = next
+    start = now()
+  }
+  function decorate(model) {
+    if (!kind) return
+    const elapsed = now() - start
+    const index = beats[kind].findIndex(end => elapsed < end)
+    if (index < 0) return stop()
+    if (kind === 'pause') model.pauseBeat = index
+    if (kind === 'home') model.cursorHidden = index % 2 === 1
+    if (kind === 'nudge') model.nudge = true
+    clearTimeout(timer)
+    timer = setTimeout(redraw, Math.ceil(beats[kind][index] - elapsed))
+  }
+  return {begin, stop, decorate, get active() { return !!kind }}
+}

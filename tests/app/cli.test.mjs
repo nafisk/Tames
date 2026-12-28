@@ -271,7 +271,7 @@ const checkConfig = parseCommand(['config', 'check'])
 
 test('candidate config groups resolved values, sources and fallback reasons by console', t => {
   const f = storageFixture(t)
-  const overrides = {volume: 37, menuAudio: false, video: 'fast', smooth: true, bindings: {detach: 'Q'},
+  const overrides = {volume: 37, menuAudio: false, reducedMotion: true, video: 'fast', smooth: true, bindings: {detach: 'Q'},
     systems: {gba: {volume: 72, bindings: {a: 'm', mute: 'z'}}, gb: {bindings: {mute: 'a'}}}}
   writeFileSync(join(f.dir, 'config.json'), JSON.stringify({version: 2, overrides}), {mode: 0o600})
   const before = f.snapshot()
@@ -283,6 +283,7 @@ test('candidate config groups resolved values, sources and fallback reasons by c
   const [shared, gba, gb, gbc] = groups
   for (const group of groups) {
     assert.match(group, /menuAudio\s+false \(user\)/)
+    assert.match(group, /reducedMotion\s+true \(user\)/)
     assert.match(group, /bindings\.detach\s+q \(user\)/)
     assert.match(group, /smooth\s+false \(user\) · requested true · Smoothing requires Sharp\./)
   }
@@ -309,6 +310,7 @@ test('candidate config rejects invalid shared, enabled and inactive data without
   const path = join(f.dir, 'config.json')
   for (const [overrides, expected] of [
     [{menuAudio: 'SECRET'}, /menuAudio/],
+    [{reducedMotion: 'SECRET'}, /reducedMotion/],
     [{systems: {gba: {bindings: {a: 'x'}}}}, /GBA · bindings\.a/],
     [{systems: {gb: {bindings: {l: 'v'}}}}, /GB · bindings\.l/],
     [{systems: {gbc: {bindings: {'SECRET\x1b': 'v'}}}}, /GBC · unknown setting/],

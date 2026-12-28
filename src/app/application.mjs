@@ -10,7 +10,7 @@ import {resolveLaunch,launchResolved,videoOptions} from './launch.mjs'
 import {switchGame} from './switch.mjs'
 import {textField} from '../ui/field.mjs'
 import {inputFocus} from '../ui/controls/focus.mjs'
-import {paintScreen} from '../ui/screen.mjs'
+import {menuMotion, paintScreen} from '../ui/screen.mjs'
 import {leaveDecision} from '../ui/screens/pause.mjs'
 import {libraryPages} from './library.mjs'
 import {navigation, playSession} from './routes.mjs'
@@ -49,11 +49,17 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
   let failed=explicit && !!initial.error,padTimer,fatal,queue=Promise.resolve()
   const timer=frameTimer(frame,problem)
   let waitingForPane,lastHold,feedback
-  let theme = 'amber'
+  const motion = menuMotion(() => redraw(true))
+  let theme = 'amber', reducedMotion = false
+  const reduce = () => reducedMotion || process.env.TAMES_REDUCED_MOTION === '1'
+  function appearance(actual) {
+    theme = actual?.theme ?? theme
+    reducedMotion = actual?.reducedMotion ?? reducedMotion
+  }
   if (pages.systems && initial.screen !== 'ready') {
     try {
       const report = openSettingsV2({root}).review()
-      if (!report.needsChoice) theme = report.actual.theme
+      if (!report.needsChoice) appearance(report.actual)
     } catch { /* Settings owns recovery. Leave the default menu readable. */ }
   }
   let focus=inputFocus({owner:'menu',resolve:()=>undefined})
@@ -69,13 +75,13 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
       throw Error('Terminal changed during load.')
     return {pending,receipt}
   }
-  const context=()=>({pane,runner:game?.runner,play,presentPosition})
+  const context=()=>({pane,runner:game?.runner,play,presentPosition,reducedMotion:reduce()})
   const refresh=()=>owner.pane.refresh('retry')
   const nav=navigation({pages,root,flags:request.flags,context,open,refresh,changed})
   function changed(current,next) {
     if (!current || page!==current) return
     feedback?.update(next ?? current,play,focused)
-    if (!next || current===next) return redraw(current.screen === 'console')
+    if (!next || current===next) return redraw(current.screen === 'console' || !!current.animating)
     enqueue(()=>{ if (page===current) return action(next) })
   }
 
@@ -97,9 +103,11 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     if (!page && !focus.status().tiny) return
     const current=page
     // Only an accepted setting follows the player out of Appearance.
-    theme = current?.report?.actual?.theme ?? play?.settings?.actual?.theme ?? theme
+    appearance(current?.report?.actual ?? play?.settings?.actual)
     const model={theme,...current?.model,playing:!!play,canDetach:focus.canDetach() && !returningHome}
     if (!model.items) model.items=[]
+    if (model.warning || model.field != null || reduce()) motion.stop()
+    else motion.decorate(model)
     if (current && pages.shortcuts) model.shortcuts ??= pages.shortcuts(current.screen, model)
     if (pane.protocol==='blocks' || request.flags?.video==='blocks') {
       model.graphics=false
@@ -121,6 +129,11 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     if (next && !feedback) feedback=openFeedback?.({root})
     feedback?.update(next,play,focused)
     if (page!==next) {
+      motion.stop()
+      if (pages.systems && !reduce() && focused) {
+        if (next?.screen === 'home') motion.begin('home')
+        if (next?.screen === 'pause' && !page) motion.begin('pause')
+      }
       if (['console','library','add','import'].includes(page?.screen) && page!==interrupted) page.close?.()
       clearInterval(padTimer)
       page=next
@@ -313,7 +326,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
       case 'resume': await play.resume(); return show(undefined)
       case 'paint':
         if (focus.status().owner!==(page.owner ?? 'menu')) focus.show(page.owner ?? 'menu')
-        return redraw(page?.screen === 'console' && !!page.animating)
+        return redraw(!!page?.animating)
       case 'retry-video': await refresh(); return
     }
     const result=await nav.route(next,page)
@@ -325,6 +338,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     if (result) return action(result)
   }
   function terminal(event) {
+    motion.stop()
     if (event.type==='focus') {
       focused=event.focused
       if (focused) feedback?.update(page,play,true)
@@ -357,6 +371,8 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
       return
     }
     if (!command) return
+    const settling = motion.active
+    motion.stop()
     if (command.type==='key' && command.data.action==='detach' && (question || returningHome)) {
       focus.cancelExit()
       return
@@ -392,8 +408,15 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     enqueue(async()=>{
       if (source!==page || active!==play) return
       const cue=feedback?.begin(source,command,accepted)
+      const moving = pages.systems && !reduce() && !command.repeated &&
+        (source.screen === 'home' || source.screen === 'pause' && source.owner === 'pause') &&
+        ['up', 'down'].includes(command.key?.name)
+      const before = moving && source.model.selected
       const intent=await source.handle(command)
+      if (moving && intent?.kind === 'paint' && before !== source.model.selected && source === page)
+        motion.begin('nudge')
       if (intent) await action(intent)
+      else if (settling) redraw(true)
       else if (!focus.status().visible) show(source)
       if (!closing) cue?.(intent,page)
     })
@@ -446,6 +469,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
   } finally {
     closing=true
     timer.stop()
+    motion.stop()
     clearInterval(padTimer)
     game?.delivery.close()
     if (['console','library','add','import'].includes(page?.screen)) page.close?.()

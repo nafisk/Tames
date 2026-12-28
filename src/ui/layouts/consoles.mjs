@@ -5,6 +5,15 @@ import {menuLayout} from './menu.mjs'
 const graphemes = new Intl.Segmenter('en', {granularity:'grapheme'})
 const clamp = (n, low, high) => Math.max(low, Math.min(high, n))
 
+export function carouselStride(columns, rows, protocol, count = 3) {
+  const scale = Math.min(4, Math.floor(columns / 80), Math.floor(rows / 22))
+  const cols = scale >= 2 && protocol === 'kitty' ? Math.max(96, Math.floor(columns / scale)) : columns
+  const pad = Math.min(16, 4 + Math.max(0, Math.floor((cols - 100) / 8) * 2))
+  const gutter = Math.min(6, 2 + Math.max(0, Math.floor((cols - 104) / 16)))
+  const colW = Math.min(52, Math.floor((cols - pad - gutter * (count - 1)) / count))
+  return colW + gutter
+}
+
 function putClipped(put, width, x, y, text, tone, minX, maxX) {
   if (x >= maxX) return
   let col = x, drawX = null, out = ''
@@ -40,7 +49,7 @@ export function consoleLayout(model, surface) {
   const colW = Math.min(scaled ? 52 : 30, Math.floor((columns - pad - gutter * (count - 1)) / count))
   const stageW = colW * count + gutter * (count - 1)
   const left = Math.floor((columns - stageW) / 2)
-  const headerGap = roomy ? 3 : 2
+  const headerGap = roomy || (model.catalog && rows >= 24) ? 3 : 2
   const labelGap = roomy ? 2 : 1
   const footerGap = roomy ? 4 : 3
   const noticeH = (model.catalog || model.notice || model.warning) ? 2 : 0
@@ -106,12 +115,15 @@ export function consoleLayout(model, surface) {
 
   const offset = clamp(Number.isFinite(model.carousel?.offset) ? model.carousel.offset : baseTop, 0, maxTop)
   const slot = clamp(Number.isFinite(model.carousel?.slot) ? model.carousel.slot : selected - offset, 0, Math.max(0, count - 1))
+  const bump = clamp(Number.isFinite(model.carousel?.bump) ? model.carousel.bump : 0, -1, 1)
+  const bumpCells = Math.round(bump * 2)
   const top = clamp(Math.round(offset), 0, maxTop)
   const displaySelected = clamp(Math.round(offset + slot), 0, items.length - 1)
   const kicker = (displaySelected + 1) + ' / ' + items.length
   const strideX = colW + gutter
-  const shift = Math.round(offset * strideX)
+  const shift = Math.round(offset * strideX) - bumpCells
   const stageRight = left + stageW
+  const lift = headerGap >= 3 && artTop - topY >= 3 ? 1 : 0
 
   put(left, topY, title, 'title')
   put(left + stageW - width(kicker), topY, kicker, 'quiet')
@@ -138,7 +150,7 @@ export function consoleLayout(model, surface) {
       art['console-' + artIndex++] = {
         image: item.art,
         x: visX,
-        y: artTop,
+        y: current ? artTop - lift : artTop,
         width: visW,
         height: artH,
         align: 'center',
@@ -162,7 +174,7 @@ export function consoleLayout(model, surface) {
 
   const markRow = subRow + 1
   const markW = Math.max(4, Math.min(10, Math.round(colW * 0.27)))
-  const markCenterX = left + Math.round(slot * strideX) + Math.floor(colW / 2)
+  const markCenterX = left + Math.round(slot * strideX) + bumpCells + Math.floor(colW / 2)
   const markX = clamp(markCenterX - Math.floor(markW / 2), left, stageRight - markW)
   put(markX, markRow, '━'.repeat(markW), 'selected', markW)
 

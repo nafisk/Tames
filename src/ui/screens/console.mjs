@@ -1,3 +1,5 @@
+import {carouselStride} from '../layouts/consoles.mjs'
+
 // Display order only. The host supplies the supported profiles independently.
 const drawings = [
   ['gba','Game Boy Advance'], ['gbc','Game Boy Color'], ['gb','Game Boy'],
@@ -9,6 +11,7 @@ const drawings = [
 
 const TAP_MS = 215
 const REPEAT_MS = 122
+const BUMP_MS = 90
 const FRAME_MS = 16
 
 const clamp = (n, low, high) => Math.max(low, Math.min(high, n))
@@ -37,12 +40,30 @@ export function consoleMenu({
 
   let offset = topOf(index)
   let slot = index - offset
+  let bump = 0
   let motion = null
   let timer = null
   let closed = false
   let lastWide = hasGraphics
   let lastCols = null
   let lastRows = null
+  let lastFrameKey = null
+
+  const visibleCount = Math.min(3, items.length)
+  const canAnimate = () => Boolean(profiles && changed && lastWide && !reducedMotion)
+
+  function frameKey() {
+    const cols = lastCols ?? pane?.state?.columns ?? pane?.columns ?? 100
+    const rows = lastRows ?? pane?.state?.rows ?? pane?.rows ?? 24
+    const strideX = carouselStride(cols, rows, pane?.protocol ?? 'blocks', visibleCount)
+    const bumpCells = Math.round(bump * 2)
+    const shift = Math.round(offset * strideX) - bumpCells
+    const mark = Math.round(slot * strideX) + bumpCells
+    const display = clamp(Math.round(offset + slot), 0, items.length - 1)
+    const leftArrow = offset > 1e-3 ? 1 : 0
+    const rightArrow = offset < maxTop - 1e-3 ? 1 : 0
+    return `${shift}:${mark}:${display}:${leftArrow}:${rightArrow}`
+  }
 
   function cancelTimer() {
     if (timer === null) return
@@ -55,12 +76,22 @@ export function consoleMenu({
     motion = null
     offset = topOf(index)
     slot = index - offset
+    bump = 0
+    lastFrameKey = frameKey()
   }
 
   function sample(at = now()) {
     if (!motion) return
     const elapsed = Math.max(0, at - motion.start)
     const u = Math.min(1, elapsed / motion.duration)
+    if (motion.kind === 'bump') {
+      bump = u >= 1 ? 0 : motion.dir * Math.sin(Math.PI * (0.25 + 0.75 * u))
+      if (u >= 1) {
+        motion = null
+        cancelTimer()
+      }
+      return
+    }
     const ease = 1 - (1 - u) ** 3
     offset = motion.fromOffset + (motion.toOffset - motion.fromOffset) * ease
     slot = motion.fromSlot + (motion.toSlot - motion.fromSlot) * ease
@@ -83,8 +114,24 @@ export function consoleMenu({
     timer = null
     if (closed) return
     sample(now())
+    const key = frameKey()
     if (motion) scheduleNext()
-    changed?.()
+    if (key !== lastFrameKey) {
+      lastFrameKey = key
+      changed?.()
+    }
+  }
+
+  function startBump(dir) {
+    const at = now()
+    notice = ''
+    offset = topOf(index)
+    slot = index - offset
+    motion = {kind: 'bump', dir, start: at, duration: BUMP_MS}
+    sample(at)
+    lastFrameKey = frameKey()
+    scheduleNext()
+    return {kind: 'paint'}
   }
 
   function moveTo(next, repeated) {
@@ -93,10 +140,11 @@ export function consoleMenu({
     const distance = Math.abs(next - index)
     index = next
     notice = ''
+    bump = 0
     const toOffset = topOf(index)
     const toSlot = index - toOffset
     const animate = Boolean(
-      profiles && changed && lastWide && !reducedMotion && distance <= 2 &&
+      canAnimate() && distance <= 2 &&
       (Math.abs(offset - toOffset) > 1e-4 || Math.abs(slot - toSlot) > 1e-4)
     )
     if (!animate) {
@@ -104,6 +152,7 @@ export function consoleMenu({
       return {kind: 'paint'}
     }
     motion = {
+      kind: 'slide',
       fromOffset: offset,
       toOffset,
       fromSlot: slot,
@@ -111,6 +160,7 @@ export function consoleMenu({
       start: at,
       duration: repeated ? REPEAT_MS : TAP_MS
     }
+    lastFrameKey = frameKey()
     scheduleNext()
     return {kind: 'paint'}
   }
@@ -132,8 +182,17 @@ export function consoleMenu({
     const last = items.length - 1
     const move = {left:index-1,up:index-1,right:index+1,down:index+1,home:0,end:last}
     if (Object.hasOwn(move,name)) {
-      const next = profiles ? Math.max(0,Math.min(last,move[name])) : (move[name]+items.length) % items.length
-      if (profiles && index === next && !notice) return
+      const target = move[name]
+      const next = profiles ? Math.max(0,Math.min(last,target)) : (target+items.length) % items.length
+      if (profiles && index === next) {
+        const edge = target < 0 ? -1 : target > last ? 1 : 0
+        if (edge && !command.repeated && canAnimate() && (!motion || motion.kind === 'bump')) {
+          return startBump(edge)
+        }
+        if (!notice) return
+        notice = ''
+        return {kind:'paint'}
+      }
       return moveTo(next, Boolean(command.repeated))
     }
     if (command.repeated) return
@@ -180,7 +239,7 @@ export function consoleMenu({
         ...(profiles && {
           top,
           kickerRight: (index+1)+' / '+items.length,
-          carousel: {offset, slot, animating: Boolean(motion)}
+          carousel: {offset, slot, ...(bump && {bump}), animating: Boolean(motion)}
         }),
         title: 'Select console',
         items,

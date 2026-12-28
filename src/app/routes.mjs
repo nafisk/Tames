@@ -144,7 +144,6 @@ export function navigation({root = home, flags, context, open, changed, refresh,
       ...options(),
       selectedSystem: selection.system,
       back: parent(),
-      reducedMotion: process.env.TAMES_REDUCED_MOTION === '1',
       changed: changed && (() => changed(page))
     })
     return page
