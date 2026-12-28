@@ -4,6 +4,11 @@ import {terminalProbes, graphicsProbe} from './probes.mjs'
 // our listener so even the first resize sees the new dimensions.
 const terminalSize = output => () => ({width: output.columns, height: output.rows})
 
+// A shared PTY can be wider than the visible terminal. Ask for the grid and
+// also check the right edge on terminals that only answer cursor reports.
+// Save and restore the cursor in the same write, on the alternate screen.
+const gridQuery = Buffer.from('\x1b[18t\x1b7\x1b[9999;9999H\x1b[6n\x1b8')
+
 // The controller owns deadlines and reads replies even when play is paused.
 // Only the view writes. A new signal invalidates the report immediately and
 // schedules at most one follow-up check against the newest geometry.
@@ -27,6 +32,14 @@ function measurement({view, probes = terminalProbes(), events = process,
     }
     if (stopped || !pending || pending.replies.length >= 20 || Buffer.byteLength(raw) > 8192) return
     if (retain && pending.epoch !== epoch) return
+    if (retain) {
+      const grid = /^\x1b\[8;(\d{1,5});(\d{1,5})t$/.exec(raw)
+      const edge = grid ?? /^\x1b\[(\d{1,5});(\d{1,5})R$/.exec(raw)
+      if (edge) {
+        if (grid || !pending.edge) pending.edge = {height:Number(edge[1]), width:Number(edge[2])}
+        return
+      }
+    }
     probes.observe(raw, performance.now())
     pending.graphics.observe(raw)
     const reply = view.request('reply', Buffer.from(raw))
@@ -35,8 +48,11 @@ function measurement({view, probes = terminalProbes(), events = process,
   }
   async function sample(token) {
     const graphics = graphicsProbe(), replies = []
-    const bytes = Buffer.concat([probes.begin(performance.now()), graphics.query])
-    pending = {graphics, replies, epoch}
+    const commands = [probes.begin(performance.now()), graphics.query]
+    if (retain) commands.push(gridQuery)
+    const bytes = Buffer.concat(commands)
+    const batch = {graphics, replies, epoch}
+    pending = batch
     try {
       await view.request('control', bytes)
       await new Promise(resolve => setTimeout(resolve, waitMs))
@@ -46,7 +62,7 @@ function measurement({view, probes = terminalProbes(), events = process,
     const result = probes.result(Infinity)
     if (retain && token !== epoch) return
     const state = await view.request('info')
-    return {...result, state, graphics: graphics.result()}
+    return {...result, state, graphics: graphics.result(), edge:batch.edge}
   }
   async function reset(dimensions) {
     // The old view pops its own keyboard mode before restoring the screen.
@@ -93,7 +109,14 @@ function measurement({view, probes = terminalProbes(), events = process,
     const valid = matches(reading, dimensions)
     const protocol = valid && reading.graphics === reading.state.protocol ? reading.graphics : 'blocks'
     const reason = !valid ? 'Pane size unconfirmed' : protocol === 'blocks' ? 'Graphics unconfirmed' : ''
-    const result = {...reading, epoch: token, protocol, audio: await sound,
+    const {edge, ...reportData} = reading
+    // A late cursor reply from a different row count cannot size this pane.
+    if (protocol === 'blocks' && edge?.height === dimensions.height &&
+        edge.width >= 12 && edge.width < dimensions.width && sameGrid(reading.state, dimensions)) {
+      reportData.state = await view.request('resize', edge)
+      if (stopped || token !== epoch) return
+    }
+    const result = {...reportData, epoch: token, protocol, audio: await sound,
       reason: reason && reason + ' · Blocks · G retry'}
     if (stopped || epoch !== token) return
     last = latest = result

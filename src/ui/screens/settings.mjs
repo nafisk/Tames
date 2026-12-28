@@ -121,7 +121,11 @@ export async function settingsMenu({playing, frame, access, previewFor, legacy, 
       if (!project && menuSetting(id)) continue
       const label = fieldScope(id) === scope ? title : title + ' · All games'
       const value = project ? report.requested[id] : preview.actual[id]
-      items.push({id, label, groupBreak:groupStarts.has(id), ...formatField(id, value)})
+      const active = preview.actual[id]
+      const changed = value !== active && ['layout','video','smooth','statusRow'].includes(id)
+      const now = changed && (typeof active === 'boolean' ? (active ? 'On' : 'Off') : capitalize(active))
+      items.push({id, label:changed ? label + ' · now ' + now : label, shortLabel:label,
+        groupBreak:groupStarts.has(id), ...formatField(id, value)})
     }
     const theme = report.actual.theme ?? 'amber'
     if (project) items.push({id:'appearance', label:scope === 'game' ? 'Appearance · All games' : 'Appearance',
