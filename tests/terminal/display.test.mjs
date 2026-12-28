@@ -1,4 +1,6 @@
 import {test} from 'node:test'
+import {EventEmitter} from 'node:events'
+import {measureCandidatePane} from '../../src/terminal/pane.mjs'
 import {strict as assert} from 'node:assert'
 import {mkdtempSync, rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
@@ -28,6 +30,38 @@ import {previewSettings} from '../../src/app/preferences.mjs'
 
 const rex={width:1672,height:896}
 const dimensions=({pixelWidth,pixelHeight})=>[pixelWidth,pixelHeight]
+
+test('Blocks centers the rendered frame within the visible grid when a shared PTY is wider', async t => {
+  const view = await createTestRenderer({width:285,height:32})
+  const {renderer} = view
+  const pixels = new Uint32Array(240*160).fill(0xff123456)
+  const screen = display(renderer,{pixels,width:240,height:160})
+  let rows, reply
+  const pane = measureCandidatePane({events:new EventEmitter(), waitMs:1,
+    size:() => ({width:285, height:rows}),
+    view:{async request(type, data) {
+      if (type === 'resize') view.resize(data.width,data.height)
+      if (type === 'control') {
+        if (data.includes('\x1b[18t') && data.includes('\x1b[6n')) pane.observe(reply)
+      }
+      return {columns:renderer.width, rows:renderer.height}
+    }}})
+  t.after(async () => { pane.stop(); await view.dispose() })
+  for (const [height, response, visible] of [
+    [32,'\x1b[32;204R',204], [45,'\x1b[8;45;222t',222], [32,'\x1b[45;222R',285]
+  ]) {
+    rows = height
+    reply = response
+    const measured = await pane.refresh('resize')
+    const out = screen.draw({layout:'Integer',video:'Sharp'},1,false,true,measured)
+    assert.equal(out.video,'Blocks')
+    await view.renderOnce()
+    const [left,game,right] = view.captureSpans().lines[4].spans
+    assert.equal(rgbToHex(game.bg),'#123456')
+    assert.equal(left.text.length + game.text.length + right.text.length,visible)
+    assert.ok(Math.abs(left.text.length - right.text.length) <= 1)
+  }
+})
 
 test('the measured Rex pane supports 3:2 fit, edge-to-edge stretch and whole pixels',()=>{
   const size=(mode,hide)=>dimensions(viewport(209,56,rex,mode,hide))

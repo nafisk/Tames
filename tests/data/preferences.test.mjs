@@ -459,6 +459,21 @@ test('Pause applies Appearance to the user while retaining the game scope and fr
   assertPair(lock.dir,'settings',{volume:25})
 })
 
+test('Settings shows active fallback beside the saved choice and clears it when graphics return', async t => {
+  const {root} = settingsHome(t)
+  external(root,{layout:'integer',smooth:true})
+  const page = await candidateSettings({root,pane:{protocol:'blocks',state:{columns:204,rows:32}}})
+  t.after(() => page.close())
+  const text = () => layout(page.model,{columns:135,rows:29}).plain.join('\n')
+  assert.match(text(),/Renderer · now Blocks +< Sharp >/)
+  assert.match(text(),/Screen size · now Fit +< Integer >/)
+  assert.match(text(),/Edge smoothing · now Off +On/)
+  await page.recheck(measured)
+  assert.doesNotMatch(text(),/· now /)
+  assert.match(text(),/Renderer +< Sharp >/)
+  assert.deepEqual(JSON.parse(fs.readFileSync(join(root,'config.json'))).overrides,{layout:'integer',smooth:true})
+})
+
 test('Settings paints consecutive requests before disk and drains accepted changes on exit', async t => {
   const {root, owner} = await prepared(t)
   const gate = Promise.withResolvers(), received = [], paints = []
