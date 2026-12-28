@@ -427,6 +427,53 @@ test('Settings paints consecutive requests before disk and drains accepted chang
   assert.deepEqual(paints,[])
 })
 
+test('A confirmed Settings edit keeps Esc available unless its visible result changes', async t => {
+  const {root,owner} = await prepared(t)
+  const focus = inputFocus({owner:'menu',source:'kitty',resolve:bindings(resolveSettings()).resolve})
+  let receipt, gate
+  const page = await candidateSettings({root,pane:denied,redraw:() => { receipt = focus.beginPaint() },
+    create:() => ({close:owner.close, async command(request) {
+      if (request.op === 'edit') await gate.promise
+      return owner.command(request)
+    }})})
+  t.after(() => page.close())
+  const escape = () => {
+    const send = eventType => focus.route({type:'key',key:{name:'escape',eventType}},performance.now())
+    const intent = send('press')
+    send('release')
+    return intent?.type
+  }
+  const edit = async () => {
+    gate = Promise.withResolvers()
+    assert.equal(await key(page,'right'),page)
+    assert.ok(focus.presented(focus.beginPaint()))
+  }
+  const stamp = page.report.choices.user.stamp
+  await edit()
+  gate.resolve()
+  await page.drain()
+  assertPair(root,'config',{layout:'fill'})
+  assert.notEqual(page.report.choices.user.stamp,stamp)
+  assert.equal(escape(),'cancel')
+  assert.equal(receipt,undefined)
+
+  await edit()
+  external(root,{volume:42})
+  gate.resolve()
+  await page.drain()
+  assert.equal(page.report.requested.volume,42)
+  assert.equal(escape(),undefined)
+  assert.ok(focus.presented(receipt))
+  assert.equal(escape(),'cancel')
+
+  await edit()
+  gate.reject(Error('Write failed'))
+  await page.drain()
+  assert.match(page.model.warning,/Could not save/)
+  assert.ok(focus.presented(receipt))
+  assert.equal(escape(),'cancel')
+})
+
 test('Settings watches external edits, recovers after graphics denial and offers safe defaults on damage', async t => {
   const {root} = await prepared(t)
   const changed = Promise.withResolvers()
