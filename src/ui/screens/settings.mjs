@@ -204,12 +204,22 @@ export async function settingsMenu({playing, frame, access, previewFor, legacy, 
     if (before !== value) return change({op:'edit', scope:currentScope, field, value}, field)
   }
 
-  function sync(next, problem) {
+  // The calibration or paused frame stays fixed during an edit. Compare
+  // its presentation and the menu text without serializing the pixels.
+  function editView(page) {
+    const {aside, ...text} = page.model
+    return JSON.stringify([text, aside?.label, aside?.pairs, page.preview, page.report.choices.user.values])
+  }
+
+  function sync(next, {problem, confirmation} = {}) {
     if (writing || next.current === false) return
     const previous = stable.page
+    const before = confirmation && editView(previous)
     const {items, selected} = previous.model
     report = next
     const page = render(items[selected]?.id, problem)
+    // Keep the acknowledged controls live when only the disk stamp changed.
+    if (confirmation && previous === page && before === editView(page)) return
     redraw?.(previous, page)
   }
 
@@ -224,11 +234,11 @@ export async function settingsMenu({playing, frame, access, previewFor, legacy, 
       pending = pending.then(() => access(command)).then(next => {
         if (id !== revision) return
         writing = false
-        sync(next)
+        sync(next, {confirmation:true})
       }, () => {
         if (id !== revision) return
         writing = false
-        sync(previous, 'Could not save. Check the settings file.')
+        sync(previous, {problem:'Could not save. Check the settings file.'})
       })
       return page
     }
