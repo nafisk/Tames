@@ -1,4 +1,5 @@
 import test from 'node:test'
+import {directoryBrowser} from '../../src/data/library/directory.mjs'
 import {directoryPicker} from '../../src/ui/screens/picker.mjs'
 import {chooseMember,reviewSelections} from '../../src/ui/screens/import.mjs'
 import {previewFiles} from '../../src/app/selection.mjs'
@@ -339,6 +340,8 @@ test('only a deliberate file choice or I in the listing opens a one-level previe
   hit(page,'down')
   await hit(page,'return')
   assert.equal(page.model.directory,cwd)
+  assert.equal(page.model.items[page.model.selected].label,'Images/')
+  esc(page)
   paste(page,'ls')
   await hit(page,'return')
   hit(page,'down')
@@ -349,10 +352,117 @@ test('only a deliberate file choice or I in the listing opens a one-level previe
   assert.equal(review.screen,'import')
   assert.deepEqual(review.model.items.slice(1).map(item => item.label),['Game.gba','Next.ZIP'])
   assert.equal((await esc(review)).cwd,cwd)
-  hit(page,'end')
+  hit(page,'down')
+  hit(page,'down')
   const file = await hit(page,'return')
   assert.deepEqual(file.model.items.slice(1).map(item => item.label),['Next.ZIP'])
   unchanged()
+})
+
+test('Places opens Downloads on the first matching game, keeping the compact controls visible', async t => {
+  const {cwd} = folder(t)
+  const home = fs.realpathSync(cwd), downloads = join(home,'Downloads')
+  fs.mkdirSync(downloads)
+  for (let i=0;i<22;i++) fs.mkdirSync(join(downloads,'Folder '+i))
+  fs.writeFileSync(join(downloads,'First.gba'),testRom())
+  fs.writeFileSync(join(downloads,'Other.gb'),'')
+  const extensions = ['.gba','.zip']
+  const browser = directoryBrowser({cwd:home,home,extensions})
+  const page = directoryPicker({browser,extensions,resolve:join,display:browser.display,
+    review:choice => ({kind:'picked',path:choice.path})})
+  t.after(page.close)
+  await page.ready
+  for (const [columns,rows] of [[36,10],[40,13],[200,56]]) {
+    const prompt = paint(page,columns,rows).plain.join(' ')
+    for (const control of ['↑ Places','↓ Browse','Enter Open','Tab Complete','Esc Back'])
+      assert.ok(prompt.includes(control),prompt)
+    assert.match(prompt,/No \.gba or \.zip files here/)
+  }
+  paste(page,'draft')
+  hit(page,'up')
+  assert.match(paint(page,40,13).plain.join(' '),/▸ Downloads/)
+  hit(page,'down')
+  await hit(page,'return')
+  assert.equal(page.model.warning,'Path not found.')
+  esc(page)
+  assert.equal(page.value,'draft')
+  hit(page,'up')
+  await hit(page,'return')
+  const view = paint(page,40,13)
+  assert.equal(page.model.directory,'~/Downloads')
+  assert.ok(view.plain[view.selectedRow].includes('▸ First.gba'))
+  assert.match(view.plain.join(' '),/Enter Preview · I Preview folder/)
+  assert.ok(!view.plain.join(' ').includes('Other.gb'))
+  assert.equal((await hit(page,'return')).path,join(downloads,'First.gba'))
+})
+
+test('folder preview reads just the highlighted child and cancellation preserves the parent', async t => {
+  const {page,cwd,unchanged} = await candidate(t,{},{
+    'Game.gba':testRom(), 'sub/plain.gba':keypadRom()
+  })
+  hit(page,'down')
+  hit(page,'end')
+  assert.equal(page.model.items[page.model.selected].label,'sub/')
+  const child = await hit(page,'i')
+  assert.equal(child.model.subtitle,join(cwd,'sub'))
+  assert.deepEqual(child.model.items.map(item=>item.label),['Back to files','plain.gba','Add 1 game'])
+  assert.equal(esc(child).cwd,cwd)
+  assert.equal(page.model.directory,cwd)
+  hit(page,'home')
+  const parent = await hit(page,'i')
+  assert.deepEqual(parent.model.items.filter(row=>row.id==='file').map(row=>row.label),['Game.gba','Next.ZIP'])
+  esc(parent)
+  unchanged()
+})
+
+test('one valid game has an explicit, uncluttered confirmation and remembers only a successful import',async t => {
+  const f = folder(t)
+  const file = f.write('First (USA).gba')
+  const pages = candidatePages({settingsMenu:()=>assert.fail()})
+  async function open() {
+    const page = pages.addGameScreen(f.options)
+    t.after(page.close)
+    await page.ready
+    return page
+  }
+  const page = await open()
+  paste(page,file)
+  const confirm = await hit(page,'return')
+  const shortcuts = menuShortcuts('import',confirm.model)
+  for (const [columns,rows] of [[36,10],[40,13],[200,56]]) {
+    const view = layout({...confirm.model,shortcuts},{columns,rows,protocol:'kitty'})
+    const text = view.plain.join(' ').replace(/\s+/g,' ')
+    assert.equal(view.accepts,true)
+    assert.match(text,/Game Boy Advance · My games/)
+    assert.ok(text.includes('First (USA).gba'))
+    assert.match(text,/Tames keeps a copy\. Your original stays in place\./)
+    assert.match(text,/Enter Add to library (?:· )?Esc Back/)
+    assert.doesNotMatch(text,/Ready|duplicate|Back to files|▸|\/private\//)
+    if (columns === 200) {
+      const cart = view.art.cartGBA
+      const title = view.plain.find(line=>line.includes('First (USA)'))
+      assert.ok(cart.x+cart.width < title.indexOf('First (USA)'))
+      assert.ok(view.lines[view.selectedRow].some(run=>run.tone === 'pill'))
+    }
+  }
+  assert.equal(confirm.handle({type:'ui',key:{name:'return'},repeated:true}),undefined)
+  assert.equal(esc(confirm).kind,'edit')
+  assert.deepEqual(f.snapshot(),[])
+  const again = await open()
+  hit(again,'up')
+  assert.equal(again.model.items[0].label,'Downloads')
+  esc(again)
+  paste(again,file)
+  const review = await hit(again,'return')
+  const work = hit(review,'return')
+  assert.equal(hit(review,'return'),work)
+  assert.equal((await work).added,1)
+  const next = await open()
+  hit(next,'up')
+  assert.match(next.model.items[0].label,/Last import · .*My games$/)
+  await hit(next,'return')
+  assert.equal(next.model.directory,fs.realpathSync(f.cwd))
+  assert.deepEqual(fs.readFileSync(file),testRom())
 })
 
 test('10,000 rows send a small window and retain the selected row on paging and resize',async t => {
@@ -416,7 +526,8 @@ test('choose or explicitly skip an ambiguous archive in a folder without importi
   assert.deepEqual(skipped.model.items.filter(row => row.id === 'file').map(row => row.action),['Ready','Skipped'])
   assert.equal(skipped.model.items.at(-1).label,'Add 1 game')
   assert.equal(esc(skipped).kind,'edit')
-  hit(page,'end')
+  hit(page,'down')
+  hit(page,'down')
   const single = await hit(page,'return')
   assert.equal(single.model.items.length,2)
   assert.equal(esc(single).kind,'edit')

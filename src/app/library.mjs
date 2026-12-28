@@ -198,14 +198,17 @@ export function candidateLibrary({catalog, system, root = home, lease, build, av
 export function candidatePages({settingsMenu:openSettings, positions, systems = v2Registry,
   previewAdd = previewFiles, ...services}) {
   if (typeof openSettings !== 'function') throw TypeError('Supply a settings page.')
+  const recent = new Map()
   const pages = libraryActions({...services, profiles:systems.systems, guidance:menuGuidance, decorateHome:homeShortcuts,
     setup:({liveBuild = {}}) => menuGuidance.launch(liveBuild)})
   return {...pages, systems, positions,
     addGameScreen({root = home, cwd, system = 'gba', ...options} = {}) {
       const extensions = [systems.profile(system).extension,'.zip']
-      const browser = directoryBrowser({cwd,extensions})
+      const last = recent.get(system)
+      const browser = directoryBrowser({cwd,extensions,recent:last?.root === root ? last.directory : undefined})
       return directoryPicker({...options,system,extensions,resolve:absolute,browser,display:browser.display,
-        review:selection => previewAdd({...selection,root,changed:options.changed,registry:systems})})
+        review:selection => previewAdd({...selection,root,changed:options.changed,registry:systems,display:browser.display,
+          remember:directory => recent.set(system,{root,directory})})})
     },
     guidance:menuGuidance, pauseMenu:candidatePauseMenu, shortcuts:menuShortcuts,
     async settingsMenu(options) {

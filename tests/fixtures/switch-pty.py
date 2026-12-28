@@ -130,9 +130,9 @@ def add(p, system, again=False):
     filename = system.upper() + '.' + system
     p.step('enter', 'Tab Complete', filename, '.' + system + ' .zip')
     p.paste(filename)
-    p.step('enter', 'Preview game', 'Add 1 game')
+    p.step('enter', filename, 'Enter Add to library', 'Esc Back')
     action = 'Resume' if again else 'Play'
-    p.choose('Add 1 game', 'Added · Save restored' if again else 'Game added',
+    p.step('enter', 'Added · Save restored' if again else 'Game added',
              '▸ ' + system.upper() + ' ' + action, 'Enter ' + action)
     if not again:
         p.step('s', 'Sort games')
@@ -448,9 +448,9 @@ def check(home, name, other, order):
         p.expect('Resumed', 'Ctrl+D Detach')
         first_picture(p, saved[twin], twin)
         released(p, None)
-        p.step('esc', 'Save slots', 'Restart / Start fresh')
+        p.step('esc', 'Save slots', 'Restart…')
         check_audio(home, twin)
-        p.choose('Restart / Start fresh', 'Start fresh?', '▸ Cancel', 'Before Start fresh')
+        p.choose('Restart…', 'Start fresh?', '▸ Cancel', 'Before Start fresh')
         p.choose('Start fresh', 'Save slots', 'Save & return home')
         backup = generation(folder, _record(folder / 'game.json', 'index')['preReset'])
         boot = record(folder)

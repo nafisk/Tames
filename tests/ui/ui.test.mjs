@@ -323,7 +323,7 @@ for (const [columns, rows] of [[64,20],[80,24]]) {
       return layout({...model, shortcuts:pages.shortcuts(page.screen, model)}, size)
         .plain.filter(Boolean).at(-1).trim()
     }
-    assert.equal(hints(pause), 'Enter Resume · / Search · Esc Resume')
+    assert.equal(hints(pause), 'Enter Select · / Search')
     press(pause,'/')
     assert.equal(pause.model.canDetach, false)
     assert.equal(hints(pause), '↑ ↓ Move · Enter Resume · Ctrl+U Clear · Esc Close search')
@@ -338,14 +338,14 @@ for (const [columns, rows] of [[64,20],[80,24]]) {
     assert.equal(pause.model.field.before, '')
     assert.match(hints(pause), /Enter Resume .*Esc Close search/)
     assert.equal(cancel(pause).kind, 'paint')
-    assert.equal(hints(pause), 'Enter Resume · / Search · Esc Resume')
+    assert.equal(hints(pause), 'Enter Select · / Search')
     press(pause,'end')
     press(pause,'up')
-    assert.match(hints(pause), /Enter Review/)
+    assert.equal(hints(pause), 'Enter Select · / Search')
     assert.equal(press(pause,'return').kind, 'restart')
     const unsaved = pages.pauseMenu({snapshots:false})
     press(unsaved,'down')
-    assert.match(hints(unsaved), /Enter Review/)
+    assert.equal(hints(unsaved), 'Enter Select · / Search')
     assert.equal(press(unsaved,'return').owner, 'confirm')
   })
 
@@ -482,7 +482,7 @@ function restartFixture({backup = true, full = false, fail = false} = {}) {
   const {nav,pages} = menuFixture({}, {play})
   const open = label => nav.route(chooseItem(pages.pauseMenu({}),label))
   return {calls, state, time:new Date(prior.capturedAt).toLocaleString().replace(/\s+/g,' '),
-    restart:() => open('Restart / Start fresh'), slots:() => open('Save slots')}
+    restart:() => open('Restart…'), slots:() => open('Save slots')}
 }
 
 test('installed Pause still opens three slots and Portable saves without a candidate receipt', async () => {

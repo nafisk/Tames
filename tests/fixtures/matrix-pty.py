@@ -160,7 +160,7 @@ def controls(home):
     # Keep the full binding list visible so navigation follows the labels.
     with Player(env, [path], size=(80,36)) as p:
         p.expect('Detach')
-        p.step('esc', 'Save slots', 'Restart / Start fresh', 'Settings')
+        p.step('esc', 'Save slots', 'Restart…', 'Settings')
         p.choose('Settings', 'Apply to', 'This game', 'Menu audio', 'Controls')
         p.step('end', '▸ Controls')
         p.step('enter', '▸ Test controls')

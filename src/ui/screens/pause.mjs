@@ -1,7 +1,7 @@
 import {fixedExitKeys} from '../../contracts/bindings.mjs'
 import {chord} from '../controls/bindings.mjs'
 import {textField} from '../field.mjs'
-import {menu} from '../menu.mjs'
+import {menu, menuShortcuts} from '../menu.mjs'
 import {decision} from '../decision.mjs'
 
 export function leaveDecision(accept, cancel) {
@@ -49,7 +49,7 @@ function buildPause({title, system, frame, activeMs = 0, legacy, focus, warning,
   const exit = snapshots ? {id:'detach', label:'Save & detach'} : {id:'leave', label:'Leave without saving'}
   const more = []
   if (snapshots) more.push({id:'slots', label:'Save slots'})
-  if (candidate && snapshots) more.push({id:'restart', label:'Restart / Start fresh'})
+  if (candidate && snapshots) more.push({id:'restart', label:'Restart…'})
   if (candidate || snapshots) more.push({id:'settings', label:'Settings'})
   const available = [resume, home, exit, ...more]
   const actions = candidate ? [
@@ -58,35 +58,37 @@ function buildPause({title, system, frame, activeMs = 0, legacy, focus, warning,
 
   function filter() {
     const query = field?.value.trim().toLowerCase()
-    const items = field ? available.filter(item => item.label.toLowerCase().includes(query)) : actions
-    const kicker = 'Paused · ' + formatTime(activeMs)
+    const items = field ? available.filter(item => item.label.toLowerCase().includes(query) ||
+      (item.id === 'restart' && 'restart / start fresh'.includes(query))) : actions
+    const elapsed = formatTime(activeMs)
+    const kicker = 'Paused · ' + elapsed
     const footer = field
       ? [{key:'↑ ↓', label:'Move'}, {key:'Enter', label:'Choose'}, {key:'Esc', label:'Clear'}]
       : [{key:'↑ ↓', label:'Move'}, {key:'Enter', label:'Choose'}, {key:'Esc', label:'Resume'}]
     list = menu('pause', {
-      title: title || 'Paused',
-      kickerRight: kicker,
-      subtitle: kicker,
-      leftWidth: 34,
-      centerLeft: true,
-      fixedNote: true,
+      title: title || (candidate ? 'Game' : 'Paused'),
       items,
       playing: true,
-      ...(candidate && {canDetach:snapshots && !field}),
       warning,
       aside: frame && {art:'frame', frame, label:consoleTitles[system] ?? 'Game Boy Advance'},
-      footer,
-      shortFooter: field ? [{key:'Esc', label:'Clear'}] : [{key:'Enter', label:'Choose'}, {key:'Esc', label:'Resume'}],
-      hint: field ? '↑ ↓ Move    Enter Choose    Esc Clear search' : '↑ ↓ Move    Enter Choose    Esc Resume',
-      shortHint: field ? 'Esc Clear search' : 'Enter Choose    Esc Resume'
+      ...(candidate ? {mode:'pause', elapsed, canDetach:snapshots && !field} : {
+        kickerRight: kicker,
+        subtitle: kicker,
+        leftWidth: 34,
+        centerLeft: true,
+        fixedNote: true,
+        footer,
+        shortFooter: field ? [{key:'Esc', label:'Clear'}] : [{key:'Enter', label:'Choose'}, {key:'Esc', label:'Resume'}],
+        hint: field ? '↑ ↓ Move    Enter Choose    Esc Clear search' : '↑ ↓ Move    Enter Choose    Esc Resume',
+        shortHint: field ? 'Esc Clear search' : 'Enter Choose    Esc Resume'
+      })
     }, {
       back: candidate ? 'resume' : 'home',
       decorate: item => {
         if (!items.length) return {description:'No matching actions'}
         if (!snapshots) return {description:'This emulator cannot save checkpoints, slots or undo.'}
-        if (candidate && item.id === 'slots') return {description:'Manage slots, Undo Load and Before Start fresh.'}
         if (legacy && item?.id === 'settings') return {description:'Legacy key repeat active · Speed toggle available.'}
-        return {description: item ? notes[item.id] : undefined}
+        if (!candidate) return {description: notes[item.id]}
       }
     })
   }
@@ -125,6 +127,10 @@ function buildPause({title, system, frame, activeMs = 0, legacy, focus, warning,
     handle,
     painted: result => list.painted(result),
     get owner() { return field ? 'field' : 'pause' },
-    get model() { return {...list.model, field:field?.cursor} }
+    get model() {
+      const model = {...list.model, field:field?.cursor}
+      if (candidate) model.shortcuts = menuShortcuts('pause', model)
+      return model
+    }
   }
 }
