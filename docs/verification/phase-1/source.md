@@ -1,5 +1,75 @@
 # Reproducing the three-handheld candidate
 
+## 0.1.0 candidate, 28 December 2026
+
+Use this revision for the [new decision](decision.md). The earlier freeze below records the original experiment. The public comparison commit is `7a4c2e6de0a53c2ee65bd2795d19248d21289132`. The tested GBA head `d7ede6823799c6a42170fdd4e6758b8149a023da` and this merge have the same tree, `f361e71e667b7969644225d6066bea152314c802`.
+
+In a disposable full clone with the report on the current branch, run the following commands. They check the patch and staged tree before building. Each recipe uses 364 inputs. Running `node scripts/acceptance.mjs` should print the GBA digest `b2e3c2fe49627686798b3bd957fc0e51f760a9dbe96827031a251906013cdc33` before applying the patch and `b6ef8650cbbe2795666534907c42e22c0a499c64a6480cd2e529cbbcff78ad7f` afterward. Commit the staged change locally before running `npm run verify:release` on the candidate. Run each recipe separately to avoid overlapping legacy players.
+
+```sh
+set -e
+patchfile="$(mktemp)"
+sed -n '/^```patch$/,/^```$/p' docs/verification/phase-1/source.md | sed '1d;$d' > "$patchfile"
+test "$(shasum -a 256 "$patchfile" | cut -d' ' -f1)" = d93db1de5bdcc69865cacd66cedbf910cc65f8d3043fb37aa6a0fec3ba80a188
+git switch --detach 7a4c2e6de0a53c2ee65bd2795d19248d21289132
+node scripts/acceptance.mjs
+git apply --index --unidiff-zero "$patchfile"
+test "$(git write-tree)" = d767f1ed3822a3949943d4150a246fb46b8d3d5e
+node scripts/acceptance.mjs
+```
+
+```patch
+diff --git a/README.md b/README.md
+index c01ab2a..61a30bf 100644
+--- a/README.md
++++ b/README.md
+@@ -5 +5 @@
+-Play Game Boy Advance games in your terminal on Apple silicon macOS or x64 Linux. Press <kbd>Ctrl</kbd> + <kbd>D</kbd> mid-game to save and get your shell back. Run `tames` in another terminal on the same computer to pick up at that exact moment.
++Play Game Boy Advance, Game Boy Color and Game Boy games in your terminal on an Apple silicon Mac. The experimental x64 Linux build supports Game Boy Advance. Press <kbd>Ctrl</kbd> + <kbd>D</kbd> mid-game to save and get your shell back. Run `tames` in another terminal on the same computer to pick up at that exact moment.
+@@ -7 +7 @@ Play Game Boy Advance games in your terminal on Apple silicon macOS or x64 Linux
+-[![Tames console picker with Game Boy Advance selected. Game Boy Color and Game Boy are marked Coming soon.](docs/screens/consoles.svg)](docs/screens/consoles.svg)
++[![Console picker in the earlier GBA preview](docs/screens/consoles.svg)](docs/screens/consoles.svg)
+@@ -9 +9 @@ Play Game Boy Advance games in your terminal on Apple silicon macOS or x64 Linux
+-Choose **Game Boy Advance** and press <kbd>Enter</kbd> to open your library. It's the only playable console in the public build.
++Choose **Select console**, highlight a handheld and press <kbd>Enter</kbd> to open its library. Each handheld keeps its own games and saves.
+@@ -13 +13 @@ Choose **Game Boy Advance** and press <kbd>Enter</kbd> to open your library. It'
+-For the GBA preview on an Apple silicon Mac, install the Xcode Command Line Tools and run the following commands. Homebrew builds the player from source.
++On an Apple silicon Mac, install the Xcode Command Line Tools and run the following commands. Homebrew builds the player from source.
+@@ -30 +30 @@ When `tames doctor` reports **GBA build ready**, you can play offline. Try [Ghos
+-🎮 Run `tames library` to add your first game. Your library starts empty. You can also [try the built-in demo](#try-it-without-a-game-file) without a game file.
++🎮 Run `tames` and open the library for your handheld. Your library starts empty. You can also [try the built-in demo](#try-it-without-a-game-file) without a game file.
+@@ -32 +32 @@ When `tames doctor` reports **GBA build ready**, you can play offline. Try [Ghos
+-1. Press <kbd>A</kbd> and drag a local `.gba` or `.zip` file into the terminal. You can also paste a path or a local `file://` link.
++1. Press <kbd>A</kbd> and drag a local file into the terminal. Use `.gba` for Game Boy Advance, `.gbc` for Game Boy Color or `.gb` for Game Boy. ZIP files containing a matching game work too. You can also paste a path or a local `file://` link.
+@@ -73 +73 @@ Open **Saves** in Pause to browse the last five autosaves. Tames keeps one every
+-| Keyboard | Game Boy Advance |
++| Keyboard | Handheld button |
+@@ -77 +77 @@ Open **Saves** in Pause to browse the last five autosaves. Tames keeps one every
+-| <kbd>A</kbd> / <kbd>S</kbd> | L / R shoulders |
++| <kbd>A</kbd> / <kbd>S</kbd> | L / R shoulders (GBA only) |
+@@ -92 +92 @@ Stereo audio plays on the computer running Tames, even over SSH. If you lose sou
+-The GBA draws at 240 × 160 pixels. Tames starts in **Fit**, which keeps the whole picture in its original proportions.
++The GBA draws at 240 × 160 pixels. Game Boy Color and Game Boy draw at 160 × 144. Tames starts in **Fit**, which keeps the whole picture in its original proportions.
+diff --git a/scripts/verify-release.mjs b/scripts/verify-release.mjs
+index 0cda4a4..ef02342 100644
+--- a/scripts/verify-release.mjs
++++ b/scripts/verify-release.mjs
+@@ -14 +14 @@ import {v2Registry} from '../src/systems/registry.mjs'
+-export const expectedSystems = Object.freeze(['gba'])
++export const expectedSystems = Object.freeze(['gba','gbc','gb'])
+diff --git a/src/systems/registry.mjs b/src/systems/registry.mjs
+index cad60c5..ba02b21 100644
+--- a/src/systems/registry.mjs
++++ b/src/systems/registry.mjs
+@@ -242 +242,3 @@ function playerHandheld(profile) {
+-export const v2Registry = createRegistry([playerGba])
++export const v2Registry = createRegistry(process.platform === 'darwin'
++  ? [playerGba, playerHandheld(gbc), playerHandheld(gb)]
++  : [playerGba])
+```
+
+## Original freeze
+
 27 December 2026 · P127 · GBA, GBC and GB
 
 **The public player still enables GBA only.** The local build adds Game Boy Color and Game Boy together. The checks used generated cartridges for importing, saving and switching. No games or activation flags ship with the report.
