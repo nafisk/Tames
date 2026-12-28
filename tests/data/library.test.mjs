@@ -22,6 +22,7 @@ import {pastedPath} from '../../src/data/library/import.mjs'
 import {previewAdd, readPreview} from '../../src/data/preview.mjs'
 import {isManagedCopy} from '../../src/data/library/managed.mjs'
 import {readGba} from '../../src/systems/identity.mjs'
+import {expectedSystems} from '../../scripts/verify-release.mjs'
 
 const {library} = libraryPages
 
@@ -629,7 +630,12 @@ test('v2 persists each console view across restart without saving search or chan
     data.cleared = 1
     data.lastPlayableSystem = 'gba'
   })
-  assert.throws(() => consoleQuery(initial, 'gbc'), {code:'EUNSUPPORTED'})
+  assert.throws(() => consoleQuery(initial, 'nes'), {code:'EUNSUPPORTED'})
+  if (expectedSystems.includes('gbc')) {
+    const {rows} = consoleQuery(initial, 'gbc')()
+    assert.equal(rows.length, 30)
+    assert.ok(rows.every(row => row.game.system === 'gbc'))
+  } else assert.throws(() => consoleQuery(initial, 'gbc'), {code:'EUNSUPPORTED'})
   // A prepared test guard keeps this parallel suite independent of old player detection.
   fs.chmodSync(join(dir,'catalog.lock'), 0o400)
   for (const name of ['upgrade.lock','format.json']) fs.writeFileSync(join(dir,name), 'fixture', {mode:0o600})

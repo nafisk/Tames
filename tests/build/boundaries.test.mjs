@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import {join,resolve} from 'node:path'
 import {test} from 'node:test'
 import {checkProject,verifyBoundaries} from '../../scripts/verify-boundaries.mjs'
+import {expectedSystems} from '../../scripts/verify-release.mjs'
 import {inspectStage} from '../../src/app/probe.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
 
@@ -137,9 +138,14 @@ test('trace native opens for passive commands, isolated doctor probe and offline
   for (const args of [['--help'],['list','--json'],['config','show'],['config','check']])
     assert.deepEqual(run('terminal.mjs',...args),[])
   const probes = run('terminal.mjs','doctor','--json')
-  assert.deepEqual(probes.map(row=>row.library).sort(),['audio.dylib','bridge.dylib'])
-  const report = probes.find(row=>row.script==='probe.mjs')
-  assert.ok(report.symbols.includes('gba_build') && !report.symbols.some(s=>s.startsWith('sound_')))
+  const expectedBridges = expectedSystems.map(id => id === 'gba' ? 'bridge.dylib' : 'gb-bridge.dylib')
+  assert.deepEqual(probes.map(row=>row.library).sort(),['audio.dylib',...expectedBridges].sort())
+  const coreProbes = probes.filter(row=>row.script==='probe.mjs')
+  assert.equal(coreProbes.length,expectedSystems.length)
+  for (const report of coreProbes) {
+    const symbol = report.library === 'bridge.dylib' ? 'gba_build' : 'gb_build'
+    assert.ok(report.symbols.includes(symbol) && !report.symbols.some(s=>s.startsWith('sound_')))
+  }
   assert.ok(probes.find(row=>row.script==='audio.mjs').symbols.includes('sound_build'))
   assert.deepEqual(f.snapshot(),[])
   const opened = run('--input-type=module','-e',`

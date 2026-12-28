@@ -24,6 +24,7 @@ import {openWriter} from '../../src/data/upgrade/replay.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
 import {candidateBuild} from '../../src/systems/mgba/compat.mjs'
 import {gba} from '../../src/systems/profile.mjs'
+import {expectedSystems} from '../../scripts/verify-release.mjs'
 import {archive} from '../fixtures/archive.mjs'
 import {simulated, testRegistry} from '../fixtures/console.mjs'
 import {keypadRom} from '../fixtures/keypad.mjs'
@@ -74,23 +75,31 @@ test('plain and single ZIP selections expose only immutable descriptions until c
 
 test('empty, unsupported and wrong-console selections give only eligible formats without writes', async t => {
   const {put, zip, snapshot} = fixture(t)
-  const disabled = ['title.gb', 'title.gbc', 'title.nes', 'title.sim', 'title.gba.txt']
+  const disabled = [
+    ...['gb', 'gbc'].filter(id => !expectedSystems.includes(id)).map(id => 'title.' + id),
+    'title.nes', 'title.sim', 'title.gba.txt'
+  ]
   const files = disabled.map(name => put(name, rom))
   const empty = put('empty.zip', archive([]).bytes)
   const ignored = zip([...metadata, ...disabled.map(name => ({name, data: rom}))])
   const plain = put('demo.gba', rom)
   const single = put('one.zip', archive([game]).bytes)
   const before = snapshot()
+  const formats = expectedSystems.map(id => '.' + id).join(' or ')
   const unsupported = {code: 'EUNSUPPORTED',
-    message: 'No supported game found. Choose a .gba file or a .zip containing one.'}
+    message: 'No supported game found. Choose a ' + formats + ' file or a .zip containing one.'}
   for (const path of [...files, empty, ignored]) {
     await assert.rejects(inspectSelection(path), unsupported)
     await assert.rejects(inspectSelection(path, interactive), unsupported)
   }
   await assert.rejects(inspectSelection(empty, {registry: testRegistry}),
     {code: 'EUNSUPPORTED', message: /[.]gba or [.]sim.*[.]zip/})
+  const wrongGb = expectedSystems.includes('gb')
+    ? {code: 'EUNSUPPORTED', message: 'No supported game found. Choose a .gb file or a .zip containing one.'}
+    : unsupported
   for (const path of [plain, single]) {
-    await assert.rejects(inspectSelection(path, {system: 'gb'}), unsupported)
+    await assert.rejects(inspectSelection(path, {system: 'nes'}), unsupported)
+    await assert.rejects(inspectSelection(path, {system: 'gb'}), wrongGb)
     await assert.rejects(inspectSelection(path, {system: '\x1b[2J\n'}), unsupported)
     await assert.rejects(inspectSelection(path, {registry: testRegistry, system: simulated.id}),
       {code: 'EUNSUPPORTED', message: 'No supported game found. Choose a .sim file or a .zip containing one.'})

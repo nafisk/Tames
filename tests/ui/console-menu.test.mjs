@@ -2,7 +2,9 @@ import {openRunner} from '../fixtures/legacy-runner.mjs'
 import {memoryPaint} from '../fixtures/presentation.mjs'
 import {test} from 'node:test'
 import {candidatePages, libraryActions, libraryPages} from '../../src/app/library.mjs'
-import {systems, hasSystem, descriptorForExtension} from '../../src/systems/registry.mjs'
+import {expectedSystems, verifySystems} from '../../scripts/verify-release.mjs'
+import {handheld} from '../fixtures/handhelds.mjs'
+import {systems, v2Registry, hasSystem, descriptorForExtension} from '../../src/systems/registry.mjs'
 import {createTestRenderer} from '@opentui/core/testing'
 import {illustrations, imageBox} from '../../src/terminal/view/illustrations.mjs'
 import {rendererLimit} from '../../src/terminal/video.mjs'
@@ -158,7 +160,7 @@ const catalogLabels = [
 ]
 
 function candidatePicker(inspectCore = () => ({status:'ready'}), options = {}) {
-  const pages = candidatePages({settingsMenu:() => assert.fail('unexpected settings'), inspectCore,
+  const pages = candidatePages({systems:v2Registry, settingsMenu:() => assert.fail('unexpected settings'), inspectCore,
     peekCatalog:() => ({entries:[
       {game:{system:'gba'}}, {game:{system:'gba'},hidden:true}, {game:{system:'gbc'}}
     ]})})
@@ -170,15 +172,24 @@ test('candidate console drawings cannot enable a profile or change the search ta
   const page = await candidatePicker(({system}) => { probes.push(system); return {status:'ready'} })
   const {items} = page.model
   assert.deepEqual(items.map(item => item.label),catalogLabels)
-  assert.deepEqual(probes,['gba'])
-  assert.deepEqual(systems.map(system => system.id),['gba'])
-  assert.equal(items[0].action,'1 game')
-  assert.deepEqual(hit(page,'return'),{kind:'library',system:'gba'})
-  for (const item of items.slice(1)) {
-    hit(page,'right')
+  assert.deepEqual(systems.map(system => system.id),['gba']) // Legacy reader.
+  assert.deepEqual(v2Registry.ids,expectedSystems)
+  assert.deepEqual(probes,expectedSystems)
+  assert.deepEqual(items.filter(item => !item.disabled).map(item => item.id),expectedSystems)
+  for (const [index,item] of items.entries()) {
+    if (index) hit(page,'right')
     assert.equal(page.model.items[page.model.selected].id,item.id)
+    if (expectedSystems.includes(item.id)) {
+      assert.equal(item.action,item.id === 'gb' ? '0 games' : '1 game')
+      assert.equal(v2Registry.forExtension('.'+item.id)?.system,item.id)
+      assert.deepEqual(hit(page,'return'),{kind:'library',system:item.id})
+      assert.equal(page.selectedSystem,item.id)
+      continue
+    }
     assert.equal(item.action,'Coming soon')
     assert.ok(item.disabled)
+    assert.equal(v2Registry.has(item.id),false)
+    assert.equal(v2Registry.forExtension('.'+item.id),null)
     assert.equal(hasSystem(item.id),false)
     assert.equal(descriptorForExtension('.'+item.id),null)
     assert.equal(hit(page,'/'),undefined)
@@ -188,7 +199,7 @@ test('candidate console drawings cannot enable a profile or change the search ta
     assert.equal(page.selectedSystem,'gba')
   }
   assert.deepEqual(cancel(page),{kind:'home'})
-  assert.deepEqual(probes,['gba'])
+  assert.deepEqual(probes,expectedSystems)
 })
 
 test('missing and broken enabled cores give contextual repair without exposing diagnostics', async () => {
@@ -197,16 +208,18 @@ test('missing and broken enabled cores give contextual repair without exposing d
       if (status === 'failed') throw Error('/private/build')
       return {status}
     })
-    assert.equal(page.model.items[0].action,'Unavailable')
-    assert.equal(hit(page,'return').kind,'paint')
-    assert.match(page.model.notice,/GBA emulator.*npm run core/)
-    assert.doesNotMatch(page.model.notice,/coming soon|private/i)
-    for (const [columns,rows] of [[94,22],[80,24],[64,20]]) {
-      const output = layout(page.model,{columns,rows}).plain.join(' ').replace(/\s+/g,' ')
-      assert.ok(output.includes(page.model.notice),output)
+    for (const system of expectedSystems) {
+      assert.equal(page.model.items[page.model.selected].action,'Unavailable')
+      assert.equal(hit(page,'return').kind,'paint')
+      assert.match(page.model.notice,new RegExp(system.toUpperCase()+' emulator.*npm run core'))
+      assert.doesNotMatch(page.model.notice,/coming soon|private/i)
+      for (const [columns,rows] of [[94,22],[80,24],[64,20]]) {
+        const output = layout(page.model,{columns,rows}).plain.join(' ').replace(/\s+/g,' ')
+        assert.ok(output.includes(page.model.notice),output)
+      }
+      hit(page,'right')
+      assert.equal(page.model.notice,undefined)
     }
-    hit(page,'right')
-    assert.equal(page.model.notice,undefined)
     assert.equal(hit(page,'return').kind,'paint')
     assert.doesNotMatch(page.model.notice,/core/)
   }
@@ -293,6 +306,7 @@ test('disabled notices stay complete and keep the selected row and count',async 
   const page = await candidatePicker()
   for (const name of catalogLabels.slice(1)) {
     hit(page,'down')
+    if (expectedSystems.includes(page.model.items[page.model.selected].id)) continue
     hit(page,'return')
     for (const [columns,rows] of [[94,22],[64,20],[40,18]]) {
       const screen = layout(page.model,{columns,rows})
@@ -634,27 +648,36 @@ test('Library search from + Add game clamps selection and Settings resets game s
   assert.equal(adjusted.scope, 'user')
 })
 
-test('candidate Add game routes a preview back to its original folder and console',async t => {
+for (const system of expectedSystems) test(system+' Add game returns to its original folder and console',async t => {
   const f = storageFixture(t)
   const cwd = fs.realpathSync.native(f.root)
-  fs.writeFileSync(join(cwd,'Test.gba'),testRom())
+  const name = 'Test.'+system
+  fs.writeFileSync(join(cwd,name),system === 'gba' ? testRom() : handheld({model:'dual'}))
   const review = Promise.withResolvers()
-  const pages = candidatePages({settingsMenu:() => assert.fail()})
+  const pages = candidatePages({systems:v2Registry, settingsMenu:() => assert.fail()})
   const nav = navigation({root:f.dir,pages,context:() => ({}),open:() => assert.fail(),
     changed(page,next) { if (next) review.resolve(next) }})
-  const page = await nav.route({kind:'add',system:'gba',cwd})
+  const page = await nav.route({kind:'add',system,cwd})
   await page.ready
-  paste(page,'Test.gba')
+  paste(page,name)
   assert.equal(hit(page,'return').kind,'paint')
   const preview = await review.promise
   assert.equal(preview.screen,'import')
+  assert.ok(preview.model.items.some(item => item.action === 'Ready'))
   page.close()
   const again = await nav.route(await cancel(preview),preview)
   await again.ready
-  assert.equal(again.system,'gba')
+  assert.equal(again.system,system)
   assert.equal(again.model.directory,cwd)
-  assert.equal(again.value,'Test.gba')
+  assert.equal(again.value,name)
   assert.deepEqual(f.snapshot(),[])
   again.close()
   await nav.dispose()
+})
+
+test('the release recipe rejects missing, additional and reordered systems', () => {
+  verifySystems()
+  const other = expectedSystems.length === 1 ? ['gba','gbc','gb'] : ['gba']
+  for (const ids of [other, [], [...expectedSystems, 'nes'], ['gb','gbc','gba']])
+    assert.throws(() => verifySystems(ids), /release recipe/)
 })

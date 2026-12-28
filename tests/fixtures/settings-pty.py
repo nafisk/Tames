@@ -740,7 +740,7 @@ def measured_settings(home, graphics):
 
 
 def installed(home, graphics):
-    from candidate import Player, environment
+    from candidate import CONSOLES, Player, environment, expected_systems
     from pathlib import Path
     env = environment(home)
     data = Path(env["TAMES_HOME"])
@@ -756,6 +756,23 @@ def installed(home, graphics):
         assert saved["overrides"].get("layout", "fit") == after.lower()
         backup = json.loads((data / "config.last-good.json").read_bytes())
         assert backup["version"] == 2 and backup["overrides"] == saved["overrides"]
+    with Player(env, ["--menu"], graphics=graphics, size=(90, 36)) as p:
+        for system in expected_systems():
+            label = CONSOLES[system] + " 0 games"
+            p.choose("Select console", label, "NES Coming soon")
+            p.choose(label, "▸ + Add game", f"Choose a .{system} file.")
+            p.step("esc", "▸ " + label)
+            p.step("esc", "▸ Select console", "Settings")
+            p.choose("Settings", "Controls")
+            p.step("end", "▸ Controls")
+            rows = p.step("enter", "All games on " + system.upper(), "▸ Test controls", "Mute M")
+            assert all(key in rows for key in ("Up Up", "Down Down", "Left Left", "Right Right",
+                                               "A Z", "B X", "Start Enter", "Select Backspace"))
+            shoulders = [row for row in rows if row.startswith(("L ", "R "))]
+            assert shoulders == (["L A", "R S"] if system == "gba" else []), rows
+            p.step("esc", "Menu audio")
+            p.step("esc", "▸ Select console")
+        p.quit_home()
     print(json.dumps(dict(installed="kitty" if graphics else "blocks", field="layout")))
 
 

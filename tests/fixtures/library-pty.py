@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import zipfile
-from candidate import command, environment, record, ROOT, Player, Terminal
+from candidate import CONSOLES, cartridge, command, environment, expected_systems, record, ROOT, Player
 
 SEED = """
 import {withCatalogWriter} from './src/app/reconcile.mjs'
@@ -43,25 +43,24 @@ fs.writeFileSync(join(batch,'Unsupported.gb'),'')
 fs.mkdirSync(join(batch,'Ignored folder'))
 """
 
-def check(home,name):
+def check(home,name,systems):
     env=environment(home)
     data=Path(env['TAMES_HOME'])
-    with Terminal(env,[],name=name,size=(120,36)) as p:
-        p.wait('Select console')
-        p.press('enter')
-        p.wait('Game Boy Advance')
-        p.press('enter')
-        p.wait('▸ + Add game')
-        p.press('esc')
-        p.wait('Select console')
-        p.press('esc')
-        p.wait('Settings')
+    with Player(env,name=name,size=(90,36)) as p:
+        p.choose('Select console','▸ Game Boy Advance 0 games')
+        for system in reversed(systems):
+            label=CONSOLES[system]+' 0 games'
+            p.choose(label,'▸ + Add game',f'Choose a .{system} file.')
+            p.step('esc','▸ '+label)
+        p.choose('NES Coming soon','NES is coming soon. Choose another console.')
+        p.step('esc','▸ Select console','Settings')
         p.key('q')
         p.exit()
     result=subprocess.check_output([command(name),'list','--json'],env=env,cwd=home)
     assert json.loads(result)['games']==[]
     assert json.loads((data/'format.json').read_bytes())['version']==2
     assert all(not any((data/part/'gba').iterdir()) for part in ('games','roms'))
+    assert all(not any((data/part/system).glob('*')) for part in ('games','roms') for system in systems[1:])
     print(name,'· First launch has no games or saved sessions',flush=True)
     subprocess.run(['node','--experimental-ffi','--input-type=module','-e',SEED],cwd=ROOT,env=env,check=True)
     batch=home/'Add here'
@@ -130,7 +129,7 @@ def check(home,name):
     assert {'controller','probe','view'}.issubset(traces) and 'runner' not in traces, traces
     print(name,'· 1000 titles, one hidden, two added, zero game workers',flush=True)
 
-def picker(home):
+def picker(home,systems):
     env=environment(home)
     caller=home/'Caller'
     (caller/'Incoming').mkdir(parents=True)
@@ -138,8 +137,7 @@ def picker(home):
     (games/'sub').mkdir(parents=True)
     (games/'Unsupported.gb').touch()
     rom=games/'sub'/'plain.gba'
-    original=subprocess.check_output(['node','--input-type=module','-e',
-        "import {testRom} from './src/diagnostics/test-rom.mjs'; process.stdout.write(testRom())"],cwd=ROOT,env=env)
+    original=cartridge(env,'gba')
     rom.write_bytes(original)
     with zipfile.ZipFile(games/'Bundle.zip','w',compression=zipfile.ZIP_DEFLATED) as archive:
         archive.writestr('First.gba',original)
@@ -216,7 +214,6 @@ def picker(home):
         p.step('down','▸ sub/Second.gba')
         p.key('esc')
         p.exit()
-    empty=games/'Empty.zip'
     invalid=games/'Invalid.zip'
     with zipfile.ZipFile(invalid,'w') as archive:
         archive.writestr('Broken.gba',b'invalid')
@@ -226,12 +223,26 @@ def picker(home):
         p.step('enter','Skipped')
         p.key('esc')
         p.exit(1)
-    with zipfile.ZipFile(empty,'w') as archive:
-        archive.writestr('not-a-game.nes',original)
-    for path,reason in [(empty,b'.gba'),(games/'Bundle.zip',b'interactive')]:
-        result=subprocess.run([command('termgba'),path],cwd=caller,env=env,
-            input=b'',capture_output=True,timeout=10)
-        assert result.returncode==1 and reason in result.stderr and not result.stdout, result
+    for system in ('gbc','gb','nes'):
+        if system in systems:
+            continue
+        game=games/('Disabled.'+system)
+        game.write_bytes(cartridge(env,system) if system!='nes' else b'NES\x1a'+bytes(12))
+        packed=game.with_suffix('.zip')
+        with zipfile.ZipFile(packed,'w') as archive:
+            archive.writestr(game.name,game.read_bytes())
+        for name in ('tames','termgba'):
+            for path,reason in ((game,b'Choose one game file'),(packed,b'No supported game found')):
+                result=subprocess.run([command(name),path],cwd=caller,env=env,
+                    input=b'',capture_output=True,timeout=10)
+                assert result.returncode==1 and b'.gba' in result.stderr and not result.stdout, result
+                with launch(env,name,path) as p:
+                    p.exit(1)
+                    assert reason in p.child.stderr.read()+p.output, (path,name,p.output[-200:])
+                unchanged()
+    result=subprocess.run([command('termgba'),direct],cwd=caller,env=env,
+        input=b'',capture_output=True,timeout=10)
+    assert result.returncode==1 and b'interactive' in result.stderr and not result.stdout, result
     unchanged()
     print('Installed · Browsing, completion, ZIP selection and redirected CLI left data untouched',flush=True)
 
@@ -343,8 +354,9 @@ def picker(home):
     print('Installed · Located the original game without replacing a damaged copy or losing the save',flush=True)
 
 if __name__=='__main__':
+    systems=expected_systems()
     for name in ('tames','termgba'):
         with tempfile.TemporaryDirectory(prefix='tames library ') as tmp:
-            check(Path(tmp).resolve(),name)
+            check(Path(tmp).resolve(),name,systems)
     with tempfile.TemporaryDirectory(prefix='tames picker ') as tmp:
-        picker(Path(tmp).resolve())
+        picker(Path(tmp).resolve(),systems)

@@ -5,45 +5,50 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import zipfile
 
-from candidate import ROOT, Player, environment, generation, record, _digest, _json, _record
+from candidate import (CONSOLES, ROOT, Player, cartridge, environment, expected_systems,
+                       generation, record, _digest, _json, _record)
 
 NAMES = ('Dock', 'Lake', 'Tower', 'Pass')
 PAUSE = ('Resume Esc', 'Save & return home H', 'Save & detach Ctrl+D',
          'Save slots', 'Restart / Start fresh', 'Settings')
 
 
-def picker(p, directory, entry):
-    header = directory + ' .gba .zip'
+def picker(p, directory, entry, system):
+    header = f'{directory} .{system} .zip'
     lines = p.expect(header, '› |Path or cd <folder>', entry, 'Tab Complete')
     top = lines.index(header)
     assert lines[top + 1] == '› |Path or cd <folder>' and entry in lines[top + 2:], lines
 
 
-def add_folder(p):
+def add_folder(p, system, systems, north):
+    console = CONSOLES[system]
     p.choose('Select console', '▸ Game Boy Advance 0 games', '1 / 17')
-    p.choose('Game Boy Color Coming soon', 'Game Boy Color is coming soon. Choose another console.')
-    p.choose('Game Boy Advance 0 games', '▸ + Add game', 'Choose a .gba file.')
+    disabled_names = [label for key, label in CONSOLES.items() if key not in systems]
+    for disabled in [*disabled_names, 'NES']:
+        p.choose(disabled + ' Coming soon', disabled + ' is coming soon. Choose another console.')
+    p.choose(console + ' 0 games', '▸ + Add game', f'Choose a .{system} file.')
     p.focus('+ Add game')
     p.key('enter')
-    picker(p, '~', 'Incoming/')
+    picker(p, '~', 'Incoming/', system)
     p.paste('cd Incoming')
     p.step('enter', '~/Incoming')
-    picker(p, '~/Incoming', 'South.gba')
-    for value, message in [('missing.gba', 'Path not found.'),
+    picker(p, '~/Incoming', f'South.{system}', system)
+    for value, message in [(f'missing.{system}', 'Path not found.'),
                            ('open .', 'Unsupported command. Use cd <folder>, ls, or enter a file path.')]:
         p.paste(value)
-        p.step('enter', '~/Incoming .gba .zip', value + '|', message, 'Esc Clear')
+        p.step('enter', f'~/Incoming .{system} .zip', value + '|', message, 'Esc Clear')
         p.step('esc', '|Path or cd <folder>', gone=message)
     p.step('down', 'I Preview folder')
     p.step('i', 'Preview folder', '2 new · 0 duplicate · 0 unsupported · 0 skipped',
-           'North.gba Ready', 'South.gba Ready', 'Add 2 games')
+           north + ' Ready', f'South.{system} Ready', 'Add 2 games')
     p.choose('Add 2 games', '2 games added', '▸ North Play', 'Enter Play')
     p.step('s', 'Sort games')
-    p.choose('A to Z', 'Game Boy Advance A to Z', '▸ North Play')
+    p.choose('A to Z', console + ' A to Z', '▸ North Play')
     p.focus('South')
     p.expect('▸ South Play', 'Enter Play')
-    p.step('esc', '▸ Game Boy Advance 2 games')
+    p.step('esc', '▸ ' + console + ' 2 games')
     p.step('esc', '▸ Select console')
     p.quit_home()
 
@@ -68,9 +73,10 @@ def save_slots(p):
     p.choose('Save & return home H', '▸ Select console')
 
 
-def readd(p, source, managed):
-    p.choose('Select console', '▸ Game Boy Advance 2 games')
-    p.choose('Game Boy Advance 2 games', '▸ South Resume', 'Enter Resume')
+def readd(p, source, managed, system):
+    console = CONSOLES[system]
+    p.choose('Select console', '▸ ' + console + ' 2 games')
+    p.choose(console + ' 2 games', '▸ South Resume', 'Enter Resume')
     p.step('right', 'Automatic Resume', '← Close', 'Start fresh Review',
            *(f'Slot {i} · {name} Load' for i, name in enumerate(NAMES, 1)))
     p.step('left', 'R Remove', gone='Slot 4')
@@ -78,11 +84,11 @@ def readd(p, source, managed):
            'Your original file, saved progress and settings stay safe.')
     p.choose('Remove copy', 'Copy removed · Saves kept', '▸ North Play')
     assert not managed.exists() and source.exists()
-    p.step('esc', '▸ Game Boy Advance 1 game')
-    p.choose('Game Boy Advance 1 game', '▸ North Play', 'Enter Play')
+    p.step('esc', '▸ ' + console + ' 1 game')
+    p.choose(console + ' 1 game', '▸ North Play', 'Enter Play')
     p.key('a')
-    picker(p, '~', 'Incoming/')
-    p.paste('Incoming/South.gba')
+    picker(p, '~', 'Incoming/', system)
+    p.paste('Incoming/' + source.name)
     p.step('enter', 'Preview game', 'Re-add removed game.', 'Add 1 game')
     p.choose('Add 1 game', 'Added · Save restored', '▸ South Resume', 'Enter Resume')
     assert managed.read_bytes() == source.read_bytes()
@@ -91,7 +97,7 @@ def readd(p, source, managed):
 def stale_control(home, folder, saved):
     # Slot 4 is a real, still readable generation from the earlier Pause.
     # Change only the pointer in a copy, with a valid envelope checksum.
-    copy = shutil.copytree(folder, home / 'stale' / 'gba' / folder.name)
+    copy = shutil.copytree(folder, home / 'stale' / folder.parent.name / folder.name)
     assert record(copy) == saved
     path = copy / 'game.json'
     index = _record(path, 'index')
@@ -144,7 +150,8 @@ def restart_and_undo(p, folder, undo, slots):
     p.quit_home()
 
 
-def check(home, name, other):
+def check(home, name, other, system, systems):
+    console = CONSOLES[system]
     data = home / 'data'
 
     def catalog():
@@ -152,38 +159,50 @@ def check(home, name, other):
 
     incoming = home / 'Incoming'
     incoming.mkdir()
-    rom = subprocess.check_output(['node', '--input-type=module', '-e',
-        "import {testRom} from './src/diagnostics/test-rom.mjs'; process.stdout.write(testRom())"],
-        env=environment(home), cwd=ROOT)
-    source = incoming / 'South.gba'
+    rom = cartridge(environment(home), system, type=0x10, ramSize=3)
+    source = incoming / f'South.{system}'
     source.write_bytes(rom)
     # Change one unused padding byte for a second, distinct game.
     north = rom[:-1] + b'\x01'
-    (incoming / 'North.gba').write_bytes(north)
-    north_key = 'gba/' + _digest(north)
-    digest = _digest(rom)
-    key = 'gba/' + digest
+    if system == 'gba':
+        other_file = incoming / 'North.gba'
+        other_file.write_bytes(north)
+    else:
+        other_file = incoming / 'North.zip'
+        with zipfile.ZipFile(other_file, 'w', zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr(f'North.{system}', north)
+    north_key = system + '/' + _digest(north)
+    key = system + '/' + _digest(rom)
     folder = data / 'games' / key
-    managed = data / 'roms' / (key + '.gba')
+    managed = data / 'roms' / (key + '.' + system)
 
     def launch(name, *args):
         # Keep each console count on its own row in the vertical layout.
         return Player(environment(home), args, name=name, size=(90, 36))
 
     with launch(name) as p:
-        add_folder(p)
+        add_folder(p, system, systems, other_file.name)
+    if system != 'gba':
+        # Import uses a stereo test cartridge. Mute the private game session
+        # once the launcher has initialized its v2 folder.
+        config = data / 'config.json'
+        with config.open('x') as f:
+            json.dump({'version': 2, 'overrides': {'muted': True, 'menuAudio': False}}, f)
+        config.chmod(0o600)
     before = catalog()
-    assert before['version'] == 2 and before['lastPlayableSystem'] == 'gba'
-    assert before['views'] == {'gba': {'sort': 'alphabetical', 'selectedKey': key, 'scroll': 0}}
+    assert before['version'] == 2 and before['lastPlayableSystem'] == system
+    assert before['views'] == {system: {'sort': 'alphabetical', 'selectedKey': key, 'scroll': 0}}
     assert len(before['entries']) == 2 and all(row['activity'] is None for row in before['entries'])
     assert before['target'] is None and managed.read_bytes() == rom
+    assert (data / 'roms' / (north_key + '.' + system)).read_bytes() == north
 
     with launch(other, 'library') as p:
-        p.expect('Game Boy Advance A to Z', '▸ South Play', 'Enter Play')
+        p.expect(console + ' A to Z', '▸ South Play', 'Enter Play')
         save_slots(p)
         assert catalog()['target'] is None
         first = record(folder)
         index = _record(folder / 'game.json', 'index')
+        assert index['version'] == 2
         slots = index['slots']
         assert tuple(slot['name'] for slot in slots) == NAMES
         assert len({slot['ref']['id'] for slot in slots}) == 4
@@ -191,8 +210,9 @@ def check(home, name, other):
             ref = slot['ref']
             snapshot = generation(folder, ref)
             assert snapshot['frameNumber'] == first['frameNumber']
+            assert snapshot['clock'] == first['clock']
             assert snapshot['payloads']['frame']['hash'] == first['payloads']['frame']['hash']
-        readd(p, source, managed)
+        readd(p, source, managed, system)
         # Switch via Home and leave independent automatic positions for both titles.
         p.step('up', '▸ North Play', 'Enter Play')
         p.step('enter', 'Ctrl+D Detach')
@@ -203,8 +223,8 @@ def check(home, name, other):
         north_saved = record(data / 'games' / north_key)
         assert north_saved['frameNumber'] > 0 and record(folder) == first
         assert catalog()['target'] is None
-        p.choose('Select console', '▸ Game Boy Advance 2 games')
-        p.choose('Game Boy Advance 2 games', '▸ North Resume')
+        p.choose('Select console', '▸ ' + console + ' 2 games')
+        p.choose(console + ' 2 games', '▸ North Resume')
         p.step('down', '▸ South Resume', 'Enter Resume')
         p.step('right', 'Automatic Resume', 'Slot 1 · Dock Load')
         p.choose('Slot 1 · Dock Load', 'Load Slot 1?', 'Undo Load')
@@ -216,7 +236,13 @@ def check(home, name, other):
         p.key('enter')
         p.exit()
     saved = record(folder)
-    assert saved['build']['abi'] == 4 and saved['frameNumber'] > first['frameNumber'] > 0
+    assert saved['frameNumber'] > first['frameNumber'] > 0
+    if system == 'gba':
+        assert saved['build']['abi'] == 4
+    else:
+        assert saved['build']['adapter'] == 'mgba-gb' and (saved['width'], saved['height']) == (160, 144)
+        for position in (first, north_saved, saved):
+            assert position['cartridge'] == 'mbc3-rtc' and 'clock' in position['payloads']
     assert catalog()['target']['key'] == key and source.read_bytes() == rom
     assert _record(folder / 'game.json', 'index')['slots'] == slots
     stale_control(home, folder, saved)
@@ -236,10 +262,46 @@ def check(home, name, other):
     for part in ('frame', 'battery'):
         assert restored['payloads'][part]['hash'] == first['payloads'][part]['hash']
     assert restored['frameNumber'] == first['frameNumber']
-    print(name, other, '· import, switch, four slots, re-add, load, detach, resume, restart, restore and undo verified', flush=True)
+    if system != 'gba':
+        assert all('clock' in position['payloads'] for position in (resumed, restored))
+    print(system, name, other, '· import, switch, four slots, re-add, load, detach, resume, restart, restore and undo verified', flush=True)
+
+
+def archive_budget(home, system):
+    env = environment(home)
+    rom = cartridge(env, system, type=0x1b, ramSize=4, romSize=8)
+    assert len(rom) == 8 << 20
+    path = home / 'Limit.zip'
+    # Each measurement starts after module loading, without fixture allocations.
+    script = """
+        import assert from 'node:assert/strict'
+        import {v2Registry as registry} from './src/systems/registry.mjs'
+        import {withSource} from './src/data/library/source.mjs'
+        import {readZipGame} from './src/data/library/zip-stream.mjs'
+        const [path, system, digest] = process.argv.slice(1)
+        assert.equal(registry.profile(system).maxBytes, 8 << 20)
+        const idle = process.resourceUsage().maxRSS
+        const read = withSource(path, source => readZipGame(source, 0, {registry, system}))
+        if (digest === 'EZIP') await assert.rejects(read, {code: 'EZIP'})
+        else assert.deepEqual((await read).game, {system, digest})
+        const growth = process.resourceUsage().maxRSS - idle
+        console.log(system, digest === 'EZIP' ? 'over' : 'at', '8 MiB, RSS above idle', growth, 'KiB')
+        assert.ok(idle > 0 && growth >= 0 && growth <= 48 * 1024)
+    """
+    for method in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+        for extra in (b'', b'x'):
+            with zipfile.ZipFile(path, 'w', method) as archive:
+                archive.writestr('Limit.' + system, rom + extra)
+            subprocess.run(['node', '--input-type=module', '-e', script, path, system,
+                            'EZIP' if extra else _digest(rom)], env=env, cwd=ROOT, check=True, timeout=15)
 
 
 if __name__ == '__main__':
-    for pair in (('tames', 'termgba'), ('termgba', 'tames')):
-        with tempfile.TemporaryDirectory(prefix='tames import ') as tmp:
-            check(Path(tmp).resolve(), *pair)
+    systems = expected_systems()
+    for system in systems:
+        if system != 'gba':
+            with tempfile.TemporaryDirectory(prefix='tames archive ') as tmp:
+                archive_budget(Path(tmp), system)
+        for pair in (('tames', 'termgba'), ('termgba', 'tames')):
+            with tempfile.TemporaryDirectory(prefix='tames import ') as tmp:
+                check(Path(tmp).resolve(), *pair, system, systems)

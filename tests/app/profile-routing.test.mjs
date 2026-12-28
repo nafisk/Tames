@@ -21,7 +21,7 @@ import {archive} from '../fixtures/archive.mjs'
 
 const project = join(import.meta.dirname,'../..')
 const bridges = {gba:'bridge.dylib', gb:'gb-bridge.dylib', gbc:'gb-bridge.dylib'}
-const enabled = systems.ids.length === 1 ? ['gba'] : ['gba','gb','gbc']
+import {expectedSystems as enabled} from '../../scripts/verify-release.mjs'
 
 // Observe real native bindings in the private copy. Trials have no write
 // access or inherited environment, so check their trace before the IPC reply.
@@ -95,7 +95,7 @@ async function play(f, target, action) {
 
 test('doctor and launch probes isolate bridge failures and leave offline menu sound independent', async t => {
   assert.deepEqual(registry.ids,['gba'])
-  assert.deepEqual(systems.ids.toSorted(),enabled.toSorted())
+  assert.deepEqual(systems.ids, enabled)
   const f = await install(t)
   const {warmMenuAudio} = await f.load('app/menu-audio')
   const {inspectCommand} = await f.load('app/inspection')

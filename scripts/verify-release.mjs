@@ -8,6 +8,14 @@ import {verifyCandidateInputs, verifyGbInputs, verifyNativeInputs} from './input
 import {countResults} from './suites.mjs'
 import {inventory, playWindows} from './acceptance.mjs'
 import {sourcePath} from './verify-layout.mjs'
+import {v2Registry} from '../src/systems/registry.mjs'
+
+// This list is reviewed separately from the systems the player registers.
+export const expectedSystems = Object.freeze(['gba'])
+export function verifySystems(ids = v2Registry.ids) {
+  if (ids.length !== expectedSystems.length || ids.some((id, index) => id !== expectedSystems[index]))
+    throw new Failure('registered systems differ from the release recipe')
+}
 
 const root=resolve(import.meta.dirname,'..')
 let scratch, home, source
@@ -86,7 +94,8 @@ function exercise(name, commands) {
   console.log(name+' · '+completed+' checks in '+Math.round(performance.now()-start)+' ms')
 }
 
-try {
+if (import.meta.main) try {
+  verifySystems()
   scratch=fs.mkdtempSync(join(tmpdir(),'tames-check-'))
   home=join(scratch,'home')
   source=join(scratch,'source')
