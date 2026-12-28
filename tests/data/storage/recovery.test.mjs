@@ -1400,6 +1400,26 @@ test('v2 adoption resumes after retiring the orphan with a damaged independent s
   } finally { lease.close({abandon:true}) }
 })
 
+test('v2 cartridge recovery preserves earlier autosaves when the latest checkpoint loses its state',async t => {
+  const f = await portableFixture(t)
+  const writer = saveWriterV2(f.lock,{positions:f.positions})
+  for (const sequence of [1,2])
+    await writer.submit({...writer.status(),sequence,kind:'autosave',snapshot:{...f.moment,activeMs:sequence*10000}})
+  const base = classifyIndexesV2(f.lock).current.index
+  assert.deepEqual(base.autosaves[0],base.automatic)
+  fs.unlinkSync(join(f.lock.dir,'generations',base.automatic.ref.id,'state.bin'))
+  const owner = f.owner()
+  const choice = owner.inspect().portable
+  assert.equal(choice.orphan,true)
+  await owner.prepare({choice,destination:f.dest('copy'),confirmed:'trial'})
+  assert.equal((await owner.adopt('adopt')).outcome,'completed')
+  const state = classifyIndexesV2(f.lock)
+  assert.deepEqual(state.current.index,state.previous.index)
+  assert.deepEqual(state.current.index.autosaves,base.autosaves.slice(1))
+  assert.deepEqual(f.positions.read(f.lock.dir,state.current.index,'autosave:1').payloads,f.moment.payloads)
+  for (const [name,value] of Object.entries(f.pins)) assert.deepEqual(state.current.index[name],value)
+})
+
 test('v2 interrupted adoption checks the orphan and the journal, then reopens exactly once',async t => {
   for (const cut of ['before','after','mirror']) {
     const f = await portableFixture(t)

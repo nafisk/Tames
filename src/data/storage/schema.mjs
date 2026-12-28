@@ -54,6 +54,8 @@ function validateIndex(index) {
   const v2 = index.version === 2
   const hasFallback = v2 && Object.hasOwn(index, 'fallback')
   const extra = hasFallback ? ['fallback'] : []
+  const hasAutosaves = v2 && Object.hasOwn(index, 'autosaves')
+  if (hasAutosaves) extra.push('autosaves')
   fields(index, v2 ? [...indexFields, 'automatic', 'preReset', ...extra] : indexFields)
   number(index.revision)
   const {activity, migration} = index
@@ -109,6 +111,20 @@ function validateIndex(index) {
   if (v2) {
     if (index.preReset !== null) visit(index.preReset)
     validateAutomatic(index)
+    // Older v2 copies omit the list. Keep their exact encoding until the
+    // first timed checkpoint, including when replaying an older journal.
+    if (hasAutosaves) {
+      const entries = index.autosaves
+      expect(index.automatic?.ref && Array.isArray(entries) && entries.length > 0 && entries.length <= 5,
+        'autosaves')
+      const ids = new Set()
+      for (const entry of entries) {
+        fields(entry, ['fingerprint', 'ref'])
+        visit(entry.ref)
+        expect(builds.has(entry.fingerprint) && !ids.has(entry.ref.id), 'autosave position')
+        ids.add(entry.ref.id)
+      }
+    }
     if (hasFallback) {
       const prior = index.fallback
       fields(prior, ['fingerprint', 'ref'])

@@ -15,6 +15,11 @@ function protectedIds(lock, state) {
     if (!index) continue
     if (index.automatic?.ref) ids.add(index.automatic.ref.id)
     if (index.fallback) ids.add(index.fallback.ref.id)
+    // Across both copies a rotation can name six, but the newest is already
+    // Resume. After cleanup the extra payload and manifest bytes are bounded
+    // by 5 * (limits.manifest + sum(profile.maxima)), at most 4,147,620 for
+    // GBA or 2,211,970 for GB/GBC. The two index size limits stay unchanged.
+    for (const entry of index.autosaves ?? []) ids.add(entry.ref.id)
     if (index.preReset) ids.add(index.preReset.id)
     for (const history of index.histories) {
       ids.add(history.current.id)

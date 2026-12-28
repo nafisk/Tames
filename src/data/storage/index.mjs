@@ -15,21 +15,30 @@ const primary = 'game.json'
 const fallback = 'game.previous.json'
 
 // A kill between replacing the two indexes can leave two identical copies.
-function pairedRevisions(current, previous, bytes, priorBytes) {
-  if (!previous) return current.revision <= 1
-  return previous.revision + 1 === current.revision || bytes.equals(priorBytes)
+function pairedRevisions(current, previous, bytes, priorBytes, journal) {
+  if (!previous && current.revision > 1) return false
+  if (previous && previous.revision + 1 !== current.revision) return bytes.equals(priorBytes)
+  // Never let a missing or reordered list make previously pinned generations
+  // eligible for cleanup. Only the newly committed position can join it.
+  const prior = previous?.autosaves
+  if (isDeepStrictEqual(current.autosaves, prior)) return true
+  // Only an adoption journal can retire an incomplete Resume checkpoint.
+  // Replay verifies the cartridge proof and mirrors both copies before use.
+  if (journal && prior && isDeepStrictEqual(prior[0],previous.automatic) &&
+      isDeepStrictEqual(current.autosaves ?? [],prior.slice(1))) return true
+  return isDeepStrictEqual(current.autosaves, [current.automatic, ...(prior ?? []).slice(0,4)])
 }
 
-function decodePair(codec, game, {current, previous = null}) {
+function decodePair(codec, game, {current, previous = null}, adoption) {
   const head = codec.decode(current, game)
   const prior = previous === null ? null : codec.decode(previous, game)
-  expect(pairedRevisions(head, prior, current, previous), 'index pair')
+  expect(pairedRevisions(head, prior, current, previous, adoption), 'index pair')
   expect(head.histories.length || !prior?.histories.length, 'missing automatic history')
   return {current: head, previous: prior}
 }
 
-export function decodeIndexesV2(game, copies) {
-  return decodePair(indexV2Codec, game, copies)
+export function decodeIndexesV2(game, copies, adoption = false) {
+  return decodePair(indexV2Codec, game, copies, adoption)
 }
 
 // Read both copies together. An absent, unpaired or mixed store cannot
@@ -197,7 +206,7 @@ function inspectCopies(dir, game, codec) {
   const journal = names.includes('transition.json')
   const usable = current.status === 'valid' || previous.status === 'valid'
   const paired = current.status === 'valid' && (previous.status === 'valid' || previous.status === 'missing') &&
-    pairedRevisions(current.index, previous.index, current.bytes, previous.bytes) &&
+    pairedRevisions(current.index, previous.index, current.bytes, previous.bytes, journal) &&
     (codec !== indexV2Codec || (current.index.migration?.phase !== 'staged' &&
       (!!current.index.histories.length || !previous.index?.histories.length)))
   const state = {current,previous,empty,journal,usable,paired,readOnly:!empty && !usable}
@@ -277,7 +286,7 @@ function initialize(lock, codec, staged) {
   return index
 }
 
-export function checkpointIndex(index, build, ref) {
+export function checkpointIndex(index, build, ref, timing) {
   const next = structuredClone(index)
   const key = fingerprintId(build)
   if (index.version === 2) requireHistoryRoom(index, key)
@@ -290,6 +299,10 @@ export function checkpointIndex(index, build, ref) {
     if (index.automatic === 'unresolved') throw Error('Resolve conflicting saves first.')
     if (index.automatic !== 'empty') next.fallback = structuredClone(index.automatic)
     next.automatic = {fingerprint: key, ref: {...ref}}
+    // Count active time on this branch. A delayed publication retains one
+    // real capture, never several copies to fill missed intervals.
+    if (timing && Math.floor(timing.activeMs / 10000) > Math.floor(timing.previousMs / 10000))
+      next.autosaves = [next.automatic, ...(next.autosaves ?? []).slice(0, 4)]
   }
   next.revision++
   return next
@@ -305,6 +318,11 @@ function references(index, verify) {
   if (index.version === 2) {
     verify(index.preReset)
     if (index.fallback) verify(index.fallback.ref, index.fallback.fingerprint)
+    for (const [i,entry] of (index.autosaves ?? []).entries()) {
+      // The boundary capture already appears as this build's current ref.
+      // All other uses, including manual copies, remain independent pins.
+      if (i || !isDeepStrictEqual(entry,index.automatic)) verify(entry.ref, entry.fingerprint)
+    }
   }
   for (const pin of index.pins) verify(pin)
   if (index.migration) verify(index.migration.ref)
@@ -482,14 +500,17 @@ export function publishIndexV2(lock, base, candidate) {
   if (base.migration && !isDeepStrictEqual(base.migration, candidate.migration))
     throw Error('Preserve the migration evidence.')
   const changed = JSON.stringify(base.automatic) !== JSON.stringify(candidate.automatic)
+  const rotates = !isDeepStrictEqual(base.autosaves, candidate.autosaves)
   if (changed) {
     const {ref} = candidate.automatic
     const {manifest} = readGeneration(lock, ref)
-    const expected = checkpointIndex(base, manifest.build, ref)
+    const timing = rotates && {activeMs:manifest.activeMs, previousMs:base.automatic.ref
+      ? readGeneration(lock,base.automatic.ref).manifest.activeMs : 0}
+    const expected = checkpointIndex(base, manifest.build, ref, timing)
     if (manifest.parent !== (base.automatic?.ref?.id ?? null) ||
         !indexV2Codec.encode(expected).equals(indexV2Codec.encode(candidate)))
       throw Error('Unexpected checkpoint successor.')
-  } else if (JSON.stringify(base.histories) !== JSON.stringify(candidate.histories) ||
+  } else if (rotates || JSON.stringify(base.histories) !== JSON.stringify(candidate.histories) ||
       JSON.stringify(base.fallback) !== JSON.stringify(candidate.fallback))
     throw Error('Metadata edits must preserve the automatic save.')
   return publish(lock, base, candidate, indexV2Codec)

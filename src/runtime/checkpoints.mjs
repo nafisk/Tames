@@ -81,10 +81,8 @@ export function slotCommandsV2(saves, {rom, paused, park, reopen, present}) {
       }
       await saves.drain()
       const command = {action, stamp, revision, number, confirmed, name}
-      if (action === 'reset') {
-        command.copyTo = request.copyTo
-        command.replaceBackup = request.replaceBackup
-      }
+      if (action === 'keep' || action === 'reset') command.copyTo = request.copyTo
+      if (action === 'reset') command.replaceBackup = request.replaceBackup
       if (['load','undo','reset','restore'].includes(action)) {
         const result = await saves.slots({...command, rom})
         if (result.status !== 'prepared') return result
@@ -113,7 +111,13 @@ export async function checkpointService(player, {root, game, session, onFailure,
   const ready = Promise.withResolvers(), joined = Promise.withResolvers()
   let state, active, queued, failed, closing = false, exited = false
   let transitions, change, original
-  let nextSave, sequence = 0, serial = 0
+  let nextSave, rolling, sequence = 0, serial = 0
+
+  // After an off-cycle exit or load, bring a crash checkpoint forward
+  // if necessary to capture the next ten-second boundary exactly once.
+  function schedule(activeMs) {
+    nextSave = activeMs + (rolling ? Math.min(5000, 10000 - activeMs % 10000) : 5000)
+  }
 
   function status() {
     return {...state, sequence, active: active?.kind ?? null, pending: queued?.kind ?? null,
@@ -293,7 +297,8 @@ export async function checkpointService(player, {root, game, session, onFailure,
       transitions = message.transitions === true
       preparation = message.launch
       state = message.status
-      nextSave = (message.resume?.activeMs ?? 0) + 5000
+      rolling = message.v2 === true
+      schedule(message.resume?.activeMs ?? 0)
       ready.resolve(message.resume)
       return
     }
@@ -313,17 +318,17 @@ export async function checkpointService(player, {root, game, session, onFailure,
     if (transitions && message.result?.outcome === 'drained') original = {...message.result.original}
     if (job.op === 'transition' || job.op === 'retryTransition') {
       if (message.result.outcome !== 'uncertain') {
-        nextSave = message.result.position.activeMs + 5000
+        schedule(message.result.position.activeMs)
         change.done = true
       }
     }
     if (job.op==='slots') {
       sequence = Math.max(sequence,state.sequence)
-      if (message.result?.position) nextSave=message.result.position.activeMs+5000
+      if (message.result?.position) schedule(message.result.position.activeMs)
     }
     if (job.op === 'resume') {
       original = undefined
-      nextSave = job.activeMs + 5000
+      schedule(job.activeMs)
     }
     if (metrics && job.started !== undefined)
       metrics.save(performance.now() - job.started, message.result?.outcome)
@@ -416,8 +421,9 @@ export async function checkpointService(player, {root, game, session, onFailure,
   function automatic(timing, blur = false) {
     if (!presented || failed || closing || state.paused || state.closed || (transitions && !player) ||
         (active && active.kind !== 'autosave') || (queued && queued.kind !== 'autosave') ||
-        (!blur && timing.activeMs < nextSave)) return
-    if (timing.activeMs >= nextSave) nextSave += 5000
+        (!blur && (timing.paused || timing.activeMs < nextSave))) return
+    if (timing.activeMs >= nextSave)
+      nextSave = (rolling ? timing.activeMs - timing.activeMs % 5000 : nextSave) + 5000
     // The first failure is reported through onFailure, never retried by the timer.
     const result = save('autosave', timing)
     result.catch(() => {})
@@ -521,7 +527,7 @@ export async function checkpointService(player, {root, game, session, onFailure,
       if (copy) return result
       failed = failedMoment = undefined
       presented = true
-      nextSave = timing.activeMs + 5000
+      schedule(timing.activeMs)
       return result
     }
     if (action !== 'retry') throw storageError('EORDER')
@@ -534,7 +540,7 @@ export async function checkpointService(player, {root, game, session, onFailure,
     if (!result || failedMoment?.frameNumber !== timing.frameNumber || failedMoment?.activeMs !== timing.activeMs)
       result = await save('manual', timing)
     failedMoment = undefined
-    nextSave = timing.activeMs + 5000
+    schedule(timing.activeMs)
     return result
   }
 

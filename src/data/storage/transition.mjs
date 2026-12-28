@@ -45,7 +45,7 @@ function unpack(bytes, game, version = 1) {
   const before = Buffer.from(record.before, 'base64')
   const after = Buffer.from(record.after, 'base64')
   const {previous: prior, current: candidate} = version === 2
-    ? decodeIndexesV2(game, {previous: before, current: after})
+    ? decodeIndexesV2(game, {previous: before, current: after}, operation === 'adopt' && !!record.adoption)
     : {previous: decodeRecord(before, 'index', game), current: decodeRecord(after, 'index', game)}
   const proof = version === 2 && Object.hasOwn(record, 'phase')
     ? evidence(prior, candidate, record.damage, record.adoption) : undefined
@@ -60,6 +60,7 @@ export const transitionOperations = Object.freeze(['load', 'undo', 'reset', 'res
 function branchRefs(index) {
   return [index.undo, index.preReset, index.migration?.ref, ...index.pins,
     ...index.slots.map(slot => slot?.ref),
+    ...(index.autosaves ?? []).map(entry => entry.ref),
     ...index.histories.flatMap(row => [row.current, row.previous])]
 }
 
@@ -157,6 +158,10 @@ export function adoptionIndexV2(prior, build, target) {
     row.current = row.previous
     row.previous = null
   } else base.histories.splice(i,1)
+  if (isDeepStrictEqual(base.autosaves?.[0],base.automatic)) {
+    base.autosaves.shift()
+    if (!base.autosaves.length) delete base.autosaves
+  }
   base.automatic = base.fallback ?? 'empty'
   return checkpointIndex(base, build, target)
 }
@@ -195,13 +200,16 @@ function verifyBranch(lock, positions, {prior, candidate, operation, adoption}) 
   if (positions) positions.read(lock.dir, prior)
   if (operation === 'load' || operation === 'undo' || operation === 'restore') {
     const pin = operation === 'restore' ? 'preReset' : 'undo'
-    const refs = operation === 'load' ? prior.slots.map(slot => slot?.ref) : [prior[pin]]
+    const refs = operation === 'load'
+      ? [...prior.slots.map(slot => slot?.ref), ...(prior.autosaves ?? []).map(entry => entry.ref)]
+      : [prior[pin]]
     if (!refs.some(same)) {
       // A converted generation must be a direct child of a protected pin.
       // Recheck the installed route and picture even during crash replay.
       const i = refs.findIndex(ref => ref && ref.id === data.manifest.parent)
       if (i < 0 || !positions || data.source !== positions.destination) throw Error('Unexpected source position.')
-      verifyConversion(positions.read(lock.dir,prior,operation === 'load' ? i + 1 : pin),data)
+      const source = i < prior.slots.length ? i + 1 : 'autosave:' + (i - prior.slots.length + 1)
+      verifyConversion(positions.read(lock.dir,prior,operation === 'load' ? source : pin),data)
     }
   }
   const next = checkpointIndex(prior, data.manifest.build, target)

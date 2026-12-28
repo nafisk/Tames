@@ -100,6 +100,8 @@ export function readGeneration(lock, ref) {
   return result
 }
 
+export const isAutosave = target => typeof target === 'string' && /^autosave:[1-5]$/.test(target)
+
 // Every selection is made against a checked index. A request from a menu
 // names a slot or an action. It cannot supply a generation path.
 function selection(index, target) {
@@ -110,6 +112,8 @@ function selection(index, target) {
     return index.automatic === 'empty' ? null : index.automatic
   }
   if (target === 'undo' || target === 'preReset') return index[target] && {ref: index[target]}
+  if (isAutosave(target))
+    return index.autosaves?.[Number(target.at(-1)) - 1] ?? null
   if (Number.isInteger(target) && target >= 1 && target <= index.slots.length) {
     const slot = index.slots[target - 1]
     return slot && {ref: slot.ref}
