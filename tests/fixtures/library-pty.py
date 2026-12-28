@@ -272,7 +272,8 @@ def picker(home,systems):
             for path,reason in ((game,b'Choose one game file'),(packed,b'No supported game found')):
                 result=subprocess.run([command(name),path],cwd=caller,env=env,
                     input=b'',capture_output=True,timeout=10)
-                assert result.returncode==1 and b'.gba' in result.stderr and not result.stdout, result
+                hint = reason if path == game else b'interactive terminal'
+                assert result.returncode==1 and hint in result.stderr and not result.stdout, result
                 with launch(env,name,path) as p:
                     p.exit(1)
                     assert reason in p.child.stderr.read()+p.output, (path,name,p.output[-200:])
