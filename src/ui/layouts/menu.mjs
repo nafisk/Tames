@@ -14,7 +14,9 @@ function pickerLayout(model,surface) {
   const hint = model.busy ? 'Reading…' : model.empty && !warning.length
     ? 'No ' + model.extensions.join(' or ') + ' files here' : ''
   const stride = large && total <= 12 ? 2 : 1
-  const overhead = 3 + Number(split) + warning.length + Number(!!hint)
+  const required = 3 + Number(split) + warning.length + Number(!!hint)
+  const lead = model.prompt && rows >= required+3 ? (rows >= 14 ? 3 : 2) : 0
+  const overhead = required + lead
   const capacity = Math.floor((rows-overhead)/stride)
   if (room < 5 || capacity < 1) {
     put(left,1,'Enlarge','hint',size)
@@ -24,8 +26,14 @@ function pickerLayout(model,surface) {
   const top = Math.max(model.itemOffset,selected-capacity+1,
     Math.min(model.top,selected,Math.max(0,total-capacity)))
   const count = Math.min(capacity,model.itemOffset+model.items.length-top)
-  const start = Math.max(0,Math.floor((rows-overhead-count*stride-1)/2))
-  put(left,start,fitTitle(clean(model.directory || 'Add game'),room,width),'title',room)
+  const start = Math.max(0,Math.floor((rows-overhead-count*stride-1)/2)) + lead
+  if (lead) {
+    put(left,start-lead,model.title,'title',size)
+    const help = 'Paste or drag a ROM path'
+    const instruction = help + (model.locating ? '.' : ', then press Enter to preview.')
+    put(left,start-lead+1,width(instruction) <= size ? instruction : help,'detail',size)
+  }
+  put(left,start,fitTitle(clean(model.directory),room,width),lead ? 'quiet' : 'title',room)
   put(left+size-width(types),start,types,'quiet')
   if (model.places) put(left,start+1,'Places','detail')
   else {
@@ -46,7 +54,7 @@ function pickerLayout(model,surface) {
   if (hint) put(left,bottom++,hint,'quiet',size)
   const footer = Math.min(rows-1-Number(split),bottom+1)
   if (split) {
-    const cut = model.listing ? 2 : 3
+    const cut = 2
     renderFooter(put,width,left,footer,size,{shortcuts:{full:full.slice(0,cut),short:short.slice(0,-1)}})
     renderFooter(put,width,left,footer+1,size,{shortcuts:{full:full.slice(cut),short:short.slice(-1)}})
   } else renderFooter(put,width,left,footer,size,model)
@@ -232,7 +240,8 @@ export function menuLayout(model, surface, footer) {
     put(left, bottom - 1, (selected + 1) + ' / ' + total, 'quiet', size)
   }
 
-  renderFooter(put, width, left, bottom, usable, model, footer)
+  const footerWidth = model.shortcuts?.minimal ? Math.min(columns-2, Math.max(usable,74)) : usable
+  renderFooter(put, width, Math.floor((columns-footerWidth)/2), bottom, footerWidth, model, footer)
   const {preview, art} = wide
     ? previewPanel(model, surface, {left, size, gutter, usable, stageTop, bodyH, bottom})
     : {}

@@ -76,7 +76,7 @@ Press **Esc** to pause, save & return home to pick another game, or press **Ctrl
 | M | Mute or restore game audio, or retry if the output device failed |
 | − / + | Lower or raise game volume by 10 percentage points. The equals key works too. |
 
-Use `tames --menu` for Home (**Select console**, **Settings**, **Quit**) and `tames library` for the Game Boy Advance list. Press **A** to add a game. Press **Up** for Places, choose Downloads, then press **Enter**. **Down** browses the current directory. You can also paste a path or enter `cd ~/Games`. **Tab** completes a path. Choose a game inside a ZIP if prompted.
+Use `tames --menu` for Home (**Select console**, **Settings**, **Quit**) and `tames library` for the Game Boy Advance list. Press **A** to add a game. Drag a ROM into the terminal or paste its local path or `file://` link. In Finder, select the file and press **Option+Command+C** to copy its path. To browse instead, press **Enter** on the empty prompt or **Down**. **Up** opens Places, **Tab** completes a path, and `cd ~/Games` changes folders. Choose a game inside a ZIP if prompted.
 
 Press **Enter** on a file to preview it, then **Enter** again to add it or **Esc** to go back. Tames keeps a local copy and leaves your original alone.
 

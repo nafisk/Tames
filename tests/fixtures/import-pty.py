@@ -15,11 +15,11 @@ PAUSE = ('Resume Esc', 'Save & return home H', 'Save & detach Ctrl+D',
          'Save slots', 'Restart…', 'Settings')
 
 
-def picker(p, directory, entry, system):
-    header = f'{directory} .{system} .zip'
-    lines = p.expect(header, '› |Path or cd <folder>', entry, 'Tab Complete')
-    top = lines.index(header)
-    assert lines[top + 1] == '› |Path or cd <folder>' and entry in lines[top + 2:], lines
+def picker(p, system):
+    header = f'~ .{system} .zip'
+    lines = p.expect('Add game', 'Paste or drag a ROM path', header, '› |Path or cd <folder>',
+                     'Enter Browse', 'Tab Complete', gone='Incoming/')
+    assert lines[lines.index(header) + 1] == '› |Path or cd <folder>', lines
 
 
 def add_folder(p, system, systems, north):
@@ -31,10 +31,9 @@ def add_folder(p, system, systems, north):
     p.choose(console + ' 0 games', '▸ + Add game', f'Choose a .{system} file.')
     p.focus('+ Add game')
     p.key('enter')
-    picker(p, '~', 'Incoming/', system)
+    picker(p, system)
     p.paste('cd Incoming')
-    p.step('enter', '~/Incoming')
-    picker(p, '~/Incoming', f'South.{system}', system)
+    p.step('enter', f'~/Incoming .{system} .zip', '|Path or cd <folder>', f'South.{system}')
     for value, message in [(f'missing.{system}', 'Path not found.'),
                            ('open .', 'Unsupported command. Use cd <folder>, ls, or enter a file path.')]:
         p.paste(value)
@@ -87,8 +86,10 @@ def readd(p, source, managed, system):
     p.step('esc', '▸ ' + console + ' 1 game')
     p.choose(console + ' 1 game', '▸ North Play', 'Enter Play')
     p.key('a')
-    picker(p, '~', 'Incoming/', system)
+    picker(p, system)
+    p.step('enter', '▸ ../', 'Incoming/')
     p.paste('Incoming/' + source.name)
+    p.expect('Enter Preview', gone='▸ ../')
     p.step('enter', source.name, 'Re-add removed game.', 'Enter Add to library', 'Esc Back')
     p.step('enter', 'Added · Save restored', '▸ South Resume', 'Enter Resume')
     assert managed.read_bytes() == source.read_bytes()

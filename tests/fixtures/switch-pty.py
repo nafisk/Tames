@@ -80,7 +80,7 @@ def choose_console(p, system, action=None):
 
 def add(p, system, again=False):
     filename = system.upper() + '.' + system
-    p.step('enter', 'Tab Complete', filename, '.' + system + ' .zip')
+    p.step('enter', 'Tab Complete', '|Path', '.' + system + ' .zip')
     p.paste(filename)
     p.step('enter', filename, 'Enter Add to library', 'Esc Back')
     action = 'Resume' if again else 'Play'
