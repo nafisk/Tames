@@ -140,12 +140,13 @@ export function verifyInputs(root) {
   const node=read('.node-version').trim()
   const pkg=JSON.parse(read('package.json'))
   const {packages}=JSON.parse(read('package-lock.json'))
-  if (process.platform!=='darwin' || process.arch!=='arm64')
-    throw Error('Use an Apple silicon Mac and arm64 Node.')
+  const host = process.platform + '-' + process.arch
+  if (!['darwin-arm64','linux-x64'].includes(host))
+    throw Error('Use arm64 macOS or x64 Linux with matching Node.')
   if (process.versions.node!==node || pkg.engines.node!==node || packages[''].engines.node!==node)
     throw Error('Use the pinned Node version '+node+'.')
   const version=pkg.dependencies['@opentui/core']
-  for (const name of ['@opentui/core','@opentui/core-darwin-arm64']) {
+  for (const name of ['@opentui/core','@opentui/core-'+host]) {
     const dir='node_modules/'+name
     const installed=JSON.parse(read(dir+'/package.json'))
     if (!/^\d+\.\d+\.\d+$/.test(version) || packages[''].dependencies['@opentui/core']!==version ||
@@ -160,7 +161,7 @@ if (import.meta.main) {
   } else if (process.argv.length === 2) {
     audioInputs()
     verifyCandidateInputs()
-    verifyGbInputs()
+    if (process.platform === 'darwin') verifyGbInputs()
   } else throw Error('Unexpected inputs check argument.')
   verifyInputs(root)
   // Exercise the actual platform library before replacing a working bridge.

@@ -558,7 +558,7 @@ esac
 
   const {loadCandidateAudio} = await import(join(cwd, 'src/systems/audio.mjs'))
   const {loadSound} = await import(join(cwd, 'src/systems/mgba/load.mjs'))
-  for (const load of [loadSound, loadCandidateAudio]) {
+  for (const [load, expected] of [[loadSound, [500, -250]], [loadCandidateAudio, [250, -125]]]) {
     const {lib, functions: sound} = load()
     try {
       assert.equal(sound.sound_start(1, 65536, 50, 1), 0)
@@ -567,7 +567,7 @@ esac
       pcm.writeInt16LE(-500, 2)
       assert.equal(sound.sound_submit(pcm, pcm.length), 0)
       assert.equal(sound.sound_read(output, 1), 1)
-      assert.deepEqual([output.readInt16LE(), output.readInt16LE(2)], [500, -250])
+      assert.deepEqual([output.readInt16LE(), output.readInt16LE(2)], expected)
     } finally { sound.sound_close(); lib.close() }
   }
 

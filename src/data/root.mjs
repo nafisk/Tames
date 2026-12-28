@@ -1,11 +1,16 @@
 import {homedir} from 'node:os'
 import {lstatSync, readdirSync} from 'node:fs'
-import {join} from 'node:path'
+import {isAbsolute, join} from 'node:path'
 
 // Use one directory for both launchers so existing checkpoints and locks stay visible.
 export function storageRoot(env = process.env) {
-  return env.TAMES_HOME || env.TERMGBA_HOME ||
-    join(env.HOME || homedir(), 'Library', 'Application Support', 'termgba')
+  if (env.TAMES_HOME || env.TERMGBA_HOME) return env.TAMES_HOME || env.TERMGBA_HOME
+  const user = env.HOME || homedir()
+  if (process.platform === 'linux') {
+    const data = isAbsolute(env.XDG_DATA_HOME || '') ? env.XDG_DATA_HOME : join(user, '.local', 'share')
+    return join(data, 'tames')
+  }
+  return join(user, 'Library', 'Application Support', 'termgba')
 }
 export const home = storageRoot()
 

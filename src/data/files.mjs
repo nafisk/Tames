@@ -1,35 +1,64 @@
 import fs from 'node:fs'
 import {createHash} from 'node:crypto'
-import {isAbsolute} from 'node:path'
-import {O_NOFOLLOW_ANY} from './lock.mjs'
+import {isAbsolute, join} from 'node:path'
+import {getSystemErrorName} from 'node:util'
 
-// Darwin <sys/fcntl.h> and <stdio.h>. All internal paths start from a
-// canonical data root so O_NOFOLLOW_ANY can reject links in any component.
-const safe = O_NOFOLLOW_ANY | fs.constants.O_NONBLOCK
-const RENAME_EXCL = 0x00000004
 let system
+function linuxStorage() {
+  if (system) return system.functions
+  checkPrivateDirectory(join(import.meta.dirname, '../../.native'))
+  const image = fs.lstatSync(join(import.meta.dirname, '../../.native/storage.so'))
+  if (!image.isFile() || image.uid !== process.getuid() || image.nlink !== 1 ||
+      (image.mode & 0o022)) throw Error('Unsafe storage library.')
+  system = process.getBuiltinModule('node:ffi').dlopen(join(import.meta.dirname, '../../.native/storage.so'), {
+    tames_open: {arguments: ['buffer', 'uint32', 'uint32', 'uint32'], return: 'int32'},
+    tames_rename: {arguments: ['buffer', 'buffer'], return: 'int32'}
+  })
+  return system.functions
+}
+
+function pathBytes(name) {
+  if (!isAbsolute(name) || name.includes('\0')) throw Error('Invalid storage path')
+  return Buffer.from(name + '\0')
+}
+
+export function openPrivate(path, flags, mode = 0, lock) {
+  flags |= fs.constants.O_NONBLOCK
+  if (process.platform === 'darwin') {
+    // Darwin O_NOFOLLOW_ANY with O_SHLOCK or O_EXLOCK at open time.
+    const locking = lock === 'shared' ? 0x10 : lock ? 0x20 : 0
+    return fs.openSync(path, flags | 0x20000000 | locking, mode)
+  }
+  if (process.platform !== 'linux') throw Error('Unsupported storage platform.')
+  const fd = linuxStorage().tames_open(pathBytes(path), flags, mode, lock === 'shared' ? 1 : lock ? 2 : 0)
+  if (fd < 0) {
+    const code = getSystemErrorName(fd)
+    throw Object.assign(Error('Cannot open private file (' + code + ')'), {code})
+  }
+  return fd
+}
 
 export function renameExclusive(source, target) {
-  // Browsing profiles and evaluating actions need no native handles.
-  system ??= process.getBuiltinModule('node:ffi').dlopen('/usr/lib/libSystem.B.dylib', {
-    renamex_np: {arguments: ['buffer', 'buffer', 'uint32'], return: 'int32'}
-  })
-  const path = name => {
-    if (!isAbsolute(name) || name.includes('\0')) throw Error('Invalid storage path')
-    return Buffer.from(name + '\0')
+  const from = pathBytes(source), to = pathBytes(target)
+  if (process.platform === 'linux') {
+    if (!linuxStorage().tames_rename(from, to)) return
+  } else if (process.platform === 'darwin') {
+    system ??= process.getBuiltinModule('node:ffi').dlopen('/usr/lib/libSystem.B.dylib', {
+      renamex_np: {arguments: ['buffer', 'buffer', 'uint32'], return: 'int32'}
+    })
+    if (!system.functions.renamex_np(from, to, 0x00000004)) return // RENAME_EXCL
   }
-  if (system.functions.renamex_np(path(source), path(target), RENAME_EXCL) !== 0)
-    throw Error('Could not install the new copy exclusively. Check for an existing file and available space.')
+  throw Error('Could not install the new copy exclusively. Check for an existing file and available space.')
 }
 
 export function syncDirectory(dir) {
-  const fd = fs.openSync(dir, safe | fs.constants.O_DIRECTORY | fs.constants.O_RDONLY)
+  const fd = openPrivate(dir, fs.constants.O_DIRECTORY | fs.constants.O_RDONLY)
   try { fs.fsyncSync(fd) }
   finally { fs.closeSync(fd) }
 }
 
 export function createPrivate(path, write) {
-  const fd = fs.openSync(path, safe | fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600)
+  const fd = openPrivate(path, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600)
   try {
     const result = write(fd)
     fs.fsyncSync(fd)
@@ -44,7 +73,7 @@ export function writeNew(path, bytes) {
 // The caller proves this path belongs to the operation's private stage.
 // Continue a short write only on the same descriptor and an exact prefix.
 export function finishStaged(path, bytes) {
-  const fd = fs.openSync(path,safe | fs.constants.O_RDWR)
+  const fd = openPrivate(path,fs.constants.O_RDWR)
   try {
     const info = fs.fstatSync(fd,{bigint:true})
     const size = Number(info.size)
@@ -75,7 +104,7 @@ function readInto(fd, bytes, at = 0) {
 
 function inspectPrivate(path, limit, read, sync = false) {
   if (!Number.isSafeInteger(limit) || limit < 0) throw RangeError('Invalid file limit')
-  const fd = fs.openSync(path, safe | fs.constants.O_RDONLY)
+  const fd = openPrivate(path, fs.constants.O_RDONLY)
   try {
     const info = fs.fstatSync(fd, {bigint: true})
     if (!info.isFile() || info.size > limit || info.uid !== BigInt(process.getuid()) ||

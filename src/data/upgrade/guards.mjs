@@ -2,8 +2,8 @@ import fs from 'node:fs'
 import {dirname, join} from 'node:path'
 import {isDeepStrictEqual} from 'node:util'
 import {checksum} from '../../contracts/records.mjs'
-import {readPrivate, syncDirectory} from '../files.mjs'
-import {checkExclusion, O_NOFOLLOW_ANY} from '../lock.mjs'
+import {openPrivate, readPrivate, syncDirectory} from '../files.mjs'
+import {checkExclusion} from '../lock.mjs'
 import {assertPreparing, inventoryTree} from './inventory.mjs'
 import {advanceIntent} from './journal.mjs'
 import {requireOlderPlayersStopped} from './legacy.mjs'
@@ -12,8 +12,7 @@ const paths = ['games','games/gba','roms','roms/gba']
 const parents = ['games/gba','roms/gba']
 const locks = ['migration','settings','catalog']
 const ignore = new Set(['upgrade.json'])
-const openDirectory = O_NOFOLLOW_ANY | fs.constants.O_RDONLY | fs.constants.O_DIRECTORY |
-  fs.constants.O_NONBLOCK
+const openDirectory = fs.constants.O_RDONLY | fs.constants.O_DIRECTORY
 
 function identity(stat, entry) {
   if (!entry || stat.dev.toString() !== entry.dev || stat.ino.toString() !== entry.ino ||
@@ -110,7 +109,7 @@ export function guardWriters(context) {
   if (intent.phase !== 'guarding') throw Error('Expected a recorded guard operation.')
   for (const name of parents) {
     const path = join(lease.dir,name)
-    const fd = fs.openSync(path,openDirectory)
+    const fd = openPrivate(path,openDirectory)
     try { protect(fd,path,intent.entries.find(item => item.name === name),0o500) }
     finally { fs.closeSync(fd) }
   }

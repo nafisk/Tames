@@ -490,15 +490,22 @@ test('console picker, routes, settings targeting and library views stay independ
   assert.equal(gbcLib.model.items.length, 2)
   assert.equal(peekCatalogV2(root, {registry: handheldRegistry}).lastPlayableSystem, 'gbc')
 
-  // Add game from GBC library exposes only .gbc and .zip, and Esc returns to GBC library.
-  const gbcAdd = await nav.route(await hit(gbcLib, 'a'), gbcLib)
-  gbcLib.close()
-  await gbcAdd.ready
-  assert.deepEqual(gbcAdd.model.extensions, ['.gbc', '.zip'])
-  const gbcLibAfterAdd = await nav.route(cancel(gbcAdd), gbcAdd)
-  gbcAdd.close()
-  await gbcLibAfterAdd.ready
-  assert.equal(gbcLibAfterAdd.system, 'gbc')
+  async function cancelAdd(library, system) {
+    const picker = await nav.route(await hit(library, 'a'), library)
+    library.close()
+    await picker.ready
+    assert.deepEqual(picker.model.extensions, ['.' + system, '.zip'])
+    if (picker.model.places) {
+      assert.equal(cancel(picker).kind, 'paint')
+      assert.equal(picker.owner, 'field')
+    }
+    const back = await nav.route(cancel(picker), picker)
+    picker.close()
+    await back.ready
+    assert.equal(back.system, system)
+    return back
+  }
+  const gbcLibAfterAdd = await cancelAdd(gbcLib, 'gbc')
   assert.equal(gbcLibAfterAdd.selected, gameKey(gbcDual))
 
   // Return to Home via console and confirm Home -> Settings -> Controls opens All games on GBC.
@@ -540,15 +547,7 @@ test('console picker, routes, settings targeting and library views stay independ
   assert.equal(resetIntent.command.action, 'reset')
   await hit(gbLib, 'left') // collapse
 
-  // Add game from GB library exposes only .gb and .zip, and Esc returns to GB library.
-  const gbAdd = await nav.route(await hit(gbLib, 'a'), gbLib)
-  gbLib.close()
-  await gbAdd.ready
-  assert.deepEqual(gbAdd.model.extensions, ['.gb', '.zip'])
-  const gbLibBack = await nav.route(cancel(gbAdd), gbAdd)
-  gbAdd.close()
-  await gbLibBack.ready
-  assert.equal(gbLibBack.system, 'gb')
+  const gbLibBack = await cancelAdd(gbLib, 'gb')
   assert.equal(gbLibBack.selected, gameKey(gbDual))
   assert.equal(gbLibBack.model.kickerRight, 'Recently added')
 
@@ -563,14 +562,7 @@ test('console picker, routes, settings targeting and library views stay independ
   assert.equal(gbaLib.selected, gameKey(gbaA))
   assert.equal(gbaLib.model.aside.art, 'cartGBA')
   assert.ok(homeArt.cartGB.pixels.length > 0 && homeArt.cartGBC.pixels.length > 0)
-  const gbaAdd = await nav.route(await hit(gbaLib, 'a'), gbaLib)
-  gbaLib.close()
-  await gbaAdd.ready
-  assert.deepEqual(gbaAdd.model.extensions, ['.gba', '.zip'])
-  const gbaLibAfterAdd = await nav.route(cancel(gbaAdd), gbaAdd)
-  gbaAdd.close()
-  await gbaLibAfterAdd.ready
-  assert.equal(gbaLibAfterAdd.system, 'gba')
+  const gbaLibAfterAdd = await cancelAdd(gbaLib, 'gba')
   await cancel(gbaLibAfterAdd)
   gbaLibAfterAdd.close()
 

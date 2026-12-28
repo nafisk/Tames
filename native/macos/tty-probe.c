@@ -1,3 +1,6 @@
+#ifdef __linux__
+#define _GNU_SOURCE
+#endif
 // A short-lived foreground probe. stdin and fd 3 identify the caller's
 // terminal. Only /dev/tty receives queries. stdout is a private pipe.
 #define _DARWIN_C_SOURCE
@@ -47,7 +50,7 @@ int main(int argc, char **argv) {
     if (!foreground(fd) || tcsetattr(fd, TCSANOW, &attr)) return 1;
     char bytes[4096];
     size_t count = 0, size = strlen(argv[1]);
-    int pending;
+    int pending, pop_failed = 0;
     ssize_t written = 0;
     if (ioctl(fd, FIONREAD, &pending) == 0 && pending == 0 && foreground(fd))
         written = write(fd, argv[1], size);
@@ -61,7 +64,7 @@ int main(int argc, char **argv) {
             FD_ZERO(&writable);
             FD_SET(fd, &writable);
             if (select(fd + 1, NULL, &writable, NULL, &wait) > 0 && foreground(fd))
-                (void)write(fd, "\033[<u", 4);
+                pop_failed = write(fd, "\033[<u", 4) != 4;
         }
     }
     if (written == (ssize_t)size) {
@@ -78,5 +81,6 @@ int main(int argc, char **argv) {
         }
     }
     if (!foreground(fd) || tcsetattr(fd, TCSANOW, &saved)) return 1;
+    if (pop_failed) return 1;
     return fwrite(bytes, 1, count, stdout) == count ? 0 : 1;
 }

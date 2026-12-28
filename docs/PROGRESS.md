@@ -3,7 +3,7 @@
 ## Make a backup
 
 1. Press <kbd>Ctrl</kbd> + <kbd>D</kbd> in each running game and choose **Quit** in any open Tames menus. In the original TermGBA, press <kbd>D</kbd>.
-2. In Finder, press <kbd>Command</kbd> + <kbd>Shift</kbd> + <kbd>G</kbd> and enter `~/Library/Application Support/termgba`. If you set `TAMES_HOME`, use that folder instead. Tames falls back to `TERMGBA_HOME` when `TAMES_HOME` is unset or empty.
+2. On Linux, open `$XDG_DATA_HOME/tames` or `~/.local/share/tames` if the variable is unset or relative. On macOS, in Finder, press <kbd>Command</kbd> + <kbd>Shift</kbd> + <kbd>G</kbd> and enter `~/Library/Application Support/termgba`. If you set `TAMES_HOME`, use that folder instead. Tames falls back to `TERMGBA_HOME` when `TAMES_HOME` is unset or empty.
 3. Copy the entire folder, including legacy files, to a separate location. Keep the original ROMs and the matching player build.
 
 Tames identifies a game by the SHA-256 digest of its contents. A different revision of a game can have the same filename and separate saves. A loose `.srm` file alone cannot establish which game it belongs to.

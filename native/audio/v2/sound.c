@@ -1,16 +1,20 @@
-// The producer submits interleaved stereo PCM in bursts. The Mac's
-// default output unit pulls from this queue on its own real-time thread.
 #include "sound.h"
+#include <math.h>
+#ifdef __linux__
+#include <SDL2/SDL_audio.h>
+#include <time.h>
+enum { kAudio_ParamError = -50 };
+#else
 #include <AudioToolbox/AudioToolbox.h>
 #include <CoreAudio/CoreAudio.h>
 #import <Foundation/NSProcessInfo.h>
 #include <Block.h>
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
-#include <math.h>
 #include <mach/mach_time.h>
 #include <pthread.h>
 #include <pthread/qos.h>
+#endif
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <sched.h>
@@ -20,9 +24,13 @@ enum { CAPACITY = 16384, MASK = CAPACITY - 1 };
 _Static_assert((CAPACITY & MASK) == 0, "Ring capacity must be a power of two");
 _Static_assert(ATOMIC_INT_LOCK_FREE == 2, "The audio thread needs lock-free counters");
 
+#ifdef __linux__
+static SDL_AudioDeviceID device;
+#else
 static AudioUnit unit;
 static pthread_override_t producer_qos;
 static id playback_activity;
+#endif
 static unsigned sink;
 static double rate;
 static int16_t queue[CAPACITY][2];
@@ -32,6 +40,7 @@ static _Atomic unsigned head, tail, volume, played;
 static _Atomic unsigned underruns, first;
 // Single callback writer per stream. Diagnostics never allocate or wait.
 static _Atomic unsigned largest_pull, minimum_depth, shortage_request, shortage_available;
+#ifndef __linux__
 static _Atomic unsigned stream = 1, callbacks;
 static unsigned device_stream;
 static dispatch_queue_t changes;
@@ -41,6 +50,7 @@ static const AudioObjectPropertyAddress default_output = {
     kAudioHardwarePropertyDefaultOutputDevice,
     kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain
 };
+#endif
 static unsigned drops, rendered;
 static unsigned prefill, target;
 static bool primed;  // Owned by the output callback while the unit is running.
@@ -120,11 +130,20 @@ void sound_menu_music(unsigned percent) {
     music_volume = percent <= 100 ? percent : 0;
 }
 
+#ifdef __linux__
+static uint64_t device_ns(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000ULL + t.tv_nsec;
+}
+#else
 static double ns_per_tick;
 
 static uint64_t device_ns(void) {
     return (uint64_t)(mach_absolute_time() * ns_per_tick);
 }
+
+#endif
 
 double sound_menu_now(void) {
     return sink == SOUND_OFFLINE ? (double)offline_frames / MENU_MS : device_ns() / 1e6;
@@ -133,9 +152,11 @@ double sound_menu_now(void) {
 int sound_menu_start(unsigned kind) {
     if (kind != SOUND_OFFLINE && kind != SOUND_DEVICE) return kAudio_ParamError;
     sound_close();
+#ifndef __linux__
     mach_timebase_info_data_t timebase;
     mach_timebase_info(&timebase);
     ns_per_tick = (double)timebase.numer / timebase.denom;
+#endif
     music_volume = playhead = 0;
     render_theme();
     // Four brief, original button sounds. Generate the tapered sweeps once
@@ -216,6 +237,11 @@ static unsigned menu_pull(int16_t *dst, unsigned frames, uint64_t now) {
     return music ? frames : count;
 }
 
+#ifdef __linux__
+unsigned sound_device_changed(void) {
+    return device && SDL_GetAudioDeviceStatus(device) == SDL_AUDIO_STOPPED;
+}
+#else
 // The captured token belongs to exactly one output. A delayed notification
 // cannot retire a replacement. Only the producer reopens the device.
 static void invalidate_device(unsigned token) {
@@ -283,6 +309,8 @@ static OSStatus select_output(void) {
                                 kAudioUnitScope_Global, 0, &device, sizeof device);
 }
 
+#endif
+
 // One consumer per stream. Offline reads exercise exactly the same gain,
 // prefill and underflow rules as the real-time device.
 static unsigned pull(int16_t *dst, unsigned requested) {
@@ -321,6 +349,14 @@ static unsigned pull(int16_t *dst, unsigned requested) {
     return count;
 }
 
+#ifdef __linux__
+static void render(void *ctx, Uint8 *bytes, int length) {
+    (void)ctx;
+    unsigned frames = (unsigned)length / 4;
+    if (menu) menu_pull((int16_t *)bytes, frames, device_ns());
+    else pull((int16_t *)bytes, frames);
+}
+#else
 static OSStatus render(void *ctx, AudioUnitRenderActionFlags *flags,
                        const AudioTimeStamp *time, UInt32 bus, UInt32 requested,
                        AudioBufferList *output) {
@@ -346,6 +382,8 @@ static OSStatus render(void *ctx, AudioUnitRenderActionFlags *flags,
     atomic_fetch_sub(&callbacks, 1);
     return noErr;
 }
+
+#endif
 
 unsigned sound_read(int16_t *stereo, unsigned frames) {
     if (!stereo || frames > CAPACITY) return 0;
@@ -464,6 +502,14 @@ int sound_submit(const int16_t *stereo, unsigned bytes) {
 }
 
 void sound_close(void) {
+#ifdef __linux__
+    if (device) {
+        // Close waits for the callback before the producer resets the queue.
+        SDL_CloseAudioDevice(device);
+        SDL_AudioQuit();
+        device = 0;
+    }
+#else
     if (playback_activity) {
         @autoreleasepool {
             [[NSProcessInfo processInfo] endActivity:playback_activity];
@@ -484,6 +530,7 @@ void sound_close(void) {
         unit = NULL;
     }
     while (atomic_load(&callbacks)) sched_yield();
+#endif
     menu = 0;
     sink = SOUND_SILENT;
     head = tail = 0;
@@ -503,6 +550,7 @@ int sound_start(unsigned kind, double sample_rate, unsigned percent, unsigned sp
     sound_close();
     int result = sound_configure(kind, sample_rate, percent);
     if (!result) factor = speed;
+#ifndef __linux__
     // The callback depends on the runner waking in time to supply its next burst.
     // Keep the override on the producer only. If unavailable, playback still works.
     if (!result && sink == SOUND_DEVICE) {
@@ -515,6 +563,7 @@ int sound_start(unsigned kind, double sample_rate, unsigned percent, unsigned sp
                                       reason:@"Supplying live game audio"] retain];
         }
     }
+#endif
     return result;
 }
 
@@ -540,6 +589,20 @@ int sound_configure(unsigned kind, double sample_rate, unsigned percent) {
         return 0;
     }
 
+#ifdef __linux__
+    // SDL converts from the exact core rate to the default device format.
+    if (SDL_AudioInit(NULL)) return -1;
+    SDL_AudioSpec spec = {.freq = (int)sample_rate, .format = AUDIO_S16SYS,
+                          .channels = 2, .samples = 512, .callback = render};
+    device = SDL_OpenAudioDevice(NULL, 0, &spec, NULL, 0);
+    if (!device) {
+        SDL_AudioQuit();
+        return -1;
+    }
+    sink = kind;
+    SDL_PauseAudioDevice(device, 0);
+    return 0;
+#else
     const AudioComponentDescription desc = {
         .componentType = kAudioUnitType_Output,
         .componentSubType = kAudioUnitSubType_HALOutput,
@@ -569,4 +632,5 @@ int sound_configure(unsigned kind, double sample_rate, unsigned percent) {
     if (err) sound_close();
     else sink = kind;
     return err;
+#endif
 }

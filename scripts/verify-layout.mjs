@@ -5,8 +5,8 @@ import {lstatSync} from 'node:fs'
 import {basename, join} from 'node:path'
 import {writerHistory} from './history.mjs'
 
-export const recordedStep = 140
-const steps = [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, 32, 37, 38, 39, 40, 41, 42, 43, 46, 47, 49, 50, 51, 55, 56, 57, 59, 61, 63, 65, 71, 75, 76, 80, 83, 86, 87, 89, 90, 91, 92, 93, 94, 97, 100, 101, 102, 103, 104, 105, 106, 116, 117, 118, 119, 120, 121, 122, 123, 125, 126, 140]
+export const recordedStep = 145
+const steps = [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, 32, 37, 38, 39, 40, 41, 42, 43, 46, 47, 49, 50, 51, 55, 56, 57, 59, 61, 63, 65, 71, 75, 76, 80, 83, 86, 87, 89, 90, 91, 92, 93, 94, 97, 100, 101, 102, 103, 104, 105, 106, 116, 117, 118, 119, 120, 121, 122, 123, 125, 126, 140, 141, 142, 143, 144, 145]
 
 // Step, destination directory, original paths. Zero keeps the entire path.
 const originals = [
@@ -203,7 +203,12 @@ const additions = [
   [0, '', 'scripts/release-plan.mjs tests/data/storage/profile-storage.test.mjs tests/runtime/handheld-audio.test.mjs', 126],
   [0, '', 'docs/BUILD.md docs/PROGRESS.md', 126],
   [0, '', screenshots.join(' '), 126],
-  [0, '', 'src/contracts/themes.mjs', 140]
+  [0, '', 'src/contracts/themes.mjs', 140],
+  [0, '', 'native/linux/audio-probe.c native/linux/storage.c tests/fixtures/linux-pty.py', 141],
+  [0, '', 'scripts/distribution/bundle.mjs scripts/distribution/local.mjs tests/fixtures/local-install.py', 142],
+  [0, '', 'scripts/distribution/source.mjs docs/DISTRIBUTION.md', 143],
+  [0, '', 'scripts/distribution/formula.mjs', 144],
+  [0, '', 'scripts/distribution/prepare.mjs', 145]
 ]
 
 export function sourcePath(file) {

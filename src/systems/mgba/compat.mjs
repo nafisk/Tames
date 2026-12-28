@@ -1,6 +1,8 @@
 import {checksum, fingerprintId} from '../../contracts/records.mjs'
 
+const linux = process.platform === 'linux'
 export const cmakeOptions = Object.freeze([
+  ...(linux ? ['-DCMAKE_POSITION_INDEPENDENT_CODE=ON', '-DBUILD_LTO=OFF'] : []),
   '-DCMAKE_BUILD_TYPE=Release', '-DSKIP_LIBRARY=ON', '-DDISABLE_DEPS=ON',
   '-DENABLE_DEBUGGERS=OFF', '-DBUILD_QT=OFF', '-DBUILD_SDL=OFF', '-DENABLE_SCRIPTING=OFF',
   '-DENABLE_GDB_STUB=OFF', '-DBUILD_LIBRETRO=ON', '-DLIBRETRO_STATIC=ON'
@@ -28,11 +30,13 @@ export const expectedBuild = Object.freeze({
 // Updating a linker flag cannot silently approve a new upgrade route.
 const installed = '8d97d2147564111db91b53c859ad4af3b2a6c47150274da094ee7737f6a52a8d'
 const phaseZero = '208a0c17c5d339ba4063fbeea73c999f0eb4eac5a3c6289628c0ab299d538341'
+const linuxGba = '15d50c98692d23934702556f2b15793295edd10ebd17b8f601227323255e8044'
 const original = Object.freeze({fingerprint: installed, loader: 'gba-v11'})
 const current = Object.freeze({fingerprint: phaseZero, loader: 'gba-v11'})
 const generationRoutes = new Map([
   [installed, Object.freeze([original])],
-  [phaseZero, Object.freeze([original, current])]
+  [phaseZero, Object.freeze([original, current])],
+  [linuxGba, Object.freeze([Object.freeze({fingerprint:linuxGba, loader:'gba-v11'})])]
 ])
 
 export function compatibleSources(system, destinationFingerprint) {
@@ -49,6 +53,7 @@ const firstAudio = '9f51a210513b703dac299ea033120e6cc2b1a48e7946c20a823c2b0b0267
 export function acceptsFlatSource(saved, build) {
   const destination = fingerprintId(build)
   const routes = compatibleSources('gba', destination)
+  if (destination === linuxGba) return false // No legacy Linux writer.
   if (!routes.length || saved.build !== build.revision) return false
   const id = Object.hasOwn(saved, 'fingerprint') ? fingerprintId(saved.fingerprint) : flat
   if (id === flat) return saved.clock == null
@@ -155,9 +160,11 @@ export function verifyBuild(build) {
   return Object.freeze({...build})
 }
 
-export const candidateFrameworks = Object.freeze(['CoreFoundation'])
+export const candidateFrameworks = Object.freeze(linux ? [] : ['CoreFoundation'])
 // Keep libretro and the emulator's internal symbols private to this image.
-export const candidateFlags = Object.freeze([...bridgeFlags,
+export const candidateFlags = Object.freeze(linux
+  ? ['-std=c11', '-shared', '-fPIC', '-O3', '-Wall', '-Wextra', '-Werror', '-Wl,-z,defs', '-Wl,--exclude-libs,ALL']
+  : [...bridgeFlags,
   '-install_name', '@rpath/bridge.dylib', '-Wl,-exported_symbol,_gba_*'])
 
 // Select the controller from a verified v11 checkpoint before any game code
@@ -181,7 +188,7 @@ int tames_prepare_seed(int type, unsigned length) {
 }
 
 // Stage an independent ABI 4 GBA candidate without altering ABI 3 pins.
-export const abi4Inputs = 'eeecdd48fbe5fdf50f09c3b4ab1e54d568f060d1d28904f73975f64d179b8af7'
+export const abi4Inputs = linux ? '7c3b2e08c078b1ac87a402e1fc34cdaf61f9bfbad0c22cfdd8fa8ecf4bec00c3' : 'eeecdd48fbe5fdf50f09c3b4ab1e54d568f060d1d28904f73975f64d179b8af7'
 
 export const candidateBuild = Object.freeze({
   ...expectedBuild,

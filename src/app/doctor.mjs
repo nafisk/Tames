@@ -7,7 +7,7 @@ import {inspectBuild, inspectAudio} from './probe.mjs'
 function storage(env, path) {
   const location = path !== storageRoot(env) ? 'Custom save folder'
     : env.TAMES_HOME ? 'TAMES_HOME' : env.TERMGBA_HOME ? 'TERMGBA_HOME'
-    : 'Application Support (termgba)'
+    : process.platform === 'linux' ? 'Linux data folder (tames)' : 'Application Support (termgba)'
   const root = resolve(path)
   try {
     let dir = root, stat
@@ -48,7 +48,7 @@ async function component(probe, fix) {
     const result = await probe()
     if (['available', 'ready'].includes(result.status)) return result
     if (result.status === 'no-output') return {status: 'no-output',
-      fix: 'Choose an output device in System Settings and retry sound.'}
+      fix: 'Choose an output device in your system settings and retry sound.'}
     if (['missing', 'timeout', 'incompatible'].includes(result.status)) return {status: result.status, fix}
   } catch {}
   return {status: 'failed', fix}
@@ -61,7 +61,7 @@ export async function doctor({env = process.env, root = storageRoot(env), termin
     Promise.all(v2Registry.ids.map(system => component(() =>
       liveBuild && system === (liveBuild.system ?? 'gba') ? liveBuild : inspectBuild({...coreProbes,system}),
       'Run npm run core from the Tames checkout.'))),
-    component(() => liveAudio ?? inspectAudio({audio:audioPath,run:probes.run}), 'Run npm run core and check Mac sound settings.')
+    component(() => liveAudio ?? inspectAudio({audio:audioPath,run:probes.run}), 'Run npm run core and check system sound settings.')
   ])
   // Preserve the original GBA field for version 1 diagnostic clients.
   const builds = Object.fromEntries(v2Registry.ids.map((system,i) => [system,results[i]]))
