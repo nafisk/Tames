@@ -22,9 +22,24 @@ export const gbaSave = Object.freeze({
   maxima: Object.freeze({state: stateBytes(battery), frame: width * height * 4, battery, clock: 20})
 })
 
-export function saveProfile(system) {
-  if (system !== gbaSave.system) throw Object.assign(Error('Invalid save system'), {code: 'EUNSUPPORTED'})
-  return gbaSave
+// The GB v3 state is a fixed machine image. Cartridge data travels separately.
+function handheldSave(system) {
+  const stateBase = 0x11800
+  return Object.freeze({
+    system, width: 160, height: 144, stateBase, stateBytes: () => stateBase,
+    clockFormat: 'none', memorySizes: Object.freeze({none: Object.freeze([0])}),
+    maxima: Object.freeze({state: stateBase, frame: 160 * 144 * 4, battery: 0, clock: 0})
+  })
+}
+const gbSave = handheldSave('gb'), gbcSave = handheldSave('gbc')
+
+// Legacy writers have no selected GB build. Keep their GBA-only boundary.
+export function saveProfile(system, build) {
+  if (build?.adapter === 'mgba-gb') {
+    if (build.serialization === 3 && system === 'gb') return gbSave
+    if (build.serialization === 3 && system === 'gbc') return gbcSave
+  } else if (system === gbaSave.system) return gbaSave
+  throw Object.assign(Error('Invalid save system'), {code: 'EUNSUPPORTED'})
 }
 
 export const checksum = bytes => createHash('sha256').update(bytes).digest('hex')
@@ -186,8 +201,8 @@ export function checkPayloadSize(part, stored, decoded) {
   number(decoded, 1, limits[part])
 }
 
-function payloadLayout(system, {width, height, format, cartridge, clock, payloads}, size) {
-  const profile = saveProfile(system)
+function payloadLayout(system, {build, width, height, format, cartridge, clock, payloads}, size) {
+  const profile = saveProfile(system, build)
   expect(width === profile.width && height === profile.height, 'dimensions')
   expect(format === 'xrgb8888-le', 'frame format')
   expect(clock === 'none' || clock === profile.clockFormat, 'clock policy')

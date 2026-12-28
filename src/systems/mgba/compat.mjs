@@ -206,13 +206,13 @@ export const gbSettings = Object.freeze({
     '-Wl,-exported_symbol,_gb_*']),
   frameworks: candidateFrameworks,
   models: Object.freeze({gb: 'DMG', gbc: 'CGB'}),
-  borders: false, bios: 'internal'
+  borders: false, bios: 'internal', state: 'gb-v3-raw', sampleRate: 131072
 })
 
-export const gbInputs = '58da963cae1912f78e03e1bf62c11fc7b8292f27a6d40deb01fa2d57fb01a5d8'
+export const gbInputs = '6a7d29c41c79afb324ef9b34ba9be156c5bcc4666b1be9cbc01b9ec444861e74'
 export const gbBuild = Object.freeze({
-  adapter: 'mgba-gb', revision: expectedBuild.revision, abi: 1, serialization: 3,
-  patch: 'e5e17608490709ad15fee494c0e560630ffc5546b0c97aa3cf1f5f0427526406',
+  adapter: 'mgba-gb', revision: expectedBuild.revision, abi: 2, serialization: 3,
+  patch: '82e75e3d4bff87057cd6139591944b15435396bc61ef7c5a633f7a3142a70fab',
   options: checksum(JSON.stringify(gbSettings))
 })
 
@@ -233,11 +233,48 @@ export function patchGbCore(original) {
     .replace(/\tsavedata = anonymousMemoryMap\(GBA_SIZE_FLASH1M\);\n[^\n]*\n/, '')
     .replace('mappedMemoryFree(savedata, GBA_SIZE_FLASH1M);', '')
     .replace(/case RETRO_MEMORY_RTC:[\s\S]*?(?=case RETRO_MEMORY_SYSTEM_RAM:)/g, '')
+    // The validated profile already selected GB. Automatic logo detection
+    // would reject original cartridges whose logo area is blank.
+    .replace('core = mCoreFindVF(rom);', 'core = GBCoreCreate();')
+    .replace('core->loadROM(core, rom);', 'if (!core->loadROM(core, rom)) { retro_unload_game(); return false; }')
     .replace('return GBA_SIZE_VRAM;', 'return GB_SIZE_VRAM;')
     .replace('"gba|gb|gbc|sgb"', '"gb|gbc"') + `
 #if !defined(M_CORE_GB) || defined(M_CORE_GBA)
 #error Expected the GB-only core
 #endif
+
+#include <mgba/internal/gb/serialize.h>
+
+int tames_gb_model(void) {
+    if (!core || core->platform(core) != mPLATFORM_GB) return -1;
+    if (deferredSetup) _doDeferredSetup();
+    struct GB* gb = core->board;
+    return gb->video.sgbBorders ? -1 : (int)gb->model;
+}
+
+int tames_gb_reset_audio(int hardware) {
+    struct GB* gb = core->board;
+    mAudioBufferClear(core->getAudioBuffer(core));
+    audioLowPassLeftPrev = audioLowPassRightPrev = 0;
+    // A console reset schedules a block at cycle zero, before it is refilled.
+    if (hardware) memset(gb->audio.currentSamples, 0, sizeof(gb->audio.currentSamples));
+    return gb->audio.sampleIndex;
+}
+
+// Keep battery banks and civil time outside the fixed-size machine state.
+int tames_gb_state(void* bytes, unsigned len, int restore) {
+    if (!bytes || len != sizeof(struct GBSerializedState) || len != core->stateSize(core)) return 0;
+    struct GBSerializedState* state = bytes;
+    struct GB* gb = core->board;
+    if (!restore) {
+        memset(bytes, 0, len);
+        return core->saveState(core, bytes);
+    }
+    if (state->versionMagic != GBSavestateMagic + GBSavestateVersion ||
+        state->romCrc32 != gb->romCrc32 || state->model != gb->model ||
+        state->audio2.sampleIndex >= GB_MAX_SAMPLES) return 0;
+    return core->loadState(core, bytes);
+}
 
 int tames_gb_models(void) {
     return GBNameToModel("DMG") == GB_MODEL_DMG && GBNameToModel("CGB") == GB_MODEL_CGB;
@@ -255,5 +292,5 @@ export function verifyGbBuild(build) {
 
 // Independent of the writable cache receipt. Recheck both on this toolchain
 // when changing a native input, compiler, linker or SDK.
-export const gbArchiveHash = '6fad3ac6f1eb9d9f2e1ce596c54d115e2170cc69b806ca252f81b21fa63100e7'
-export const gbBridgeHash = 'defe6e95a781972d5170980d7e70dca2e319a69e5c0bdd4d34175304d29b8728'
+export const gbArchiveHash = '048062f4428137b87e1d351c0c086f314ad075c0a9766d0113450d04a9726700'
+export const gbBridgeHash = '1520db68e5a9b6aaec6fba73bd438a594e4b8aacf74764ac818edd2c02c13de7'
