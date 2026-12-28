@@ -1,4 +1,23 @@
-# Build Tames on macOS
+# Build Tames
+
+## Linux source build
+
+The Linux adapter runs the public GBA player on x86-64 Linux with glibc. Use a local filesystem with advisory locks and atomic rename support, a kernel with `openat2` (5.6 or newer) and a mounted `/proc`. Run as your own user. Keep the checkout separate from any macOS build.
+
+Use x64 Node.js 26.13.0, npm 11.20.0, Git, CMake, a C/C++ toolchain, GNU Make and binutils, Linux development headers and SDL2 development files (on Ubuntu, `libsdl2-dev`). Python 3 is needed only for the smoke test. From this checkout run the following commands.
+
+```sh
+npm ci --ignore-scripts &&
+  npm run core &&
+  .native/bin/tames doctor &&
+  .native/bin/tames
+```
+
+The first build fetches the pinned mGBA revision into `~/Developer/termgba-mgba` if absent. It creates both commands under `.native/bin` without modifying the shell profile. The Linux shared objects use the same internal filenames as the Mac build. Use `.native/bin/tames --video blocks` for terminals without image support.
+
+Run `python3 tests/fixtures/linux-pty.py` after building to check the SDL dummy device, storage and a generated game in a temporary directory. This check does not verify speakers. With no output device, play silently or retry sound with **M**. Keep Linux and Mac save folders separate. Legacy TermGBA upgrades and the unreleased GB and GBC builds remain Mac-only.
+
+## macOS
 
 ## Install from source
 

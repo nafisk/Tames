@@ -1,9 +1,17 @@
-// macOS migration preflight. Only report PIDs. Never send command lines,
+#ifdef __linux__
+#define _GNU_SOURCE
+#endif
+// Local migration preflight. Only report PIDs. Never send command lines,
 // file arguments or environment strings to the player or its logs.
 #define __STDC_WANT_LIB_EXT1__ 1
 #include <sys/types.h>
+#ifdef __linux__
+#include <dirent.h>
+#include <fcntl.h>
+#else
 #include <sys/sysctl.h>
 #include <sys/proc.h>
+#endif
 #include <sys/stat.h>
 #include <limits.h>
 #include <errno.h>
@@ -86,9 +94,14 @@ static enum match writer(const char *script, const char *next, int ffi) {
     return ffi || launched ? POSSIBLE : OTHER;
 }
 
-// KERN_PROCARGS2 starts with argc, an executable path and NUL padding,
-// followed by argv. Only the immediate role or launcher can qualify a script.
+// Only the immediate role or launcher can qualify a script.
 static enum match entry(const char *data, size_t size, int upgrade) {
+#ifdef __linux__
+    const char *p = data, *end = data + size;
+    int argc = 0;
+    for (size_t i = 0; i < size; ++i) argc += data[i] == 0;
+    if (!argc || end[-1]) return UNKNOWN;
+#else
     int argc;
     if (size <= sizeof(argc)) return UNKNOWN;
     memcpy(&argc, data, sizeof(argc));
@@ -97,6 +110,7 @@ static enum match entry(const char *data, size_t size, int upgrade) {
     const char *p = memchr(data + sizeof(argc), 0, size - sizeof(argc));
     if (!p) return UNKNOWN;
     while (p < end && !*p) ++p;
+#endif
     int skip = 0, literal = 0, optional_value = 0, ffi = 0;
     for (int i = 0; i < argc; ++i) {
         const char *arg = p;
@@ -140,6 +154,68 @@ static enum match entry(const char *data, size_t size, int upgrade) {
     return OTHER;
 }
 
+#ifdef __linux__
+// Only inspect Node processes owned by this account. An open /proc/<pid>
+// directory pins the lookup to the original process if the PID is reused.
+static enum match inspect(int dir, int upgrade) {
+    struct stat st;
+    if (fstat(dir, &st)) return UNKNOWN;
+    if (st.st_uid != geteuid()) return OTHER;
+    int fd = openat(dir, "comm", O_RDONLY);
+    if (fd < 0) return errno == ENOENT || errno == ESRCH ? OTHER : UNKNOWN;
+    char name[64];
+    ssize_t n = read(fd, name, sizeof name - 1);
+    close(fd);
+    if (n < 1) return UNKNOWN;
+    name[n-1] = 0;
+    if (launcher(name)) return PLAYER;
+    if (strcmp(name, "node") && strcmp(name, "nodejs")) return OTHER;
+    fd = openat(dir, "cmdline", O_RDONLY);
+    if (fd < 0) return errno == ENOENT || errno == ESRCH ? OTHER : UNKNOWN;
+    char data[131072];
+    size_t size = 0;
+    while (size < sizeof data && (n = read(fd, data + size, sizeof data - size)) > 0)
+        size += (size_t)n;
+    close(fd);
+    if (n < 0 || size == sizeof data) return UNKNOWN;
+    return size ? entry(data, size, upgrade) : OTHER;
+}
+
+int main(int argc, char **argv) {
+    int upgrade = argc == 2 && !strcmp(argv[1], "--upgrade");
+    if (argc != 1 && !upgrade) return 2;
+    DIR *proc = opendir("/proc");
+    if (!proc) return 2;
+    int status = 0, seen = 0;
+    for (;;) {
+        errno = 0;
+        struct dirent *d = readdir(proc);
+        if (!d) {
+            if (errno || !seen) status = 2;
+            break;
+        }
+        if (d->d_name[0] < '0' || d->d_name[0] > '9') continue;
+        pid_t pid = atoi(d->d_name);
+        if (pid == getppid()) { seen = 1; continue; }
+        int dir = openat(dirfd(proc), d->d_name, O_DIRECTORY | O_RDONLY);
+        if (dir < 0) {
+            if (errno != ENOENT && errno != ESRCH) status = 2;
+            continue;
+        }
+        enum match m = inspect(dir, upgrade);
+        close(dir);
+        if (m == UNKNOWN) status = 2;
+        if (m == PLAYER || m == POSSIBLE) {
+            closedir(proc);
+            if (printf("%d\n", pid) < 0 || fflush(stdout) == EOF) return 2;
+            return m == PLAYER ? 0 : 3;
+        }
+    }
+    closedir(proc);
+    if (upgrade && !status && puts("clear") == EOF) return 2;
+    return status;
+}
+#else
 // A process can exit between the two sysctls. Only discard it after the
 // kernel confirms it cannot be writing. Access denial remains uncertain.
 static enum match unresolved(pid_t pid) {
@@ -212,3 +288,4 @@ int main(int argc, char **argv) {
     }
     return status;
 }
+#endif

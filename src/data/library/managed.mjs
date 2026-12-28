@@ -6,9 +6,9 @@ import {gameKey, isManagedProofShape} from './catalog-records.mjs'
 import {peekCatalogV2, publishImportV2} from './catalog.mjs'
 import {beginImportIntent, importOwner} from './import-intent.mjs'
 import {v2Registry as defaultRegistry} from '../../systems/registry.mjs'
-import {checkPrivateDirectory, createPrivate, hashPrivateFile, renameExclusive,
+import {openPrivate, checkPrivateDirectory, createPrivate, hashPrivateFile, renameExclusive,
   syncDirectory, writeNew} from '../files.mjs'
-import {lockGuard, ownedGame, O_NOFOLLOW_ANY, privateDirectory} from '../lock.mjs'
+import {lockGuard, ownedGame, privateDirectory} from '../lock.mjs'
 import {checkGame} from '../../contracts/records.mjs'
 
 function resolvedRoot(root) {
@@ -161,7 +161,7 @@ function inspectManaged(root, game, path, registry, proof, beforeUnlink) {
     if (!parent.isDirectory() || parent.mode & 0o022) return mismatch('unsafe')
     checkPrivateDirectory(join(realRoot,'roms'))
     checkPrivateDirectory(dirname(expected))
-    fd = fs.openSync(expected,O_NOFOLLOW_ANY | fs.constants.O_NONBLOCK | fs.constants.O_RDONLY)
+    fd = openPrivate(expected,fs.constants.O_RDONLY)
     const stat = fs.fstatSync(fd,{bigint:true})
     if (!stat.isFile() || stat.nlink !== 1n || stat.mode & 0o077n) return mismatch('unsafe')
     if (stat.uid !== BigInt(uid)) return mismatch('owner')
