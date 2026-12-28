@@ -44,16 +44,26 @@ export function decodeIndexesV2(game, copies, adoption = false) {
 // Read both copies together. An absent, unpaired or mixed store cannot
 // grant permission to launch. The owner handles first use separately.
 export function inspectIndexesV2(dir, game) {
+  return inspectPassiveIndexes(dir, game)
+}
+
+export function inspectPassiveIndexes(dir, game, allowV1) {
   checkPrivateDirectory(dir)
   const names = fs.readdirSync(dir)
   if (names.includes('transition.json'))
     throw Object.assign(Error('Pending save transition.'), {code: 'EUNCERTAIN'})
   if (names.every(name => name === 'session.lock')) return null
   if (!names.includes('session.lock')) throw Error('Missing session lock.')
-  const copies = decodeIndexesV2(game, {
+  const bytes = {
     current: readPrivate(join(dir, primary), limits.index),
     previous: names.includes(fallback) ? readPrivate(join(dir, fallback), limits.index) : null
-  })
+  }
+  let copies
+  try { copies = decodeIndexesV2(game, bytes) }
+  catch (error) {
+    if (game.system !== 'gba' || !allowV1?.()) throw error
+    copies = decodeIndexesV2(game, convertIndexesV1(game, bytes))
+  }
   if (copies.current.migration?.phase === 'staged')
     throw Object.assign(Error('Unfinished conversion.'), {code: 'EUNCERTAIN'})
   if (copies.current.revision === 0 && names.includes('generations')) {

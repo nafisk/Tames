@@ -1,10 +1,11 @@
 import {Worker, parentPort, workerData} from 'node:worker_threads'
 import {setTimeout as delay} from 'node:timers/promises'
 import {statSync} from 'node:fs'
-import {inspectIndexes, inspectIndexesV2, inspectOrphanV2} from './storage/index.mjs'
+import {inspectIndexes, inspectIndexesV2, inspectPassiveIndexes, inspectOrphanV2} from './storage/index.mjs'
 import {verifyGeneration, positionReader} from './storage/read.mjs'
 import {sessionBusy} from './lock.mjs'
 import {v2Registry} from '../systems/registry.mjs'
+import {gameKey, previewCatalogV1} from './library/catalog.mjs'
 import {libraryPreviewV2, previewTag as tag, readPreview as read} from './library/preview.mjs'
 import {pastedPath, previewSelection as select} from './library/import.mjs'
 
@@ -12,14 +13,17 @@ const readers = Object.freeze({inspectIndexes, verifyGeneration})
 export const previewTag = (root, row, build) => tag(readers, root, row, build)
 export const readPreview = request => read(readers, request)
 
-function candidateReader(row,build = v2Registry.resolve(row.game.system).defaultBuild) {
-  return libraryPreviewV2(inspectIndexesV2,positionReader(build),{inspectCartridge:inspectOrphanV2})
+export function previewReaderV2(root,row,build = v2Registry.resolve(row.game.system).defaultBuild) {
+  const inspect = (dir,game) => inspectPassiveIndexes(dir,game,() =>
+    previewCatalogV1(root).entries.some(entry => !entry.hidden && entry.path === row.path &&
+      gameKey(entry.game) === gameKey(game)))
+  return libraryPreviewV2(inspect,positionReader(build),{inspectCartridge:inspectOrphanV2})
 }
 
 // Import still owns the game. Use the same full reads as the library,
 // without starting a preview worker that would see our own session as busy.
-export function verifiedProgress(root,row,build) {
-  const result = candidateReader(row,build).read({root,row})
+export function verifiedProgress(root,row,build = v2Registry.resolve(row.game.system).defaultBuild) {
+  const result = libraryPreviewV2(inspectIndexesV2,positionReader(build)).read({root,row})
   return (result.action === 'Resume' || result.action === 'Saves') && !!result.frame &&
     [...result.slots,result.undo,result.preReset].every(slot => !slot?.damaged && !slot?.incompatible)
 }
@@ -32,7 +36,7 @@ export function previewServiceV2(root,{build,available = true} = {}) {
       try { file = row.path && statSync(row.path,{bigint:true}) } catch {}
       let busy
       try { busy = sessionBusy(row.game,root) } catch { busy = 'unreadable' }
-      return [candidateReader(row,build).tagFor(root,row),busy,file?.dev,file?.ino,file?.ctimeNs,file?.size].join(':')
+      return [previewReaderV2(root,row,build).tagFor(root,row),busy,file?.dev,file?.ino,file?.ctimeNs,file?.size].join(':')
     },
     read(row,tag,signal) {
       if (!available) return {action:'Unavailable'}
@@ -72,6 +76,6 @@ if (parentPort && workerData?.preview && import.meta.main) {
   if (request.version === 2) {
     const {root,row,build} = request
     const busy = sessionBusy(row.game,root)
-    parentPort.postMessage(candidateReader(row,build).read({...request,busy}))
+    parentPort.postMessage(previewReaderV2(root,row,build).read({...request,busy}))
   } else parentPort.postMessage(readPreview(request))
 }
