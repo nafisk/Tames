@@ -32,6 +32,7 @@ export function menuFeedback({root, open = warmMenuAudio}) {
       try { stream = open() }
       catch { stream = null }
     }
+    stream?.music?.(!play && user.menuMusic ? volume : 0)
   }
 
   function begin(page, command, accepted) {
@@ -124,6 +125,7 @@ export function menuStream({functions: audio, lib}, {offline = false, trace, nex
   function cancel() {
     if (closed) return
     finish('cancelled')
+    audio.sound_menu_music(0)
     audio.sound_menu_command(next(), 0, 0)
   }
   function play(cue, volume = 60, accepted = performance.now()) {
@@ -139,7 +141,11 @@ export function menuStream({functions: audio, lib}, {offline = false, trace, nex
     current = {sequence:ticket, cue, accepted, offset}
     return true
   }
-  return {play, cancel, close, changed: () => !closed && !!audio.sound_device_changed(),
+  function music(level) {
+    if (!closed && Number.isInteger(level) && level >= 0 && level <= 100)
+      audio.sound_menu_music(level)
+  }
+  return {play, music, cancel, close, changed: () => !closed && !!audio.sound_device_changed(),
     finish: () => finish('missing')}
 }
 
@@ -148,11 +154,16 @@ export function menuStream({functions: audio, lib}, {offline = false, trace, nex
 export function warmMenuAudio({offline = false, trace} = {}) {
   const worker = new Worker(new URL(import.meta.url), {workerData:{menuAudio:true, offline, measure:!!trace}})
   const ready = Promise.withResolvers(), done = Promise.withResolvers()
-  let active = false, closing = false, generation
+  let active = false, closing = false, generation, music = 0
+  // Unlike one-shot cues, the current music setting survives device changes.
+  function syncMusic() {
+    if (active) worker.postMessage({action:'music', generation, volume:music})
+  }
   worker.on('message', message => {
     if (message.event) return trace?.(message.event)
     active = !closing && message.ready
     generation = message.generation
+    if (music) syncMusic()
     ready.resolve(active)
   })
   worker.on('error', () => { active = false; ready.resolve(false) })
@@ -164,7 +175,15 @@ export function warmMenuAudio({offline = false, trace} = {}) {
       worker.postMessage({action:'play', generation, cue, volume, accepted})
       return true
     },
-    cancel() { if (active) worker.postMessage({action:'cancel', generation}) },
+    music(level) {
+      if (level === music) return
+      music = level
+      syncMusic()
+    },
+    cancel() {
+      music = 0
+      if (active) worker.postMessage({action:'cancel', generation})
+    },
     finish() { if (active) worker.postMessage({action:'finish', generation}) },
     close() {
       if (!closing) worker.postMessage({action:'close'})
@@ -194,6 +213,7 @@ export function menuDevice(bind, {offline,trace,report}) {
   function handle({action, generation:owner, cue, volume, accepted}) {
     if (!stream || generation !== owner) return
     if (stream.changed()) return refresh()
+    if (action === 'music') stream.music(volume)
     if (action === 'play') stream.play(cue, volume, accepted)
     if (action === 'cancel') stream.cancel()
     if (action === 'finish') stream.finish()

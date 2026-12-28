@@ -14,6 +14,7 @@ unsigned sound_capacity_bytes(void);
 enum sound_sink { SOUND_SILENT, SOUND_OFFLINE, SOUND_DEVICE };
 // The controller owns a separate stream. Cue zero cancels the active sequence.
 int sound_menu_start(unsigned sink);
+void sound_menu_music(unsigned percent);
 int sound_menu_command(unsigned sequence, unsigned cue, unsigned percent);
 int sound_menu_trace(unsigned sequence, double *times, unsigned bytes);
 double sound_menu_now(void);

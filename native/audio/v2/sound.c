@@ -63,6 +63,63 @@ static _Atomic unsigned menu, observed, finished;
 static _Atomic uint64_t command, onset_ns, last_ns;
 static uint64_t active_command, offline_frames;
 static unsigned cursor;
+// Keep user settings in percent. Squaring gives the low end finer control
+// without rounding 1-9% down to silence before applying it to PCM.
+static int scale_sample(int sample, int percent) {
+    return sample * percent * percent / 10000;
+}
+
+// Original 6/8 title theme. Render on the menu worker before opening the
+// device. The callback only mixes signed samples and advances the playhead.
+enum { STEP = 225 * MENU_MS, LOOP = 16 * 6 * STEP };
+static int16_t theme[LOOP];
+static unsigned playhead;
+static _Atomic unsigned music_volume;
+
+static void note(unsigned start, unsigned steps, int key, int level, bool pulse) {
+    const double pitch = 440 * exp2((key - 69) / 12.0) / MENU_HZ;
+    const unsigned length = steps * STEP;
+    double phase = 0;
+    for (unsigned i = 0; i < length; ++i) {
+        const double tail = 1 - (double)i / length;
+        const double envelope = fmin(1, i / (8.0 * MENU_MS)) * tail * tail;
+        const double triangle = 1 - 4 * fabs(phase - .5);
+        const double wave = pulse ? (phase < .25 ? .75 : -.25) : triangle;
+        theme[start * STEP + i] += (int16_t)(level * envelope * wave);
+        phase += pitch;
+        if (phase >= 1) phase -= 1;
+    }
+}
+
+static void render_theme(void) {
+    // Bass, three harp notes, then a pair of melody notes (zero is a rest).
+    static const unsigned char bars[][6] = {
+        {38,57,62,66,  0,69}, {45,57,61,64, 76,73},
+        {47,59,62,66, 74,69}, {43,59,62,67, 71, 0},
+        {40,55,59,64, 67,71}, {42,57,62,66, 69,66},
+        {43,55,59,62, 64,67}, {45,57,61,64, 69, 0},
+        {47,54,59,62, 78,76}, {42,57,61,66, 73,69},
+        {43,55,59,62, 71,74}, {38,54,57,62, 69, 0},
+        {40,55,59,64, 67,64}, {45,57,61,64, 73,71},
+        {38,57,62,66, 74, 0}, {45,57,62,64,  0, 0}
+    };
+    memset(theme, 0, sizeof theme);
+    for (unsigned bar = 0; bar < sizeof bars / sizeof *bars; ++bar) {
+        const unsigned char *b = bars[bar];
+        unsigned at = bar * 6;
+        note(at, 6, b[0], 1400, false);
+        note(at + 1, 2, b[1], 650, false);
+        note(at + 2, 2, b[2], 650, false);
+        note(at + 4, 2, b[3], 650, false);
+        if (b[4]) note(at, b[5] ? 3 : 6, b[4], 1350, true);
+        if (b[5]) note(at + 3, 3, b[5], 1100, true);
+    }
+}
+
+void sound_menu_music(unsigned percent) {
+    music_volume = percent <= 100 ? percent : 0;
+}
+
 static double ns_per_tick;
 
 static uint64_t device_ns(void) {
@@ -79,6 +136,8 @@ int sound_menu_start(unsigned kind) {
     mach_timebase_info_data_t timebase;
     mach_timebase_info(&timebase);
     ns_per_tick = (double)timebase.numer / timebase.denom;
+    music_volume = playhead = 0;
+    render_theme();
     // Four brief, original button sounds. Generate the tapered sweeps once
     // outside the callback, with a softer start than a full-scale impulse.
     const double hz[] = {0, 910, 760, 810, 204};
@@ -128,7 +187,7 @@ static unsigned menu_pull(int16_t *dst, unsigned frames, uint64_t now) {
     if (count > frames) count = frames;
     unsigned first_at = count, last_at = 0;
     for (unsigned i = 0; i < count; ++i) {
-        int sample = cues[cue][cursor++] * (int)gain / 100;
+        int sample = scale_sample(cues[cue][cursor++], gain);
         dst[2*i] = dst[2*i+1] = (int16_t)sample;
         if (sample) {
             if (first_at == count) first_at = i;
@@ -136,7 +195,15 @@ static unsigned menu_pull(int16_t *dst, unsigned frames, uint64_t now) {
         }
     }
     memset(dst + 2*count, 0, (size_t)(frames-count)*4);
-    if (next != command) {
+    const unsigned music = music_volume;
+    if (music) {
+        for (unsigned i = 0; i < frames; ++i) {
+            dst[2*i] += scale_sample(theme[playhead], music);
+            dst[2*i+1] = dst[2*i];
+            if (++playhead == LOOP) playhead = 0;
+        }
+    }
+    if (next != command || music != music_volume) {
         memset(dst, 0, (size_t)frames*4);
         return 0;
     }
@@ -146,7 +213,7 @@ static unsigned menu_pull(int16_t *dst, unsigned frames, uint64_t now) {
         observed = seq;
     }
     if (count && cursor == lengths[cue]) finished = seq;
-    return count;
+    return music ? frames : count;
 }
 
 // The captured token belongs to exactly one output. A delayed notification
@@ -231,8 +298,8 @@ static unsigned pull(int16_t *dst, unsigned requested) {
         atomic_store_explicit(&minimum_depth, available - count, memory_order_relaxed);
     for (unsigned i = 0; i < count; ++i) {
         const int16_t *src = queue[(read + i) & MASK];
-        dst[2*i] = (int16_t)(src[0] * gain / 100);
-        dst[2*i+1] = (int16_t)(src[1] * gain / 100);
+        dst[2*i] = scale_sample(src[0], gain);
+        dst[2*i+1] = scale_sample(src[1], gain);
         if (waiting && (dst[2*i] || dst[2*i+1])) {
             atomic_store_explicit(&first, rendered + i + 1, memory_order_relaxed);
             waiting = false;

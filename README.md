@@ -72,7 +72,9 @@ Hold <kbd>Space</kbd> for 4× speed. Release it to return to normal. Change bind
 
 ## Sound
 
-Press <kbd>M</kbd> to mute or unmute. Use <kbd>-</kbd> and <kbd>+</kbd> to change game volume by 10 percentage points. Tames remembers each game's volume and mute settings independently of macOS volume.
+Press <kbd>M</kbd> to mute or unmute. Use <kbd>-</kbd> and <kbd>+</kbd> to change game volume by 10 percentage points. Tames remembers each game's volume and mute settings independently of macOS volume. The volume curve gives you finer control at low levels. At 10% you get 1% of full signal amplitude, at 50% you get 25%, and 100% keeps the original level.
+
+An original chiptune plays while you browse. In **Settings**, switch **Menu music** off to keep just the button sounds, or turn **Menu audio** off to silence both. The theme follows the All games volume and stops when you start playing or leave the terminal focus.
 
 Stereo audio plays on the Mac running Tames, even over SSH. If you lose sound, check the Mac's default output and press <kbd>M</kbd> to retry.
 

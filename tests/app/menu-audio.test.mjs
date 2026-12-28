@@ -246,6 +246,38 @@ function fixture(t) {
   return {stream,pull,events}
 }
 
+test('browsing plays a quiet loop under cues and respects the music switch, focus and gameplay', t => {
+  const {stream,pull,events} = fixture(t)
+  const {dir:root} = storageFixture(t)
+  const feedback = menuFeedback({root,open:()=>stream})
+  const home = homeMenu({})
+  feedback.update(home,null,true)
+  const first = pull(4800)
+  assert.equal(first.count,4800)
+  assert.ok(first.pcm.some(Boolean))
+  assert.ok(stream.play('move',10))
+  assert.equal(pull(4800).count,4800)
+  stream.finish()
+  assert.equal(events[0].outcome,'played')
+  assert.ok(events[0].last-events[0].first < 18)
+  // Complete a whole pass, including the cue, before comparing the loop seam.
+  for (let i=2; i<216; i++) assert.equal(pull(4800).count,4800)
+  assert.deepEqual(pull(4800).pcm,first.pcm)
+  feedback.update(home,null,false)
+  assert.equal(pull().count,0)
+  feedback.update(home,null,true)
+  assert.ok(pull().count)
+  feedback.update(home,{settings:resolveSettingsV2()},true)
+  assert.equal(pull().count,0)
+  const values = resolveSettingsV2({user:{menuMusic:false}}).actual
+  feedback.update({report:{choices:{user:{values}}}},null,true)
+  assert.equal(pull().count,0)
+  assert.ok(stream.play('move',10))
+  const cue = pull()
+  assert.equal(cue.count,18*48)
+  assert.equal(cue.pcm.readInt16LE(),8)
+})
+
 test('the staged stream plays four short cues from idle with no game or prefill', t => {
   const {stream,pull,events} = fixture(t)
   const waveforms = new Set()

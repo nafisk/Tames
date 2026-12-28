@@ -126,13 +126,14 @@ function controlLayout(system) {
 
 function userParts(user) {
   if (!plain(user)) invalid('settings', 'user')
-  const {systems = {}, menuAudio = true, theme = 'amber', ...values} = user
+  const {systems = {}, menuAudio = true, menuMusic = true, theme = 'amber', ...values} = user
   if (!plain(systems)) invalid('systems', 'user')
+  if (!flag(menuMusic)) invalid('menuMusic', 'user')
   if (!flag(menuAudio)) invalid('menuAudio', 'user')
   if (typeof theme !== 'string' || !Object.hasOwn(themes, theme)) invalid('theme', 'user')
   const shared = validateSettings(values, {buttons: []}, 'user')
   if (shared.bindings) checkBindings(shared.bindings, shared.bindings, 'user')
-  return {shared, systems, menuAudio, theme}
+  return {shared, systems, menuAudio, menuMusic, theme}
 }
 
 // In config the top level is shared. A console may replace a host key and
@@ -141,7 +142,7 @@ function userParts(user) {
 export function resolveSettingsV2(layers = {}, capabilities = {}, system = 'gba') {
   controlLayout(system)
   const user = Object.hasOwn(layers, 'user') ? layers.user : {}
-  const {shared, systems, menuAudio, theme} = userParts(user)
+  const {shared, systems, menuAudio, menuMusic, theme} = userParts(user)
   const inactiveErrors = []
   let report
   for (const id of new Set([...handhelds, ...Object.keys(systems)])) {
@@ -168,10 +169,10 @@ export function resolveSettingsV2(layers = {}, capabilities = {}, system = 'gba'
       inactiveErrors.push({scope: 'user', system: id, field: error.field, code: 'invalid'})
     }
   }
-  report.requested.menuAudio = report.actual.menuAudio = menuAudio
-  report.source.menuAudio = Object.hasOwn(user, 'menuAudio') ? 'user' : 'built-in'
-  report.requested.theme = report.actual.theme = theme
-  report.source.theme = Object.hasOwn(user, 'theme') ? 'user' : 'built-in'
+  for (const [key, value] of Object.entries({menuAudio, menuMusic, theme})) {
+    report.requested[key] = report.actual[key] = value
+    report.source[key] = Object.hasOwn(user, key) ? 'user' : 'built-in'
+  }
   return {...report, inactiveErrors}
 }
 
@@ -240,7 +241,7 @@ export function editSettingsV2(layers, {system = 'gba', scope, changes}) {
   const {shared} = userParts(user)
   const next = structuredClone(layers[file] ?? {})
   const inherited = scope === 'game' ? resolveSettingsV2({user}, {}, system).requested :
-    {...defaults, menuAudio: true, theme: 'amber', bindings: {...hostKeys, ...profile.bindings,
+    {...defaults, menuAudio: true, menuMusic: true, theme: 'amber', bindings: {...hostKeys, ...profile.bindings,
       ...(scope === 'user' ? shared.bindings : {})}}
   function put(target, field, value, base) {
     if (value === undefined || value === base) delete target[field]
@@ -267,7 +268,7 @@ export function editSettingsV2(layers, {system = 'gba', scope, changes}) {
         if (!Object.keys(next.systems).length) delete next.systems
       }
     } else {
-      if (scope === 'shared' || !(Object.hasOwn(checks, field) || (scope === 'user' && ['menuAudio','theme'].includes(field))))
+      if (scope === 'shared' || !(Object.hasOwn(checks, field) || (scope === 'user' && ['menuAudio','menuMusic','theme'].includes(field))))
         invalid(field, scope)
       put(next, field, value, inherited[field])
     }
