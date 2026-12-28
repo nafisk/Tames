@@ -1,6 +1,6 @@
 import {spawn} from 'node:child_process'
 import {once} from 'node:events'
-import {mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync} from 'node:fs'
+import {writeFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {createInterface} from 'node:readline'
@@ -59,4 +59,17 @@ export function storageFixture(t) {
     return handle
   }
   return {root, dir, env, writer, snapshot: () => snapshot(dir)}
+}
+
+export function saveFault(t, root) {
+  const options = '--import=' + new URL('./save-fault.mjs', import.meta.url)
+  for (const [name, value] of Object.entries({NODE_OPTIONS: options, TAMES_HOME: root})) {
+    const previous = process.env[name]
+    process.env[name] = value
+    t.after(() => {
+      if (previous === undefined) delete process.env[name]
+      else process.env[name] = previous
+    })
+  }
+  return mode => writeFileSync(join(root,'test-save-fault'),mode,{flag:'wx'})
 }

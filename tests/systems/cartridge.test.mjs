@@ -280,7 +280,7 @@ test('pre-boot readback failure cannot start a trial or touch a live owner', t =
   } finally { active.close() }
 })
 
-// Drive the shipping IPC runner, compare it with a separate uninterrupted
+// Drive the historical IPC runner, compare it with a separate uninterrupted
 // mGBA instance and check the bytes written by the checkpoint worker.
 for (const {id,type,size} of cartridges) test(id+' · detached and uninterrupted runs agree at 1× and 4×',async t=>{
   const rom=cartridgeRom(id)
