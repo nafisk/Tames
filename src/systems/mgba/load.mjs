@@ -8,7 +8,8 @@ import {adapterFor} from '../adapter.mjs'
 import {gba} from '../profile.mjs'
 import {loadedBuild, openGba} from './mgba.mjs'
 import {loadedCandidateBuild, openCandidateGba} from './candidate.mjs'
-import {gbBridgeHash, verifyGbBuild} from './compat.mjs'
+import {loadedGbBuild} from './gb.mjs'
+import {gbBridgeHash} from './compat.mjs'
 
 const nativeDir = resolve(fileURLToPath(new URL('../../../.native', import.meta.url)))
 const legacyDir = join(nativeDir, 'legacy')
@@ -43,6 +44,19 @@ const candidateSymbols = {
   gba_seed_cartridge:{arguments:['int32','buffer','uint32','buffer','uint32'],return:'int32'},
   gba_step:{arguments:['uint32','buffer','uint32','buffer','uint32'],return:'int32'}
 }
+
+const status = {arguments:[],return:'int32'}
+const ratio = {arguments:[],return:'double'}
+export const gbSymbols = Object.freeze({
+  gb_build:bufferLen,
+  gb_open:{arguments:['buffer','uint32','int32'],return:'int32'},
+  gb_close:{arguments:[],return:'void'},
+  gb_model:status, gb_width:size, gb_height:size, gb_aspect:ratio, gb_fps:ratio, gb_sample_rate:ratio,
+  gb_step:{arguments:['uint32','buffer','uint32','buffer','uint32'],return:'int32'},
+  gb_frame_status:status, gb_reset:status, gb_reset_audio:status,
+  gb_state_size:size, gb_save:bufferLen, gb_read_frame:bufferLen,
+  gb_restore:{arguments:['buffer','uint32','buffer','uint32'],return:'int32'}
+})
 
 function nativeBuild(path) {
   const {functions, lib} = dlopen(path, {gba_build:bufferLen, sound_device_changed:size})
@@ -105,13 +119,9 @@ export function probeStagedCandidateBuild(name) {
 export function probeStagedGbBuild(name) {
   const file = stagedBridge(name, {bridge: 'gb-bridge.dylib'})
   if (checksum(readFileSync(file)) !== gbBridgeHash) throw Error('Unexpected GB bridge fingerprint.')
-  const {functions, lib} = dlopen(file, {gb_build:bufferLen})
-  try {
-    const bytes = Buffer.alloc(1024)
-    const n = functions.gb_build(bytes, bytes.length)
-    if (n < 1 || n >= bytes.length) throw Error('Invalid GB build report.')
-    return verifyGbBuild(JSON.parse(bytes.toString('utf8', 0, n)))
-  } finally { lib.close() }
+  const {functions, lib} = dlopen(file, gbSymbols)
+  try { return loadedGbBuild(functions) }
+  finally { lib.close() }
 }
 
 // ABI 3 lives only in the explicitly built regression fixture.
