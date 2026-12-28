@@ -111,7 +111,11 @@ test('a lost parent channel stops the real-time runner and releases ownership', 
   const client = await play(t, dir, {scripted: false})
   await presentToMemory(client)
   await assert.rejects(client.request('advance'), {type: 'failure'})
-  await delay(150)
+  const deadline = performance.now() + 2000
+  while ((await client.request('status')).status.frameNumber === 0) {
+    assert.ok(performance.now() < deadline, 'Real-time runner did not advance')
+    await delay(10)
+  }
   const paused = await client.request('event', {type: 'menu'})
   assert.ok(paused.status.frameNumber > 0)
   await delay(50)
