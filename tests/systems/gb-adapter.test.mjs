@@ -230,6 +230,8 @@ static uint32_t dst[160 * 144];
 static int16_t pcm[8], raw[] = {9, 8, 7, 6, 5, 4, 3, 2};
 int tames_gb_model(void) { return model; }
 int tames_gb_models(void) { return 1; }
+int tames_gb_clock_init(void) { return 0; }
+int tames_gb_clock(uint8_t *b, unsigned n, int mode) { (void)b; (void)n; (void)mode; return 0; }
 int tames_gb_reset_audio(int hardware) { return hardware ? 0 : prefix; }
 enum { BANK = 8192, GUARD = 8, RTC = 48 };
 static uint8_t area[GUARD + BANK + RTC + GUARD], bytes[BANK];

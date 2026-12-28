@@ -1,6 +1,7 @@
 import {isAbsolute, join} from 'node:path'
+import {decodeGbClock} from '../../systems/mgba/gb-clock.mjs'
 import {checkPrivateDirectory, readPrivate} from '../files.mjs'
-import {checkGame, checkId, checkRef, expect, fields, filenames, hash, limits, manifestCodec, manifestPart,
+import {checkGame, checkId, checkRef, checksum, expect, fields, filenames, hash, limits, manifestCodec, manifestPart,
   number, recordCodec, text} from '../../contracts/records.mjs'
 
 export function emptyIndex(game) {
@@ -144,5 +145,11 @@ export function readGenerationPart(dir, id, part, manifest) {
   for (const path of [dir, join(dir, 'generations'), folder]) checkPrivateDirectory(path)
   if (part === 'manifest') return readPrivate(join(folder, 'manifest.json'), limits.manifest)
   expect(manifest?.id === id, 'generation identity')
-  return readPrivate(join(folder, filenames[part]), manifestPart(manifest, part).stored)
+  const meta = manifestPart(manifest, part)
+  const bytes = readPrivate(join(folder, filenames[part]), meta.stored)
+  if (part === 'clock' && manifest.game.system !== 'gba') {
+    expect(checksum(bytes) === meta.hash, 'clock checksum')
+    decodeGbClock(manifest.game.system, bytes)
+  }
+  return bytes
 }

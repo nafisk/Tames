@@ -206,13 +206,14 @@ export const gbSettings = Object.freeze({
     '-Wl,-exported_symbol,_gb_*']),
   frameworks: candidateFrameworks,
   models: Object.freeze({gb: 'DMG', gbc: 'CGB'}),
-  borders: false, bios: 'internal', state: 'gb-v3-raw', sampleRate: 131072, ram: 'mapped-banks-v1'
+  borders: false, bios: 'internal', state: 'gb-v3-raw', sampleRate: 131072, ram: 'mapped-banks-v1',
+  clock: 'M3C1:model:edge:sub-ms-u16le:civil-ms-u64le:live:latched'
 })
 
-export const gbInputs = 'b07d45a3f6d5a8e48060c5d2d3ac567e439eb9a3d3226d4242d0a4054f187f97'
+export const gbInputs = '9760e807b0739bb39852d089db94adceb467d27589558d575caa5935fb71dd6f'
 export const gbBuild = Object.freeze({
-  adapter: 'mgba-gb', revision: expectedBuild.revision, abi: 3, serialization: 3,
-  patch: 'd7c5e4e2571e31cbacd074ad71f538f4b7a338682ca2d419fe1c0254da8f8c68',
+  adapter: 'mgba-gb', revision: expectedBuild.revision, abi: 4, serialization: 3,
+  patch: 'bc908ce1b5c36a692c86824d88a283ccea774b6bfa0b968adb6fc8650fadb482',
   options: checksum(JSON.stringify(gbSettings))
 })
 
@@ -265,7 +266,7 @@ int tames_gb_map(uint8_t** ram, size_t* size) {
     if (!core || deferredSetup || core->platform(core) != mPLATFORM_GB) return -1;
     const struct GB* gb = core->board;
     const struct GBMemory* memory = &gb->memory;
-    if (gb->gbx.romSize || gb->sramVf || memory->mbcType == GB_MBC3_RTC) return -1;
+    if (gb->gbx.romSize || gb->sramVf) return -1;
     if (gb->sramSize) {
         if (!memory->sram || gb->sramSize % GB_SIZE_EXTERNAL_RAM ||
             (size_t) memory->sramCurrentBank >= gb->sramSize / GB_SIZE_EXTERNAL_RAM ||
@@ -274,6 +275,110 @@ int tames_gb_map(uint8_t** ram, size_t* size) {
     *ram = memory->sram;
     *size = gb->sramSize;
     return memory->mbcType;
+}
+
+#include <mgba/internal/sm83/sm83.h>
+
+static GBMemoryBankControllerWrite originalMbc3;
+static uint8_t liveRtc[5];
+static uint16_t subMs;
+static uint64_t civilMs;
+
+static bool validRtc(const uint8_t *r) {
+    return r[0] < 60 && r[1] < 60 && r[2] < 24 && !(r[4] & 0x3e);
+}
+
+static void clockMbc3(struct GB *gb, uint16_t address, uint8_t value) {
+    struct GBMemory *m = &gb->memory;
+    if (address >= 0x6000 && address < 0x8000) {
+        if (!m->rtcLatched && value == 1) memcpy(m->rtcRegs, liveRtc, 5);
+        m->rtcLatched = value != 0;
+    } else if (address >= 0xa000 && address < 0xc000) {
+        // Only the redirected register write below can reach this with RAM enabled.
+        if (!m->directSramAccess && m->sramAccess && m->activeRtcReg < 5) {
+            static const uint8_t mask[5] = {63, 63, 31, 255, 0xc1};
+            liveRtc[m->activeRtcReg] = value & mask[m->activeRtcReg];
+            if (!m->activeRtcReg) subMs = 0;
+        }
+    } else {
+        originalMbc3(gb, address, value);
+    }
+}
+
+static void clockStore8(struct SM83Core *cpu, uint16_t address, int8_t value) {
+    struct GBMemory *m = &((struct GB *)cpu->master)->memory;
+    if (address >= 0xa000 && address < 0xc000 && m->rtcAccess) {
+        // Route through mbcWrite after GBStore8's DMA checks. Ordinary reads
+        // still see m->rtcRegs. Direct SRAM writes never touch the live bank.
+        m->rtcAccess = m->directSramAccess = false;
+        GBStore8(cpu, address, value);
+        m->rtcAccess = m->directSramAccess = true;
+    } else {
+        GBStore8(cpu, address, value);
+    }
+}
+
+// Invoke once after deferred setup and again after each hardware reset.
+int tames_gb_clock_init(void) {
+    struct GB *gb = core->board;
+    struct GBMemory *m = &gb->memory;
+    if (m->mbcType != GB_MBC3_RTC) return 0;
+    if (!m->directSramAccess || !m->mbcWrite || m->mbcWrite == clockMbc3 ||
+        (gb->cpu->memory.store8 != GBStore8 && gb->cpu->memory.store8 != clockStore8)) return -1;
+    originalMbc3 = m->mbcWrite;
+    m->mbcWrite = clockMbc3;
+    gb->cpu->memory.store8 = clockStore8;
+    memset(liveRtc, 0, 5);
+    memset(m->rtcRegs, 0, 5);
+    m->rtcLatched = true; // require a zero before the first rising edge
+    m->rtcLastLatch = 0;
+    subMs = civilMs = 0;
+    return 1;
+}
+
+// Modes 0, 1 and 2 read, seed and advance respectively. The JS clock owns
+// all elapsed-time arithmetic. The native core handles cartridge bus writes.
+int tames_gb_clock(uint8_t *b, unsigned len, int mode) {
+    struct GB *gb = core->board;
+    struct GBMemory *m = &gb->memory;
+    if (!b || len != 26) return -1;
+    if (m->mbcType != GB_MBC3_RTC) return mode ? -1 : 0;
+    if (m->mbcWrite != clockMbc3 || gb->cpu->memory.store8 != clockStore8 ||
+        m->activeRtcReg > 4 || m->rtcLastLatch != 0) return -1;
+    if (!mode) {
+        if (!validRtc(liveRtc) || !validRtc(m->rtcRegs)) return -1;
+        memcpy(b, "M3C1", 4);
+        b[4] = gb->model;
+        b[5] = m->rtcLatched;
+        memcpy(b + 6, &subMs, 2);
+        memcpy(b + 8, &civilMs, 8);
+        memcpy(b + 16, liveRtc, 5);
+        memcpy(b + 21, m->rtcRegs, 5);
+        return 1;
+    }
+    uint16_t phase;
+    uint64_t stamp;
+    memcpy(&phase, b + 6, 2);
+    memcpy(&stamp, b + 8, 8);
+    if (memcmp(b, "M3C1", 4) || b[4] != gb->model || b[5] > 1 || phase >= 1000 ||
+        stamp > 8640000000000000ULL || !validRtc(b + 16) || !validRtc(b + 21)) return -1;
+    if (mode == 2 && (stamp <= civilMs || b[5] != m->rtcLatched ||
+        memcmp(b + 21, m->rtcRegs, 5) || ((b[20] ^ liveRtc[4]) & 0x40) ||
+        ((liveRtc[4] & 0x40) && (phase != subMs || memcmp(b + 16, liveRtc, 5))))) return -1;
+    subMs = phase;
+    civilMs = stamp;
+    memcpy(liveRtc, b + 16, 5);
+    memcpy(m->rtcRegs, b + 21, 5);
+    m->rtcLatched = b[5];
+    return 1;
+}
+
+// The state must contain the same held latch as the separately seeded clock.
+static bool clockStateMatches(const struct GB *gb, const struct GBSerializedState *state) {
+    const GBSerializedMemoryFlags flags = state->memory.flags;
+    return gb->memory.mbcType != GB_MBC3_RTC ||
+        (!state->memory.rtc.lastLatch && gb->memory.rtcLatched == GBSerializedMemoryFlagsGetRtcLatched(flags) &&
+         !memcmp(gb->memory.rtcRegs, state->memory.rtcRegs, 5));
 }
 
 // Keep battery banks and civil time outside the fixed-size machine state.
@@ -293,7 +398,8 @@ int tames_gb_state(void* bytes, unsigned len, int restore) {
          state->memory.mbc1.multicartStride != gb->memory.mbcState.mbc1.multicartStride)) return 0;
     const unsigned bank = state->memory.sramCurrentBank;
     if (gb->sramSize ? bank >= gb->sramSize / GB_SIZE_EXTERNAL_RAM : bank != 0) return 0;
-    return core->loadState(core, bytes) && gb->memory.sramCurrentBank == (int) bank;
+    return clockStateMatches(gb, state) && core->loadState(core, bytes) &&
+           gb->memory.sramCurrentBank == (int) bank;
 }
 
 int tames_gb_models(void) {
@@ -312,5 +418,5 @@ export function verifyGbBuild(build) {
 
 // Independent of the writable cache receipt. Recheck both on this toolchain
 // when changing a native input, compiler, linker or SDK.
-export const gbArchiveHash = 'f91d2193fcafc8ef8f9d737151b1193ab8ca222bf015b4375804a0ca807abd2a'
-export const gbBridgeHash = '5bc54e58711ed9bf9ce5582b37c285c2d53f95280356500cecee6e69dd39a212'
+export const gbArchiveHash = 'f156baac59c8c6dab68a160df930f43cb1043f20ec3a280a8b6be0a4af98160f'
+export const gbBridgeHash = '524cdb8b6acfdae08786676587fe3c6e9791343efa18c48fc39860c71908b48c'

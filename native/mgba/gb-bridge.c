@@ -17,6 +17,8 @@ extern int tames_gb_models(void);
 extern int tames_gb_model(void);
 extern int tames_gb_reset_audio(int hardware);
 extern int tames_gb_map(uint8_t **ram, size_t *size);
+extern int tames_gb_clock_init(void);
+extern int tames_gb_clock(uint8_t *, unsigned, int);
 extern int tames_gb_state(void *bytes, unsigned len, int restore);
 
 enum { DMG = 0, CGB = 0x80, WIDTH = 160, HEIGHT = 144, STATE_BYTES = 0x11800 };
@@ -238,6 +240,16 @@ static bool ready(int hardware) {
     return !session.error && accept_av(&av) && mapped() && reset_audio(hardware);
 }
 
+int gb_get_clock(uint8_t *dst, unsigned len) {
+    if (!mapped()) return -1;
+    return tames_gb_clock(dst, len, 0);
+}
+
+int gb_set_clock(uint8_t *src, unsigned len) {
+    if (!mapped()) return -1;
+    return tames_gb_clock(src, len, session.cold ? 1 : 2);
+}
+
 static void release(void) {
     if (session.loaded) retro_unload_game();
     retro_deinit();
@@ -274,16 +286,26 @@ int gb_open(const uint8_t *rom, unsigned length, int model) {
         release();
         return -error;
     }
+    if (tames_gb_clock_init() != (rom[0x147] == 0x0f || rom[0x147] == 0x10)) {
+        release();
+        return -CLOCK;
+    }
     session.cold = true;
     return 1;
 }
 
 int gb_reset(void) {
-    if (!session.loaded || session.error) return 0;
+    if (!session.loaded || session.error || session.in_step) return 0;
+    uint8_t saved[26];
+    int present = gb_get_clock(saved, sizeof saved);
+    if (present < 0) return fail(CLOCK);
     session.cold = false;
     session.picture = session.keys = 0;
     retro_reset();
-    return ready(1);
+    if (!ready(1)) return 0;
+    if (tames_gb_clock_init() != present ||
+        (present && tames_gb_clock(saved, sizeof saved, 1) != 1)) return fail(CLOCK);
+    return 1;
 }
 
 int gb_step(unsigned buttons, uint32_t *out, unsigned out_bytes, int16_t *samples, unsigned sample_bytes) {

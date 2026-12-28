@@ -1,6 +1,6 @@
 import {inspectGbCartridge} from '../gb-profile.mjs'
 
-// The pinned GBMemoryBankControllerType distinguishes MBC5 rumble.
+// The pinned GBMemoryBankControllerType distinguishes MBC3 timers and MBC5 rumble.
 const nativeCode = {none: 0, mbc1: 1, mbc3: 3, mbc5: 5}
 
 function mismatch() {
@@ -9,9 +9,9 @@ function mismatch() {
 
 export function gbMemory(rom, system) {
   const {type, controller, ramBytes, ramBanks, battery, rtc} = inspectGbCartridge(rom, system)
-  if (rtc) throw Object.assign(Error('A verified GB cartridge clock is required.'), {code: 'ECLOCK'})
-  const code = type >= 0x1c ? 0x105 : nativeCode[controller]
+  const code = rtc ? 0x103 : type >= 0x1c ? 0x105 : nativeCode[controller]
   const kind = ramBytes ? controller : 'none'
+  const cartridge = rtc ? (ramBytes ? 'mbc3-rtc' : 'mbc3-rtc-only') : kind
 
   function verify(core) {
     if (core.gb_ram_controller() !== code || core.gb_ram_size() !== ramBytes) throw mismatch()
@@ -27,15 +27,15 @@ export function gbMemory(rom, system) {
     return bytes
   }
   function seed(core, bytes) {
-    if (!battery || !(bytes instanceof Uint8Array) || bytes.buffer instanceof SharedArrayBuffer ||
+    if (!battery || !ramBytes || !(bytes instanceof Uint8Array) || bytes.buffer instanceof SharedArrayBuffer ||
         bytes.length !== ramBytes || bytes.byteLength !== ramBytes) throw mismatch()
     verify(core)
     if (core.gb_write_ram(code, Buffer.from(bytes), ramBytes) !== 1) throw mismatch()
     return read(core, bytes)
   }
-  function check({cartridge, payloads}) {
-    if (cartridge !== kind || (payloads.battery?.length ?? 0) !== (battery ? ramBytes : 0))
+  function check({cartridge: saved, payloads}) {
+    if (saved !== cartridge || (payloads.battery?.length ?? 0) !== (battery ? ramBytes : 0))
       throw mismatch()
   }
-  return {kind, code, ramBytes, ramBanks, battery, verify, read, seed, check}
+  return {kind, cartridge, code, ramBytes, ramBanks, battery: battery && ramBytes > 0, rtc, verify, read, seed, check}
 }

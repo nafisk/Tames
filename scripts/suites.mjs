@@ -45,6 +45,7 @@ const serial = [
   'tests/ui/console-menu.test.mjs'
 ]
 const parallel = [
+  'tests/systems/gb-clock.test.mjs',
   'tests/systems/gb-memory.test.mjs',
   'tests/systems/gb-adapter.test.mjs',
   'tests/systems/gb-identity.test.mjs',
