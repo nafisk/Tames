@@ -1,4 +1,5 @@
 import {freshRoot, home} from '../data/root.mjs'
+import {openSettingsV2} from '../data/settings-writer.mjs'
 import {openWriter} from '../data/upgrade/replay.mjs'
 import {inspectAudio} from './probe.mjs'
 import {openMeasuredTerminal} from '../terminal/session.mjs'
@@ -44,6 +45,13 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
   let owner,game,play,pane,page,interrupted,question,closing=false,focused=true,checking=true,returningHome=false
   let failed=explicit && !!initial.error,timer,padTimer,fatal,queue=Promise.resolve()
   let waitingForPane,lastHold,feedback
+  let theme = 'amber'
+  if (pages.systems && initial.screen !== 'ready') {
+    try {
+      const report = openSettingsV2({root}).review()
+      if (!report.needsChoice) theme = report.actual.theme
+    } catch { /* Settings owns recovery. Leave the default menu readable. */ }
+  }
   let focus=inputFocus({owner:'menu',resolve:()=>undefined})
   let pictureSequence = 0
   async function presentPosition({session, branch, frame, frameNumber}) {
@@ -84,7 +92,9 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     if (closing || checking || !pane || !focus.status().focused || waitingForPane && !focus.status().tiny) return
     if (!page && !focus.status().tiny) return
     const current=page
-    const model={...current?.model,playing:!!play,canDetach:focus.canDetach() && !returningHome}
+    // Only an accepted setting follows the player out of Appearance.
+    theme = current?.report?.actual?.theme ?? play?.settings?.actual?.theme ?? theme
+    const model={theme,...current?.model,playing:!!play,canDetach:focus.canDetach() && !returningHome}
     if (!model.items) model.items=[]
     if (current && pages.shortcuts) model.shortcuts ??= pages.shortcuts(current.screen, model)
     if ((pane.protocol==='blocks' || request.flags?.video==='blocks') && model.aside?.art) model.aside=undefined

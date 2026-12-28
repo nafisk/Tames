@@ -1,5 +1,5 @@
 import {ImageRenderable, NativeImagePool} from '@opentui/core'
-import {palette} from '../../ui/layouts/layout.mjs'
+import {palette as amber} from '../../ui/layouts/layout.mjs'
 import {rasterPlan} from '../raster.mjs'
 import {imageBudget, imageBytes} from '../video.mjs'
 
@@ -109,6 +109,7 @@ export function illustrations(renderer) {
     current = []
   }
   async function place(page, pane, frame) {
+    const palette = page.palette ?? amber
     const art = Object.entries(page.art ?? {})
     const budget = imageBudget(pane)
     if ((art.length || page.labels) && (!budget || budget.available <= 0)) return false
@@ -129,7 +130,7 @@ export function illustrations(renderer) {
       }
       bytes += imageBytes(protocol,size.width,size.height)
       if (bytes > budget.available) return false
-      entries.push({image,size,bounds:{left,top,width,height},content:JSON.stringify(['label',runs,size])})
+      entries.push({image,size,bounds:{left,top,width,height},content:JSON.stringify(['label',palette.base,runs,size])})
     }
     const slots = page.artSlots ?? art.length
     const share = slots ? (budget.available-bytes)/slots : 0
@@ -138,7 +139,7 @@ export function illustrations(renderer) {
       : art
     for (const [id, area] of ordered) {
       const key = area.image ?? id
-      const image = key === 'frame' ? frame : catalog.homeArt[key]
+      const image = key === 'frame' ? frame : catalog.menuArt(key,palette)
       if (!image) return false
       const box = imageBox(image, area, pane, area.card || page.labels ? share : Infinity)
       if (!box) return false
@@ -166,7 +167,7 @@ export function illustrations(renderer) {
           height:Math.round(bounds.height * pane.pixels.height / pane.rows)}
         bytes += imageBytes(protocol, size.width, size.height)
         if (bytes > budget.available) break
-        const image = catalog.homeLine(page.lines[row], size, footer)
+        const image = catalog.homeLine(page.lines[row], size, footer, palette === amber ? undefined : palette)
         if (!image) break
         labels.push({image, size, bounds, content:JSON.stringify([image.id, size, protocol])})
       }

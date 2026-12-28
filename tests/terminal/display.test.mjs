@@ -15,6 +15,14 @@ import {playSession} from '../../src/app/routes.mjs'
 import {videoCounters} from '../../src/contracts/metrics.mjs'
 import {pictures} from '../../src/terminal/view/picture.mjs'
 import {illustrations} from '../../src/terminal/view/illustrations.mjs'
+import {screenRows} from '../../src/terminal/view/view.mjs'
+import {themes} from '../../src/contracts/themes.mjs'
+import {layout,menuPage,screenText} from '../../src/ui/layouts/layout.mjs'
+import {homeMenu,homeShortcuts} from '../../src/ui/screens/home.mjs'
+import {consoleMenu} from '../../src/ui/screens/console.mjs'
+import {libraryV2} from '../../src/ui/screens/library.mjs'
+import {candidatePauseMenu} from '../../src/ui/screens/pause.mjs'
+import {candidateSlotsMenu} from '../../src/ui/screens/slots.mjs'
 import {resolveSettings} from '../../src/data/settings.mjs'
 import {previewSettings} from '../../src/app/preferences.mjs'
 
@@ -339,6 +347,71 @@ test('Sharp and Settings agree at integer and fractional sizes for each native g
   }
   assert.throws(()=>pictureSize(800,576,'Fit',{width:160}))
   assert.throws(()=>gameCells(new Uint32Array(240*160)))
+})
+
+test('gallery palettes repaint text, zoomed menus and warnings without tinting saves or gameplay', async t => {
+  const {view,renderer,image} = await fixture(t)
+  const pane = {columns:209,rows:56,pixels:rex,protocol:'kitty',capacity:8323072}
+  const menu = screenRows(renderer), art = illustrations(renderer)
+  const colors = [0xff0e171e,0xffffc269,0xff86ebca,0xff112233]
+  const pixels = Uint32Array.from({length:240*160},(_,i)=>colors[i%4])
+  const frame = {width:240,height:160,pixels:pixels.slice(),id:'preview',capturedAt:0}
+  const library = libraryV2({system:'gba',query:()=>({rows:[{key:'lake',label:'Lake'}],
+    sort:'last-played',index:0,scroll:0}),read:()=>({action:'Resume',ref:{},frame})})
+  await library.ready
+  const saves = await candidateSlotsMenu({support:{enabled:true},slots:()=>({
+    status:'ready',stamp:'ok',revision:1,slots:[1,2,3,4].map(number=>({number})),
+    autosaves:[{...frame,number:'auto',ref:{hash:'preview'},frame:new Uint8Array(pixels.buffer)}]
+  })})
+  const models = [homeMenu({art:true},homeShortcuts).model,
+    consoleMenu({pane,profiles:new Map([['gba',{count:1}]])}).model,library.model,
+    candidatePauseMenu({title:'Lake',warning:'Save failed'}).model,saves.model]
+  library.close()
+  for (const [theme, values] of Object.entries(themes)) {
+    for (const model of models) {
+      art.clear()
+      const page = layout({...model,theme},{columns:80,rows:24,protocol:'blocks'})
+      assert.ok(page.accepts)
+      assert.equal(screenText(page,false),layout({...model,color:false},{columns:80,rows:24}).plain.join('\n'))
+      menu.draw(page,true)
+      await view.renderOnce()
+      const lines = view.captureSpans().lines
+      const base = (values.base ?? '#0e171e').toLowerCase()
+      const active = (values.active ?? '#ffc269').toLowerCase()
+      assert.equal(rgbToHex(lines[0].spans[0].bg),base)
+      const focus = lines[page.selectedRow].spans.find(span=>span.text.includes('▸'))
+      assert.ok(focus,model.title)
+      if (rgbToHex(focus.bg) === base) assert.equal(rgbToHex(focus.fg),active)
+      else {
+        assert.equal(rgbToHex(focus.bg),theme === 'amber' ? '#ffbf6b' : active)
+        assert.equal(rgbToHex(focus.fg),base)
+      }
+      if (model.warning) {
+        const error = lines.flatMap(line=>line.spans).find(span=>span.text.includes('Save failed'))
+        assert.equal(rgbToHex(error.fg),(values.error ?? '#ff9f80').toLowerCase())
+      }
+      const zoom = menuPage({...model,theme},pane)
+      assert.ok(zoom.lettering || zoom.labels?.length)
+      assert.ok(await art.place(zoom,pane,model.aside?.frame))
+      await view.renderOnce()
+      art.finish(true)
+      const images = renderer.root.getChildren().filter(node=>node instanceof ImageRenderable)
+      if (zoom.art?.frame) {
+        const preview = images.find(node=>node.height>4)
+        verifyNearest(preview.image.raw(),pixels,240,160)
+      } else {
+        const {data} = images[0].image.raw()
+        assert.ok(Buffer.from(data).includes(Buffer.from(base.slice(1)+'ff','hex')),model.title)
+      }
+    }
+    art.clear()
+    menu.clear()
+    const game = display(renderer,frame)
+    game.draw({layout:'Fit',video:'Fast'},1,false,true)
+    await view.renderOnce()
+    verifyNearest(image().raw(),pixels,240,160)
+    game.remove()
+  }
 })
 
 test('two previews without IDs can share bounds but never stale colors', async t => {

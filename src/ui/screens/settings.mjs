@@ -1,6 +1,7 @@
 import {bindings} from '../controls/bindings.mjs'
 import {controls, controlMap} from '../controls/controls.mjs'
 import {menu} from '../menu.mjs'
+import {themes} from '../../contracts/themes.mjs'
 
 const fields = {
   layout: 'Screen size',
@@ -120,7 +121,10 @@ export async function settingsMenu({playing, frame, access, previewFor, legacy, 
       const value = project ? report.requested[id] : preview.actual[id]
       items.push({id, label, groupBreak:groupStarts.has(id), ...formatField(id, value)})
     }
-    items.push({id:'controls', label:'Controls', groupBreak:true, action:'↵'})
+    const theme = report.actual.theme ?? 'amber'
+    if (project) items.push({id:'appearance', label:scope === 'game' ? 'Appearance · All games' : 'Appearance',
+      groupBreak:true, action:themes[theme].name + ' ↵'})
+    items.push({id:'controls', label:'Controls', groupBreak:!project, action:'↵'})
     if (!project) items.push({id:'setup', label:'Check setup', action:'↵'})
     if (!project) items.push({id:'reload', label:'Reload settings'})
     for (const name of new Set(report.errors.map(error => error.scope)))
@@ -136,11 +140,12 @@ export async function settingsMenu({playing, frame, access, previewFor, legacy, 
     // Ordinary edits leave the menu, scroll position and row objects intact.
     if (stable && stable.items.length === items.length && items.every((item,i) => item.id === stable.items[i].id)) {
       for (const [i,item] of items.entries()) Object.assign(stable.items[i],item)
-      Object.assign(stable.model, {warning:message, aside, kickerRight:scopeLabel(scope)})
+      Object.assign(stable.model, {warning:message, aside, kickerRight:scopeLabel(scope), theme})
       return Object.assign(stable.page, {scope, report, preview})
     }
     const model = {
       title: 'Settings',
+      theme,
       kickerRight: scopeLabel(scope),
       leftWidth: 46,
       fixedNote: true,
@@ -190,9 +195,34 @@ export async function settingsMenu({playing, frame, access, previewFor, legacy, 
     return controls(report, {scope, legacy, selected, warning, change:(command, id) => change(command, id, true)})
   }
 
+  function appearance(selected) {
+    const current = report.actual.theme ?? 'amber'
+    const items = Object.entries(themes).map(([id, {name}], index) => ({
+      id, label:index ? index + '  ' + name : 'Amber (default)', action:id === current ? 'Applied' : ''
+    }))
+    const preview = menu('appearance', {
+      title:'Appearance', kickerRight:'All games', items, playing,
+      selected:selected ?? items.findIndex(item => item.id === current),
+      footer:[{key:'↑ ↓',label:'Preview'}, {key:'Enter',label:'Apply'}, {key:'⌫',label:'Reset'}, {key:'Esc',label:'Cancel'}],
+      shortFooter:[{key:'Enter',label:'Apply'}, {key:'Esc',label:'Cancel'}]
+    }, {
+      decorate:item => ({theme:item.id}),
+      select:item => item.id === report.actual.theme && !report.temporaryOnly ? render('appearance')
+        : change({op:'edit', scope:'user', field:'theme', value:item.id}, 'appearance'),
+      shortcut({name}) {
+        if (name === 'backspace') return appearance(0)
+        if (/^[1-9]$/.test(name)) return appearance(Number(name))
+      }
+    })
+    const handle = preview.handle
+    preview.handle = command => command?.type === 'cancel' ? render('appearance') : handle(command)
+    return preview
+  }
+
   function adjust(field, direction) {
     if (field === 'scope') { scope = scope === 'user' ? 'game' : 'user'; return render(field) }
     if (field === 'controls') return showControls()
+    if (field === 'appearance') return appearance()
     if (field === 'setup') return {kind:'setup'}
     if (field === 'reload') return change({op:'reload'}, field)
     if (field.startsWith('reset-')) return resetDialog(report, field.slice(6), change, 'settings')

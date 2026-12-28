@@ -1,4 +1,5 @@
 import {StyledText, bold, bg, fg} from '@opentui/core'
+import {themes} from '../../contracts/themes.mjs'
 import {cellTools, clean} from './width.mjs'
 import {compactHome, homeLayout} from './home.mjs'
 import {consoleLayout} from './consoles.mjs'
@@ -6,9 +7,10 @@ import {confirmGameLayout} from './confirm-game.mjs'
 import {menuLayout} from './menu.mjs'
 import {pauseLayout} from './pause.mjs'
 
-export {cellTools}
+export {cellTools, amber as palette}
 
-export const palette = {
+const amber = {
+  base:        '#0e171e',
   title:       '#fff6e5',
   brandT:      '#ffc269',
   brandRest:   '#fff1cd',
@@ -32,6 +34,17 @@ export const palette = {
   inputText:   '#fff6e5',
   inputCursor: '#8fead2',
   inputMuted:  '#7c8d9c'
+}
+
+const palettes = new Map([['amber',amber]])
+for (const [id, {base, active, detail, white, muted, shade, deep, error}] of Object.entries(themes)) {
+  if (id === 'amber') continue
+  palettes.set(id, {
+    base, title:white, brandT:active, brandRest:white, tagMain:white, tagGold:active,
+    selected:active, text:white, quiet:muted, muted, rule:deep, hint:muted, keycap:white,
+    detail, error, barFill:active, barEmpty:shade, pillInk:base, pillBg:active, pillSub:base,
+    inputBg:base, inputText:white, inputCursor:detail, inputMuted:muted, shade, deep
+  })
 }
 
 export function layout(model, {columns, rows, widthMethod, protocol}) {
@@ -96,7 +109,8 @@ export function layout(model, {columns, rows, widthMethod, protocol}) {
 
   const tiny = columns < 12 || rows < 5
   function finish(fields) {
-    return {columns, rows, tiny, lines, plain:lines.map(row => row.map(run => run.text).join('')), ...fields}
+    return {columns, rows, tiny, lines, ...(model.theme && {palette:palettes.get(model.theme) ?? amber}),
+      plain:lines.map(row => row.map(run => run.text).join('')), ...fields}
   }
   if (tiny) {
     const showExit = model.playing && !model.failed && model.canDetach !== false
@@ -179,6 +193,7 @@ export function menuPage(model, dimensions) {
 
 export function screenText(page, color = true) {
   if (!color) return page.plain.join('\n')
+  const palette = page.palette ?? amber
   const chunks = []
   for (const [i, runs] of page.lines.entries()) {
     if (i) chunks.push(fg(palette.text)('\n'))
