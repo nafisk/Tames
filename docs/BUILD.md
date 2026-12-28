@@ -51,6 +51,22 @@ Use an Apple silicon Mac with the Xcode Command Line Tools, arm64 Node.js 26.13.
 
 The export lasts for this shell. In a new terminal, repeat the export from the checkout or run `./.native/bin/tames` there. For a permanent shortcut, add the absolute path to the checkout's `.native/bin` directory to your shell's PATH. Both `tames` and `termgba` run [the same player](../terminal.mjs) and share saves and session locks.
 
+## Install locally
+
+After the source build, run the following in the checkout.
+
+```sh
+npm run install:local
+export PATH="$HOME/.local/bin:$PATH"
+tames doctor
+```
+
+Keep that PATH entry in your shell profile if needed. Check `type -a tames` when switching from another install. The installer stages the player under `~/.local/opt/tames`, verifies Node, OpenTUI and the emulator and links `~/.local/bin/tames`. You can move the checkout after installation.
+
+On Apple silicon this downloads the official Node 26.13.0 archive into a temporary directory and checks its pinned SHA-256. For an offline install or `npm run test:local`, set `TAMES_NODE_ARCHIVE` to the absolute path of that archive and keep the npm cache from the source build. On Linux the copy uses your existing Node executable and still requires its system libraries.
+
+Build a newer checkout and run the same install command to upgrade. From a checkout, run `npm run rollback:local` to swap the current and previous builds or `npm run uninstall:local` to remove the managed builds and launcher. These commands leave games, settings and saves alone. Rolling back the player cannot downgrade a save format. [Back up the data first](PROGRESS.md#update-or-roll-back).
+
 ## Setup problems
 
 - **Git rejects `--revision`.** Use a Git version whose `git clone -h` lists that option. Check `command -v git` in the shell that runs the build.
