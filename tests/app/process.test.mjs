@@ -25,7 +25,20 @@ async function play(t, root, settings = {}, open = openRunner) {
 
 test('the controller loads without FFI and never imports the native adapter', () => {
   const check = spawnSync(process.execPath, ['--input-type=module', '-e',
-    "import '../../src/app/controller.mjs'"], {encoding: 'utf8', cwd: new URL('.', import.meta.url)})
+    `
+    import {registerHooks} from 'node:module'
+    import assert from 'node:assert/strict'
+    const seen = new Set()
+    registerHooks({resolve(specifier, context, next) {
+      const result = next(specifier, context)
+      seen.add(result.url)
+      return result
+    }})
+    await import('../../src/app/controller.mjs')
+    assert.ok(seen.has(new URL('../../src/app/controller.mjs',import.meta.url).href))
+    assert.ok(!seen.has('node:ffi'))
+    assert.ok(!seen.has(new URL('../../src/systems/mgba/load.mjs', import.meta.url).href))
+  `], {encoding: 'utf8', cwd: new URL('.', import.meta.url)})
   assert.equal(check.status, 0, check.stderr)
 })
 

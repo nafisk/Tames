@@ -1000,97 +1000,104 @@ test('v2 catalog rejects malformed values across every envelope, entry, proof an
   }, {registry})
 
   const before = f.snapshot()
-  const badEdits = [
-    data => { data.version = 1 },
-    data => { data.version = 3 },
-    data => { data.extra = true },
-    data => { data.nextOrder = 0 },
-    data => { data.cleared = 4 },
-    data => { data.cleared = -1 },
-    data => { data.lastPlayableSystem = '' },
-    data => { data.lastPlayableSystem = 'GBA' },
-    data => { data.lastPlayableSystem = '../gba' },
-    data => { data.lastPlayableSystem = 'library' },
-    data => { data.target = {key: 'gba/' + 'f'.repeat(64), order: 2} },
-    data => { data.entries[0].hidden = true },
-    data => { data.target = {key: keyA, order: 1} },
-    data => { data.target = {key: keyA, order: 3} },
-    data => { data.entries.push(structuredClone(data.entries[0])) },
-    data => { data.entries[0].game.digest = 'bad' },
-    data => { data.entries[1].path = null },
-    data => { data.entries[1].path = '../relative.gbc' },
-    data => { data.entries[0].title = '' },
-    data => { data.entries[0].title = 'bad\0title' },
-    data => { data.entries[0].favorite = 1 },
-    data => { data.entries[0].hidden = 'no' },
-    data => { data.entries[0].visibility = 0 },
-    data => { data.entries[0].visibility = 99 },
-    data => { data.entries[0].ordinal = 0 },
-    data => { data.entries[0].ordinal = 1.5 },
-    data => { data.entries[1].ordinal = 1 },
-    data => { data.entries[0].addedAt = -1 },
-    data => { data.entries[0].addedAt = 8640000000000001 },
-    data => { data.entries[0].addedAt = '2026-01-01' },
-    data => { data.entries[1].importId = data.entries[0].importId },
-    data => { data.entries[0].importId = '' },
-    data => { data.entries[0].importId = 'not-a-valid-op-id' },
-    data => { data.entries[0].importId = '0123456789ABCDEF0123456789ABCDEF' },
-    data => { data.entries[1].activity = {order: 2, playedAt: 100} },
-    data => { data.entries[1].activity = {order: 4, playedAt: 100} },
-    data => { data.entries[0].managedCopy.extra = 1 },
-    data => { data.entries[0].managedCopy.path = '/external/a.gba' },
-    data => { data.entries[0].path = '/external/a.gba' },
-    data => {
-      data.entries[0].path = '/external/a.gba'
-      data.entries[0].managedCopy.path = '/external/a.gba'
-    },
-    data => {
-      const bad = '/private/var/root/roms/gba/../gba/' + gameA.digest + '.gba'
-      data.entries[0].path = bad
-      data.entries[0].managedCopy.path = bad
-    },
-    data => {
-      const wrongExt = managedPath.slice(0, -4) + '.gbc'
-      data.entries[0].path = wrongExt
-      data.entries[0].managedCopy.path = wrongExt
-    },
-    data => { data.entries[0].managedCopy.owner = -1 },
-    data => { data.entries[0].managedCopy.owner = '501' },
-    data => { data.entries[0].managedCopy.owner = 0x100000000 },
-    data => { data.entries[0].managedCopy.device = 16777233 },
-    data => { data.entries[0].managedCopy.device = '01' },
-    data => { data.entries[0].managedCopy.device = '18446744073709551616' },
-    data => { data.entries[0].managedCopy.inode = '0' },
-    data => { data.entries[0].managedCopy.inode = 12345 },
-    data => { data.entries[0].managedCopy.inode = '0123' },
-    data => { data.entries[0].managedCopy.digest = 'f'.repeat(64) },
-    data => {
-      const gbcManaged = join(fs.realpathSync(f.dir), 'roms', 'gbc', gameB.digest + '.gbc')
+  const options = {registry, expectedRevision: base.revision}
+  assert.deepEqual(validateCatalogV2(structuredClone(base), options), base)
+  assert.deepEqual(await updateCatalogV2(f.dir, () => false, options), base)
+  const missing = 'gba/' + 'f'.repeat(64)
+  const gbcManaged = join(fs.realpathSync(f.dir), 'roms', 'gbc', gameB.digest + '.gbc')
+  const badEdits = {
+    'old version': data => data.version = 1,
+    'future version': data => data.version = 3,
+    'extra field': data => data.extra = true,
+    'zero next order': data => data.nextOrder = 0,
+    'cleared at next order': data => data.cleared = 4,
+    'negative cleared order': data => data.cleared = -1,
+    'empty system': data => data.lastPlayableSystem = '',
+    'uppercase system': data => data.lastPlayableSystem = 'GBA',
+    'system path traversal': data => data.lastPlayableSystem = '../gba',
+    'reserved system': data => data.lastPlayableSystem = 'library',
+    'missing target': data => data.target.key = missing,
+    'hidden target': data => data.entries[0].hidden = true,
+    'cleared target': data => data.cleared = 2,
+    'target activity mismatch': data => data.target.order = 3,
+    'duplicate game': data => data.entries.push(libraryEntryV2(gameB, '/other.gbc', 1, {ordinal: 3})),
+    'bad digest': data => data.entries[1].game.digest = 'bad',
+    'null path': data => data.entries[1].path = null,
+    'relative path': data => data.entries[1].path = '../relative.gbc',
+    'empty title': data => data.entries[0].title = '',
+    'NUL in title': data => data.entries[0].title = 'bad\0title',
+    'numeric favorite': data => data.entries[0].favorite = 1,
+    'string hidden': data => data.entries[1].hidden = 'no',
+    'zero visibility': data => data.entries[0].visibility = 0,
+    'future visibility': data => data.entries[0].visibility = 99,
+    'zero ordinal': data => data.entries[0].ordinal = 0,
+    'fractional ordinal': data => data.entries[0].ordinal = 1.5,
+    'duplicate ordinal': data => data.entries[1].ordinal = 1,
+    'negative timestamp': data => data.entries[0].addedAt = -1,
+    'timestamp overflow': data => data.entries[0].addedAt = 8640000000000001,
+    'string timestamp': data => data.entries[0].addedAt = '2026-01-01',
+    'duplicate import ID': data => data.entries[1].importId = data.entries[0].importId,
+    'empty import ID': data => data.entries[0].importId = '',
+    'malformed import ID': data => data.entries[0].importId = 'not-a-valid-op-id',
+    'uppercase import ID': data => data.entries[0].importId = '0123456789ABCDEF0123456789ABCDEF',
+    'duplicate activity order': data => data.entries[1].activity.order = 2,
+    'unreserved activity order': data => data.entries[1].activity.order = 4,
+    'extra proof field': data => data.entries[0].managedCopy.extra = 1,
+    'mismatched proof path': data => data.entries[0].managedCopy.path = '/other' + managedPath,
+    'mismatched entry path': data => data.entries[0].path = '/external/a.gba',
+    'external managed file': ({entries: [a]}) => a.path = a.managedCopy.path = '/external/a.gba',
+    'unnormalized managed path': ({entries: [a]}) =>
+      a.path = a.managedCopy.path = '/private/var/root/roms/gba/../gba/' + gameA.digest + '.gba',
+    'wrong managed extension': ({entries: [a]}) => a.path = a.managedCopy.path = managedPath.slice(0, -4) + '.gbc',
+    'negative owner': data => data.entries[0].managedCopy.owner = -1,
+    'string owner': data => data.entries[0].managedCopy.owner = '501',
+    'owner overflow': data => data.entries[0].managedCopy.owner = 0x100000000,
+    'numeric device': data => data.entries[0].managedCopy.device = 16777233,
+    'padded device': data => data.entries[0].managedCopy.device = '01',
+    'device overflow': data => data.entries[0].managedCopy.device = '18446744073709551616',
+    'zero inode': data => data.entries[0].managedCopy.inode = '0',
+    'numeric inode': data => data.entries[0].managedCopy.inode = 12345,
+    'padded inode': data => data.entries[0].managedCopy.inode = '0123',
+    'mismatched proof digest': data => data.entries[0].managedCopy.digest = 'f'.repeat(64),
+    'duplicate managed file identity': data => {
       data.entries[1].path = gbcManaged
       data.entries[1].managedCopy = {...proofA, path: gbcManaged, digest: gameB.digest}
     },
-    data => { data.views = {library: {sort: 'last-played', selectedKey: null, scroll: 0}} },
-    data => { data.views = {gba: {selected: keyA, scroll: 0}} },
-    data => { data.views = {gba: {sort: 'recent', selectedKey: keyA, scroll: 0}} },
-    data => { data.views = {gba: {sort: 'last-played', selectedKey: keyB, scroll: 0}} },
-    data => { data.views = {gba: {sort: 'last-played', selectedKey: 'gba/' + 'f'.repeat(64), scroll: 0}} },
-    data => { data.views = {gba: {sort: 'last-played', selectedKey: keyA, scroll: -1}} },
-    data => { data.views = {gba: {sort: 'last-played', selectedKey: keyA, scroll: 50001}} },
-    data => { data.entries[1].legacy = {checkpoint: '1'.repeat(64), battery: null, status: 'registered', revision: 1} },
-    data => { data.legacyPointer = {hash: '1'.repeat(64), disposition: 'resumed', demoDigest: '2'.repeat(64)} },
-    async () => {}
-  ]
-
-  for (const edit of badEdits) {
-    await assert.rejects(updateCatalogV2(f.dir, edit, {registry}))
+    'reserved view': data => data.views = {library: {...data.views.gba, selectedKey: null}},
+    'legacy view fields': data => data.views.gba = {selected: keyA, scroll: 0},
+    'unknown sort': data => data.views.gba.sort = 'recent',
+    'selection from another system': data => data.views.gba.selectedKey = keyB,
+    'missing selection': data => data.views.gba.selectedKey = missing,
+    'negative scroll': data => data.views.gba.scroll = -1,
+    'scroll overflow': data => data.views.gba.scroll = 50001,
+    'legacy entry on GBC': data =>
+      data.entries[1].legacy = {checkpoint: '1'.repeat(64), battery: null, status: 'registered', revision: 1},
+    'demo digest on resumed pointer': data =>
+      data.legacyPointer = {hash: '1'.repeat(64), disposition: 'resumed', demoDigest: '2'.repeat(64)}
   }
-  assert.deepEqual(f.snapshot(), before)
 
-  // Direct pure validator checks on revision and parent constraints.
-  assert.throws(() => validateCatalogV2({...base, revision: 0}), {code: 'ECATALOG'})
-  assert.throws(() => validateCatalogV2({...base, revision: 1, parent: 'a'.repeat(64)}), {code: 'ECATALOG'})
-  assert.throws(() => validateCatalogV2({...base, revision: 2, parent: null}), {code: 'ECATALOG'})
-  assert.throws(() => validateCatalogV2({...base, revision: 2, parent: 'A'.repeat(64)}), {code: 'ECATALOG'})
+  for (const [name, edit] of Object.entries(badEdits)) {
+    const invalid = structuredClone(base)
+    edit(invalid)
+    assert.throws(() => validateCatalogV2(invalid, options), {code: 'ECATALOG'}, name)
+    await assert.rejects(updateCatalogV2(f.dir, data => { Object.assign(data, invalid) }, options),
+      {code: 'ECATALOG'}, name)
+  }
+  await assert.rejects(updateCatalogV2(f.dir, async () => {}, options), TypeError)
+  assert.deepEqual(f.snapshot(), before)
+  paired(f.dir)
+  assert.deepEqual(peekCatalogV2(f.dir, options), base)
+
+  // The writer supplies revision and parent, so exercise these directly.
+  for (const [name, change] of Object.entries({
+    'zero revision': {revision: 0},
+    'parent on first revision': {parent: 'a'.repeat(64)},
+    'missing parent': {revision: 2, parent: null},
+    'uppercase parent': {revision: 2, parent: 'A'.repeat(64)}
+  })) {
+    const invalid = {...base, ...change}
+    assert.throws(() => validateCatalogV2(invalid, options), {code: 'ECATALOG'}, name)
+  }
 })
 
 test('persistent managed copy ownership proof distinguishes path, owner, device, inode, digest, legacy and external files', async t => {

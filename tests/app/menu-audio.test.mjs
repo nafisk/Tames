@@ -1,5 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
+import {setImmediate as nextTurn} from 'node:timers/promises'
 import {menuDevice, menuFeedback, menuStream, menuTiming, warmMenuAudio} from '../../src/app/menu-audio.mjs'
 import {loadCandidateAudio} from '../../src/systems/audio.mjs'
 import {runApplication} from '../../src/app/application.mjs'
@@ -9,10 +10,8 @@ import {menuBuildStatus} from '../../src/app/probe.mjs'
 import {openRunner} from '../fixtures/legacy-runner.mjs'
 import {homeMenu} from '../../src/ui/screens/home.mjs'
 import {consoleMenu} from '../../src/ui/screens/console.mjs'
-import {pauseMenu} from '../../src/ui/screens/pause.mjs'
-import {inputFocus} from '../../src/ui/controls/focus.mjs'
 import {resolveSettingsV2} from '../../src/data/settings.mjs'
-import {memoryPaint, presentToMemory} from '../fixtures/presentation.mjs'
+import {memoryPaint} from '../fixtures/presentation.mjs'
 import {keypadRom} from '../fixtures/keypad.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
 
@@ -102,12 +101,11 @@ test('the controller cues committed menu actions and drops no-ops and failed rou
   t.after(()=>closed.resolve({clean:true}))
   const failed = assert.rejects(run,/failed route/)
   const send = await input.promise
-  const painted = () => new Promise(resolve=>setImmediate(resolve))
   async function tap(name) {
     for (const eventType of ['press','release']) send({type:'key',key:{name,eventType}})
-    await painted()
+    await nextTurn()
   }
-  await painted()
+  await nextTurn()
   await tap('up')
   assert.deepEqual(events,[])
   await tap('down')
@@ -163,44 +161,73 @@ test('text, disabled sound, mute, zero, blur and return to play stay silent', as
 
 test('a delayed menu device cannot delay Pause navigation or advance the cartridge', {timeout:10000}, async t => {
   const {dir:root} = storageFixture(t)
-  const runner = await openRunner({root,rom:keypadRom(),scripted:true,audioSink:'silent'})
+  const settings = resolveSettingsV2({user:{volume:37},game:{volume:21}})
+  const playing = Promise.withResolvers(), closed = Promise.withResolvers()
+  const held = Promise.withResolvers(), events = []
+  let send, screen, audio
+  function open() {
+    // Hold only the offline worker's first report. Production code decides which cues to drop.
+    process.once('worker', worker => {
+      const [receive] = worker.listeners('message')
+      worker.off('message',receive).once('message',state => {
+        worker.on('message',receive)
+        held.resolve(()=>receive(state))
+      })
+    })
+    audio = warmMenuAudio({offline:true,trace:event=>events.push(event)})
+    t.mock.method(audio,'play')
+    return audio
+  }
+  const run = runApplication({kind:'open'}, {root,scripted:true,audioSink:'silent',
+    resolve:()=>({screen:'ready',root,rom:keypadRom(),settings}),
+    // Keep controller input on the legacy runner's scripted clock.
+    openRunner:async options=>({...await openRunner(options),now:()=>2}),
+    openFeedback:options=>menuFeedback({...options,open}),
+    observe:playing.resolve,
+    openSession({onInput,pane}) {
+      send = onInput
+      const view = {request(type,message) {
+        if (type==='screen') screen = message.model
+        return memoryPaint(message)
+      }}
+      const measured = Promise.resolve().then(()=>pane.report({epoch:1,source:'kitty',state:{columns:80,rows:24}}))
+      return {view,measured,setRunner(){},closed:closed.promise,force:()=>closed.resolve({clean:false})}
+    }})
+  t.after(async ()=>{ closed.resolve({clean:true}); await run })
+  const {game:{runner},play} = await Promise.race([playing.promise,run])
   t.after(()=>runner.disconnect())
-  await presentToMemory(runner)
-  const paused = await runner.request('event',{type:'menu'},2)
-  const picture = async () => (await runner.request('picture',{geometry:1})).result
-  const frame = await picture()
-  const page = pauseMenu({title:'Marker',frame,focus:inputFocus({owner:'pause'})})
-  const play = {settings:resolveSettingsV2({user:{volume:37},game:{volume:21}})}
-  const gate = Promise.withResolvers(), cues = []
-  let active = false
-  const ready = gate.promise.then(()=>{active=true})
-  const feedback = menuFeedback({root,open:()=>({ready,
-    play(cue,volume) { if (active) cues.push([cue,volume]) },cancel() {},close() {}})})
-  t.after(()=>feedback.close())
-  feedback.update(page,play,true)
-  function move(name) {
-    const command = key(name,'pause')
-    const finish = feedback.begin(page,command,performance.now())
-    const intent = page.handle(command)
-    finish(intent,page)
+  async function tap(name) {
+    for (const eventType of ['press','release']) send({type:'key',key:{name,eventType}})
+    await nextTurn()
   }
-  move('down')
-  assert.equal(page.model.selected,1)
-  assert.equal(active,false)
-  gate.resolve()
-  await ready
-  move('up')
-  assert.deepEqual(cues,[['move',21]])
-  for (const game of [{muted:true},{volume:0}]) {
-    play.settings = resolveSettingsV2({user:{volume:37},game})
-    feedback.update(page,play,true)
-    move('down')
+  await tap('escape')
+  const release = await Promise.race([held.promise,run])
+  const frame = screen.aside.frame
+  const paused = play.status.frameNumber
+  assert.equal(screen.selected,0)
+  await tap('down')
+  assert.equal(screen.selected,1)
+  assert.deepEqual(audio.play.mock.calls.map(call=>call.result),[false])
+  release()
+  assert.equal(await audio.ready,true)
+  await tap('up')
+  assert.equal(screen.selected,0)
+  for (const [selected,game] of [[1,{muted:true}],[2,{volume:0}]]) {
+    Object.assign(settings,resolveSettingsV2({user:{volume:37},game}))
+    send({type:'focus',focused:true})
+    await tap('down')
+    assert.equal(screen.selected,selected)
   }
-  assert.deepEqual(cues,[['move',21]])
+  const {calls} = audio.play.mock
+  assert.deepEqual(calls.map(call=>[...call.arguments.slice(0,2),call.result]),
+    [['move',21,false],['move',21,true]])
   const advanced = await runner.request('advance',{},250)
-  assert.equal(advanced.status.frameNumber,paused.status.frameNumber)
-  assert.deepEqual((await picture()).pixels,frame.pixels)
-  assert.equal(page.model.aside.frame,frame)
+  assert.equal(advanced.status.frameNumber,paused)
+  assert.deepEqual((await runner.request('picture',{geometry:1})).result.pixels,frame.pixels)
+  assert.equal(screen.aside.frame,frame)
+  closed.resolve({clean:true})
+  await run
+  assert.deepEqual(events.map(event=>[event.cue,event.accepted]),[['move',calls[1].arguments[2]]])
   await runner.close()
 })
 
