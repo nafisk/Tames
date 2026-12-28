@@ -117,39 +117,62 @@ export function reopenV1(archive, home, slot) {
   }
 }
 
-export async function createV1Homes(t, archive, style = 3) {
-  const flat = await createV1(t, style)
-  const mixedDir = privateHome(t, flat.dir)
-  const [converted] = await archive.migration.migrateLibrary(mixedDir)
-  if (converted?.status !== 'registered') throw Error('Flat fixture did not migrate.')
-  const mixed = await play(archive, mixedDir, flat.path, {migrated:true})
-  const other = await createV1(t, 0, archive.cartridges.cartridgeRom('sram'))
-  for (const ext of ['.json', '.srm'])
-    copyFileSync(join(other.dir, other.id + ext), join(mixedDir, other.id + ext))
-  mixed.pending = other.id
+const scenarios = ['flat', 'mixed', 'manual', 'clock', 'starter', 'hidden', 'damaged', 'preferences']
+
+export async function createV1Homes(t, archive, {style = 3, only = scenarios} = {}) {
+  const requested = new Set(only)
+  for (const name of requested) {
+    if (!scenarios.includes(name)) throw new RangeError('Unknown v1 home: ' + name)
+  }
+  const homes = {}
+  const flat = requested.has('flat') || requested.has('mixed') ? await createV1(t, style) : null
+  if (requested.has('flat')) homes.flat = flat
+  if (requested.has('mixed')) {
+    const mixedDir = privateHome(t, flat.dir)
+    const [converted] = await archive.migration.migrateLibrary(mixedDir)
+    if (converted?.status !== 'registered') throw Error('Flat fixture did not migrate.')
+    const mixed = await play(archive, mixedDir, flat.path, {migrated:true})
+    const other = await createV1(t, 0, archive.cartridges.cartridgeRom('sram'))
+    for (const ext of ['.json', '.srm'])
+      copyFileSync(join(other.dir, other.id + ext), join(mixedDir, other.id + ext))
+    mixed.pending = other.id
+    homes.mixed = mixed
+  }
 
   function original(name, rom) {
     const path = join(privateHome(t), name + '.gba')
     writeFileSync(path, rom, {mode:0o600, flag:'wx'})
     return path
   }
-  const manual = await play(archive, privateHome(t), original('Stage', archive.testRom()), {manual:true})
-  const clock = await play(archive, privateHome(t), original('Clock', archive.cartridges.clockRom()), {withUndo:true})
-  const starter = await play(archive, privateHome(t), original('Riverbend', archive.starters.starterById('riverbend').rom()))
-  const hidden = {...manual, dir:privateHome(t, manual.dir)}
-  await archive.activity.hideGame(hidden.dir, hidden.game)
-
-  // Damage a duplicate only, leaving the original and its automatic position
-  // available as controls for the isolated-slot recovery tests.
-  const damaged = {...manual, dir:privateHome(t, manual.dir)}
-  const lock = archive.locks.lockGame(damaged.game, damaged.dir)
-  try {
-    const ref = archive.index.initializeIndex(lock).slots[0].ref
-    truncateSync(join(lock.dir, 'generations', ref.id, archive.schema.filenames.frame), 1)
-  } finally { lock.close() }
-
-  const preferences = privateHome(t)
-  const result = archive.settings.openSettings({root:preferences}).edit('user', 'volume', 37)
-  if (result.temporaryOnly) throw Error('Archived preferences were not committed.')
-  return {flat, mixed, manual, clock, starter, hidden, damaged, preferences}
+  const manual = requested.has('manual') || requested.has('hidden') || requested.has('damaged')
+    ? await play(archive, privateHome(t), original('Stage', archive.testRom()), {manual:true})
+    : null
+  if (requested.has('manual')) homes.manual = manual
+  if (requested.has('clock'))
+    homes.clock = await play(archive, privateHome(t), original('Clock', archive.cartridges.clockRom()), {withUndo:true})
+  if (requested.has('starter'))
+    homes.starter = await play(archive, privateHome(t), original('Riverbend', archive.starters.starterById('riverbend').rom()))
+  if (requested.has('hidden')) {
+    const hidden = {...manual, dir:privateHome(t, manual.dir)}
+    await archive.activity.hideGame(hidden.dir, hidden.game)
+    homes.hidden = hidden
+  }
+  if (requested.has('damaged')) {
+    // Damage a duplicate only, leaving the original and its automatic position
+    // available as controls for the isolated-slot recovery tests.
+    const damaged = {...manual, dir:privateHome(t, manual.dir)}
+    const lock = archive.locks.lockGame(damaged.game, damaged.dir)
+    try {
+      const ref = archive.index.initializeIndex(lock).slots[0].ref
+      truncateSync(join(lock.dir, 'generations', ref.id, archive.schema.filenames.frame), 1)
+    } finally { lock.close() }
+    homes.damaged = damaged
+  }
+  if (requested.has('preferences')) {
+    const preferences = privateHome(t)
+    const result = archive.settings.openSettings({root:preferences}).edit('user', 'volume', 37)
+    if (result.temporaryOnly) throw Error('Archived preferences were not committed.')
+    homes.preferences = preferences
+  }
+  return homes
 }

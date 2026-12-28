@@ -50,7 +50,10 @@ async function reopen(home, inspect, verify = trialService(runTrial)) {
 test('all flat styles survive newer three-slot progress and repeated v2 trials', async t => {
   const archive = await archivedPlayer(t)
   for (const style of [0,1,2,3]) {
-    const {flat,mixed,clock} = await createV1Homes(t,archive,style)
+    const {flat,mixed,clock} = await createV1Homes(t,archive,{
+      style,
+      only:style === 0 ? ['flat','mixed','clock'] : ['flat','mixed']
+    })
     fs.chmodSync(join(mixed.dir,'Original fixture.gba'),0o600)
     const prior = reopenV1(archive,mixed).index
     assert.notEqual(prior.migration.ref.id,prior.histories[0].current.id)

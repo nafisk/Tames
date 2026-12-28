@@ -99,7 +99,7 @@ async function upgradeHomes(t) {
       if (fs.existsSync(folder)) fs.chmodSync(folder,0o700)
     }
   })
-  const sources = await createV1Homes(t,archive)
+  const sources = await createV1Homes(t,archive,{only:['manual','clock','mixed']})
   fs.chmodSync(join(sources.mixed.dir,basename(sources.mixed.path)),0o600)
   for (const name of ['manual','clock','mixed']) {
     const home = sources[name]
