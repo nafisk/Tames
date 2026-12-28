@@ -3,7 +3,7 @@ import {BoxRenderable, createCliRenderer, FrameBufferRenderable, NativeSession, 
 import {videoCounters} from '../../contracts/metrics.mjs'
 import {measureWriter} from './writer.mjs'
 import {pictures} from './picture.mjs'
-import {layout, screenText} from '../../ui/layouts/layout.mjs'
+import {layout, menuPage, screenText} from '../../ui/layouts/layout.mjs'
 import {illustrations} from './illustrations.mjs'
 import {submitPicture} from '../video.mjs'
 import {fitCells} from '../fallback.mjs'
@@ -149,7 +149,7 @@ export async function createView({width, height, measure}) {
         }
         const plain = model.aside?.art ? {...model,aside:undefined} : model
         const graphics = color && pane.pixels && ['kitty','sixel'].includes(pane.protocol)
-        let page = layout(graphics?model:plain,dimensions)
+        let page = graphics ? menuPage(model,dimensions) : layout(plain,dimensions)
         async function draw() {
           const start = state()
           if (!await art.place(page,pane,model.aside?.frame)) return false
@@ -163,8 +163,8 @@ export async function createView({width, height, measure}) {
         }
         let submitted
         try { submitted = await draw() }
-        catch (error) { if (!page.art) throw error }
-        if (!submitted && page.art) {
+        catch (error) { if (!page.art && !page.labels) throw error }
+        if (!submitted && (page.art || page.labels)) {
           page = layout(plain,dimensions)
           submitted = await draw()
         }

@@ -1,4 +1,5 @@
 import {ImageRenderable, NativeImagePool} from '@opentui/core'
+import {palette} from '../../ui/layouts/layout.mjs'
 import {rasterPlan} from '../raster.mjs'
 import {imageBudget, imageBytes} from '../video.mjs'
 
@@ -79,18 +80,32 @@ export function illustrations(renderer) {
   async function place(page, pane, frame) {
     const art = Object.entries(page.art ?? {})
     const budget = imageBudget(pane)
-    if (art.length && (!budget || budget.available <= 0)) return false
-    const needsArt = art.some(([id, area]) => (area.image ?? id) !== 'frame')
+    if ((art.length || page.labels) && (!budget || budget.available <= 0)) return false
+    const needsArt = page.labels || art.some(([id, area]) => (area.image ?? id) !== 'frame')
     const catalog = needsArt ? await import('../../ui/home-art.mjs') : null
     if (pending) throw Error('Finish the previous image submission first.')
     const {protocol} = pane
     const entries = []
     let bytes = 0
+    // Reserve text first. Retina artwork can otherwise consume the entire
+    // frame budget and make every label revert to a single terminal cell.
+    for (const {runs,left,top,width,height} of page.labels ?? []) {
+      const image = catalog.menuLine(runs,palette)
+      if (!image) continue
+      const size = {
+        width:Math.min(image.width*3,Math.round(width*pane.pixels.width/pane.columns)),
+        height:Math.min(image.height*3,Math.round(height*pane.pixels.height/pane.rows))
+      }
+      bytes += imageBytes(protocol,size.width,size.height)
+      if (bytes > budget.available) return false
+      entries.push({image,size,bounds:{left,top,width,height},content:JSON.stringify(['label',runs,size])})
+    }
+    const share = art.length ? (budget.available-bytes)/art.length : 0
     for (const [id, area] of art) {
       const key = area.image ?? id
       const image = key === 'frame' ? frame : catalog.homeArt[key]
       if (!image) return false
-      const box = imageBox(image, area, pane, area.card ? budget.available / art.length : Infinity)
+      const box = imageBox(image, area, pane, area.card || page.labels ? share : Infinity)
       if (!box) return false
       const {size, ...bounds} = box
       bytes += imageBytes(protocol, size.width, size.height)

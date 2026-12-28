@@ -3,8 +3,9 @@ import assert from 'node:assert/strict'
 import {createTestRenderer} from '@opentui/core/testing'
 import {homeMenu, homeShortcuts} from '../../src/ui/screens/home.mjs'
 import {consoleMenu} from '../../src/ui/screens/console.mjs'
-import {layout, cellTools, screenText} from '../../src/ui/layouts/layout.mjs'
-import {homeArt, homeLine} from '../../src/ui/home-art.mjs'
+import {layout, cellTools, screenText, menuPage, palette} from '../../src/ui/layouts/layout.mjs'
+import {candidatePauseMenu} from '../../src/ui/screens/pause.mjs'
+import {homeArt, homeLine, menuLine} from '../../src/ui/home-art.mjs'
 import {illustrations, imageBox} from '../../src/terminal/view/illustrations.mjs'
 import {imageBudget, imageBytes, rendererLimit} from '../../src/terminal/video.mjs'
 
@@ -279,3 +280,73 @@ for (const protocol of ['kitty', 'sixel']) {
     }
   })
 }
+
+test('the same zoom reaches menus, paths, previews and Pause without hiding actions', () => {
+  const models = [
+    makeCatalogDeck().model,
+    {title:'Settings',items:[{label:'Graphics'},{label:'Sound'}]},
+    {title:'Game Boy Advance',items:[{label:'Lake',action:'Play'}],kickerRight:'Last played',shortcuts:{full:[],short:[]},aside:{art:'cartGBA'}},
+    {mode:'picker',top:0,itemOffset:0,prompt:true,title:'Add game',extensions:['.gb','.zip'],directory:'~/Downloads',items:[],
+      field:{before:'Lake.gb',after:''},shortcuts:{full:[{key:'Enter',label:'Preview'}],short:[]}},
+    {mode:'confirm-game',title:'Lake.gb',description:'Your original stays in place.',items:[],
+      aside:{art:'cartGB'},footer:[{key:'Enter',label:'Add to library'},{key:'Esc',label:'Back'}]},
+    candidatePauseMenu({title:'Lake',snapshots:true}).model,
+    {title:'Save slots',items:[{label:'Slot 1',action:'Save'}]}
+  ]
+  for (const model of models) {
+    for (const [columns,rows,scale] of [[160,44,2],[209,56,2],[320,90,4]]) {
+      const page = menuPage(model,{columns,rows,protocol:'kitty'})
+      assert.ok(page.accepts && page.labels.length,model.title)
+      for (const label of page.labels) {
+        const {left,top,width,height,runs} = label
+        assert.equal(height,scale)
+        assert.ok(left>=0 && left+width<=columns && top>=0 && top+height<=rows)
+        const image = menuLine(runs,palette)
+        assert.ok(image,runs.map(r=>r.text).join(''))
+        assert.ok(image.pixels.some(pixel=>pixel!==0xff0e171e))
+        for (const art of Object.values(page.art ?? {}))
+          assert.ok(left+width<=art.x || art.x+art.width<=left ||
+            top+height<=art.y || art.y+art.height<=top,model.title)
+      }
+      if (model.mode === 'picker') assert.match(page.plain.join(' '),/Lake\.gb\|/)
+      if (model.kickerRight === 'Last played') assert.match(page.plain.join(' '),/Last played/)
+    }
+    assert.equal(menuPage(model,largePane('sixel')).labels,undefined)
+    assert.equal(menuPage(model,{columns:80,rows:24,protocol:'kitty'}).labels,undefined)
+  }
+})
+
+test('Unicode stays intact and text images reuse placements on repeated paints',async () => {
+  const pane = largePane()
+  const view = await createTestRenderer({width:pane.columns,height:pane.rows})
+  const {renderer} = view
+  Object.defineProperty(renderer,'resolution',{get:()=>pane.pixels})
+  Object.defineProperty(renderer,'capabilities',{get:()=>({kitty_graphics:true,multiplexer:'none',terminal:{name:'rex'}})})
+  const art = illustrations(renderer)
+  try {
+    const page = menuPage({title:'Save slots',items:[{label:'東京'},{label:'Slot 2'}]},pane)
+    assert.match(page.plain[page.selectedRow],/東京/)
+    const native = page.labels.find(label=>label.top===page.selectedRow)
+    assert.equal(menuLine(native.runs,palette),undefined)
+    assert.equal(await art.place(page,{...pane,capacity:1}),false)
+    let previous
+    for (let i=0;i<2;i++) {
+      assert.equal(await art.place(page,pane),true)
+      await view.renderOnce()
+      art.finish(true)
+      const surfaces = renderer.root.getChildren()
+      assert.equal(surfaces.length,page.labels.length-1)
+      if (previous) assert.deepEqual(surfaces,previous)
+      previous = surfaces
+    }
+    const retina = {...pane,pixels:{width:3200,height:1792}}
+    const deck = menuPage(makeCatalogDeck().model,retina)
+    assert.equal(await art.place(deck,retina),true)
+    await view.renderOnce()
+    art.finish(true)
+    assert.equal(renderer.root.getChildren().length,deck.labels.length+3)
+  } finally {
+    art.clear()
+    await view.dispose()
+  }
+})

@@ -572,3 +572,56 @@ for (const [id,paint] of Object.entries({...painters,...consoleDrawings})) {
   }})
 }
 Object.freeze(homeArt)
+
+// Extra characters used outside the wordmark. Menus use fixed advances so
+// the input caret, meter and right-aligned actions keep their cell positions.
+const menuGlyphs = {
+  ...glyphs,
+  A:[14,17,17,31,17,17,17], B:[30,17,17,30,17,17,30], C:[15,16,16,16,16,16,15],
+  D:[30,17,17,17,17,17,30], F:[31,16,16,30,16,16,16], H:[17,17,17,31,17,17,17],
+  I:[7,2,2,2,2,2,7], J:[7,2,2,2,2,18,12], K:[17,18,20,24,20,18,17],
+  L:[16,16,16,16,16,16,31], N:[17,25,25,21,19,19,17], P:[30,17,17,30,16,16,16],
+  U:[17,17,17,17,17,17,14], V:[17,17,17,17,17,10,4], W:[17,17,17,21,21,21,10],
+  X:[17,17,10,4,10,17,17], Y:[17,17,10,4,4,4,4], Z:[31,1,2,4,8,16,31],
+  d:[1,1,15,17,17,17,15], j:[1,0,1,1,1,1,1,1,6], k:[8,8,9,10,12,10,9],
+  q:[0,0,15,17,17,17,15,1,1], x:[0,0,17,10,4,10,17], z:[0,0,31,2,4,8,31],
+  0:[14,17,19,21,25,17,14], 1:[2,6,2,2,2,2,7], 2:[14,17,1,2,4,8,31],
+  3:[30,1,1,14,1,1,30], 4:[2,6,10,18,31,2,2], 5:[31,16,16,30,1,1,30],
+  6:[14,16,16,30,17,17,14], 7:[31,1,2,4,8,8,8], 8:[14,17,17,14,17,17,14],
+  9:[14,17,17,15,1,1,14],
+  ' ':[], '.':[0,0,0,0,0,0,1], ',':[0,0,0,0,0,0,1,1,2], ':':[0,0,1,0,0,1],
+  ';':[0,0,1,0,0,1,1,2], '!':[1,1,1,1,1,0,1], '?':[14,17,1,2,4,0,4],
+  '-':[0,0,0,31], '_':[0,0,0,0,0,0,31], '+':[0,4,4,31,4,4], '=':[0,0,31,0,31],
+  '%':[25,25,2,4,8,19,19], '&':[12,18,20,8,21,18,13], '#':[10,10,31,10,31,10,10],
+  '(': [1,2,4,4,4,2,1], ')':[4,2,1,1,1,2,4], '[':[7,4,4,4,4,4,7], ']':[7,1,1,1,1,1,7],
+  "'":[1,1], '"':[5,5], '~':[0,0,0,9,22], '|':[1,1,1,1,1,1,1,1,1], '\\':[16,16,8,4,2,1,1],
+  '<':[0,1,2,4,2,1], '>':[0,4,2,1,2,4], '‹':[0,1,2,4,2,1], '›':[0,4,2,1,2,4],
+  '←':[0,4,8,31,8,4], '→':[0,4,2,31,2,4], '…':[0,0,0,0,0,0,21],
+  'Ⅱ':[27,27,27,27,27,27,27], '×':[0,17,10,4,10,17], '┆':[1,1,0,1,1,0,1,1],
+  '█':[31,31,31,31,31,31,31], '░':[21,10,21,10,21,10,21],
+  '⌘':[27,27,10,31,10,27,27], '↵':[0,1,5,9,31,8,4], '⌫':[0,15,21,18,21,15]
+}
+
+export function menuLine(runs, palette) {
+  const text = runs.map(run => run.text).join('')
+  // Keep the original terminal text for names outside our pixel font.
+  if (![...text].every(ch => Object.hasOwn(menuGlyphs,ch))) return
+  const {canvas,rect} = drawing(text.length * 6,12)
+  let x = 0
+  for (const {tone,text} of runs) {
+    const pill = tone === 'pill' || tone === 'pillAction'
+    const input = tone.startsWith('input')
+    if (pill || input) rect(x,0,text.length*6,12,pill ? palette.pillBg : palette.inputBg)
+    const ink = pill ? (tone === 'pill' ? palette.pillInk : palette.pillSub)
+      : tone === 'input' ? palette.inputText : palette[tone] ?? palette.text
+    for (const ch of text) {
+      const rows = menuGlyphs[ch]
+      const offset = Math.floor((5-Math.max(0,...rows).toString(2).length)/2)
+      rows.forEach((bits,y) => {
+        for (let bit=0;bit<5;bit++) if (bits & (1<<bit)) rect(x+4-offset-bit,y+2,1,1,ink)
+      })
+      x += 6
+    }
+  }
+  return canvas
+}

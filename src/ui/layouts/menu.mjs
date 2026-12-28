@@ -149,9 +149,9 @@ export function menuLayout(model, surface, footer) {
   const headY = leftTop
   put(left, headY, model.title, 'title', size)
   if (kickerFits) {
-    if (wide && !model.centerLeft) {
+    if (wide && !model.centerLeft && !(model.shortcuts && model.aside?.art)) {
       put(left + usable - width(kr), headY, kr, 'quiet', usable - size - 2)
-    } else if (wide && model.centerLeft) {
+    } else if (wide) {
       // Place kicker snugly above title or right-aligned inside left column when centered
       if (width(clean(model.title)) + width(kr) + 2 <= size) {
         put(left + size - width(kr), headY, kr, 'quiet', size)
