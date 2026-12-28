@@ -350,3 +350,14 @@ test('Unicode stays intact and text images reuse placements on repeated paints',
     await view.dispose()
   }
 })
+
+test('a larger highlighted label cannot shrink or move the Kitty settings preview', () => {
+  const pane = {...largePane(),pixels:{width:3200,height:1792}}
+  const frame = {width:240,height:160}
+  const area = {x:104,y:6,width:92,height:32,image:'frame'}
+  const {size,...bounds} = imageBox(frame,area,pane)
+  const limit = imageBytes('kitty',size.width,size.height) - 1024
+  const {size:upload,...constrained} = imageBox(frame,area,pane,limit)
+  assert.ok(imageBytes('kitty',upload.width,upload.height) <= limit)
+  assert.deepEqual(constrained,bounds)
+})

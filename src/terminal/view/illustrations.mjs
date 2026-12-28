@@ -8,7 +8,7 @@ import {imageBudget, imageBytes} from '../video.mjs'
 export function imageBox(image,area,pane,limit = Infinity) {
   const cw = pane.pixels.width/pane.columns, ch = pane.pixels.height/pane.rows
   const ratio = (image.aspect ?? image.width/image.height)*ch/cw
-  let width, height, size
+  let width, height, size, placement
   // Each card keeps the same budget as its neighbors change. Sixel can
   // require a smaller cell rectangle even when the pane has ample room.
   for (let rows = area.height; ; rows = height - 1) {
@@ -16,8 +16,12 @@ export function imageBox(image,area,pane,limit = Infinity) {
     height = Math.min(rows,Math.max(1,Math.round(width/ratio)))
     size = {width:Math.round(width*cw),height:Math.round(height*ch)}
     if (limit === Infinity || imageBytes(pane.protocol,size.width,size.height) <= limit) break
+    // Kitty scales the uploaded bitmap to its cell rectangle. Keep that
+    // rectangle fixed when a different selection leaves fewer bytes for art.
+    if (pane.protocol === 'kitty') placement ??= {width,height}
     if (height <= 3 || !Number.isSafeInteger(height)) return null
   }
+  if (placement) ({width,height} = placement)
   const left = area.align === 'left' ? area.x
     : area.align === 'right' ? area.x + (area.width - width)
     : area.x + Math.floor((area.width - width) / 2)
