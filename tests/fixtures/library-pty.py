@@ -220,7 +220,7 @@ def picker(home,systems):
         p.step('up','|Path')
         p.send(b'\x1b[200~sub/PL\x1b[201~')
         p.expect('sub/PL|')
-        p.send(b'\t')
+        p.key('\t')
         p.expect('sub/plain.gba|')
         unchanged()
         p.step('esc','|',gone='sub/plain.gba')
@@ -233,10 +233,9 @@ def picker(home,systems):
         unchanged()
         p.step('esc','Bundle.zip|')
         p.step('esc','|Path',gone='Bundle.zip|')
-        for back in (b'/',b'\t'):
+        for back in ('/','\t'):
             p.step('down','▸ ..')
-            p.send(back)
-            p.expect('|Path')
+            p.step(back,'|Path')
             p.send(b'\x1b[200~ls\x1b[201~')
             p.expect('ls|')
             p.step('esc','|',gone='ls|')
