@@ -67,6 +67,14 @@ On Apple silicon this downloads the official Node 26.13.0 archive into a tempora
 
 Build a newer checkout and run the same install command to upgrade. From a checkout, run `npm run rollback:local` to swap the current and previous builds or `npm run uninstall:local` to remove the managed builds and launcher. These commands leave games, settings and saves alone. Rolling back the player cannot downgrade a save format. [Back up the data first](PROGRESS.md#update-or-roll-back).
 
+## Homebrew preview
+
+The [tap](https://github.com/nafisk/homebrew-tap) is reserved for the first approved release. Until then use the local installation above. The intended install command is `brew install nafisk/tap/tames`. A matching bottle skips compilation. The source recipe needs Xcode Command Line Tools and downloads CMake, the pinned Node and mGBA sources and lockfile dependencies.
+
+Before switching, close Tames, back up your data and run `type -a tames`. Remove a local installation with `npm run uninstall:local` from the checkout. Remove an old checkout PATH entry yourself if you added one. Use `brew uninstall nafisk/tap/tames` for a Homebrew install. Each method keeps its own launcher and shares the Mac save directory. Never delete that directory to switch methods.
+
+See [Release preparation](DISTRIBUTION.md#release-preparation) for the local rehearsal.
+
 ## Setup problems
 
 - **Git rejects `--revision`.** Use a Git version whose `git clone -h` lists that option. Check `command -v git` in the shell that runs the build.
