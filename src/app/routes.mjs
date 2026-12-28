@@ -124,7 +124,7 @@ export function navigation({root = home, flags, context, open, changed, refresh,
   async function launch(request, selection) {
     pending = request
     const result = await open(request, selection)
-    if (result.screen === 'open' && request.archive) return browse({}, {notice:result.message})
+    if (result.screen === 'open' && request.archive) return route({kind:'library', notice:result.message})
     if (result.screen === 'open') return result
     return destination(result)
   }
@@ -244,7 +244,7 @@ export function navigation({root = home, flags, context, open, changed, refresh,
       case 'open': return picker('open', {...options(), back: from?.screen === 'library' ? 'library' : parent(), launch: request => launch(request)})
       case 'locate': return findGame(action.entry,root,changed)
       case 'position': {
-        if (play || !pages.positions) return browse({}, {notice:'Return home before changing positions.'})
+        if (play || !pages.positions) return route({kind:'library', notice:'Return home before changing positions.'})
         await dispose()
         try {
           const result = await candidatePosition(action,{root,flags,present:context().presentPosition,...pages.positions})
