@@ -71,7 +71,15 @@ export async function parsePathPrompt(input, {directory, home, extensions, stat}
   if (!parsed) return unsupported
   const {line, cd} = parsed
   if (line === 'ls') return {kind: 'ls', path: directory}
-  const name = line === 'cd' ? '~' : parsed.name
+  let name = line === 'cd' ? '~' : parsed.name
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(name)) {
+    // Decode local file links once, preserving '..' for filesystem lookup.
+    const local = /^file:\/\/(?:localhost)?(\/[^?#]*)$/i.exec(name)
+    const invalid = {kind:'error', message:'Paste a local file path or file:/// link.'}
+    if (!local || /%2f/i.test(name)) return invalid
+    try { name = decodeURIComponent(local[1]) } catch { return invalid }
+    if (!safeText(name)) return invalid
+  }
   if (!name) return unsupported
 
   const path = absolute(name, directory, home)

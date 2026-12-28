@@ -578,9 +578,10 @@ export function libraryV2({system, query, rememberView, selected, search, back =
     const enter = action.verb && {key:'Enter',label:child?.verb ?? action.verb}
     const exit = {key:'Esc',label:branch ? 'Close' : field ? 'Clear search' : 'Back'}
     const toggle = branch ? {key:'←',label:'Close'} : !field && positions(preview).length ? {key:'→',label:'Saves'} : undefined
+    const add = !field && row && !child && {key:'A',label:'Add'}
     const removal = canRemove() && {key:'R',label:'Remove'}
     const footer = warning ? [{key:'Enter', label:'Retry'}, {key:'Esc', label:'Leave anyway'}] :
-      [enter, toggle, ...(!field && row && !child ? [{key:'A',label:'Add'},{key:'S',label:'Sort'},{key:'/',label:'Search'}] : []),removal,exit].filter(Boolean)
+      [enter, toggle, ...(add ? [add,{key:'S',label:'Sort'},{key:'/',label:'Search'}] : []),removal,exit].filter(Boolean)
     return {
       title:consoleTitles[system] ?? system.toUpperCase(),
       kickerRight:sorts.find(item => item.id === sort).label, warning,
@@ -588,7 +589,8 @@ export function libraryV2({system, query, rememberView, selected, search, back =
       selected:Math.max(0, index) + (branch?.offset ?? 0), top:branch?.top ?? scroll,
       subtitle:!rows.length ? (field ? 'No matching games' : 'Choose a .'+system+' file.') : undefined,
       field:field?.cursor, placeholder:'Filter games…',
-      aside, notice, footer, shortcuts:{full:footer,short:warning ? footer : [enter,toggle,removal,exit].filter(Boolean)}
+      aside, notice, footer, shortcuts:{full:footer,short:warning ? footer : [enter,toggle,add,removal,exit].filter(Boolean),
+        minimal:!warning && add ? [enter,add,exit].filter(Boolean) : undefined}
     }
   }
 

@@ -5,6 +5,7 @@ import fs, {chmodSync,mkdirSync,readdirSync,realpathSync,symlinkSync,writeFileSy
 import {syncBuiltinESMExports} from 'node:module'
 import {join} from 'node:path'
 import test from 'node:test'
+import {pathToFileURL} from 'node:url'
 import {directoryBrowser} from '../../src/data/library/directory.mjs'
 import {browseDirectory} from '../../src/data/library/list-worker.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
@@ -38,6 +39,19 @@ test('a worker lists folders first, limits files to the profile and never change
   assert.equal((await browser.submit('/')).directory,'/')
   if (process.platform === 'darwin') assert.equal((await browser.open('/Volumes')).directory,'/Volumes')
   assert.equal(process.cwd(),before)
+})
+
+test('local file links use the same checks as pasted paths',async t => {
+  const {cwd,browser} = fixture(t)
+  const path = join(cwd,'Lake #2 100% 東京.gba')
+  const link = pathToFileURL(path).href
+  writeFileSync(path,'')
+  await browser.start()
+  assert.deepEqual(await browser.submit(link),{kind:'path',path})
+  for (const invalid of ['https://example.org/a.gba','file://server/a.gba',link+'?other',
+    link+'#other',link+'%0a',link+'%2f',link+'%',link.replace('.gba','.gb')]) {
+    assert.equal((await browser.submit(invalid)).kind,'error',invalid)
+  }
 })
 
 test('failed starts fall back to home, later failures retain the last good view',async t => {
