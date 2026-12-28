@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import {dirname, resolve} from 'node:path'
 import {isDeepStrictEqual as equal} from 'node:util'
-import {profileFor} from '../../systems/registry.mjs'
+import {v2Registry} from '../../systems/registry.mjs'
 import {hashPrivateFile, syncDirectory} from '../files.mjs'
 import {lockGuard} from '../lock.mjs'
 import {gameKey, peekCatalogV2, recoverImportCatalog} from './catalog.mjs'
@@ -20,7 +20,7 @@ export function reconcileImport(lease, lock, saved, heldCatalog, expected) {
   if (!journal) return
   const {record:intent} = journal
   const {key, game, operation, path, stage, existed, identity, phase, prior, revision} = intent
-  const limit = profileFor(game.system).maxBytes
+  const limit = v2Registry.profile(game.system).maxBytes
   const row = data => data.entries.find(entry => gameKey(entry.game) === key) ?? null
   const guard = heldCatalog ?? lockGuard(lease,'catalog',true)
 

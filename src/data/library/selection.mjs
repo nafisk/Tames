@@ -1,6 +1,6 @@
 import {basename, extname} from 'node:path'
 import {checkGame, checksum} from '../../contracts/records.mjs'
-import {registry as defaultRegistry} from '../../systems/registry.mjs'
+import {v2Registry as defaultRegistry} from '../../systems/registry.mjs'
 import {cancelSource, confirmSource, inspectSource, withSource} from './source.mjs'
 import {zipCandidates} from './zip-names.mjs'
 import {readZipGame} from './zip-stream.mjs'

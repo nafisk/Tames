@@ -7,7 +7,8 @@ import {randomBytes, randomUUID} from 'node:crypto'
 import {join} from 'node:path'
 import {ownedGame, protectPublication} from '../lock.mjs'
 import {readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
-import {profileFor} from '../../systems/registry.mjs'
+import {canTravel} from '../../systems/cartridge.mjs'
+import {v2Registry} from '../../systems/registry.mjs'
 import {checkId, checkRef, checksum, fields, fingerprintId, hash, limits, number} from '../../contracts/records.mjs'
 import {decodeRecord, encodeRecord, indexV2Codec, readGenerationPart} from './schema.mjs'
 import {checkpointIndex, classifyIndexes, classifyIndexesV2, decodeIndexesV2, replaceIndex, verifyPositionsV2,
@@ -81,8 +82,7 @@ function evidence(prior, candidate, damage, adoption) {
     checkRef(target)
     const bytes = encodeRecord(manifest)
     decodeRecord(bytes, 'manifest', prior.game, ref.id)
-    if (checksum(bytes) !== ref.hash || manifest.clock !== 'none' ||
-        !['sram','flash','eeprom'].includes(manifest.cartridge) ||
+    if (checksum(bytes) !== ref.hash || !canTravel(manifest) ||
         seeded !== manifest.payloads.battery.hash || !isDeepStrictEqual(target,candidate.automatic.ref))
       throw Error('Invalid cartridge trial evidence.')
   }
@@ -174,7 +174,7 @@ function verifyAdoption(lock, positions, prior, candidate, operation, adoption) 
   const expected = (orphan ? adoptionIndexV2 : checkpointIndex)(prior, manifest.build, target)
   // presentBranch requires the writing build. Replay can read a compatible older checkpoint.
   if (manifest.parent !== active.id || manifest.activeMs !== 0 ||
-      manifest.frameNumber !== Math.ceil(profileFor(prior.game.system).fps * 2) ||
+      manifest.frameNumber !== Math.ceil(v2Registry.profile(prior.game.system).fps * 2) ||
       [original,manifest].some(item => item.cartridge !== source.cartridge || item.clock !== 'none' ||
         item.payloads.battery?.decoded !== source.payloads.battery.decoded) ||
       !isDeepStrictEqual(expected,candidate)) throw Error('Unexpected cartridge successor.')

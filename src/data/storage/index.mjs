@@ -6,6 +6,8 @@ import {ownedGame, protectPublication, publicationPending} from '../lock.mjs'
 import {checkPrivateDirectory, readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
 import {checkGame, checksum, expect, fingerprintId, gbaSave, limits, number, text} from '../../contracts/records.mjs'
 import {decodeRecord, emptyIndex, emptyIndexV2, indexV1Codec, indexV2Codec, requireHistoryRoom} from './schema.mjs'
+import {canTravel} from '../../systems/cartridge.mjs'
+import {stateRomId} from '../../systems/mgba/state.mjs'
 import {decodePart, inspectSlotEvidence, readerIds, readGeneration, slotEvidence} from './read.mjs'
 
 const pending = new WeakMap()
@@ -317,7 +319,7 @@ function verifyOrphan(files, game, index, ref, fingerprint, positions) {
   if (files.has('state.bin') || files.has('clock.bin')) throw Error('Unexpected cartridge contents.')
   const manifest = decodeRecord(files.get('manifest.json'), 'manifest', game, ref.id)
   positions.route(index, manifest, fingerprint)
-  if (manifest.clock !== 'none' || !['sram','eeprom','flash'].includes(manifest.cartridge))
+  if (!canTravel(manifest))
     throw Error('Unverified cartridge.')
   decodePart(files.get('battery.srm'), manifest, 'battery')
   if (files.has('frame.bin')) checkSavePicture(decodePart(files.get('frame.bin'), manifest, 'frame'))
@@ -422,7 +424,7 @@ function verifyUses(lock, state, before, after, previous, expected, recovery, po
       continue
     }
     if (portable) {
-      if (data.payloads.state.readUInt32LE(8) !== portable.romId) throw Error('Wrong checkpoint game.')
+      if (stateRomId(data.payloads.state, data.manifest.game.system) !== portable.romId) throw Error('Wrong checkpoint game.')
       checkSavePicture(data.payloads.frame)
     }
   }

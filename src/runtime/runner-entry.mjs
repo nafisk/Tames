@@ -4,16 +4,17 @@ import {runPlayerTrial} from './trial.mjs'
 
 if (import.meta.main) {
   if (!process.send) throw Error('Private game channel required.')
-  const {runChild}=await import('./child.mjs')
-  const {loadCandidateAdapter}=await import('../systems/mgba/load.mjs')
-  const {loadCandidateAudio}=await import('../systems/audio.mjs')
-  runChild(v2Registry,loadCandidateAdapter,loadCandidateAudio,undefined,
-    workerData => new Worker(new URL('../data/player-worker.mjs',import.meta.url),{workerData}),runPlayerTrial)
+  await startRunner(v2Registry)
 }
 
 export async function startRunner(systems = registry, select, stats) {
   const {runChild} = await import('./child.mjs')
-  const {loadAdapter, loadSound} = await import('../systems/mgba/load.mjs')
+  const {loadAdapter, loadSound, loadCandidateAdapter} = await import('../systems/mgba/load.mjs')
+  if (systems === v2Registry) {
+    const {loadCandidateAudio} = await import('../systems/audio.mjs')
+    return runChild(systems, loadCandidateAdapter, loadCandidateAudio, stats,
+      workerData => new Worker(new URL('../data/player-worker.mjs',import.meta.url),{workerData}),runPlayerTrial)
+  }
   runChild(systems, system => select?.(system) ?? loadAdapter(system), loadSound, stats)
 }
 
@@ -22,7 +23,7 @@ export async function startRunner(systems = registry, select, stats) {
 export async function openDiagnosticGame(rom) {
   const {loadCandidateAdapter} = await import('../systems/mgba/load.mjs')
   const {boundaryIdentity} = await import('../contracts/records.mjs')
-  const adapter = loadCandidateAdapter()
+  const adapter = loadCandidateAdapter('gba')
   const boundary = boundaryIdentity(adapter.profile.identify(rom), adapter.probeBuild().build)
   return adapter.open(rom, {boundary})
 }

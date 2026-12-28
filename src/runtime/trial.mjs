@@ -3,6 +3,7 @@ import {lstatSync,realpathSync} from 'node:fs'
 import {fileURLToPath} from 'node:url'
 import {boundaryIdentity, checkBoundary, checksum, fields, number, text} from '../contracts/records.mjs'
 import {registry, v2Registry} from '../systems/registry.mjs'
+import {decodeGbClock, gbClockFormat} from '../systems/mgba/gb-clock.mjs'
 import {inspectCartridge} from '../systems/cartridge.mjs'
 
 const local = path => fileURLToPath(new URL(path,import.meta.url))
@@ -19,7 +20,7 @@ export function runPlayerTrial(request,signal) {
 
 function startTrial(request,signal,systems) {
   signal?.throwIfAborted()
-  const {descriptor} = systems.verifyBoundary(request?.ticket?.identity)
+  const {descriptor} = systems.verifyBoundary(request?.ticket?.identity, {rom:request?.rom})
   // Check ownership here so only the child imports the native loader. Give
   // that child read access to the selected file alone and pin its inode.
   const dirs = ['../../.native']
@@ -146,15 +147,24 @@ async function check(request) {
   const {kind,identity} = ticket
   const current = v2Registry.acceptsBuild(identity.system,identity.buildId)
   const {profile} = (current ? v2Registry : registry).verifyBoundary(identity,{rom})
+  if (kind === 'migrate' && identity.system !== 'gba') throw Error('Expected a GBA legacy save.')
   const {openTrialAdapter} = await import('../systems/mgba/load.mjs')
-  const open = () => openTrialAdapter(identity,rom)
-  if (kind === 'adopt') return {ticket,result:inspectCartridge({profile,open},rom,input)}
+  if (kind === 'adopt') {
+    const open = () => openTrialAdapter(identity,rom)
+    return {ticket,result:inspectCartridge({profile,open},rom,input)}
+  }
   if (current && kind === 'reset') return resetTrial(openTrialAdapter,request)
   if (!['migrate','recover','source','load','undo'].includes(kind) &&
       !(current && ['upgrade','restore'].includes(kind)))
     throw Error('Unknown trial operation.')
-  if (!current) checkBoundary(boundaryIdentity(input.game,input.build),identity)
-  return restoreTrial(open(), ticket, input)
+  if (!current || identity.system !== 'gba') checkBoundary(boundaryIdentity(input.game,input.build),identity)
+  // A read-only restore compares the saved clock before the next live step.
+  let options
+  if (input.clock === gbClockFormat) {
+    const {civilMs} = decodeGbClock(identity.system,input.payloads.clock)
+    options = {civilTime:() => civilMs}
+  }
+  return restoreTrial(openTrialAdapter(identity,rom,options), ticket, input)
 }
 
 // Capture the destination's own serialization without running one frame.

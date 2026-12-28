@@ -8,7 +8,7 @@ import {adapterFor} from '../adapter.mjs'
 import {gba} from '../profile.mjs'
 import {loadedBuild, openGba} from './mgba.mjs'
 import {loadedCandidateBuild, openCandidateGba} from './candidate.mjs'
-import {loadedGbBuild} from './gb.mjs'
+import {loadedGbBuild, openGb} from './gb.mjs'
 import {gbBridgeHash} from './compat.mjs'
 
 const nativeDir = resolve(fileURLToPath(new URL('../../../.native', import.meta.url)))
@@ -121,8 +121,16 @@ export function probeStagedCandidateBuild(name) {
 // This is a build-time check only. It never registers a playable profile.
 export function probeStagedGbBuild(name) {
   const file = stagedBridge(name, {bridge: 'gb-bridge.dylib'})
+  return nativeGbBuild(file)
+}
+
+function checkedGbBridge(file) {
   if (checksum(readFileSync(file)) !== gbBridgeHash) throw Error('Unexpected GB bridge fingerprint.')
-  const {functions, lib} = dlopen(file, gbSymbols)
+  return file
+}
+
+function nativeGbBuild(file) {
+  const {functions, lib} = dlopen(checkedGbBridge(file), gbSymbols)
   try { return loadedGbBuild(functions) }
   finally { lib.close() }
 }
@@ -283,39 +291,51 @@ function verifiedCandidateBridge(request = gba.id) {
   return checkPrivateFile(nativeDir, basename(bridgePath))
 }
 
-// Derive the path independently and recheck the parent's inode before binding.
-export function openTrialAdapter(received,rom,options) {
-  const current = v2Registry.acceptsBuild(received.system,received.buildId)
-  const {descriptor,identity} = current ? v2Registry.verifyBoundary(received,{rom}) : verifyBoundary(received,{rom})
-  const path = current ? candidateBridgePath(identity.system) : bridgePathFor(identity.system)
+// The child selects a driver from the verified local descriptor. Neither the
+// library filename nor the set of native symbols crosses the IPC boundary.
+function openSelected(descriptor, identity, rom, options, path, trial = false) {
+  const {profile, factory} = descriptor
+  const settings = checkOpenOptions(options)
+  const gb = factory === 'mgba-gb'
+  const legacy = factory === 'mgba-gba'
+  if (!gb && !legacy && factory !== 'mgba-gba-candidate') throw Error('Unknown player adapter.')
   const bind = () => {
-    const file = lstatSync(path,{bigint:true})
-    if (!process.send || !file.isFile() || file.nlink !== 1n || file.uid !== BigInt(process.getuid()) ||
-        (file.mode & 0o022n) || realpathSync(path) !== path || process.argv[2] !== file.dev + ':' + file.ino)
-      throw Error('The trial bridge changed.')
-    return dlopen(path,current ? candidateSymbols : symbols)
+    if (trial) {
+      const file = lstatSync(path, {bigint: true})
+      if (!process.send || !file.isFile() || file.nlink !== 1n || file.uid !== BigInt(process.getuid()) ||
+          (file.mode & 0o022n) || realpathSync(path) !== path || process.argv[2] !== file.dev + ':' + file.ino)
+        throw Error('The trial bridge changed.')
+    }
+    if (gb) return dlopen(checkedGbBridge(path), gbSymbols)
+    return dlopen(path, legacy ? symbols : candidateSymbols)
   }
-  const adapter = adapterFor(gba,{open:(bytes,settings) => current ? openCandidateGba(bind,bytes,settings)
-    : openGba(bind,bytes,null,settings)})
-  return checkInstance(adapter.open(rom,checkOpenOptions(options)),descriptor,identity)
+  const adapter = adapterFor(profile, {open(bytes, config) {
+    if (gb) return openGb(bind, profile, bytes, config)
+    return legacy ? openGba(bind, bytes, null, config) : openCandidateGba(bind, bytes, config)
+  }})
+  return checkInstance(adapter.open(rom, settings), descriptor, identity)
 }
 
-const candidateMgba = adapterFor(gba, {
-  open: (rom, options) => openCandidateGba(() => dlopen(verifiedCandidateBridge(gba.id), candidateSymbols), rom, options)
-})
+export function openTrialAdapter(received, rom, options) {
+  const current = v2Registry.acceptsBuild(received.system, received.buildId)
+  const verify = current ? v2Registry.verifyBoundary : verifyBoundary
+  const {descriptor, identity} = verify(received, {rom})
+  const path = current ? candidateBridgePath(identity.system) : bridgePathFor(identity.system)
+  return openSelected(descriptor, identity, rom, options, path, true)
+}
 
 export function probeCandidateBuild(request = gba.id) {
   const descriptor = v2Registry.verifyProbeRequest(request)
-  const build = nativeCandidateBuild(verifiedCandidateBridge(descriptor.system))
+  const file = verifiedCandidateBridge(descriptor.system)
+  const build = descriptor.factory === 'mgba-gb' ? nativeGbBuild(file) : nativeCandidateBuild(file)
   const verified = v2Registry.verifyBuild(descriptor.system, build)
   return Object.freeze({system: descriptor.system, build: verified.build, buildId: verified.buildId})
 }
 
 export function openCandidateAdapter(received, rom, options) {
-  const openOptions = checkOpenOptions(options)
   if (rom === undefined) throw TypeError('Missing cartridge.')
   const {descriptor, identity} = v2Registry.verifyBoundary(received, {rom})
-  return checkInstance(candidateMgba.open(rom, openOptions), descriptor, identity)
+  return openSelected(descriptor, identity, rom, options, verifiedCandidateBridge(identity.system))
 }
 
 export function loadCandidateAdapter(request = gba.id) {

@@ -1,8 +1,17 @@
-import {checkGame, checkRef, checksum, manifestCodec} from '../contracts/records.mjs'
+import {checkGame, checkRef, checksum, manifestCodec, saveProfile} from '../contracts/records.mjs'
 
 const unavailable = (reason, details = {}) => ({
   verified: false, reason, actions: ['copy', 'cancel'], ...details
 })
+
+// Only a validated manifest can establish a portable battery. A clock
+// always requires the complete checkpoint. Capacity alone proves nothing.
+export function canTravel({game, build, cartridge, clock, payloads}) {
+  const size = payloads.battery?.decoded
+  if (clock !== 'none' || !size || ['none','undetected'].includes(cartridge)) return false
+  const {memorySizes} = saveProfile(game.system,build)
+  return Object.hasOwn(memorySizes,cartridge) && memorySizes[cartridge].includes(size)
+}
 
 export function adoptionPrompt() {
   return {actions: ['confirm-adoption', 'copy', 'cancel'],
@@ -23,12 +32,13 @@ export function inspectCartridge(adapter, rom, evidence) {
     const {game, cartridge, capturedAt, clock, payloads} = manifest
     details = {game: {...game}, cartridge, capturedAt, clock, size: payloads.battery?.decoded ?? 0}
     checkGame(game, {system: adapter.profile.id, digest: checksum(rom)})
-    if (!['eeprom', 'sram', 'flash'].includes(cartridge) || !(battery instanceof Uint8Array) ||
+    if (!(battery instanceof Uint8Array) ||
         battery.buffer instanceof SharedArrayBuffer || battery.length !== details.size ||
         checksum(battery) !== payloads.battery.hash) return unavailable('unverified-cartridge', details)
     // RTC cartridges need the complete checkpoint until a separate
     // portable clock format has passed the same write-and-reopen tests.
     if (clock !== 'none') return unavailable('clock-required', details)
+    if (!canTravel(manifest)) return unavailable('unverified-cartridge', details)
     const copy = Buffer.from(battery)
     player = adapter.open(rom)
     const info = player.describe()

@@ -13,8 +13,9 @@ import {describeGeneration, ownCapture, prepareGenerationV2, readGeneration, sta
 import {checkpointIndex, checkSavePicture, classifyIndexes, classifyIndexesV2, initializeIndex,
   ownedIndexesV2, verifyPortablePositionsV2} from './index.mjs'
 import {adoptionIndexV2, commitTransition, recoverHistoryV2} from './transition.mjs'
-import {validateState, verifyStateRom} from '../../systems/mgba/state.mjs'
-import {profileFor} from '../../systems/registry.mjs'
+import {canTravel} from '../../systems/cartridge.mjs'
+import {validatePosition, verifyStateRom} from '../../systems/mgba/state.mjs'
+import {v2Registry} from '../../systems/registry.mjs'
 
 const unavailable = (reason, details = {}) => ({
   verified: false, reason, actions: ['copy', 'cancel'], ...details
@@ -84,11 +85,11 @@ function rawFiles(source, visit, relative = '', depth = 0) {
 }
 
 function recoveryFiles(lock, visit) {
-  const {digest} = ownedGame(lock)
+  const {system, digest} = ownedGame(lock)
   rawFiles(lock.dir, (name, path) => {
     if (name !== 'session.lock') visit(join('game', name), path)
   })
-  for (const ext of ['.json', '.srm']) {
+  if (system === 'gba') for (const ext of ['.json', '.srm']) {
     const name = digest + ext
     const path = join(rootOf(lock), name)
     if (exists(path)) visit(join('legacy', name), path)
@@ -219,16 +220,6 @@ function headerFor(kind, ref, manifest) {
   return {version: 1, kind, ref, game, cartridge, size: payloads.battery?.stored ?? 0, clock, capturedAt}
 }
 
-function checkMemory(manifest, payloads) {
-  if (manifest.game.system === 'gba')
-    validateState(payloads.state, payloads.battery ?? Buffer.alloc(0), payloads.clock, manifest.cartridge)
-}
-
-function canTravel(manifest) {
-  return manifest.game.system === 'gba' && manifest.clock === 'none' &&
-    ['sram', 'flash', 'eeprom'].includes(manifest.cartridge)
-}
-
 // Only a missing state may offer the active generation's cartridge.
 // Never seed from a superseded history or guess an unknown clock.
 export function adoptionSourceV2(lock, positions, shown) {
@@ -283,13 +274,13 @@ export function readBackup(folder) {
     catch { throw Error('Changed backup payload.') }
   }
   if (fs.readdirSync(dir).length !== keys.length + 2) throw Error('Unexpected backup contents.')
-  if (kind === 'checkpoint') checkMemory(manifest, payloads)
+  if (kind === 'checkpoint') validatePosition(manifest, payloads)
   return {header, ref, manifest, payloads, battery: payloads.battery}
 }
 
 function exportCopy(lock, destination, kind, ref, {manifest, payloads}, recheck) {
   checkGame(manifest.game, ownedGame(lock))
-  checkMemory(manifest, payloads)
+  validatePosition(manifest, payloads)
   const header = headerFor(kind, ref, manifest)
   if (kind === 'cartridge' && !canTravel(manifest))
     return {status: 'unavailable', ...header, actions: ['checkpoint', 'cancel'],
@@ -325,7 +316,7 @@ export function portableSavesV2(lock, {positions, readRom, trial, aspect, presen
     const index = state.current.index
     if (!state.writable || !index.automatic.ref) throw Error('Inspect both save indexes.')
     const rom = readRom()
-    checkGame(profileFor(game.system).identify(rom), game)
+    checkGame(v2Registry.profile(game.system).identify(rom), game)
     const romId = crc32(rom)
     const {ref} = index.automatic
     const orphan = !exists(join(lock.dir, 'generations', ref.id, filenames.state))
@@ -335,7 +326,7 @@ export function portableSavesV2(lock, {positions, readRom, trial, aspect, presen
     const data = orphan ? adoptionSourceV2(lock,positions,ref) : positions.read(lock.dir,index)
     if (!data?.manifest) throw Error('Unknown cartridge evidence.')
     if (!orphan) {
-      verifyStateRom(data.payloads.state,rom)
+      verifyStateRom(data.payloads.state,rom,game.system)
       checkSavePicture(data.payloads.frame)
     }
     const {manifest} = data
@@ -444,7 +435,7 @@ export function portableSavesV2(lock, {positions, readRom, trial, aspect, presen
       moment = ownCapture(timedCapture(snapshot,{frameNumber:frames,activeMs:0,capturedAt:Date.now()}),game)
       if (seeded !== checksum(battery) || moment.cartridge !== manifest.cartridge || moment.clock !== 'none' ||
           moment.payloads.battery?.length !== battery.length) throw Error('Cartridge readback differs.')
-      verifyStateRom(moment.payloads.state,rom)
+      verifyStateRom(moment.payloads.state,rom,game.system)
       checkSavePicture(moment.payloads.frame)
       stage = prepareGenerationV2(moment,true,game,positions)
     } catch (error) {
@@ -503,7 +494,7 @@ export function exportFrozen(lock, snapshot, destination, kind='checkpoint') {
 // its last frozen moment too, even if it has never saved successfully.
 export async function prepareAdoption(lock, {verify, rom, source, backup, frozen, expectedHash}) {
   const game = ownedGame(lock)
-  checkGame(profileFor(game.system).identify(rom),game)
+  checkGame(v2Registry.profile(game.system).identify(rom),game)
   const initial = classifyIndexes(lock)
   if ((!initial.empty && !initial.writable) || initial.current.index?.migration?.phase === 'staged')
     return unavailable('save-recovery')
@@ -525,7 +516,7 @@ export async function prepareAdoption(lock, {verify, rom, source, backup, frozen
   const capture = frozen && ownCapture(frozen)
   if (capture) {
     checkGame(capture.game, game)
-    checkMemory(capture, capture.payloads)
+    validatePosition(capture, capture.payloads)
   }
   const captureId = randomBytes(16).toString('hex')
   function collect(visit) {
@@ -549,7 +540,7 @@ export async function prepareAdoption(lock, {verify, rom, source, backup, frozen
   const {snapshot, frames, seeded, ...details} = trial
   const moment = ownCapture(timedCapture(snapshot,{frameNumber:frames,activeMs:0,capturedAt:trial.capturedAt}))
   checkGame(moment.game,game)
-  checkMemory(moment,moment.payloads)
+  validatePosition(moment,moment.payloads)
   const {frame} = moment.payloads
   for (let i = 3; i < frame.length; i += 4)
     if (frame[i] !== 255) throw Error('Invalid trial picture.')

@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import {join} from 'node:path'
-import {hasSystem, profileFor} from '../../systems/registry.mjs'
+import {v2Registry} from '../../systems/registry.mjs'
 import {verifyStateRom} from '../../systems/mgba/state.mjs'
 import {expectedBuild} from '../../systems/mgba/compat.mjs'
 import {checkPrivateDirectory} from '../files.mjs'
@@ -10,7 +10,7 @@ import {gameKey} from './catalog-records.mjs'
 import {rowAction} from './query.mjs'
 
 const exists = path => fs.lstatSync(path,{throwIfNoEntry:false}) !== undefined
-const flatSave = (root, game) => ['.json', '.srm'].some(ext => exists(join(root, game.digest + ext)))
+const flatSave = (root, game) => game.system === 'gba' && ['.json', '.srm'].some(ext => exists(join(root, game.digest + ext)))
 
 // This reader never initializes storage or takes the player's lock.
 // A missing save for a known player is evidence of damage, not a new game.
@@ -87,7 +87,7 @@ export function libraryPreviewV2(inspectIndexes, positions, options = {}) {
     function readPosition(target) {
       const data = positions.read(dir, index, target)
       const {state, frame:bytes} = data.payloads
-      verifyStateRom(state, rom)
+      verifyStateRom(state, rom, row.game.system)
       for (let i = 3; i < bytes.length; i += 4)
         if (bytes[i] !== 255) throw Error('Invalid checkpoint picture.')
       return data
@@ -125,9 +125,9 @@ export function libraryPreviewV2(inspectIndexes, positions, options = {}) {
   }
 
   function read({root, row, available = true, tag, busy}) {
-    if (!available || !hasSystem(row.game.system)) return {action:'Unavailable'}
+    if (!available || !v2Registry.has(row.game.system)) return {action:'Unavailable'}
     if (busy) return {action:'Busy'}
-    const profile = profileFor(row.game.system)
+    const profile = v2Registry.profile(row.game.system)
     let before, file
     try {
       if (!row.path || (row.key && row.key !== gameKey(row.game))) return {action:'Locate'}

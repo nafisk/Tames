@@ -4,7 +4,7 @@ import {statSync} from 'node:fs'
 import {inspectIndexes, inspectIndexesV2, inspectOrphanV2} from './storage/index.mjs'
 import {verifyGeneration, positionReader} from './storage/read.mjs'
 import {sessionBusy} from './lock.mjs'
-import {candidateBuild} from '../systems/mgba/compat.mjs'
+import {v2Registry} from '../systems/registry.mjs'
 import {libraryPreviewV2, previewTag as tag, readPreview as read} from './library/preview.mjs'
 import {pastedPath, previewSelection as select} from './library/import.mjs'
 
@@ -12,20 +12,19 @@ const readers = Object.freeze({inspectIndexes, verifyGeneration})
 export const previewTag = (root, row, build) => tag(readers, root, row, build)
 export const readPreview = request => read(readers, request)
 
-function candidateReader(build) {
+function candidateReader(row,build = v2Registry.resolve(row.game.system).defaultBuild) {
   return libraryPreviewV2(inspectIndexesV2,positionReader(build),{inspectCartridge:inspectOrphanV2})
 }
 
 // Import still owns the game. Use the same full reads as the library,
 // without starting a preview worker that would see our own session as busy.
-export function verifiedProgress(root,row,build = candidateBuild) {
-  const result = candidateReader(build).read({root,row})
+export function verifiedProgress(root,row,build) {
+  const result = candidateReader(row,build).read({root,row})
   return (result.action === 'Resume' || result.action === 'Saves') && !!result.frame &&
     [...result.slots,result.undo,result.preReset].every(slot => !slot?.damaged && !slot?.incompatible)
 }
 
-export function previewServiceV2(root,{build = candidateBuild,available = true} = {}) {
-  const reader = candidateReader(build)
+export function previewServiceV2(root,{build,available = true} = {}) {
   return {
     tagFor(row) {
       if (!available) return 'unavailable'
@@ -33,7 +32,7 @@ export function previewServiceV2(root,{build = candidateBuild,available = true} 
       try { file = row.path && statSync(row.path,{bigint:true}) } catch {}
       let busy
       try { busy = sessionBusy(row.game,root) } catch { busy = 'unreadable' }
-      return [reader.tagFor(root,row),busy,file?.dev,file?.ino,file?.ctimeNs,file?.size].join(':')
+      return [candidateReader(row,build).tagFor(root,row),busy,file?.dev,file?.ino,file?.ctimeNs,file?.size].join(':')
     },
     read(row,tag,signal) {
       if (!available) return {action:'Unavailable'}
@@ -73,6 +72,6 @@ if (parentPort && workerData?.preview && import.meta.main) {
   if (request.version === 2) {
     const {root,row,build} = request
     const busy = sessionBusy(row.game,root)
-    parentPort.postMessage(candidateReader(build).read({...request,busy}))
+    parentPort.postMessage(candidateReader(row,build).read({...request,busy}))
   } else parentPort.postMessage(readPreview(request))
 }

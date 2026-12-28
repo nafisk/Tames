@@ -1,6 +1,6 @@
 import {basename, extname} from 'node:path'
 import {consoleSorts} from './catalog-records.mjs'
-import {hasSystem, profileFor, registry as defaultRegistry} from '../../systems/registry.mjs'
+import {hasSystem, profileFor, v2Registry as defaultRegistry} from '../../systems/registry.mjs'
 import {priorEntries, checkedPriorEntry, retiredTitle} from '../upgrade/starters.mjs'
 import {checkGame} from '../../contracts/records.mjs'
 import {editCatalogV2, gameKey, peekCatalog, updateCatalog, updateCatalogV2} from './catalog.mjs'

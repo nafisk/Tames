@@ -25,7 +25,7 @@ export function saveWriterV2(lock, options) {
 
 function queueWriter(lock, {schedule = yieldTurn, session = randomUUID(), compress = false}, positions) {
   const game = ownedGame(lock)
-  saveProfile(game.system)
+  saveProfile(game.system,positions?.build)
   const classify = positions ? classifyIndexesV2 : classifyIndexes
   const initialize = positions ? initializeIndexV2 : initializeIndex
   const prepare = positions ? prepareGenerationV2 : prepareGeneration

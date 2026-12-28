@@ -1,6 +1,7 @@
 import {crc32, inflateRawSync} from 'node:zlib'
-import {acceptsFlatSource} from './compat.mjs'
-import {gbaSave, limits} from '../../contracts/records.mjs'
+import {acceptsFlatSource, gbBuild} from './compat.mjs'
+import {checkGbClockState} from './gb-clock.mjs'
+import {gbaSave, limits, saveProfile} from '../../contracts/records.mjs'
 
 const {maxima, memorySizes} = gbaSave
 export const maxStateBytes = maxima.state
@@ -73,10 +74,29 @@ export function validateState(state, ram, clock, expectedKind) {
   return type
 }
 
-export function verifyStateRom(state, rom) {
-  // Cross-check v11's embedded ROM identifier independently of the envelope.
+// The two serialization formats place the cartridge CRC at different
+// offsets. The GB model is part of identity, even for dual-mode bytes.
+export function stateRomId(state, system) {
   const bytes = Buffer.from(state.buffer, state.byteOffset, state.length)
-  if (bytes.readUInt32LE(8) !== crc32(rom))
+  if (system === 'gba') return bytes.readUInt32LE(8)
+  const {stateBase, memorySizes} = saveProfile(system,gbBuild)
+  // Volatile RAM follows the fixed machine image. Battery RAM is a separate part.
+  const tail = bytes.length - stateBase
+  if (!Object.values(memorySizes).some(sizes => sizes.includes(tail)) ||
+      bytes.readUInt32LE() !== 0x00400003 || bytes[8] !== (system === 'gb' ? 0 : 0x80))
+    throw Object.assign(Error('Wrong GB checkpoint version or model.'), {code:'EIDENTITY'})
+  return bytes.readUInt32LE(4)
+}
+
+export function validatePosition(manifest, {state, battery, clock}) {
+  const {system} = manifest.game
+  if (system === 'gba') return validateState(state, battery ?? Buffer.alloc(0), clock, manifest.cartridge)
+  stateRomId(state, system)
+  if (clock) checkGbClockState(system, state, clock)
+}
+
+export function verifyStateRom(state, rom, system = 'gba') {
+  if (stateRomId(state, system) !== crc32(rom))
     throw Object.assign(Error('Cartridge state belongs to another game.'), {code: 'EIDENTITY'})
 }
 

@@ -24,6 +24,9 @@ export const openRunner = openPlayerRunner
 async function connect(systems, spawn, {purpose = 'play', scripted = false, onSaveFailure, presentPosition, ...options}, allowSlot) {
   if (!['play', 'recovery'].includes(purpose)) throw RangeError('Invalid runner purpose.')
   checkRunnerFields(options,allowSlot)
+  // Only a standalone diagnostic or the legacy runner can omit a profile.
+  if (systems === v2Registry && (options.route || options.identity) && options.system === undefined)
+    throw Object.assign(Error('Missing game system.'), {code:'EIDENTITY'})
   const {system = 'gba', rom} = options
   const {identity, game} = systems.prepareBoundary({system, rom})
   if (options.identity !== undefined) checkBoundary(options.identity, identity)
