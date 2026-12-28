@@ -106,12 +106,14 @@ export function libraryPreviewV2(inspectIndexes, positions, options = {}) {
       }
     }
 
-    // A manual-only game can show its first readable slot without selecting it for launch.
+    // Keep thumbnails separate from the metadata passed to save commands.
+    const thumbnails = {}
     function describe(target, entry) {
       if (!entry) return null
       try {
         const data = readPosition(target)
-        if (!frame && Number.isInteger(target)) frame = {...picture(data, entry.ref), aspect}
+        thumbnails[target] = {...picture(data, entry.ref), aspect}
+        if (!frame && Number.isInteger(target)) frame = thumbnails[target]
         return {...entry, capturedAt:data.manifest.capturedAt}
       } catch (error) {
         if (error.code === 'EINCOMPATIBLE') return {...entry, incompatible:true}
@@ -120,7 +122,7 @@ export function libraryPreviewV2(inspectIndexes, positions, options = {}) {
       }
     }
     const slots = index.slots.map((slot, i) => describe(i + 1, slot))
-    return {action:ref ? 'Resume' : 'Saves', revision, ref, frame, slots,
+    return {action:ref ? 'Resume' : 'Saves', revision, ref, frame, slots, thumbnails,
       undo:describe('undo', undo && {ref:undo}), preReset:describe('preReset', preReset && {ref:preReset})}
   }
 

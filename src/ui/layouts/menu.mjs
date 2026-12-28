@@ -135,7 +135,7 @@ export function menuLayout(model, surface, footer) {
   const previewH = wide ? (model.aside.pairs?.length
     ? Math.min(18, model.aside.pairs.length * 2 - 1 + (model.aside.label ? 2 : 0))
     : Math.min(rows - 7, large ? 24 : 16)) : 0
-  const bodyH = wide ? Math.max(leftBlockH, previewH + (model.aside.label ? 2 : 0)) : leftBlockH
+  const bodyH = wide ? Math.max(leftBlockH, previewH + (model.libraryPreview || model.aside.label ? 2 : 0)) : leftBlockH
   const totalStageH = bodyH + footerGap + 1
   const stageTop = Math.max(rows >= 14 ? 1 : 0, Math.floor((rows - totalStageH) / 2))
   const bottom = Math.min(rows - 1, stageTop + bodyH + footerGap)

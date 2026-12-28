@@ -76,7 +76,7 @@ export function previewPanel(model, {put, width}, {left, size, gutter, usable, s
       put(x + 3, ly, model.aside.label, 'muted', w - 3)
     }
   } else if (model.aside.art) {
-    const imgH = Math.max(4, h - (model.aside.duration ? 3 : 2))
+    const imgH = Math.max(4, h - (model.libraryPreview || model.aside.duration ? 3 : 2))
     const imgArea = {image:model.aside.art, x, y:topPanel, width:w, height:imgH, align:'center'}
     art = {[model.aside.art]: imgArea}
     if (model.aside.label) {

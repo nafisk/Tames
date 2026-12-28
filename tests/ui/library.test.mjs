@@ -85,7 +85,8 @@ test('a late selection, changed revision or closed page cannot repaint or launch
   reads[0].resolve(resume)
   await first
   assert.equal(paints,0)
-  assert.equal(page.model.aside,undefined)
+  assert.equal(page.model.aside.art,'cartGBA')
+  assert.equal(page.model.aside.frame,undefined)
   revision++
   reads[1].resolve(resume)
   await Promise.resolve()
@@ -95,7 +96,8 @@ test('a late selection, changed revision or closed page cannot repaint or launch
   assert.equal(page.model.aside.art,'cartGBA')
   revision++
   assert.equal((await press(page,'return')).kind,'paint')
-  assert.equal(page.model.aside,undefined)
+  assert.equal(page.model.aside.art,'cartGBA')
+  assert.equal(page.model.aside.frame,undefined)
   assert.equal(reads.length,4)
   page.close()
   assert.ok(reads[3].signal.aborted)
@@ -172,7 +174,8 @@ function draw(page) {
 }
 
 test('one expanded game keeps five positions separate from undo and restart',async () => {
-  const page = library({read:() => saved},['Map','Ship'])
+  const manual = {...frame,capturedAt:frame.capturedAt-10000}
+  const page = library({read:() => ({...saved,thumbnails:{1:manual}})},['Map','Ship'])
   await page.ready
   assert.match(draw(page),/→ Saves/)
   await press(page,'right')
@@ -183,6 +186,7 @@ test('one expanded game keeps five positions separate from undo and restart',asy
   assert.equal((await press(page,'return')).ref,saved.ref)
   await press(page,'down')
   assert.match(draw(page),/Slot 1 \(locked\)/)
+  assert.equal(page.model.aside.frame,manual)
   await press(page,'return')
   assert.match(draw(page),/Cancel/)
   assert.equal(page.model.selected,0)
@@ -348,4 +352,37 @@ test('Remove distinguishes a busy game, busy catalog and stale selection', async
     assert.equal(intent.selected,page.selected)
     assert.match(intent.notice,message)
   }
+})
+
+test('unlinked saves expand in place and Locate receives only the chosen game',async () => {
+  const catalog = emptyCatalogV2()
+  catalog.entries = [libraryEntryV2(game,'/Map.gba',1,{ordinal:1}),
+    ...['b','c'].map((id,i) => libraryEntryV2({...game,digest:id.repeat(64)},null,1,
+      {ordinal:i+2,legacy:{status:'locate',revision:0,checkpoint:null,battery:'9'.repeat(64)}}))]
+  const page = library({catalog,read:row => row.path ? resume : {action:'Locate'},
+    locate:row => ({kind:'locate',game:row.game})})
+  await page.ready
+  const wide = () => layout(page.model,{columns:110,rows:28})
+  const original = wide()
+  assert.match(draw(page),/Unlinked saves \(2\)/)
+  assert.doesNotMatch(draw(page),/gba:/)
+  await press(page,'down')
+  assert.equal(await press(page,'r'),undefined)
+  await press(page,'return')
+  await page.ready
+  assert.match(draw(page),/Enter Locate/)
+  await press(page,'down')
+  await page.ready
+  assert.deepEqual(wide().preview,original.preview)
+  assert.equal(wide().first,original.first)
+  assert.deepEqual((await press(page,'return')).game,catalog.entries[2].game)
+  await press(page,'up')
+  await press(page,'up')
+  assert.equal(page.model.aside.frame,undefined)
+  await cancel(page)
+  assert.equal(page.model.total,2)
+  await press(page,'up')
+  await page.ready
+  assert.equal((await press(page,'return')).ref,resume.ref)
+  page.close()
 })
