@@ -75,7 +75,7 @@ export function playScreen({title, info, snapshots, resumed, first, warning:game
   async function pause(notice) {
     const shot=await controls.picture(pane.epoch)
     const frame={...shot.result,id:frames.id(shot.sequence)}
-    return openPause({title,focus,frame,activeMs:status.activeMs,legacy:pane.source!=='kitty',
+    return openPause({title,system:info?.system,focus,frame,activeMs:status.activeMs,legacy:pane.source!=='kitty',
       warning:notice ?? warning(),snapshots})
   }
   function resize(next) {

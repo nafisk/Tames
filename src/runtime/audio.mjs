@@ -72,8 +72,11 @@ export function stereoOutput(kind = 'device', bindSound) {
 
 export function gameAudio(player, {output, settings, scope = 'game', preferences = {},
   now = () => performance.now()} = {}) {
-  const {sampleRate, fps} = player.describe()
+  const {system, sampleRate, fps} = player.describe()
   const {burst, stallMs} = stereoBudget(sampleRate, fps, output?.capacity)
+  // GB batches 512-frame callbacks across video boundaries. Reserve the
+  // bridge's full step buffer, which fits within two nominal bursts.
+  const stepLimit = system === 'gb' || system === 'gbc' ? 4096 : burst
   const initial = settings?.describe()
   if (initial?.needsChoice) throw Error('Choose fallback settings before opening audio.')
   const values = initial?.requested ?? resolveSettings({temporary: preferences}).requested
@@ -113,7 +116,7 @@ export function gameAudio(player, {output, settings, scope = 'game', preferences
   function canStep() {
     refreshDevice()
     start()
-    if (!running || output.room() >= burst) {
+    if (!running || output.room() >= stepLimit) {
       stalled = undefined
       return true
     }
@@ -130,7 +133,7 @@ export function gameAudio(player, {output, settings, scope = 'game', preferences
     if (refreshDevice()) return
     start()
     if (!running) return
-    if (samples.byteLength > burst * 4) return lost()
+    if (samples.byteLength > stepLimit * 4) return lost()
     // A route notification can race the native submit itself. Never replay
     // this burst after reopening the output.
     if (!output.write(samples) && !refreshDevice()) lost()

@@ -91,7 +91,7 @@ export async function recoveryMenu({root=home,entry,report,runner,back='library'
 export function navigation({root = home, flags, context, open, changed, refresh, pages = libraryPages}) {
   const {openMenu, repairFromMenu, consoleMenu, picker, addGameScreen, findGame, library, guidance} = pages
   let pending, choice, settings, repairBack, setupBack, owner
-  const selection = selectionMemory(systems.map(row => row.id))
+  const selection = selectionMemory(pages.systems?.ids ?? systems.map(row => row.id))
   const parent = () => context().play ? 'pause' : 'home'
   const options = () => ({...context(), root, flags})
 
@@ -204,11 +204,14 @@ export function navigation({root = home, flags, context, open, changed, refresh,
       case 'search': {
         if (owner?.close) await dispose()
         if (action.system) selection.choose(action.system)
+        const request = action.kind === 'library' && !action.system && from && from.screen !== 'home'
+          ? {...action, system: selection.system} : action
         // Back from the file picker is not a new console choice. A cancelled
         // import must not initialize an empty home or change a library.
-        const result = await openMenu(pages.resolve ? action : {kind:'library'},
+        const result = await openMenu(pages.resolve ? request : {kind:'library'},
           {...options(),rememberConsole:from?.screen !== 'add'})
         if (pages.resolve && result.screen !== 'library') return destination(result)
+        if (result.system) selection.choose(result.system)
         selection.remember(action.selected)
         return browse(result, {
           selected: action.selected,
@@ -237,7 +240,7 @@ export function navigation({root = home, flags, context, open, changed, refresh,
           if (result.handle) return owner = result
           return route(result)
         } catch {
-          return route({kind:'library',selected:action.entry.key,notice:'Could not verify the position. Check the saves again.'})
+          return route({kind:'library',system:action.entry.game.system,selected:action.entry.key,notice:'Could not verify the position. Check the saves again.'})
         }
       }
       case 'archive':
