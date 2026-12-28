@@ -402,7 +402,11 @@ test('piped commands never load the menu, sound stream, view or player', t => {
     assert.equal(JSON.parse(shell(f,[kind,'--json'],{env}).stdout).version,1)
     assert.ok(shell(f,[kind],{env}).stdout.trim())
   }
-  assert.match(shell(f,['--resume'],{env,status:1}).stderr,/interactive terminal/)
+  for (const arg of ['--resume','SECRET.zip']) {
+    const {stderr} = shell(f,[arg],{env,status:1})
+    assert.match(stderr,/interactive terminal/)
+    assert.doesNotMatch(stderr,/\.gba/i)
+  }
   assert.equal(existsSync(trace),false)
   assert.deepEqual(f.snapshot(),before)
 })

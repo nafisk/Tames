@@ -32,8 +32,6 @@ async function main() {
     return
   }
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
-    if (request.kind==='open' && /\.zip$/i.test(request.path))
-      throw Error('Open a .zip in an interactive terminal or choose an uncompressed .gba file.')
     throw Error('Start Tames in an interactive terminal such as Rex or Ghostty.')
   }
 
