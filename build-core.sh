@@ -60,6 +60,7 @@ int main(int argc, char **argv) {
 }
 C
 node scripts/build.mjs "$src" "$stage" "$PWD/.native"
+node --experimental-ffi --input-type=module -e 'import {inspectGbStage} from "./src/app/probe.mjs"; console.log(JSON.stringify(await inspectGbStage(process.argv[1])))' "${stage##*/}"
 node --experimental-ffi --input-type=module -e 'import {inspectStage} from "./src/app/probe.mjs"; console.log(JSON.stringify(await inspectStage(process.argv[1])))' "${stage##*/}"
 # Keep both names local to this release. Refuse to replace unrelated launchers.
 test -x terminal.mjs && test ! -L .native/bin || exit 1
@@ -69,8 +70,8 @@ if [ -e .native/bin ]; then
     test -x ".native/bin/$command" || exit 1
   done
 fi
-# Publish the entire verified pair in one Darwin directory exchange. A signal
-# before or after the swap can never leave audio and the bridge half updated.
+# Publish all verified libraries in one Darwin directory exchange. A signal
+# before or after the swap can never leave a partial update.
 release=$(mktemp -d "$PWD/.native-next.XXXXXXXX")
 trap 'rm -rf -- "$stage" "$release"' EXIT
 mv "$stage" "$release/work"
@@ -82,7 +83,7 @@ if [ ! -d "$release/next/bin" ]; then
   ln -s ../../terminal.mjs "$release/next/bin/tames"
   ln -s ../../terminal.mjs "$release/next/bin/termgba"
 fi
-for name in audio-probe tty-probe legacy-owner audio.dylib bridge.dylib; do
+for name in audio-probe tty-probe legacy-owner audio.dylib bridge.dylib gb-bridge.dylib; do
   test ! -d "$release/next/$name" || exit 1
   mv -f "$release/work/$name" "$release/next/$name"
 done

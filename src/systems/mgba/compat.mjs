@@ -195,3 +195,65 @@ export function verifyCandidateBuild(build) {
     throw Error('The loaded mGBA library is incompatible. Run npm run core.')
   return Object.freeze({...build})
 }
+
+// One GB family image. The profile supplies the model, never a library path.
+// The pinned CMake release target forces Apple LTO and embeds absolute paths
+// in the archive. MinSizeRel keeps NDEBUG and libretro's own final -O3.
+export const gbSettings = Object.freeze({
+  cmakeOptions: Object.freeze([...cmakeOptions.slice(1), '-DCMAKE_BUILD_TYPE=MinSizeRel',
+    '-DM_CORE_GB=ON', '-DM_CORE_GBA=OFF', '-DUSE_LZMA=OFF', '-DSKIP_GIT=ON']),
+  flags: Object.freeze([...bridgeFlags, '-install_name', '@rpath/gb-bridge.dylib',
+    '-Wl,-exported_symbol,_gb_*']),
+  frameworks: candidateFrameworks,
+  models: Object.freeze({gb: 'DMG', gbc: 'CGB'}),
+  borders: false, bios: 'internal'
+})
+
+export const gbInputs = '58da963cae1912f78e03e1bf62c11fc7b8292f27a6d40deb01fa2d57fb01a5d8'
+export const gbBuild = Object.freeze({
+  adapter: 'mgba-gb', revision: expectedBuild.revision, abi: 1, serialization: 3,
+  patch: 'e5e17608490709ad15fee494c0e560630ffc5546b0c97aa3cf1f5f0427526406',
+  options: checksum(JSON.stringify(gbSettings))
+})
+
+// The pinned frontend mixes unguarded GBA solar hardware, flash and VRAM
+// into its GB target. Leave SRAM owned by the GB core and expose no RTC tail.
+export function patchGbCore(original) {
+  if (checksum(original) !== '79f25f38e20efa0507b59ab513b5528afe8957e74f764cebff96b53b0ca62c63')
+    throw Error('Unexpected GB libretro source fingerprint')
+  const patched = original
+    .replace(/^static .*GBALuminanceSource.*;\n/gm, '')
+    .replace(/\tluxLevel = 0;[\s\S]*?(?=\tstruct retro_log_callback log;)/, '')
+    .replace(/static void _updateLux\([\s\S]*?(?=static void _updateCamera\()/, '')
+    .replace('static uint8_t luxLevel;\n', '')
+    .replace('struct VFile* save = VFileFromMemory(savedata, GBA_SIZE_FLASH1M);', '')
+    .replace('core->reset(core);\n\t_setupMaps(core);',
+      'core->reset(core);\n\tsavedata = ((struct GB*) core->board)->memory.sram;\n\t_setupMaps(core);')
+    .replace(/\tif \(!core->loadSave\(core, save\)\) \{[^}]*\}\n/, '')
+    .replace(/\tsavedata = anonymousMemoryMap\(GBA_SIZE_FLASH1M\);\n[^\n]*\n/, '')
+    .replace('mappedMemoryFree(savedata, GBA_SIZE_FLASH1M);', '')
+    .replace(/case RETRO_MEMORY_RTC:[\s\S]*?(?=case RETRO_MEMORY_SYSTEM_RAM:)/g, '')
+    .replace('return GBA_SIZE_VRAM;', 'return GB_SIZE_VRAM;')
+    .replace('"gba|gb|gbc|sgb"', '"gb|gbc"') + `
+#if !defined(M_CORE_GB) || defined(M_CORE_GBA)
+#error Expected the GB-only core
+#endif
+
+int tames_gb_models(void) {
+    return GBNameToModel("DMG") == GB_MODEL_DMG && GBNameToModel("CGB") == GB_MODEL_CGB;
+}
+`
+  if (checksum(patched) !== gbBuild.patch) throw Error('Unexpected GB core patch fingerprint')
+  return patched
+}
+
+export function verifyGbBuild(build) {
+  if (fingerprintId(build) !== fingerprintId(gbBuild))
+    throw Error('The GB bridge is incompatible. Run npm run core.')
+  return Object.freeze({...build})
+}
+
+// Independent of the writable cache receipt. Recheck both on this toolchain
+// when changing a native input, compiler, linker or SDK.
+export const gbArchiveHash = '6fad3ac6f1eb9d9f2e1ce596c54d115e2170cc69b806ca252f81b21fa63100e7'
+export const gbBridgeHash = 'defe6e95a781972d5170980d7e70dca2e319a69e5c0bdd4d34175304d29b8728'
