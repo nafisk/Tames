@@ -200,7 +200,7 @@ def menus(tmp):
         p.step('down','▸ Settings')
         screen(p,'Menu audio','Controls',key='enter')
         screen(p,'▸ Select console',key='esc')
-        screen(p,'▸ Game Boy Advance',key='enter')
+        screen(p,'Game Boy Advance','1 / 17','━',key='enter')
         p.resize(40,18)  # Force the disabled notice onto two lines.
         # OpenTUI can repaint the previous list before the resize probe.
         # Only the menu painted after that probe owns navigation keys.
