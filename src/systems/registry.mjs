@@ -239,7 +239,9 @@ function playerHandheld(profile) {
     memorySizes: Object.fromEntries(profile.memory.map(kind => [kind, memorySizes[kind]]))})
 }
 
-export const v2Registry = createRegistry([playerGba])
+export const v2Registry = createRegistry(process.platform === 'darwin'
+  ? [playerGba, playerHandheld(gbc), playerHandheld(gb)]
+  : [playerGba])
 export const registry = createRegistry([gbaDescriptor])
 export const systems = registry.systems
 export const descriptors = registry.descriptors

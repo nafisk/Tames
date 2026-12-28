@@ -2,15 +2,15 @@
 
 **Games for your Terminal**
 
-Play Game Boy Advance games in your terminal on Apple silicon macOS or x64 Linux. Press <kbd>Ctrl</kbd> + <kbd>D</kbd> mid-game to save and get your shell back. Run `tames` in another terminal on the same computer to pick up at that exact moment.
+Play Game Boy Advance, Game Boy Color and Game Boy games in your terminal on an Apple silicon Mac. The experimental x64 Linux build supports Game Boy Advance. Press <kbd>Ctrl</kbd> + <kbd>D</kbd> mid-game to save and get your shell back. Run `tames` in another terminal on the same computer to pick up at that exact moment.
 
-[![Tames console picker with Game Boy Advance selected. Game Boy Color and Game Boy are marked Coming soon.](docs/screens/consoles.svg)](docs/screens/consoles.svg)
+[![Console picker in the earlier GBA preview](docs/screens/consoles.svg)](docs/screens/consoles.svg)
 
-Choose **Game Boy Advance** and press <kbd>Enter</kbd> to open your library. It's the only playable console in the public build.
+Choose **Select console**, highlight a handheld and press <kbd>Enter</kbd> to open its library. Each handheld keeps its own games and saves.
 
 ## Installation
 
-For the GBA preview on an Apple silicon Mac, install the Xcode Command Line Tools and run the following commands. Homebrew builds the player from source.
+On an Apple silicon Mac, install the Xcode Command Line Tools and run the following commands. Homebrew builds the player from source.
 
 ```sh
 brew install nafisk/tap/tames
@@ -27,9 +27,9 @@ When `tames doctor` reports **GBA build ready**, you can play offline. Try [Ghos
 
 ## Quick start
 
-🎮 Run `tames library` to add your first game. Your library starts empty. You can also [try the built-in demo](#try-it-without-a-game-file) without a game file.
+🎮 Run `tames` and open the library for your handheld. Your library starts empty. You can also [try the built-in demo](#try-it-without-a-game-file) without a game file.
 
-1. Press <kbd>A</kbd> and drag a local `.gba` or `.zip` file into the terminal. You can also paste a path or a local `file://` link.
+1. Press <kbd>A</kbd> and drag a local file into the terminal. Use `.gba` for Game Boy Advance, `.gbc` for Game Boy Color or `.gb` for Game Boy. ZIP files containing a matching game work too. You can also paste a path or a local `file://` link.
 2. Press <kbd>Enter</kbd> to preview the game. If the ZIP contains several games, choose one.
 3. Press <kbd>Enter</kbd> to add a copy. When the game appears in your library, press <kbd>Enter</kbd> to play.
 
@@ -70,11 +70,11 @@ Open **Saves** in Pause to browse the last five autosaves. Tames keeps one every
 
 ### Controls
 
-| Keyboard | Game Boy Advance |
+| Keyboard | Handheld button |
 | --- | --- |
 | Arrow keys | D-pad |
 | <kbd>Z</kbd> / <kbd>X</kbd> | A / B |
-| <kbd>A</kbd> / <kbd>S</kbd> | L / R shoulders |
+| <kbd>A</kbd> / <kbd>S</kbd> | L / R shoulders (GBA only) |
 | <kbd>Enter</kbd> / <kbd>Backspace</kbd> | Start / Select |
 
 Hold <kbd>Space</kbd> for 4× speed. Release it to return to normal. Change bindings in **Settings**. If your terminal forwards <kbd>Command</kbd> + <kbd>D</kbd>, that also detaches.
@@ -89,7 +89,7 @@ Stereo audio plays on the computer running Tames, even over SSH. If you lose sou
 
 ## Display
 
-The GBA draws at 240 × 160 pixels. Tames starts in **Fit**, which keeps the whole picture in its original proportions.
+The GBA draws at 240 × 160 pixels. Game Boy Color and Game Boy draw at 160 × 144. Tames starts in **Fit**, which keeps the whole picture in its original proportions.
 
 - <kbd>F</kbd> cycles through **Fit**, **Fill** and **Integer**. Fill stretches to the edges. Integer keeps each game pixel a whole number of screen pixels wide.
 - <kbd>H</kbd> hides or restores the status bar during play.
