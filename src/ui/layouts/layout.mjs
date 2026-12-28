@@ -8,7 +8,7 @@ import {pauseLayout} from './pause.mjs'
 
 export {cellTools}
 
-const palette = {
+export const palette = {
   title:       '#fff6e5',
   brandT:      '#ffc269',
   brandRest:   '#fff1cd',
@@ -44,6 +44,10 @@ export function layout(model, {columns, rows, widthMethod, protocol}) {
     if (y < 0 || y >= rows || x < ends[y] || x >= columns) return
     const text = clip(clean(value), Math.min(columns - x, cells))
     if (!text) return
+    if (tone === 'pill' && x > ends[y]) {
+      lines[y].push({text:' '.repeat(x - ends[y]), tone:'text'})
+      ends[y] = x
+    }
     lines[y].push({text:' '.repeat(x - ends[y]) + text, tone})
     ends[y] = x + width(text)
   }
@@ -117,6 +121,56 @@ export function layout(model, {columns, rows, widthMethod, protocol}) {
   if (model.mode === 'confirm-game') return confirmGameLayout(model, surface)
   if (model.mode === 'pause') return pauseLayout(model, surface)
   return menuLayout(model, surface)
+}
+
+// Lay out a smaller grid first, so paging, prompts and confirmations all
+// fit before their text and artwork are enlarged. Keep native text underneath
+// for unsupported glyphs and for terminals that read back the character grid.
+export function menuPage(model, dimensions) {
+  const {columns,rows,protocol,widthMethod} = dimensions
+  const scale = Math.min(4,Math.floor(columns/80),Math.floor(rows/22))
+  if (scale < 2 || protocol !== 'kitty' || model.color === false || model.mode === 'home')
+    return layout(model, dimensions)
+  const cols = Math.max(96,Math.floor(columns/scale))
+  const page = layout(model,{...dimensions,columns:cols,rows:Math.floor(rows/scale)})
+  if (!page.accepts) return layout(model, dimensions)
+  const {width} = cellTools(widthMethod)
+  const x = col => Math.round(col*columns/cols)
+  const y = row => row*scale + Math.floor((rows%scale)/2)
+  const lines = Array.from({length:rows}, () => [])
+  const labels = []
+  for (const [row,runs] of page.lines.entries()) {
+    let col = 0, end = 0, label, last = 0
+    for (const run of runs) {
+      const styled = run.tone.startsWith('pill') || run.tone.startsWith('input')
+      const text = styled ? run.text : run.text.replace(/^ +/, '')
+      const start = col + run.text.length - text.length
+      col = start + width(text)
+      if (!text) continue
+      // Split distant columns so a text image never covers a preview between them.
+      if (!label || start-last >= 4) {
+        label = {left:x(start),top:y(row),width:0,height:scale,runs:[]}
+        labels.push(label)
+        if (label.left > end) lines[y(row)].push({text:' '.repeat(label.left-end),tone:'text'})
+        end = label.left
+        last = start
+      }
+      const part = {tone:run.tone,text:' '.repeat(start-last)+text}
+      label.runs.push(part)
+      label.width = x(col)-label.left
+      lines[y(row)].push(part)
+      end += col-last
+      last = col
+    }
+  }
+  for (const area of Object.values(page.art ?? {})) {
+    area.width = x(area.x+area.width)-x(area.x)
+    area.x = x(area.x)
+    area.y = y(area.y)
+    area.height *= scale
+  }
+  return {...page,columns,rows,lines,plain:lines.map(line=>line.map(run=>run.text).join('')),
+    labels,selectedRow:page.selectedRow == null ? undefined : y(page.selectedRow)}
 }
 
 export function screenText(page, color = true) {
