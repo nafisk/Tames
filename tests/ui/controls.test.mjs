@@ -194,9 +194,9 @@ function speedFixture(speedMode = 'hold') {
   return {runner, space, changes, frames, edges}
 }
 
-test('100 holds account for only their own duration while the display skips redraws', async () => {
+test('100 holds accelerate only held intervals and keep frames advancing', async () => {
   const {runner, space, changes, frames} = speedFixture()
-  let gameMs = 0, draws = 0, lastDraw = 0
+  let gameMs = 0, lastFrameCount = 0
   for (let i = 0; i < 100; ++i) {
     const start = i * 100
     const hold = [5, 1, 0, 32, 79][i % 5]
@@ -216,12 +216,10 @@ test('100 holds account for only their own duration while the display skips redr
     equal(status.frameNumber, Math.floor(gameMs * gba.fps / 1000))
     equal(frames.length > before, true)
     if (i % 10 === 9) {
-      equal(frames.length - lastDraw > 59, true)
-      lastDraw = frames.length
-      ++draws
+      equal(frames.length - lastFrameCount > 59, true)
+      lastFrameCount = frames.length
     }
   }
-  equal(draws, 10)
   equal(changes.length, 200)
   equal(frames.every(keys => keys.length === 0), true)
 })

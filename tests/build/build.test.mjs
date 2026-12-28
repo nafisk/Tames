@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import fs from 'node:fs'
 import {homedir} from 'node:os'
-import {join} from 'node:path'
+import {basename, join} from 'node:path'
 import {inflateRawSync} from 'node:zlib'
 import {test} from 'node:test'
 import {storageFixture} from '../fixtures/storage.mjs'
@@ -278,7 +278,7 @@ import {abi4Files, stageCandidateInputs, verifyCandidateInputs,
   verifyStagedCandidateInputs} from '../../scripts/inputs.mjs'
 import {verifyCandidateCache} from '../../scripts/build.mjs'
 import {candidateBridgePath, openAdapter, openCandidateAdapter, probeCandidateBuild} from '../../src/systems/mgba/load.mjs'
-import {inspectBuild, inspectCandidateBuild, inspectCandidateStage} from '../../src/app/probe.mjs'
+import {inspectBuild, inspectCandidateBuild, inspectCandidateStage, inspectStage} from '../../src/app/probe.mjs'
 import {gbaDescriptor} from '../../src/systems/registry.mjs'
 
 test('the ABI 4 candidate pin is independent of source paths and rejects tampering before compile', t => {
@@ -337,7 +337,7 @@ test('the ABI 4 candidate pin is independent of source paths and rejects tamperi
   assert.equal(verifyCandidateCache(cacheDir, wrong), false)
 })
 
-test('the default build installs ABI 4 while preserving the separate ABI 3 fixture', async t => {
+test('the default build installs ABI 4 while preserving the separate ABI 3 fixture', async () => {
   const repoRoot = fileURLToPath(new URL('../..', import.meta.url))
   const abi3Path = join(repoRoot, '.native', 'legacy', 'bridge.dylib')
   const abi3Before = checksum(fs.readFileSync(abi3Path))
@@ -373,23 +373,28 @@ test('the default build installs ABI 4 while preserving the separate ABI 3 fixtu
   // The regression binary still has its original identity.
   assert.equal(checksum(fs.readFileSync(abi3Path)), abi3Before)
   assert.deepEqual(nativeBuild(), expectedBuild)
+})
 
-  // Candidate stage probe rejects traversal, symlinks, non-private dirs and swapped ABI 3 libraries.
+test('the build probe only accepts a local private staging directory', async t => {
+  assert.equal(inspectCandidateStage, inspectStage)
   for (const bad of ['..', 'bridge.dylib', 'build.12345678/../', '/tmp/build.12345678', {}, null])
-    await assert.rejects(inspectCandidateStage(bad), /Invalid build stage/)
-  const stage = fs.mkdtempSync(join(repoRoot, '.native', 'build.ab'))
-  t.after(() => {
-    try { fs.chmodSync(stage, 0o700) } catch {}
-    fs.rmSync(stage, {recursive: true, force: true})
-  })
-  fs.symlinkSync(abi3Path, join(stage, 'bridge.dylib'))
-  await assert.rejects(inspectCandidateStage(stage.split('/').at(-1)), /Invalid staged bridge/)
-  fs.unlinkSync(join(stage, 'bridge.dylib'))
-  fs.copyFileSync(abi3Path, join(stage, 'bridge.dylib'))
+    await assert.rejects(inspectStage(bad), /Invalid build stage/, JSON.stringify(bad))
+  const native = join(import.meta.dirname, '../../.native')
+  const stage = fs.mkdtempSync(join(native, 'build.ab'))
+  t.after(() => fs.rmSync(stage, {recursive: true, force: true}))
+  const name = basename(stage)
+  const bridge = join(stage, 'bridge.dylib')
+  const abi3Path = join(native, 'legacy', 'bridge.dylib')
+  for (const target of [abi3Path, join(native, 'bridge.dylib')]) {
+    fs.symlinkSync(target, bridge)
+    await assert.rejects(inspectStage(name), /Invalid staged bridge/, target)
+    fs.unlinkSync(bridge)
+  }
+  fs.copyFileSync(abi3Path, bridge)
   fs.chmodSync(stage, 0o755)
-  await assert.rejects(inspectCandidateStage(stage.split('/').at(-1)), /Invalid staged bridge/)
+  await assert.rejects(inspectStage(name), /Invalid staged bridge/)
   fs.chmodSync(stage, 0o700)
-  await assert.rejects(inspectCandidateStage(stage.split('/').at(-1)), /incompatible/)
+  await assert.rejects(inspectStage(name), /incompatible/)
 })
 
 test('a library reporting the right fingerprint without core methods fails the stage probe', async t => {
