@@ -61,7 +61,7 @@ test('Blocks centers the rendered frame within the visible grid when a shared PT
     const [left,game,right] = view.captureSpans().lines[4].spans
     assert.equal(rgbToHex(game.bg),'#123456')
     assert.equal(left.text.length + game.text.length + right.text.length,visible)
-    assert.ok(Math.abs(left.text.length - right.text.length) <= 1)
+    assert.ok(Math.abs(left.text.length - right.text.length) <= 1, JSON.stringify({visible, cols:renderer.width, left:left.text.length,right:right.text.length,box:out.box}))
   }
 })
 
