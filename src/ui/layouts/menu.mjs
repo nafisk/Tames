@@ -86,6 +86,13 @@ export function menuLayout(model, surface, footer) {
     ? Math.min(usable - gutter - 34, model.leftWidth ?? Math.floor((usable - gutter) * 0.44))
     : usable
 
+  if (model.removal && width(clean(model.title)) > size) {
+    const {name, idWhenClipped} = model.removal
+    const title = 'Remove ' + fitTitle(clean(name), size - width('Remove ?'), width) + '?'
+    const consequence = (idWhenClipped ? idWhenClipped + ' · ' : '') + model.consequence
+    model = {...model, title, consequence}
+  }
+
   // Suppress duplicate subtitle whenever kickerRight fits on the header line
   const kr = model.kickerRight ? clean(model.kickerRight) : ''
   const kickerFits = Boolean(kr && (wide || width(clean(model.title)) + width(kr) + 3 <= usable))

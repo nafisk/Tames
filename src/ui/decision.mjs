@@ -22,9 +22,9 @@ export function libraryDecision(preview) {
   return {label:'Recover',verb:'Recover',kind:'recovery'}
 }
 
-export function decision({title,consequence,label,accept,cancel,aside}) {
+export function decision({title,consequence,label,accept,cancel,aside,removal}) {
   let pending
-  const page=menu('confirm',{title,consequence,aside,
+  const page=menu('confirm',{title,consequence,aside,removal,
     items:[{id:'cancel',label:'Cancel'},{id:'accept',label}],hint:'Enter Choose    Esc Cancel'},
     {select:item=>item.id})
   const handle=page.handle

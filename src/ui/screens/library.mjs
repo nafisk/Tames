@@ -415,6 +415,7 @@ export function libraryV2({system, query, rememberView, selected, search, back =
     const keep = 'Your original file, saved progress and settings stay safe.'
     prompt = decision({
       title:'Remove '+row.label+'?',
+      removal:{name:row.label, idWhenClipped:row.duplicate ? undefined : row.id},
       consequence:(row.duplicate ? row.id+' · ' : '') +
         (row.managedCopy ? 'Only a verified Tames copy will be deleted. ' : '') + keep,
       label:row.managedCopy ? 'Remove copy' : 'Remove from library',

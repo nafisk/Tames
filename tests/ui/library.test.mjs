@@ -166,8 +166,8 @@ const slot = n => ({ref:{id:'manual'+n},name:'Map '+n,capturedAt:frame.capturedA
 const saved = {...resume,slots:[slot(1),slot(2),{...slot(3),damaged:true},slot(4)],
   undo:slot(5),preReset:slot(6)}
 const cancel = page => page.handle({type:'cancel'})
-function draw(page) {
-  const screen = layout(page.model,{columns:64,rows:20})
+function draw(page, size = {columns:64,rows:20}) {
+  const screen = layout(page.model,size)
   assert.ok(screen.accepts)
   page.painted({...screen,visible:true})
   return screen.plain.join('\n')
@@ -310,6 +310,27 @@ test('Remove is confined to a ready parent and cancellation keeps its saves open
     assert.doesNotMatch(draw(other),/R Remove/)
     assert.equal(await press(other,'r'),undefined)
   }
+})
+
+test('Remove shows the edition and game ID for clipped titles and defaults to Cancel', async () => {
+  const catalog = emptyCatalogV2()
+  catalog.entries = [1,2].map(n => libraryEntryV2({...game,digest:String(n).repeat(64)},
+    '/path/'+n+'.gba',1,{ordinal:n,title:'The Adventures of a Very Long Named Explorer in the Mountains Edition '+n}))
+  const page = library({catalog,read:() => ({action:'Play'}),remove:assert.fail})
+  for (const n of [1,2]) {
+    await page.ready
+    const selected = page.selected
+    await press(page,'r')
+    const screen = draw(page,{columns:80,rows:24})
+    assert.match(screen,new RegExp('Remove .*….*Edition '+n+'[?]'))
+    assert.ok(screen.includes('gba:'+String(n).repeat(8)))
+    assert.match(screen,/Enter Cancel · Esc Cancel/)
+    await press(page,'return')
+    assert.equal(page.owner,'menu')
+    assert.equal(page.selected,selected)
+    if (n === 1) await press(page,'down')
+  }
+  page.close()
 })
 
 test('Remove submits the displayed managed row once and reports retained copies', async () => {
