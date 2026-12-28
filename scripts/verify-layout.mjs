@@ -95,6 +95,8 @@ const originals = [
     starters/registry.mjs starters/riverbend.c`]
 ]
 
+const screenshots = ['docs/screens/consoles.svg', 'docs/screens/pause.svg']
+
 // Later files do not satisfy missing paths in the original tree.
 const additions = [
   [0, '', `
@@ -198,10 +200,13 @@ const additions = [
   [0, '', 'tests/app/profile-routing.test.mjs', 122],
   [0, '', 'tests/ui/handhelds.test.mjs tests/fixtures/switch-pty.py', 123],
   [0, '', 'src/ui/layouts/confirm-game.mjs src/ui/layouts/pause.mjs tests/ui/large-menu.test.mjs', 125],
-  [0, '', 'scripts/release-plan.mjs tests/data/storage/profile-storage.test.mjs tests/runtime/handheld-audio.test.mjs', 126]
+  [0, '', 'scripts/release-plan.mjs tests/data/storage/profile-storage.test.mjs tests/runtime/handheld-audio.test.mjs', 126],
+  [0, '', 'docs/BUILD.md docs/PROGRESS.md', 126],
+  [0, '', screenshots.join(' '), 126]
 ]
 
 export function sourcePath(file) {
+  if (screenshots.includes(file)) return true
   if (!/^(?:\.node-version|\.gitignore|package(?:-lock)?\.json|.+\.(?:[ch]|m?js|md|html|py|sh))$/.test(file)
       || /(^|\/)(?:\.env|\.native|node_modules|roms|bios|saves)(?:[./]|$)/i.test(file))
     return false
