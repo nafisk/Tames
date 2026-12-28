@@ -734,6 +734,7 @@ def measured_settings(home, graphics):
         assert len(edits) == 90
         failures = violations(edits)
         print(json.dumps(dict(settings=mode, samples=len(edits), p95Ms=p95(edits),
+                              maxBytes=max(s["countedBytes"] for s in edits),
                               observedViolations=failures)))
         assert not failures, (mode, failures)
         assert not violations(moves), (mode, "down", violations(moves))

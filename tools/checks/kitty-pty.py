@@ -137,12 +137,15 @@ def check_forced_text(env):
                     path], cwd=ROOT, env=env, check=True)
     # The simulated terminal advertises Kitty but discards all placements.
     with Terminal(env,[path]) as pane:
-        pane.wait(b"a=t,")
-        pane.settle()
+        # The first picture can precede launch confirmation. Wait for the
+        # live controls before sending a command to this game.
+        data = pane.wait("Detach")
+        assert b"a=t," in data
         pane.key("ctrl+d")
         pane.exit()
     with Terminal(env,["--video","blocks","--resume"],name="termgba") as pane:
-        data=pane.wait("Blocks")
+        data = pane.wait("Detach")
+        assert "Blocks" in text(data)
         pane.settle()
         assert b"a=t," not in data + pane.output
         pane.key("ctrl+d")

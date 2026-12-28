@@ -3,10 +3,10 @@ import {spawnSync} from 'node:child_process'
 import fs from 'node:fs'
 import {homedir, tmpdir} from 'node:os'
 import {join, resolve} from 'node:path'
-import {candidateBuild as expectedBuild} from '../src/systems/mgba/compat.mjs'
+import {candidateBuild as expectedBuild, gbBuild} from '../src/systems/mgba/compat.mjs'
 import {verifyCandidateInputs, verifyGbInputs, verifyNativeInputs} from './inputs.mjs'
 import {countResults} from './suites.mjs'
-import {inventory, playWindows} from './acceptance.mjs'
+import {inventory, playWindows} from './release-plan.mjs'
 import {sourcePath} from './verify-layout.mjs'
 import {v2Registry} from '../src/systems/registry.mjs'
 
@@ -70,10 +70,38 @@ function count(label,paths,...command) {
     for (const line of (output ?? error.output ?? '').split('\n')) {
       let row
       try { row=JSON.parse(line) } catch { continue }
-      if (paths.includes(row?.file) && (!row.success || row.tests !== row.passed || !row.tests))
-        console.error('Check '+row.file)
+      if (paths.includes(row?.file) && (!row.success || row.tests !== row.passed || !row.tests)) {
+        const lines = Array.isArray(row.lines) ? row.lines.filter(Number.isSafeInteger) : []
+        console.error('Check '+row.file+(lines.length ? ' at lines '+lines.join(', ') : ''))
+      }
     }
     throw error instanceof Failure ? error : new Failure('incomplete test run')
+  }
+}
+
+// Keep measured evidence from long rehearsals without printing paths,
+// terminal data or unreviewed driver output.
+function measurements(result) {
+  const keys = ['abi','buttons','offsets','tapMs','single','paired','matched','elapsed','active','fast','frames','speed','draws',
+    'input','late','autosaves','saveFailures','rtcSeconds','rtcActiveMs','cartridgeFrames',
+    'hz','ms','pairs','holds','busy','restored','wallMs','fastMs','inputMaxMs','saveMaxMs','peakSaves','peakPictures',
+    'bytes','submitted','skipped','peakPending','samples','p95Ms','maxBytes','archiveKiB']
+  for (const line of result.split('\n')) {
+    if (!line.startsWith('{')) continue
+    const row = JSON.parse(line)
+    if (!row.system && !row.settings) continue
+    const facts = {}
+    if (['gba','gbc','gb'].includes(row.system)) facts.system = row.system
+    if (['25ms','blocked'].includes(row.mode)) facts.mode = row.mode
+    if (['kitty','blocks'].includes(row.settings)) facts.settings = row.settings
+    if (typeof row.rejected === 'boolean') facts.rejected = row.rejected
+    if (Array.isArray(row.tapsMs) && row.tapsMs.length === 4 && row.tapsMs.every(Number.isFinite))
+      facts.tapsMs = row.tapsMs
+    for (const key of keys) {
+      const n = row[key] ?? row.video?.[key]
+      if (Number.isFinite(n)) facts[key] = n
+    }
+    if (Object.keys(facts).length) console.log(JSON.stringify(facts))
   }
 }
 
@@ -83,10 +111,13 @@ function exercise(name, commands) {
   for (const args of commands) {
     const begin = performance.now()
     const result = check(name+' '+args.join(' '),...args)
+    if (args.some(a => ['--play','--stall','tests/fixtures/settings-pty.py','tests/fixtures/import-pty.py'].includes(a)))
+      measurements(result)
     if (args.includes('--play')) {
-      const abi = 4
-      for (const {speed,frames,elapsed} of playWindows(result, performance.now()-begin, abi)) {
-        console.log(speed+'× '+frames+' frames in '+Math.round(elapsed)+' ms')
+      const system = args[args.indexOf('--play')+1] ?? 'gba'
+      const abi = system === 'gba' ? expectedBuild.abi : gbBuild.abi
+      for (const {speed,frames,elapsed} of playWindows(result, performance.now()-begin, abi, system)) {
+        console.log(system+' '+speed+'× '+frames+' frames in '+Math.round(elapsed)+' ms')
       }
     }
     ++completed
@@ -117,8 +148,8 @@ if (import.meta.main) try {
   verifyCandidateInputs(source)
   verifyGbInputs(source)
   stage='release inventory'
-  const plan=inventory(source)
-  if (plan.sha256!==inventory(root).sha256) throw new Failure('release inputs differ')
+  const plan=inventory(source, expectedSystems)
+  if (plan.sha256!==inventory(root, expectedSystems).sha256) throw new Failure('release inputs differ')
   console.log(plan.inputs.length+' inputs · '+plan.sha256)
   const {smoke,install,build,serial,parallel}=plan.suites
   check('source layout','node','scripts/verify-layout.mjs')
@@ -129,8 +160,14 @@ if (import.meta.main) try {
   check('npm run core','npm','run','core')
   for (const name of ['tames','termgba']) {
     const report=JSON.parse(check(name+' doctor --json','.native/bin/'+name,'doctor','--json'))
-    if (report.version!==1 || report.build.status!=='ready' || report.build.abi!==expectedBuild.abi ||
-        report.build.revision!==expectedBuild.revision.slice(0,12)) throw new Failure('wrong candidate')
+    if (report.version !== 1 || Object.keys(report.builds).join(',') !== expectedSystems.join(','))
+      throw new Failure('wrong console list')
+    for (const id of expectedSystems) {
+      const required = id === 'gba' ? expectedBuild : gbBuild
+      const info = report.builds[id]
+      if (info.status !== 'ready' || info.abi !== required.abi || info.adapter !== required.adapter ||
+          info.revision !== required.revision.slice(0,12)) throw new Failure('wrong candidate for '+id)
+    }
   }
   const node=['node','--experimental-ffi','--test','--test-reporter=./scripts/suites.mjs']
   const built=count('installed and legacy build tests',[build],...node,build)
@@ -143,7 +180,7 @@ if (import.meta.main) try {
   check('npm run test:pcm','npm','run','test:pcm')
   exercise('Installed',plan.installed)
   stage='release input drift'
-  if (inventory(source).sha256!==plan.sha256) throw new Failure('release inputs changed')
+  if (inventory(source, expectedSystems).sha256!==plan.sha256) throw new Failure('release inputs changed')
   console.log(plan.hardware.length+' hardware commands excluded from automation')
   console.log('Automated checks passed. Verify live hardware and upgrades separately.')
 } catch (error) {

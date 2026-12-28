@@ -285,7 +285,7 @@ def archive_budget(home, system):
         if (digest === 'EZIP') await assert.rejects(read, {code: 'EZIP'})
         else assert.deepEqual((await read).game, {system, digest})
         const growth = process.resourceUsage().maxRSS - idle
-        console.log(system, digest === 'EZIP' ? 'over' : 'at', '8 MiB, RSS above idle', growth, 'KiB')
+        console.log(JSON.stringify({system, archiveKiB:growth, rejected:digest === 'EZIP'}))
         assert.ok(idle > 0 && growth >= 0 && growth <= 48 * 1024)
     """
     for method in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):

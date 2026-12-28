@@ -2,7 +2,8 @@ import {readClock, sampleClock} from './gb-clock.mjs'
 
 // Original SM83 program. Use raw header codes so invalid profile combinations
 // can also be constructed. Only the ordinary power-of-two ROM sizes are needed.
-export function handheld({model = 'dmg', type = 0x00, romSize = 0, ramSize = 0} = {}) {
+export function handheld({model = 'dmg', type = 0x00, romSize = 0, ramSize = 0, sound = 'steady'} = {}) {
+  if (!['steady','silent','onset'].includes(sound)) throw Error('Unknown stereo test mode.')
   const flag = new Map([['dmg', 0], ['cgb', 0xc0], ['dual', 0x80]]).get(model)
   if (flag === undefined || romSize > 8 ||
       ![type, romSize, ramSize].every(n => Number.isInteger(n) && n >= 0 && n <= 255))
@@ -50,14 +51,14 @@ export function handheld({model = 'dmg', type = 0x00, romSize = 0, ramSize = 0} 
   io(0x68, 0x80)
   for (const byte of [255,127, 31,0, 0,124, 0,0]) io(0x69, byte) // white, red, blue, black
 
-  // Continuous square waves. NR51 routes pulse 1 left (256 Hz), 2 right (512 Hz).
+  // The onset probe uses a fading envelope. NR51 routes pulse 1 left (256 Hz), 2 right (512 Hz).
   io(0x26, 0)
   io(0x26, 0x80)
   io(0x24, 0x77)
-  io(0x25, 0x12)
+  io(0x25, sound === 'silent' ? 0 : 0x12)
   for (const port of [0x11, 0x16]) {
     io(port, 0x80)
-    io(port + 1, 0x80)
+    io(port + 1, sound === 'onset' ? 0x81 : 0x80)
     io(port + 2, 0)
     io(port + 3, port === 0x11 ? 0x86 : 0x87)
   }

@@ -6,7 +6,11 @@ export const videoModes = ['Sharp', 'Fast', 'Blocks']
 // pixel system, Fit uses that ratio and Integer needs whole pixels on
 // both axes. Keep the ideal rectangle distinct from the cell allocation.
 export function pictureSize(w, h, layout = 'Fit', source = calibration) {
-  const {width, height, aspect = width / height} = source
+  const {width, height, aspect: reported = width / height} = source
+  // libretro reports aspect as a float. Recover the exact square-pixel
+  // ratio before choosing a zoom, including panes exactly one frame wide.
+  const ratio = width / height
+  const aspect = reported === Math.fround(ratio) ? ratio : reported
   if (![w, h, width, height, aspect].every(n => Number.isFinite(n) && n > 0) ||
       !Number.isInteger(width) || !Number.isInteger(height) || !layouts.includes(layout))
     throw RangeError('Invalid picture geometry.')

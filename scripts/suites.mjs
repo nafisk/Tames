@@ -47,6 +47,8 @@ const serial = [
   'tests/ui/console-menu.test.mjs'
 ]
 const parallel = [
+  'tests/runtime/handheld-audio.test.mjs',
+  'tests/data/storage/profile-storage.test.mjs',
   'tests/systems/gb-clock.test.mjs',
   'tests/systems/gb-memory.test.mjs',
   'tests/systems/gb-adapter.test.mjs',
@@ -125,9 +127,16 @@ export function suiteInventory(source = root) {
 // Node reports a summary for each test process, then one for the run.
 // Never infer suite coverage from a successful exit or a single pass count.
 export default async function* report(events) {
-  for await (const {type,data} of events) if (type === 'test:summary') {
+  const failures = new Map()
+  for await (const {type,data} of events) {
+    if (type === 'test:fail' && data.file && Number.isSafeInteger(data.line)) {
+      if (!failures.has(data.file)) failures.set(data.file, new Set())
+      failures.get(data.file).add(data.line)
+    }
+    if (type !== 'test:summary') continue
     const file = data.file ? relative(root,data.file) : null
-    yield JSON.stringify({file,success:data.success,...data.counts})+'\n'
+    const lines = failures.get(data.file)
+    yield JSON.stringify({file,success:data.success,...data.counts,lines:lines && [...lines]})+'\n'
   }
 }
 

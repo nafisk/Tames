@@ -5,8 +5,8 @@ import {lstatSync} from 'node:fs'
 import {basename, join} from 'node:path'
 import {writerHistory} from './history.mjs'
 
-export const recordedStep = 125
-const steps = [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, 32, 37, 38, 39, 40, 41, 42, 43, 46, 47, 49, 50, 51, 55, 56, 57, 59, 61, 63, 65, 71, 75, 76, 80, 83, 86, 87, 89, 90, 91, 92, 93, 94, 97, 100, 101, 102, 103, 104, 105, 106, 116, 117, 118, 119, 120, 121, 122, 123, 125]
+export const recordedStep = 126
+const steps = [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, 32, 37, 38, 39, 40, 41, 42, 43, 46, 47, 49, 50, 51, 55, 56, 57, 59, 61, 63, 65, 71, 75, 76, 80, 83, 86, 87, 89, 90, 91, 92, 93, 94, 97, 100, 101, 102, 103, 104, 105, 106, 116, 117, 118, 119, 120, 121, 122, 123, 125, 126]
 
 // Step, destination directory, original paths. Zero keeps the entire path.
 const originals = [
@@ -197,7 +197,8 @@ const additions = [
   [0, '', 'src/systems/mgba/gb-clock.mjs tests/systems/gb-clock.test.mjs', 121],
   [0, '', 'tests/app/profile-routing.test.mjs', 122],
   [0, '', 'tests/ui/handhelds.test.mjs tests/fixtures/switch-pty.py', 123],
-  [0, '', 'src/ui/layouts/confirm-game.mjs src/ui/layouts/pause.mjs tests/ui/large-menu.test.mjs', 125]
+  [0, '', 'src/ui/layouts/confirm-game.mjs src/ui/layouts/pause.mjs tests/ui/large-menu.test.mjs', 125],
+  [0, '', 'scripts/release-plan.mjs tests/data/storage/profile-storage.test.mjs tests/runtime/handheld-audio.test.mjs', 126]
 ]
 
 export function sourcePath(file) {
@@ -257,9 +258,12 @@ function exact(paths, expected) {
 export function verifyLayout(files, step = recordedStep) {
   const {retained, added} = layoutAt(step)
   // The frozen release recipe must keep working as evidence lands in order.
-  if (step === 106) {
-    for (const name of ['source','storage','library','menus','import','play','sound','install','decision']) {
-      const report = 'docs/verification/phase-0/' + name + '.md'
+  if (step === 106 || step === 126) {
+    const phase = step === 106 ? 0 : 1
+    const reports = phase === 0 ? ['source','storage','library','menus','import','play','sound','install','decision']
+      : ['source','menus','import','storage','library','play','sound','switch','install','decision']
+    for (const name of reports) {
+      const report = 'docs/verification/phase-' + phase + '/' + name + '.md'
       if (!files.includes(report)) break
       added.push(report)
     }

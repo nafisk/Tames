@@ -1,4 +1,5 @@
 """A private terminal for testing the installed commands. No personal HOME."""
+import base64
 import fcntl
 import hashlib
 import json
@@ -46,6 +47,55 @@ def cartridge(env, system, **header):
 def environment(home):
     return dict(PATH=os.environ["PATH"], HOME=str(home), TAMES_HOME=str(Path(home)/"data"),
                 TERM="xterm-256color", TERM_PROGRAM="rex", COLORTERM="truecolor")
+
+# At the device boundary only, use the installed library's SOUND_OFFLINE sink.
+# Pull real stereo, leaving queued frames for mute, pause and detach to discard.
+OFFLINE = r"""
+import {appendFileSync} from 'node:fs'
+const ffi = process.getBuiltinModule('node:ffi')
+const open = ffi.dlopen
+ffi.dlopen = (file, symbols) => {
+  const handle = open(file, symbols)
+  if (!symbols.sound_start && !symbols.sound_menu_start) return handle
+  const f = handle.functions, pcm = Buffer.alloc(4 * f.sound_capacity())
+  let stream
+  return {...handle, functions: {...f,
+    sound_menu_start: () => f.sound_menu_start(1),
+    sound_configure: (_, ...args) => f.sound_configure(1, ...args),
+    sound_start(_, hz, volume, speed) {
+      if (stream || f.sound_depth()) throw Error('Unreleased audio queue')
+      stream = {hz, volume, speed, played:0, stereo:false}
+      return f.sound_start(1, hz, volume, speed)
+    },
+    sound_submit(bytes, size) {
+      const result = f.sound_submit(bytes, size)
+      const n = f.sound_depth() - 512
+      if (n > 0) {
+        const read = f.sound_read(pcm, n)
+        stream.played += read
+        for (let i = 0; i < read * 4 && !stream.stereo; i += 4) {
+          const l = pcm.readInt16LE(i), r = pcm.readInt16LE(i+2)
+          if (l && r && l !== r) stream.stereo = true
+        }
+      }
+      return result
+    },
+    sound_close() {
+      const queued = f.sound_depth(), drops = f.sound_drops()
+      f.sound_close()
+      if (f.sound_depth()) throw Error('Audio survived reset')
+      if (stream) appendFileSync(process.env.HOME+'/audio.log',
+        JSON.stringify({...stream, queued, drops}) + '\n')
+      stream = undefined
+    }
+  }}
+}
+if ((await import('node:ffi')).dlopen !== ffi.dlopen) throw Error('Offline audio unavailable')
+"""
+
+def offline_audio(env):
+    preload = '--import=data:text/javascript;base64,' + base64.b64encode(OFFLINE.encode()).decode()
+    return dict(env, NODE_OPTIONS=preload)
 
 def text(data):
     return re.sub(r"\s+", "", CONTROL.sub(b"", data).decode("utf-8", "ignore"))

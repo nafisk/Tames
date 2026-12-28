@@ -13,7 +13,7 @@ import {boundaryIdentity, checksum, fingerprintId} from '../../src/contracts/rec
 import {cartridgeRom, cartridges, clockRom} from '../fixtures/cartridges.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
 import {countResults, suiteInventory} from '../../scripts/suites.mjs'
-import {hardware, installed, playWindows} from '../../scripts/acceptance.mjs'
+import {releaseCommands, playWindows} from '../../scripts/release-plan.mjs'
 
 test('release counts require every selected file and a matching complete total', t => {
   const {root,env} = storageFixture(t)
@@ -33,6 +33,14 @@ test('release counts require every selected file and a matching complete total',
   assert.throws(()=>countResults(files,output.slice(0,output.lastIndexOf('\n'))),/Incomplete/)
   fs.appendFileSync(paths[1],"test.skip('not exercised',()=>{})\n")
   assert.throws(()=>countResults(files,run(...paths)),/Incomplete/)
+  fs.appendFileSync(paths[0],"test('private case',()=>{throw Error('private fixture')})\n")
+  assert.throws(() => run(paths[0]), error => {
+    const report = error.stdout.trim()
+    assert.doesNotMatch(report, /private case|private fixture/)
+    assert.deepEqual(JSON.parse(report.split('\n')[0]).lines, [3])
+    assert.throws(() => countResults([files[0]],report), /Incomplete/)
+    return true
+  })
 })
 
 test('new runner homes cannot race the legacy player in a parallel test', () => {
@@ -43,19 +51,22 @@ test('new runner homes cannot race the legacy player in a parallel test', () => 
 
 import {layoutAt,verifyLayout} from '../../scripts/verify-layout.mjs'
 
-test('the frozen GBA manifest accepts only the ordered evidence reports', () => {
-  const {retained,added} = layoutAt(106)
-  const files = [...retained,...added]
-  const report = name => 'docs/verification/phase-0/' + name + '.md'
-  assert.throws(() => verifyLayout([...files,report('storage')],106))
-  files.push(report('source'), report('storage'))
-  verifyLayout(files,106)
-  assert.throws(() => verifyLayout([...files, report('extra')],106))
-  assert.throws(() => verifyLayout(files.slice(1),106))
-})
+for (const [phase, step, second] of [[0,106,'storage'],[1,126,'menus']]) {
+  test('frozen Phase '+phase+' accepts only the ordered evidence reports', () => {
+    const {retained,added} = layoutAt(step)
+    const files = [...retained,...added]
+    const report = name => 'docs/verification/phase-'+phase+'/'+name+'.md'
+    assert.throws(() => verifyLayout([...files,report(second)],step))
+    files.push(report('source'), report(second))
+    verifyLayout(files,step)
+    assert.throws(() => verifyLayout([...files,report('extra')],step))
+    assert.throws(() => verifyLayout(files.slice(1),step))
+  })
+}
 
 test('release selects every terminal variant and keeps hardware manual', () => {
   const commands = group => group.map(args => args.slice(2).join(' ').split('/').at(-1)).sort()
+  const {installed, hardware} = releaseCommands(['gba'])
   assert.deepEqual(commands(installed),[
     'kitty-pty.py','host-pty.py','pane-pty.py','pane-pty.py --home','pane-pty.py --library',
     'matrix-pty.py','library-pty.py','candidate-pty.py','upgrade-pty.py','settings-pty.py',
@@ -69,10 +80,33 @@ test('release selects every terminal variant and keeps hardware manual', () => {
   ].sort())
 })
 
+test('only the three-profile recipe switches consoles and runs both handheld matrices', () => {
+  const {installed, hardware} = releaseCommands(['gba','gbc','gb'])
+  assert.equal(installed.filter(args => args.includes('tests/fixtures/switch-pty.py')).length, 1)
+  for (const system of ['gb','gbc']) {
+    const suffixes = list => list.filter(args => args.at(-1) === system)
+      .map(args => args.slice(0,-1).join(' ')).sort()
+    assert.deepEqual(suffixes(installed), [
+      'python3 -B tests/fixtures/matrix-pty.py', 'python3 -B tests/fixtures/matrix-pty.py --candidate-focus',
+      'node --experimental-ffi tools/checks/measure.mjs --play', 'node --experimental-ffi tools/checks/measure.mjs --stall'
+    ].sort())
+    assert.deepEqual(suffixes(hardware), [
+      'python3 -B tests/fixtures/matrix-pty.py --live', 'node --experimental-ffi tools/checks/measure.mjs --stall --device',
+      'npm run test:audio --', 'caffeinate -i npm run test:audio -- --endurance'
+    ].sort())
+  }
+  assert.throws(() => releaseCommands(['gba','gb']), /Unreviewed/)
+})
+
 test('release timing checks both speeds against a separate clock', () => {
-  const samples = fps => [1,4].map(speed => JSON.stringify({abi:4,speed,elapsed:60000,active:60000,
+  const samples = fps => [1,4].map(speed => JSON.stringify({system:'gba',abi:4,speed,elapsed:60000,active:60000,
     frames:Math.round(60*speed*fps)})).join('\n')
   assert.equal(playWindows(samples(59.73),121000,4).length,2)
+  for (const system of ['gb','gbc']) {
+    const windows = samples(59.73).replaceAll('"gba"', JSON.stringify(system))
+    assert.equal(playWindows(windows,121000,4,system).length,2)
+    assert.throws(() => playWindows(windows,121000,4), /system/)
+  }
   assert.throws(()=>playWindows(samples(59.73),121000,3),/ABI/)
   assert.throws(()=>playWindows(samples(50),121000,4),/rate/)
   const drifting = samples(59.2).replaceAll('"elapsed":60000','"elapsed":60500')
