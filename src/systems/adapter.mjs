@@ -364,12 +364,22 @@ const viewImports = new Set(['bcrypt.dll','kernel32.dll','ntdll.dll','user32.dll
   ...['convert','environment','filesystem','heap','math','private','runtime','stdio','string',
     'time','utility','locale'].map(name => 'api-ms-win-crt-'+name+'-l1-1-0.dll')])
 
-export function checkViewImports(names, count) {
+function checkImports(names, count, allowed) {
   compatible(Number.isInteger(count) && count > 0 && count <= 64 && names.length === 8192)
   for (let i = 0; i < count; i++) {
     const slot = names.subarray(i*128,i*128+128), end = slot.indexOf(0)
-    compatible(end > 0 && viewImports.has(slot.toString('latin1',0,end).toLowerCase()))
+    compatible(end > 0 && allowed(slot.toString('latin1',0,end).toLowerCase()))
   }
+}
+
+export function checkViewImports(names, count) {
+  checkImports(names,count,name => viewImports.has(name))
+}
+
+export function checkFileImports(names, count) {
+  const required = new Set(['kernel32.dll','advapi32.dll','ntdll.dll'])
+  checkImports(names,count,name => required.delete(name))
+  compatible(!required.size)
 }
 
 function checkMachO(bytes, frameworks) {

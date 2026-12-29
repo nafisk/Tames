@@ -1,7 +1,10 @@
 import fs from 'node:fs'
 import {extname, isAbsolute} from 'node:path'
 import {registry as defaultRegistry} from '../../systems/registry.mjs'
+import {openWindowsFile} from '../../systems/identity.mjs'
+import {parseWindowsPath} from './paths.mjs'
 
+const windows = process.platform === 'win32'
 const pending = new WeakMap()
 const flags = fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | fs.constants.O_NOFOLLOW
 const error = (code, message) => Object.assign(Error(message), {code})
@@ -10,6 +13,11 @@ const changed = () => error('ESTALE', 'The file changed. Choose it again.')
 function location(path) {
   if (typeof path !== 'string' || !path || !path.isWellFormed() || path.includes('\0'))
     throw error('EINVAL', 'Enter a file path.')
+  if (windows) {
+    const parsed = parseWindowsPath(path)
+    if (parsed.kind !== 'path') throw error('EINVAL', parsed.message)
+    return parsed.path[0].toUpperCase() + parsed.path.slice(1)
+  }
   // Keep ".." after a directory link for the filesystem to interpret.
   if (isAbsolute(path)) return path
   const cwd = process.cwd()
@@ -17,11 +25,25 @@ function location(path) {
 }
 
 function matches(info, stamp) {
-  return info?.isFile() && info.dev === stamp.dev && info.ino === stamp.ino &&
+  return info && (windows ? info.path === stamp.path : info.isFile()) &&
+    info.dev === stamp.dev && info.ino === stamp.ino &&
     info.size === stamp.size && info.mtimeNs === stamp.mtimeNs && info.ctimeNs === stamp.ctimeNs
 }
 
+function windowsSource(path, verifying) {
+  try { return openWindowsFile(path, 'source') }
+  catch (cause) {
+    if (verifying) throw changed()
+    throw cause
+  }
+}
+
 function lookup(path, verifying = false) {
+  if (windows) {
+    const file = windowsSource(path, verifying)
+    try { return file.info }
+    finally { file.close() }
+  }
   try { return fs.lstatSync(path, {bigint: true}) }
   catch (cause) {
     if (verifying && cause.code === 'ELOOP') throw changed()
@@ -31,6 +53,7 @@ function lookup(path, verifying = false) {
 
 function initialStat(path) {
   const before = lookup(path)
+  if (windows) return before
   if (!before) throw error('ENOENT', 'Path not found.')
   if (before.isSymbolicLink()) throw error('ELOOP', 'Choose the original file instead of a link.')
   if (!before.isFile()) throw error('EINVAL', 'Choose a regular file.')
@@ -40,31 +63,49 @@ function initialStat(path) {
 // Confirmation verifies the selected bytes. Recheck the path once more
 // after staging, just before the irreversible publication decision.
 export function sourceGuard(path) {
+  if (windows) path = location(path)
   const stamp = initialStat(path)
   return () => {
     if (!matches(lookup(path, true), stamp)) throw changed()
   }
 }
 
+function sourceStamp(path, before, expected) {
+  if (expected !== undefined && !matches(before, expected)) throw changed()
+  const {dev, ino, size, mtimeNs, ctimeNs} = before
+  if (size < 0n || size > Number.MAX_SAFE_INTEGER) throw error('EFBIG', 'The file is too large.')
+  return Object.freeze({path, dev, ino, size, mtimeNs, ctimeNs})
+}
+
 async function inspectFile(path, expected, limit, visit, signal) {
   signal?.throwIfAborted()
   if (typeof visit !== 'function') throw TypeError('Expected a source visitor.')
   if (expected !== undefined && expected?.path !== path) throw changed()
+  if (windows) {
+    const file = windowsSource(path, expected !== undefined)
+    try {
+      return await visitFile(sourceStamp(path, file.info, expected), file, limit, visit, signal)
+    } finally { file.close() }
+  }
   const before = expected === undefined ? initialStat(path) : lookup(path, true)
-  if (expected !== undefined && !matches(before, expected)) throw changed()
-  const {dev, ino, size, mtimeNs, ctimeNs} = before
-  if (size < 0n || size > Number.MAX_SAFE_INTEGER) throw error('EFBIG', 'The file is too large.')
-  const stamp = Object.freeze({path, dev, ino, size, mtimeNs, ctimeNs})
-  const length = Number(size)
+  const stamp = sourceStamp(path, before, expected)
   let fd
   try { fd = fs.openSync(path, flags) }
   catch (cause) {
     if (['ELOOP','ENOENT','ENOTDIR'].includes(cause.code) || !matches(lookup(path, true), stamp)) throw changed()
     throw cause
   }
+  try { return await visitFile(stamp, fd, limit, visit, signal) }
+  finally { fs.closeSync(fd) }
+}
+
+async function visitFile(stamp, fd, limit, visit, signal) {
+  const {path, size} = stamp
+  const length = Number(size)
   function verify() {
     if (fd === undefined) throw error('EBADF', 'Source is closed.')
     signal?.throwIfAborted()
+    if (windows) return fd.check()
     if (!matches(fs.fstatSync(fd, {bigint: true}), stamp) || !matches(lookup(path, true), stamp))
       throw changed()
   }
@@ -74,6 +115,11 @@ async function inspectFile(path, expected, limit, visit, signal) {
         offset < 0 || count < 0 || count > limit || offset > length - count)
       throw RangeError('Invalid source range.')
     const bytes = Buffer.alloc(count)
+    if (windows) {
+      fd.read(bytes, offset)
+      verify()
+      return bytes
+    }
     for (let at = 0; at < count;) {
       const n = fs.readSync(fd, bytes, at, count - at, offset + at)
       if (!n) throw changed()
@@ -87,11 +133,7 @@ async function inspectFile(path, expected, limit, visit, signal) {
     const result = await visit(Object.freeze({size: length, stamp, read}))
     verify()
     return result
-  } finally {
-    const handle = fd
-    fd = undefined
-    fs.closeSync(handle)
-  }
+  } finally { fd = undefined }
 }
 
 // Archive readers share one descriptor for the visit. Keep its stamp to

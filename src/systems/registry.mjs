@@ -351,16 +351,23 @@ export function windowsBuild(common, system, source) {
 }
 
 export const imageReaderInputs = 'ce2a0d1b63aafc28fdb84a0fc0c18c9d1401878d02a2443490ba38a7dab607b4'
+export const fileServiceInputs = '6e31389e0602cc8451ef5e5787d7e69bfcdc65ad542e258dcf9d597527f60b0a'
 
 function registrationFor(bytes, pin, target) {
   requireDescriptor(checksum(bytes) === pin, 'Windows registration digest')
   const registration = JSON.parse(bytes, (key,value) => Object.freeze(value))
-  fields(registration,['common','cores','inventory','verifier'])
+  // Input-only stages contain no verifier or file service.
+  const keys = ['common','cores','inventory','verifier']
+  fields(registration,registration.verifier === null ? keys : [...keys,'files'])
   if (registration.verifier !== null) {
-    const {verifier} = registration
+    const {verifier,files} = registration
     fields(verifier,['abi','inputs','digest'])
     requireDescriptor(verifier.abi === 1 && verifier.inputs === imageReaderInputs,'Windows image verifier')
     hash(verifier.digest)
+    fields(files,['abi','inputs','digest'])
+    requireDescriptor(files.abi === 1 && files.inputs === fileServiceInputs &&
+      files.digest !== verifier.digest,'Windows file service')
+    hash(files.digest)
   }
   hash(registration.inventory)
   const {common,cores} = registration
@@ -396,7 +403,7 @@ const installed = windowsPin === null ? null : registrationFor(
   readFileSync(new URL('../../registration.json',import.meta.url)), windowsPin, process.platform + '-' + process.arch)
 export const windowsCores = installed?.cores ?? null
 export const windowsView = installed?.verifier ? Object.freeze({
-  verifier:installed.verifier, opentui:installed.common.dll, node:installed.common.tools.node.sha256
+  verifier:installed.verifier, files:installed.files, opentui:installed.common.dll, node:installed.common.tools.node.sha256
 }) : null
 
 function stagedDescriptor(profile, order) {
