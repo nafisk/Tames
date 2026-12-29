@@ -173,12 +173,16 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
   function usablePane() {
     return !checking && focus.status().focused && pane?.state.columns>=12 && pane.state.rows>=5
   }
-  function waitForPane() {
+  function waitForPane(signal) {
+    if (signal?.aborted) return
     focus.interrupt()
     if (closing) return
     if (usablePane()) return pane
-    waitingForPane??=Promise.withResolvers()
-    return waitingForPane.promise
+    const wait=waitingForPane??=Promise.withResolvers()
+    signal?.addEventListener('abort',()=>{
+      if (waitingForPane===wait) finishWait()
+    },{once:true})
+    return wait.promise
   }
   function finishWait(reading) {
     waitingForPane?.resolve(reading)
@@ -188,16 +192,18 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     lastHold=undefined
     return {root,pane,choice,view:owner.view,measure,audioSink,scripted,resolve,openRunner,setRunner:owner.setRunner,
       confirmLeave,rollbackPane:waitForPane,onSaveFailure:reply=>enqueue(()=>recover(reply)),
-      async beforePresent(runner) {
+      async beforePresent(runner,signal) {
         // Until adoption only the outgoing game receives terminal events.
         // Carry any interruption across the handoff, even if it ended
         // while the new runner was opening. The next key only wakes play.
         for (;;) {
-          const current=await waitForPane()
+          const current=await waitForPane(signal)
+          if (signal.aborted) return
           if (!current || !lastHold) return current
           const observed=lastHold
           lastHold=undefined
           await runner.request('event',observed)
+          if (signal.aborted) return
           const {columns,rows}=current.state
           await runner.request('event',observed.type==='blur' ? {type:'focus'} : {type:'resize',columns,rows})
         }

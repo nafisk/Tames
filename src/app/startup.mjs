@@ -5,21 +5,39 @@ const failure = () => Object.assign(Error('No complete first picture. Retry with
 const now = () => Number(process.hrtime.bigint()) / 1e6
 export const pictureDeadline = (timeout = 4500) => now() + timeout
 
+function watch(deadline, cancel) {
+  const remaining = deadline - now()
+  const expired = Object.assign(failure(), {expired:true})
+  if (!(remaining > 0)) throw expired
+  let timer
+  const limit = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      reject(expired)
+      cancel?.()
+    }, Math.ceil(remaining))
+  })
+  return {limit, timer, expired}
+}
+
+// The callback can also be waiting on a runner command. Stop waiting
+// here even if the callback cannot respond to cancellation immediately.
+export async function acquirePane({deadline}, read) {
+  const controller = new AbortController()
+  const {limit, timer} = watch(deadline, () => controller.abort())
+  try { return await Promise.race([read(controller.signal), limit]) }
+  finally { clearTimeout(timer) }
+}
+
 // Keep the original deadline through a pane change and the runner's reply.
 // The view and the runner share one reservation, even on a same-size redraw.
 export async function presentFirst(runner, delivery, settings, {timeout, deadline = pictureDeadline(timeout)} = {}) {
   const {session, branch, preparation} = runner.ready
   const {pane, observe} = settings
   const geometry = pane.epoch
-  const remaining = deadline - now()
-  const expired = Object.assign(failure(), {expired:true})
-  if (!(remaining > 0)) throw expired
   const token = delivery.bind({session, branch, geometry})
-  let timer, pending, presenting = false
+  const {limit, timer, expired} = watch(deadline)
+  let pending, presenting = false
   const current = () => presenting && delivery.current(token) && now() < deadline
-  const limit = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(expired), Math.ceil(remaining))
-  })
   const source = {ready:runner.ready, async request(action, data) {
     const state = pane.state && {columns:pane.state.columns, rows:pane.state.rows}
     const request = {...data, state, deadline, current}

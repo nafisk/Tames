@@ -14,7 +14,7 @@ import {openFailure, recoveryFailure} from '../data/storage/recovery.mjs'
 import {reconcileLibrary} from './reconcile.mjs'
 import {inspectBuild, inspectCandidateBuild} from './probe.mjs'
 import {frameDelivery} from '../runtime/frames.mjs'
-import {pictureDeadline, presentFirst} from './startup.mjs'
+import {acquirePane, pictureDeadline, presentFirst} from './startup.mjs'
 import {directSelection} from './selection.mjs'
 
 function unavailable(request, report) {
@@ -286,7 +286,8 @@ export async function launchResolved(openRunner, destination, options) {
     const limit = {deadline:Math.min(deadline, pictureDeadline())}
     let first
     for (;;) {
-      const current = options.beforePresent ? await options.beforePresent(runner) : options.pane
+      const current = options.beforePresent
+        ? await acquirePane(limit, signal => options.beforePresent(runner, signal)) : options.pane
       if (!current) throw Object.assign(Error('Terminal closed.'), {code:'EPICTURE'})
       first = await presentFirst(runner, delivery, videoOptions(settings, current), limit)
       if (first.presented) break

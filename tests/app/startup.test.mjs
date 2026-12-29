@@ -195,14 +195,14 @@ test('resize retires the held ticket and only its replacement can publish and st
   await runner.close()
 })
 
-for (const stage of ['view', 'presented']) {
+for (const stage of ['pane', 'view', 'presented']) {
   test('resize keeps the launch deadline while waiting for the replacement ' + stage, async t => {
     const screen = heldView()
     screen.view.paneRevision = 1
     const event = Promise.withResolvers(), reply = Promise.withResolvers()
-    let ticket = 0, panes = 0
+    let ticket = 0, panes = 0, disconnected = false
     const ready = {session:'launch', branch:'runner'}
-    const runner = {ready, disconnect() {}, async request(action, data) {
+    const runner = {ready, disconnect() { disconnected = true }, async request(action, data) {
       if (action === 'picture') return {...ready, action, type:'result', geometry:data.geometry,
         sequence:++ticket, status:{frameNumber:1}, result:{width:1, height:1, aspect:1, pixels:Uint32Array.of(1)}}
       event.resolve(data)
@@ -217,26 +217,37 @@ for (const stage of ['view', 'presented']) {
     }
     const launch = launchResolved(async () => runner, {screen:'ready',
       settings:{requested:{video:'blocks', layout:'fit'}}}, {view:screen.view,
-      beforePresent() { ++panes; return {epoch:screen.view.paneRevision} }})
+      beforePresent(owner, signal) {
+        if (++panes === 2 && stage === 'pane') {
+          event.resolve(signal)
+          return reply.promise
+        }
+        return {epoch:screen.view.paneRevision}
+      }})
     await screen.sent
     tick(4000)
     const next = screen.hold()
     screen.view.paneRevision = 2
     screen.finish()
-    const replacement = await next.sent
-    assert.equal(replacement.ticket, 2)
-    if (stage === 'presented') {
-      next.finish()
-      assert.equal((await event.promise).receipt.ticket, replacement.ticket)
+    if (stage === 'pane') await event.promise
+    else {
+      const replacement = await next.sent
+      assert.equal(replacement.ticket, 2)
+      if (stage === 'presented') {
+        next.finish()
+        assert.equal((await event.promise).receipt.ticket, replacement.ticket)
+      }
     }
     screen.view.paneRevision = 3
     tick(500)
     const result = await launch
     assert.equal(result.screen, 'setup')
     assert.equal(panes, 2)
+    assert.equal(disconnected, true)
+    if (stage === 'pane') assert.equal((await event.promise).aborted, true)
     next.finish()
-    reply.resolve({})
-    assert.equal(ticket, 2)
+    reply.resolve({epoch:3})
+    assert.equal(ticket, stage === 'pane' ? 1 : 2)
   })
 }
 

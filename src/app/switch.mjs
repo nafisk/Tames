@@ -1,6 +1,6 @@
 import {openRunner as productionRunner} from './controller.mjs'
 import {resolveLaunch, launchResolved, videoOptions} from './launch.mjs'
-import {pictureDeadline, presentFirst} from './startup.mjs'
+import {acquirePane, pictureDeadline, presentFirst} from './startup.mjs'
 import {recoveryFailure} from '../data/storage/recovery.mjs'
 
 const switching = new WeakSet()
@@ -15,7 +15,7 @@ async function restoreSource({runner,delivery,settings}, {pane,view,rollbackPane
     return {presented:false,deferred:true,status,audio}
   const limit = {deadline:Math.min(deadline, pictureDeadline())}
   for (;;) {
-    const current = rollbackPane ? await rollbackPane() : pane
+    const current = rollbackPane ? await acquirePane(limit, rollbackPane) : pane
     if (!current) throw Error('Terminal closed during rollback.')
     try {
       const first = await presentFirst(runner,delivery,videoOptions(settings,current),limit)
