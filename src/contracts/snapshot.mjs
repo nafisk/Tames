@@ -1,36 +1,40 @@
-import {checkCapture, checkGame, checkRef, checksum, fingerprintId, manifestCodec, saveProfile} from './records.mjs'
+import {checkCapture, checkGame, checkRef, checksum, fingerprintId, manifestCodecFor} from './records.mjs'
 
 function damaged() {
   return Object.assign(Error('Damaged checkpoint. Keep the previous copy.'), {code: 'ECHECKPOINT'})
 }
 
-function checkedPayloads(snapshot) {
-  try { return checkCapture(snapshot) }
-  catch { throw damaged() }
+function checkedPayloads(snapshot, lookup) {
+  try { return checkCapture(snapshot, snapshot.game, lookup) }
+  catch (error) {
+    if (error.code === 'EINCOMPATIBLE') throw error
+    throw damaged()
+  }
 }
 
-function hashes(snapshot) {
-  return Object.fromEntries(Object.entries(checkedPayloads(snapshot)).map(([name, bytes]) =>
+function hashes(snapshot, lookup) {
+  return Object.fromEntries(Object.entries(checkedPayloads(snapshot, lookup)).map(([name, bytes]) =>
     [name, checksum(bytes)]))
 }
 
 // The adapter already owns these buffers. No native references, held keys,
 // presentation settings or wall-clock scheduling state cross this boundary.
-export function sealSnapshot(snapshot) {
-  return {...snapshot, hashes: hashes(snapshot)}
+export function sealSnapshot(snapshot, lookup) {
+  return {...snapshot, hashes: hashes(snapshot, lookup)}
 }
 
-export function verifySnapshot(snapshot, game, info) {
+export function verifySnapshot(snapshot, game, info, lookup) {
   checkGame(snapshot.game, game)
   if (fingerprintId(snapshot.build) !== fingerprintId(info.build))
     throw Object.assign(Error('Checkpoint requires a different build.'),
       {code: 'EINCOMPATIBLE', requiredBuild: snapshot.build})
+  const rules = lookup(game.system, info.build)
   if (snapshot.width !== info.width || snapshot.height !== info.height ||
       typeof info.clock !== 'boolean' ||
-      snapshot.clock !== (info.clock ? saveProfile(game.system, info.build).clockFormat : 'none') ||
+      snapshot.clock !== (info.clock ? rules.clockFormat : 'none') ||
       snapshot.payloads?.state?.length > info.maxStateBytes)
     throw damaged()
-  for (const [name, digest] of Object.entries(hashes(snapshot))) {
+  for (const [name, digest] of Object.entries(hashes(snapshot, () => rules))) {
     if (digest !== snapshot.hashes?.[name]) throw damaged()
   }
 }
@@ -43,14 +47,14 @@ export function timedCapture(snapshot, {frameNumber, activeMs, capturedAt}) {
 
 // Recheck the reference when bytes have passed through another process.
 // The adapter checks the payloads against these original hashes on restore.
-export function generationSnapshot({manifest, payloads}, ref) {
+export function generationSnapshot({manifest, payloads}, ref, lookup) {
   checkRef(ref)
-  if (manifest.id !== ref.id || checksum(manifestCodec.encode(manifest)) !== ref.hash)
+  if (manifest.id !== ref.id || checksum(manifestCodecFor(lookup).encode(manifest)) !== ref.hash)
     throw damaged()
   const {game, build, width, height, format, cartridge, clock} = manifest
   const hashes = Object.fromEntries(Object.entries(manifest.payloads).map(([key, meta]) => [key, meta.hash]))
   const snapshot = {game, build, width, height, format, cartridge, clock, hashes, payloads}
-  for (const [part, bytes] of Object.entries(checkedPayloads(snapshot))) {
+  for (const [part, bytes] of Object.entries(checkedPayloads(snapshot, lookup))) {
     if (bytes.length !== manifest.payloads[part].decoded) throw damaged()
   }
   return snapshot

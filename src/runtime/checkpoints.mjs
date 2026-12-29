@@ -1,7 +1,7 @@
 import {randomBytes} from 'node:crypto'
 import {isPackedPicture} from '../contracts/receipt.mjs'
 import {Worker, isMarkedAsUntransferable} from 'node:worker_threads'
-import {generationSnapshot, sealSnapshot, verifySnapshot} from '../contracts/snapshot.mjs'
+import {generationSnapshot, sealSnapshot, verifySnapshot} from '../systems/mgba/compat.mjs'
 import {boundaryIdentity, checkBoundary, checkRef, checksum, limits} from '../contracts/records.mjs'
 import {captureMoment} from './snapshot.mjs'
 import {recoveryFailure} from '../data/storage/recovery.mjs'

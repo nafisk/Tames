@@ -1,6 +1,6 @@
 import {randomUUID} from 'node:crypto'
 import {checkBoundary, checkGame, checksum, fields, fingerprintId, limits} from '../../contracts/records.mjs'
-import {generationSnapshot, timedCapture, verifySnapshot} from '../../contracts/snapshot.mjs'
+import {generationSnapshot, timedCapture, verifySnapshot} from '../../systems/mgba/compat.mjs'
 import {acceptsPresentation, isPackedPicture} from '../../contracts/receipt.mjs'
 import {registry} from '../../systems/registry.mjs'
 import {adoptionPrompt, canTravel} from '../../systems/cartridge.mjs'

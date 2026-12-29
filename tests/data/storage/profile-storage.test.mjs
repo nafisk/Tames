@@ -4,8 +4,8 @@ import {join} from 'node:path'
 import {test} from 'node:test'
 import {MessageChannel} from 'node:worker_threads'
 import {expectedSystems} from '../../../scripts/verify-release.mjs'
-import {checksum, filenames, limits, manifestCodec, saveProfile} from '../../../src/contracts/records.mjs'
-import {generationSnapshot, sealSnapshot, timedCapture} from '../../../src/contracts/snapshot.mjs'
+import {checksum, filenames, fingerprintId, limits, manifestCodecFor} from '../../../src/contracts/records.mjs'
+import {generationSnapshot, sealSnapshot, timedCapture, verifySnapshot} from '../../../src/contracts/snapshot.mjs'
 import {lockGame} from '../../../src/data/lock.mjs'
 import {ownedIndexesV2, publishIndexV2} from '../../../src/data/storage/index.mjs'
 import {portableSavesV2, readBackup} from '../../../src/data/storage/portable.mjs'
@@ -14,7 +14,9 @@ import {inspectRecoveryV2} from '../../../src/data/storage/recovery.mjs'
 import {runStorageWorkerV2} from '../../../src/data/storage/worker.mjs'
 import {saveWriterV2} from '../../../src/data/storage/writer.mjs'
 import {checkpointService} from '../../../src/runtime/checkpoints.mjs'
-import {v2Registry} from '../../../src/systems/registry.mjs'
+import {manifestCodec, saveProfile} from '../../../src/systems/mgba/compat.mjs'
+import {createRegistry, gbaDescriptor, v2Registry} from '../../../src/systems/registry.mjs'
+import {capture, manifest as fixedManifest} from '../../fixtures/records.mjs'
 import {cartridges, cartridgeRom, clockRom} from '../../fixtures/cartridges.mjs'
 import {handheld, handheldLog} from '../../fixtures/handhelds.mjs'
 import {storageFixture} from '../../fixtures/storage.mjs'
@@ -35,6 +37,40 @@ const gbCases = [
 assert.deepEqual(expectedSystems, expectedSystems.length === 1 ? ['gba'] : ['gba','gbc','gb'])
 assert.deepEqual(v2Registry.ids, expectedSystems)
 assert.deepEqual(limits, {index:262144, manifest:16384, ...ceilings})
+
+test('a retired v1 capture is readable offline only with its registered build and memory layout', () => {
+  const {profile, builds, defaultBuild: build} = gbaDescriptor
+  const retired = createRegistry([{profile, builds, status:'retired'}])
+  const codec = manifestCodecFor(retired.saveProfile)
+  const record = {...fixedManifest(), build}
+  const {game, id, width, height} = record
+  const envelope = value => Buffer.from(JSON.stringify({record:value, checksum:checksum(JSON.stringify(value))}))
+  const bytes = envelope(record)
+  const manifest = codec.decode(bytes, game, id)
+  assert.deepEqual(codec.encode(manifest), bytes)
+  assert.deepEqual(manifestCodec.encode(manifest), bytes)
+  assert.equal(retired.has(game.system), false)
+  assert.equal(fingerprintId(build), checksum(JSON.stringify([build.adapter, build.revision, build.patch,
+    build.abi, build.serialization, build.options])))
+  const {payloads} = capture()
+  const shot = generationSnapshot({manifest, payloads}, {id, hash:checksum(bytes)}, retired.saveProfile)
+  const info = {width, height, clock:true, build, maxStateBytes:gbaMax.state}
+  const wrong = {...build, options:checksum('other')}
+  assert.throws(() => codec.decode(envelope({...record, build:wrong}), game, id), {code:'EINCOMPATIBLE'})
+  assert.throws(() => verifySnapshot({...shot, build:wrong}, game, info, retired.saveProfile), {code:'EINCOMPATIBLE'})
+  const foreign = {...record, build:{...build, serialization:build.serialization + 1}}
+  assert.deepEqual(manifestCodec.decode(envelope(foreign), game, id), foreign)
+  assert.throws(() => positionReader(build).route({game}, foreign), {code:'EINCOMPATIBLE'})
+  const {clock: omitted, ...withoutClock} = payloads
+  for (const clock of [true, false]) {
+    const source = clock ? shot : sealSnapshot({...shot, clock:'none', payloads:withoutClock}, retired.saveProfile)
+    verifySnapshot(source, game, {...info, clock}, retired.saveProfile)
+    assert.throws(() => verifySnapshot({...source, build:wrong}, game, {...info, clock, build:wrong},
+      retired.saveProfile), {code:'EINCOMPATIBLE'})
+  }
+  assert.throws(() => codec.decode(envelope({...record, cartridge:'sram'}), game, id), /cartridge/)
+  assert.throws(() => sealSnapshot({...shot, cartridge:'sram'}, retired.saveProfile), {code:'ECHECKPOINT'})
+})
 
 function measure(max, part, bytes, limit) {
   assert.ok(bytes > 0 && bytes <= limit, part + ' size ' + bytes)
@@ -175,7 +211,7 @@ for (const system of expectedSystems) test(system + ' v2 commit, retained histor
       lock.close()
       lock = lockGame(game, io.dir)
       const data = positions.read(lock.dir, ownedIndexesV2(lock).current)
-      const saved = generationSnapshot(data, data.ref)
+      const saved = generationSnapshot(data, data.ref, v2Registry.saveProfile)
       assert.deepEqual(saved.payloads, recent[0].shot.payloads)
       core = boot()
       assert.equal(checksum(core.restore(saved).pixels), saved.hashes.frame)
@@ -199,7 +235,7 @@ for (const system of expectedSystems) test(system + ' v2 commit, retained histor
         const seed = core.capture()
         seed.payloads.clock[16] = 37
         seed.payloads.clock[20] = 0xc0 // Halt and carry. The next guest latch observes both.
-        core.restore(sealSnapshot(seed))
+        core.restore(sealSnapshot(seed, v2Registry.saveProfile))
       }
       for (let n = 0; n <= count; n++) {
         if (n === count) {

@@ -1,8 +1,9 @@
 import {isAbsolute, join} from 'node:path'
 import {decodeGbClock} from '../../systems/mgba/gb-clock.mjs'
 import {checkPrivateDirectory, readPrivate} from '../files.mjs'
-import {checkGame, checkId, checkRef, checksum, expect, fields, filenames, hash, limits, manifestCodec, manifestPart,
+import {checkGame, checkId, checkRef, checksum, expect, fields, filenames, hash, limits,
   number, recordCodec, text} from '../../contracts/records.mjs'
+import {manifestCodec, manifestPart} from '../../systems/mgba/compat.mjs'
 
 export function emptyIndex(game) {
   checkGame(game)

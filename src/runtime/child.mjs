@@ -8,7 +8,7 @@ import {checkpointService, slotCommandsV2} from './checkpoints.mjs'
 import {measurements} from './metrics.mjs'
 import {acceptsPresentation, isPackedPicture} from '../contracts/receipt.mjs'
 import {requireCapability} from '../systems/adapter.mjs'
-import {sealSnapshot} from '../contracts/snapshot.mjs'
+import {sealSnapshot} from '../systems/mgba/compat.mjs'
 import {captureMoment} from './snapshot.mjs'
 import {trialOwner} from './trial.mjs'
 

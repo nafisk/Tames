@@ -23,7 +23,7 @@ import {inspectRecovery, recoveryFailure} from './storage/recovery.mjs'
 import {profileFor, v2Registry} from '../systems/registry.mjs'
 import {lockGuard, ownedGame, publicationPending} from './lock.mjs'
 import {checkGame, checksum} from '../contracts/records.mjs'
-import {generationSnapshot} from '../contracts/snapshot.mjs'
+import {generationSnapshot} from '../systems/mgba/compat.mjs'
 
 export const rebuildRecents = root => rebuild(readActivity, root)
 export const repairLibrary = root => repair(readActivity, root)

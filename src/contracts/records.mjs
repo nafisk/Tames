@@ -7,50 +7,6 @@ export const limits = Object.freeze({
 export const filenames = Object.freeze({
   state: 'state.bin', frame: 'frame.bin', battery: 'battery.srm', clock: 'clock.bin'
 })
-// Pure save metadata is shared by the registry, offline readers and native
-// adapter. The v11 serializer adds an extension header only for nonempty RAM.
-const memorySizes = Object.freeze({
-  none: Object.freeze([0]), undetected: Object.freeze([131072]),
-  sram: Object.freeze([32768]), flash: Object.freeze([65536, 131072]),
-  eeprom: Object.freeze([512, 8192])
-})
-const width = 240, height = 160, stateBase = 0x61000
-const battery = Math.max(...Object.values(memorySizes).flat())
-const stateBytes = size => stateBase + (size ? 48 : 32) + size + 16
-export const gbaSave = Object.freeze({
-  system: 'gba', width, height, stateBase, stateBytes, memorySizes, clockFormat: 'cartridge-v1',
-  maxima: Object.freeze({state: stateBytes(battery), frame: width * height * 4, battery, clock: 20})
-})
-
-export const gbClockBytes = 26
-export const gbClockFormat = 'mbc3-v1'
-
-// Only battery-backed banks are eligible for a cold boot. Volatile banks
-// belong to the running machine and follow its fixed GB v3 image.
-const mbc3Sizes = Object.freeze([8192, 32768, 65536])
-const gbMemorySizes = Object.freeze({
-  none: Object.freeze([0]), mbc1: Object.freeze([8192, 32768]),
-  mbc3: mbc3Sizes, 'mbc3-rtc': mbc3Sizes, 'mbc3-rtc-only': Object.freeze([0]),
-  mbc5: Object.freeze([8192, 32768, 65536, 131072])
-})
-function handheldSave(system) {
-  const stateBase = 0x11800, battery = Math.max(...gbMemorySizes.mbc5)
-  return Object.freeze({
-    system, width: 160, height: 144, stateBase, stateBytes: () => stateBase,
-    clockFormat: gbClockFormat, memorySizes: gbMemorySizes,
-    maxima: Object.freeze({state: stateBase + battery, frame: 160 * 144 * 4, battery, clock: gbClockBytes})
-  })
-}
-const gbSave = handheldSave('gb'), gbcSave = handheldSave('gbc')
-
-// Legacy writers have no selected GB build. Keep their GBA-only boundary.
-export function saveProfile(system, build) {
-  if (build?.adapter === 'mgba-gb') {
-    if (build.serialization === 3 && system === 'gb') return gbSave
-    if (build.serialization === 3 && system === 'gbc') return gbcSave
-  } else if (system === gbaSave.system) return gbaSave
-  throw Object.assign(Error('Invalid save system'), {code: 'EUNSUPPORTED'})
-}
 
 export const checksum = bytes => createHash('sha256').update(bytes).digest('hex')
 
@@ -211,32 +167,29 @@ export function checkPayloadSize(part, stored, decoded) {
   number(decoded, 1, limits[part])
 }
 
-function payloadLayout(system, {build, width, height, format, cartridge, clock, payloads}, size) {
-  const profile = saveProfile(system, build)
-  expect(width === profile.width && height === profile.height, 'dimensions')
+function payloadLayout(system, {build, width, height, format, cartridge, clock, payloads}, field, lookup) {
+  const rules = lookup(system, build)
+  expect(system === rules.system, 'system')
+  expect(width === rules.width && height === rules.height, 'dimensions')
   expect(format === 'xrgb8888-le', 'frame format')
-  expect(clock === 'none' || clock === profile.clockFormat, 'clock policy')
   token(cartridge)
-  const timer = cartridge === 'mbc3-rtc' || cartridge === 'mbc3-rtc-only'
-  if (profile.memorySizes === gbMemorySizes) expect(timer === (clock !== 'none'), 'clock policy')
-  const volatile = profile.memorySizes === gbMemorySizes && !timer && !size && cartridge !== 'none'
-    ? (payloads?.state?.byteLength ?? payloads?.state?.decoded) - profile.stateBase : 0
-  expect(Object.hasOwn(profile.memorySizes, cartridge) &&
-    profile.memorySizes[cartridge].includes(size || volatile), 'cartridge')
-  const lengths = {state: profile.stateBytes(size) + volatile, frame: profile.maxima.frame}
+  const size = payloads?.battery?.[field] ?? 0
+  const state = rules.layout(cartridge, clock, size, payloads?.state?.[field])
+  const lengths = {state, frame: width * height * 4}
   if (size) lengths.battery = size
-  if (clock !== 'none') lengths.clock = profile.maxima.clock
+  if (clock !== 'none') lengths.clock = rules.maxima.clock
   fields(payloads, Object.keys(lengths))
+  for (const [part, length] of Object.entries(lengths)) number(length, 1, rules.maxima[part])
   return lengths
 }
 
 // Validate every view before copying, hashing or compressing the first.
 // A capture without an identity needs the game supplied by its lock owner.
-export function checkCapture(snapshot, game = snapshot.game) {
+export function checkCapture(snapshot, game = snapshot.game, lookup) {
   checkGame(game)
   if (Object.hasOwn(snapshot, 'game')) checkGame(snapshot.game, game)
   const {payloads} = snapshot
-  const lengths = payloadLayout(game.system, snapshot, payloads?.battery?.byteLength ?? 0)
+  const lengths = payloadLayout(game.system, snapshot, 'byteLength', lookup)
   const checked = {}
   for (const [part, length] of Object.entries(lengths)) {
     const bytes = payloads[part]
@@ -259,10 +212,10 @@ function checkMoment(m) {
 }
 
 // Reject extra data in the metadata before structured cloning it.
-export function checkGenerationCapture(snapshot, game) {
+export function checkGenerationCapture(snapshot, game, lookup) {
   fields(snapshot, Object.hasOwn(snapshot, 'game') ? [...momentFields, 'game'] : momentFields)
   checkMoment(snapshot)
-  return checkCapture(snapshot, game)
+  return checkCapture(snapshot, game, lookup)
 }
 
 function checkPart(part, p, expected) {
@@ -278,19 +231,15 @@ function checkPart(part, p, expected) {
   return p
 }
 
-function manifestLayout(m) {
-  return payloadLayout(m.game.system, m, m.payloads?.battery?.decoded ?? 0)
-}
-
 // Partial reads (salvage, replay and export) need the same bounds even
 // when the other generation files are missing.
-export function manifestPart(m, part) {
-  const lengths = manifestLayout(m)
+export function manifestPart(m, part, lookup) {
+  const lengths = payloadLayout(m.game.system, m, 'decoded', lookup)
   expect(Object.hasOwn(lengths, part), 'payload name')
   return checkPart(part, m.payloads[part], lengths[part])
 }
 
-function validateManifest(m, id) {
+function validateManifest(m, id, lookup) {
   fields(m, ['kind', 'version', 'game', 'id', 'parent', ...momentFields])
   checkId(m.id)
   expect(m.id === id, 'generation identity')
@@ -299,7 +248,7 @@ function validateManifest(m, id) {
     expect(m.id !== m.parent, 'parent')
   }
   checkMoment(m)
-  for (const [part, length] of Object.entries(manifestLayout(m)))
+  for (const [part, length] of Object.entries(payloadLayout(m.game.system, m, 'decoded', lookup)))
     checkPart(part, m.payloads[part], length)
 }
 
@@ -334,4 +283,6 @@ export function recordCodec(kind, validate, version = 1) {
   return Object.freeze({encode, decode})
 }
 
-export const manifestCodec = recordCodec('manifest', validateManifest)
+export function manifestCodecFor(lookup) {
+  return recordCodec('manifest', (m, id) => validateManifest(m, id, lookup))
+}

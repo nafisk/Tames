@@ -7,7 +7,8 @@ import {ownedGame} from '../lock.mjs'
 import {syncDirectory} from '../files.mjs'
 import {checkpointIndex, classifyIndexes, classifyIndexesV2, initializeIndex, initializeIndexV2,
   publishIndex, publishIndexV2, retryPublication} from './index.mjs'
-import {fingerprintId, saveProfile} from '../../contracts/records.mjs'
+import {fingerprintId} from '../../contracts/records.mjs'
+import {saveProfile} from '../../systems/mgba/compat.mjs'
 import {pruneGenerations, pruneGenerationsV2, retainGeneration} from './retention.mjs'
 
 const kinds = ['autosave', 'manual', 'detach', 'switch', 'barrier']

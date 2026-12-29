@@ -1,4 +1,5 @@
 import {gbaBindings} from '../contracts/bindings.mjs'
+import {expect} from '../contracts/records.mjs'
 import {readCartridge} from './identity.mjs'
 import {systemProfile} from './profile.mjs'
 
@@ -50,11 +51,32 @@ export function inspectGbCartridge(rom, system) {
     battery: [3, 0x0f, 0x10, 0x13, 0x1b, 0x1e].includes(type), rtc: type === 0x0f || type === 0x10})
 }
 
+export const gbClockBytes = 26
+export const gbClockFormat = 'mbc3-v1'
+const stateBase = 0x11800, battery = 131072
+const mbc3 = [8192, 32768, 65536]
+
 function handheld(id, model, name, fps) {
   const profile = systemProfile({
     id, model, name, extensions: ['.' + id], speeds: [1, 4], firmware: 'none', minBytes, maxBytes,
     fps, width: 160, height: 144, aspect: 10 / 9, sampleRate: 131072, channels: 2,
     clock: 'optional', memory: ['none', 'mbc1', 'mbc3', 'mbc5'], bindings,
+    save: {
+      stateBase, stateBytes: () => stateBase, clockFormat: gbClockFormat,
+      memorySizes: {none:[0], mbc1:[8192, 32768], mbc3, 'mbc3-rtc':mbc3, 'mbc3-rtc-only':[0],
+        mbc5:[...mbc3, battery]},
+      maxima: {state: stateBase + battery, battery, clock: gbClockBytes},
+      accepts: build => build.adapter === 'mgba-gb' && build.serialization === 3,
+      portable: kind => ['mbc1', 'mbc3', 'mbc5'].includes(kind),
+      layout(kind, clock, size, state) {
+        const timer = kind === 'mbc3-rtc' || kind === 'mbc3-rtc-only'
+        expect(clock === (timer ? this.clockFormat : 'none'), 'clock policy')
+        // Only volatile banks follow the v3 machine image.
+        const tail = !timer && !size && kind !== 'none' ? state - stateBase : 0
+        expect(Object.hasOwn(this.memorySizes, kind) && this.memorySizes[kind].includes(size || tail), 'cartridge')
+        return stateBase + tail
+      }
+    },
     validate: bytes => inspectGbCartridge(bytes, id),
     probe: (path, options) => readCartridge(path, profile, '32 KiB through 8 MiB', options)
   })

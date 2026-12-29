@@ -144,7 +144,7 @@ test('ABI ' + abi + ' routes stereo exactly once and keeps stepping after output
 // Force one old stereo pair into the first half of a 32,768 Hz block.
 // A clean 2x converter repeats its first fresh pair before interpolating.
 test('restore suppresses only the hardware prefix and resets converter history without changing game state', async () => {
-  const {sealSnapshot} = await import('../../src/contracts/snapshot.mjs')
+  const {sealSnapshot} = await import('../../src/systems/mgba/compat.mjs')
   const {audioRom} = await import('../../tools/checks/audio-fixture.mjs')
   const {testRom} = await import('../../src/diagnostics/test-rom.mjs')
   for (const rom of [testRom(), audioRom()]) {
@@ -511,7 +511,7 @@ test('last-good recovery preserves stored gain and keeps edits temporary', t => 
 for (const [from, to, freshPairs] of [[0, 1, 1095], [3, 0, 1096]]) {
   test('a mid-block rate change retains only fresh stereo, resolution ' + from + ' to ' + to, async () => {
     const {testRom} = await import('../../src/diagnostics/test-rom.mjs')
-    const {sealSnapshot} = await import('../../src/contracts/snapshot.mjs')
+    const {sealSnapshot} = await import('../../src/systems/mgba/compat.mjs')
     const rom = testRom()
     const loop = [0xe3a00301, 0xe59f1004, 0xe1c018b8, 0xeafffffd, 0x200 | (from << 14)]
     loop.forEach((word, i) => rom.writeUInt32LE(word, 0xc0 + i * 4))
@@ -558,7 +558,7 @@ for (const {bind,open:openGame} of paths)
 for (const change of ['speed', 'mute', 'pause', 'device', 'during step', 'retry', 'detach', 'restore']) {
   test(bind.name + ' ' + change + ' discards queued, partial and hardware markers on both channels', async () => {
     const {audioRom} = await import('../../tools/checks/audio-fixture.mjs')
-    const {sealSnapshot} = await import('../../src/contracts/snapshot.mjs')
+    const {sealSnapshot} = await import('../../src/systems/mgba/compat.mjs')
     const game = await openGame(audioRom({onsetOnly: true}))
     let audio, output, changed = false, available = true, resets = 0
     function open() {

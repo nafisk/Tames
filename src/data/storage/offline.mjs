@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import {basename, dirname, join, resolve} from 'node:path'
 import {beginMigration, personalDigest, verifyBarrier} from '../upgrade/legacy.mjs'
 import {openPrivate, checkPrivateDirectory, readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
-import {gbaSave} from '../../contracts/records.mjs'
+import {gbaSave} from '../../systems/mgba/compat.mjs'
 
 function verifyStopped(bytes) {
   const pid = Number(bytes.toString())
