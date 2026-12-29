@@ -1,6 +1,7 @@
-import {PassThrough} from 'node:stream'
+import {PassThrough, Writable} from 'node:stream'
 import {BoxRenderable, createCliRenderer, FrameBufferRenderable, NativeSession, TextRenderable, resolveImageRenderProtocol} from '@opentui/core'
 import {videoCounters} from '../../contracts/metrics.mjs'
+import {directAppleTerminal} from '../probes.mjs'
 import {measureWriter} from './writer.mjs'
 import {pictures} from './picture.mjs'
 import {layout, menuPage, palette as defaultPalette, screenText} from '../../ui/layouts/layout.mjs'
@@ -100,14 +101,30 @@ export function screenRows(renderer) {
   return {draw, clear}
 }
 
+// OpenTUI 0.9.19 can disable its Kitty query, but still sends DECRQM
+// before entering the alternate screen. Filter only its startup writes.
+function appleOutput() {
+  let startup = true
+  return new Writable({write(bytes, encoding, done) {
+    if (startup) {
+      startup = !bytes.includes('\x1b[?1049h')
+      bytes = Buffer.from(bytes.toString('latin1').replace(/\x1b\[\?\d+\$p/g, ''), 'latin1')
+    }
+    process.stdout.write(bytes, done)
+  }})
+}
+
 export async function createView({width, height, measure}) {
   const replies = new PassThrough()
-  const writer = new NativeSession(process.stdout, {closeTimeoutMs: 400})
+  const apple = directAppleTerminal()
+  const stdout = apple ? appleOutput() : process.stdout
+  const writer = new NativeSession(stdout, {closeTimeoutMs: 400})
   const metrics = measure
   const restore = metrics && measureWriter(writer, metrics)
   const state = () => writer.renderLib.sessionGetRendererState(writer.context, writer.session)
   const renderer = await createCliRenderer({
-    width, height, stdin: replies, stdout: process.stdout, nativeSession: writer,
+    width, height, stdin: replies, stdout, nativeSession: writer,
+    ...(apple && {remote: false, environment: {OPENTUI_GRAPHICS:'0'}}),
     bufferedOutput: 'stdout', screenMode: 'alternate-screen', backgroundColor: defaultPalette.base,
     kittyImageTransport: 'zlib', consoleMode: 'disabled', externalOutputMode: 'passthrough',
     useMouse: false, exitSignals: [], exitOnCtrlC: false,

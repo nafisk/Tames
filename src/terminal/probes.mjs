@@ -2,19 +2,28 @@ const csi = '\x1b['
 const push = csi + '>11u'
 const pop = csi + '<u'
 
+// Apple Terminal prints parts of DECRQM and Kitty APC queries as text.
+// A multiplexer owns its own protocol even if TERM_PROGRAM was inherited.
+export function directAppleTerminal({TERM_PROGRAM, TERM, TMUX, STY, ZELLIJ} = process.env) {
+  return TERM_PROGRAM === 'Apple_Terminal' && !TMUX && !STY && !ZELLIJ &&
+    !/^(?:screen|tmux)(?:[-.]|$)/.test(TERM)
+}
+
 // OpenTUI owns alternate screen, paste and focus reporting. We request
 // keyboard events separately so support depends on the *returned* mask.
 export function terminalProbes({keyboard = 220, focus = 250, pixels = 300, passive = false} = {}) {
+  const apple = directAppleTerminal()
+  const delays = apple ? {keyboard, pixels} : {keyboard, focus, pixels}
   const pending = new Map()
   let pushed = false, report = {}
   function begin(now) {
     expire(now)
     if (pending.size) throw Error('Measurement already in progress.')
     report = {}
-    for (const [name, delay] of Object.entries({keyboard, focus, pixels})) pending.set(name, now + delay)
+    for (const [name, delay] of Object.entries(delays)) pending.set(name, now + delay)
     const enable = pushed ? '' : push
     pushed = true
-    return Buffer.from(enable + csi + '?u' + csi + '?1004$p' + csi + '14t')
+    return Buffer.from(enable + csi + '?u' + (apple ? '' : csi + '?1004$p') + csi + '14t')
   }
   function expire(now) {
     for (const [name, deadline] of pending) if (now >= deadline) pending.delete(name)
@@ -54,11 +63,12 @@ export function terminalProbes({keyboard = 220, focus = 250, pixels = 300, passi
 // the Sixel capability. A generic DA reply cannot establish Kitty support.
 let nextId = 42000
 export function graphicsProbe() {
+  const apple = directAppleTerminal()
   const id = ++nextId, prefix = '\x1b_Gi=' + id + ';'
-  const query = '\x1b_Ga=q,i=' + id + ',s=1,v=1,f=24,t=d;AAAA\x1b\\' + csi + 'c'
+  const query = apple ? '' : '\x1b_Ga=q,i=' + id + ',s=1,v=1,f=24,t=d;AAAA\x1b\\'
   let kitty, sixel
   function observe(raw) {
-    if (raw.startsWith(prefix) && raw.endsWith('\x1b\\'))
+    if (!apple && raw.startsWith(prefix) && raw.endsWith('\x1b\\'))
       kitty ??= raw.slice(prefix.length, -2) === 'OK'
     const da = /^\x1b\[\?(\d+(?:;\d+){1,32})c$/.exec(raw)
     if (da) sixel ??= da[1].split(';').slice(1).includes('4')
@@ -68,5 +78,5 @@ export function graphicsProbe() {
     if (sixel) return 'sixel'
     return kitty === false ? 'unsupported' : 'untested'
   }
-  return {observe, result, query: Buffer.from(query)}
+  return {observe, result, query: Buffer.from(query + csi + 'c')}
 }
