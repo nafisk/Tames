@@ -1,10 +1,10 @@
 import {textField} from '../field.mjs'
 import {formatPlayTime, menu, menuShortcuts} from '../menu.mjs'
 import {decision, libraryDecision} from '../decision.mjs'
+import {cartridgeArt} from './import.mjs'
 import {libraryPositionMenu} from './slots.mjs'
 
 const consoleTitles = {gba:'Game Boy Advance', gbc:'Game Boy Color', gb:'Game Boy'}
-const cartArt = {gba:'cartGBA', gbc:'cartGBC', gb:'cartGB'}
 const paint = {kind:'paint'}
 const OPEN_MS = 80
 const FRAME_MS = 16
@@ -297,7 +297,8 @@ function positions(preview) {
   return list
 }
 
-export function libraryV2({system, query, rememberView, selected, search, back = 'console',
+export function libraryV2({system, consoleName, extensions, available = true, blocked, query, rememberView,
+  selected, search, back = 'console',
   read, tagFor = row => row.key, changed, locate, remove, flags = {}, notice:initialNotice,
   reducedMotion = false, now = () => performance.now(),
   unavailable = 'The emulator is unavailable. Run npm run core and try again.'}) {
@@ -416,7 +417,9 @@ export function libraryV2({system, query, rememberView, selected, search, back =
         }
       } catch { result = null }
       if (closed || request !== job) return
-      preview = result ?? {action:'Recover'}
+      if (!available && result?.action !== 'Busy') preview = {action:'Recover',removable:result?.removable}
+      else if (blocked && ['Play','Resume','Saves'].includes(result?.action)) preview = {action:'Unavailable'}
+      else preview = result ?? {action:'Recover'}
       showingCart = !hasPreviewFrame(preview)
       if (preview.action === 'Busy') notice = 'The save is in use. Try again after detaching.'
       changed?.()
@@ -430,7 +433,7 @@ export function libraryV2({system, query, rememberView, selected, search, back =
     const {kind} = libraryDecision(preview)
     if (!kind || !row || !job) return
     if (kind === 'retry') { inspect(true); return paint }
-    if (kind === 'details') { notice = unavailable; return paint }
+    if (kind === 'details') { notice = blocked || unavailable; return paint }
     const child = branch?.children[branch.offset-1]
     if (child?.verb === 'Details') {
       notice = 'This position needs its original emulator build.'
@@ -464,6 +467,7 @@ export function libraryV2({system, query, rememberView, selected, search, back =
 
   function canRemove() {
     return remove && !field && !warning && !branch?.offset && rows[index] &&
+      (available || rows[index].managedCopy && preview?.removable) &&
       ['play','saves','locate','recovery'].includes(libraryDecision(preview).kind)
   }
 
@@ -515,6 +519,7 @@ export function libraryV2({system, query, rememberView, selected, search, back =
   }
 
   async function remember() {
+    if (!available) return
     const selectedKey = key() ?? anchor.selectedKey
     const view = field ? query({sort, selectedKey, scroll:anchor.scroll, pageSize:anchor.count})
       : {selectedKey, scroll}
@@ -609,6 +614,7 @@ export function libraryV2({system, query, rememberView, selected, search, back =
     }
     if (name === 'return' && rows.length) return select()
     if (field) return
+    if (name === 'b' && preview?.action === 'Locate') return {kind:'recovery',entry:rows[index]}
     if (name === 'r' && canRemove()) return reviewRemoval(rows[index])
     if (name === '/') {
       collapse()
@@ -618,7 +624,7 @@ export function libraryV2({system, query, rememberView, selected, search, back =
       field = textField('', 256)
       return refresh()
     }
-    if (branch?.offset) return
+    if (branch?.offset || !available) return
     if (name === 's') {
       collapse()
       choices = menu('sort', {
@@ -651,9 +657,9 @@ export function libraryV2({system, query, rememberView, selected, search, back =
     }))
     const row = rows[index]
     const action = row?.unlinked ? {verb:unlinkedOpen ? 'Close' : 'Open'}
-      : row ? libraryDecision(preview) : !field ? {verb:'Add'} : {}
+      : row ? libraryDecision(preview) : !field && available ? {verb:'Add'} : {}
     if (row && !row.unlinked) items[index-start].action = branch ? '↓' : action.label
-    if (!row && !field) items.push({label:'+ Add game', accent:true})
+    if (!row && !field && available) items.push({label:'+ Add game', accent:true})
     const child = branch?.children[branch.offset-1]
     const visibleChildren = branch ? branch.children.slice(0, branch.revealed ?? branch.children.length) : []
     if (branch) {
@@ -670,27 +676,30 @@ export function libraryV2({system, query, rememberView, selected, search, back =
     const aside = frame ? {art:'frame',frame,
       label:'Saved '+new Date(frame.capturedAt).toISOString().slice(0,16).replace('T',' ')+' UTC',
       duration:'Played '+formatPlayTime(frame.activeMs)}
-      : row ? {art:cartArt[system] ?? 'cartGBA',
+      : row ? {art:cartridgeArt(system),
         ...(pendingPreview && {pending:true}),
-        label:row.unlinked || action.kind === 'locate' ? 'Locate the matching game file' : undefined} : undefined
+        label:available && (row.unlinked || action.kind === 'locate') ? 'Locate the matching game file' : undefined} : undefined
     const enter = action.verb && {key:'Enter',label:child?.verb ?? action.verb}
     const expanded = branch || unlinkedOpen
     const exit = {key:'Esc',label:expanded ? 'Close' : field ? 'Clear search' : 'Back'}
     const toggle = expanded ? {key:'←',label:'Close'} : !field && positions(preview).length ? {key:'→',label:'Saves'} : undefined
-    const add = !field && row && !child && {key:'A',label:'Add game'}
+    const backup = !field && action.kind === 'locate' && {key:'B',label:'Saves'}
+    const add = available && !field && row && !child && {key:'A',label:'Add game'}
     const search = !field && row && {key:'/',label:'Search'}
     const removal = canRemove() && {key:'R',label:'Remove'}
     const footer = warning ? [{key:'Enter', label:'Retry'}, {key:'Esc', label:'Leave anyway'}] :
-      [enter, toggle, add,add && {key:'S',label:'Sort'},search,removal,exit].filter(Boolean)
+      [enter, toggle, backup,add,add && {key:'S',label:'Sort'},search,removal,exit].filter(Boolean)
     return {
-      title:consoleTitles[system] ?? system.toUpperCase(),
+      title:consoleName ?? system.toUpperCase(),
       kickerRight:sorts.find(item => item.id === sort).label, warning,
       items, itemOffset:start, total:(rows.length || items.length) + visibleChildren.length,
       selected:Math.max(0, index) + (branch?.offset ?? 0), top:branch?.top ?? scroll,
       revealThrough:branch && index + visibleChildren.length,
-      subtitle:!rows.length ? (field ? 'No matching games' : 'Choose a .'+system+' file.') : undefined,
+      subtitle:!rows.length ? (field ? 'No matching games' : available ? 'Choose a ' +
+        (extensions?.join(' or ') ?? '.'+system)+' file.' : undefined) : undefined,
       field:field?.cursor, placeholder:'Filter games…',
-      libraryPreview:true, aside, notice, footer, shortcuts:{full:footer,short:warning ? footer : [enter,toggle,add,removal,exit].filter(Boolean),
+      libraryPreview:true, aside, notice:notice || (!available ? unavailable : blocked || undefined), footer,
+      shortcuts:{full:footer,short:warning ? footer : [enter,toggle,backup,add,removal,exit].filter(Boolean),
         minimal:!warning && add ? [enter,add,exit].filter(Boolean) : undefined}
     }
   }

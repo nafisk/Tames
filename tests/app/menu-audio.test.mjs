@@ -38,7 +38,7 @@ test('Home paints while the console probe runs and selection reuses it without d
   assert.deepEqual(sounds,[['accept',60,42]])
   for (const id of expectedSystems)
     assert.equal(picker.model.items.find(item => item.id === id)?.disabled,false)
-  assert.equal(picker.model.items.find(item => item.id === 'nes')?.disabled,true)
+  assert.deepEqual(picker.model.items.map(item => item.id),pages.systems.lineup().map(entry => entry.system))
   assert.deepEqual(calls,expectedSystems)
   await pages.resolve({kind:'demo',demo:'stripe-v1'},{root})
   assert.deepEqual(calls,[...expectedSystems,'gba'])

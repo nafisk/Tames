@@ -1,4 +1,11 @@
 import {menu} from '../menu.mjs'
+import {homeArt} from '../home-art.mjs'
+
+export function cartridgeArt(system) {
+  const id = 'cart' + system.toUpperCase()
+  if (Object.hasOwn(homeArt,id)) return id
+  if (Object.hasOwn(homeArt,system)) return system
+}
 
 export function reviewAdd(preview, system = 'gba', changed = false) {
   const {counts} = preview
@@ -139,7 +146,7 @@ function importOutcome({count,selected,failures,restored},system,back) {
 function confirmGame(item, directory, system) {
   const {token, reason} = item
   const chosen = token?.game?.system ?? system
-  const consoleName = token?.consoleName ?? item.consoleName ?? {gba:'Game Boy Advance', gbc:'Game Boy Color', gb:'Game Boy'}[chosen]
+  const consoleName = item.consoleName ?? token?.consoleName ?? chosen.toUpperCase()
   const folder = directory?.split('/').filter(Boolean).at(-1) ?? (directory ? '/' : undefined)
   const member = token?.archive ? token.name : undefined
   const detail = reason === member || reason === 'Copy into Tames.' || reason === 'Copy into Tames library'
@@ -152,7 +159,7 @@ function confirmGame(item, directory, system) {
     member,
     warning:detail ?? (item.restored ? 'Restore game and saved progress' : undefined),
     description:'Tames keeps a copy. Your original stays in place.',
-    aside:{art:'cart' + chosen.toUpperCase()},
+    aside:{art:cartridgeArt(chosen)},
     items:[{id:'confirm', label}],
     footer:[{key:'Enter', label}, {key:'Esc', label:'Back'}]
   }

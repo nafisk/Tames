@@ -23,7 +23,6 @@ import {bindings} from '../../src/ui/controls/bindings.mjs'
 import {inputFocus} from '../../src/ui/controls/focus.mjs'
 import {homeArt} from '../../src/ui/home-art.mjs'
 import {layout} from '../../src/ui/layouts/layout.mjs'
-import {candidatePauseMenu} from '../../src/ui/screens/pause.mjs'
 import {playScreen} from '../../src/ui/screens/play.mjs'
 import {handheld} from '../fixtures/handhelds.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
@@ -198,6 +197,7 @@ test('GB Mute on A, GBA A/Mute and shoulder swaps stay isolated across Home, Pau
   // Live playScreen on GB uses Mute on A, omits shoulders, and names Game Boy on Pause.
   const sent = []
   const gbFrame = {width: 160, height: 144, aspect: 10 / 9, pixels: new Uint32Array(160 * 144)}
+  const {pauseMenu} = launchPagesV2({systems:handheldRegistry,settingsMenu:assert.fail})
   const play = playScreen({
     title: 'Dual Edition',
     info: {system: 'gb', buttons: gb.buttons, snapshots: true},
@@ -214,7 +214,7 @@ test('GB Mute on A, GBA A/Mute and shoulder swaps stay isolated across Home, Pau
     now: () => 1000,
     videoFor: () => ({video: 'Blocks', layout: 'Fit', smooth: false, hideHud: false}),
     changed() {},
-    pauseMenu: candidatePauseMenu,
+    pauseMenu,
     controls: {
       now: () => 1000,
       preferences: gbOwner.command,
@@ -241,8 +241,8 @@ test('GB Mute on A, GBA A/Mute and shoulder swaps stay isolated across Home, Pau
   ])
   const paused = await play.pause()
   assert.equal(paused.model.aside.label, 'Game Boy')
-  assert.equal(candidatePauseMenu({system: 'gbc', frame: gbFrame}).model.aside.label, 'Game Boy Color')
-  assert.equal(candidatePauseMenu({system: 'gba', frame: gbFrame}).model.aside.label, 'Game Boy Advance')
+  assert.equal(pauseMenu({system: 'gbc', frame: gbFrame}).model.aside.label, 'Game Boy Color')
+  assert.equal(pauseMenu({system: 'gba', frame: gbFrame}).model.aside.label, 'Game Boy Advance')
 
   // Switch GB Pause scope to All games and map GB user Mute to A as well.
   const sharedScope = pick(gbPauseSettings, 'scope')
@@ -412,7 +412,7 @@ test('console picker, routes, settings targeting and library views stay independ
     const baseLibrary = pages.library
     pages.library = async options => {
       const page = await baseLibrary(options)
-      if (page.screen !== 'library') return page
+      if (page.screen !== 'library' || coreStatus[options.system] !== 'ready') return page
       page.close()
       return candidateLibrary({
         ...options,
@@ -448,29 +448,17 @@ test('console picker, routes, settings targeting and library views stay independ
   const {nav, pages} = makeNav()
   t.after(() => nav.dispose())
 
-  // 1. Select console enables only GBA, GBC and GB with accurate counts, leaving 14 Coming soon.
+  // 1. The registered consoles retain independent counts.
   const home = await pages.openMenu({kind: 'home'}, {root, pane: widePane})
   const picker = await nav.route(hit(home, 'return'), home)
-  assert.equal(picker.model.items.length, 17)
-  assert.deepEqual(picker.model.items.slice(0, 4).map(item => [item.id, item.action, item.disabled]), [
-    ['gba', '2 games', false],
-    ['gbc', '2 games', false],
-    ['gb', '2 games', false],
-    ['snes', 'Coming soon', true]
+  assert.deepEqual(picker.model.items.map(item => [item.id, item.action, item.disabled]), [
+    ['gba', 'Ready · 2 games', false],
+    ['gbc', 'Ready · 2 games', false],
+    ['gb', 'Ready · 2 games', false]
   ])
-  assert.ok(picker.model.items.slice(3).every(item => item.disabled && item.action === 'Coming soon'))
-
-  // Selecting a Coming soon console stays on the picker and never leaks to Home Settings or Search.
-  hit(picker, 'right') // gbc
-  hit(picker, 'right') // gb
-  hit(picker, 'right') // snes
-  assert.equal(hit(picker, 'return').kind, 'paint')
-  assert.match(picker.model.notice, /SNES is coming soon/)
-  assert.equal(picker.selectedSystem, 'gba')
 
   // 2. Open GBC library, sort A to Z, select Dual Edition, and confirm Home Settings targets GBC.
-  hit(picker, 'left') // gb
-  hit(picker, 'left') // gbc
+  hit(picker, 'right')
   const gbcLib = await nav.route(hit(picker, 'return'), picker)
   await gbcLib.ready
   assert.equal(gbcLib.system, 'gbc')
@@ -635,20 +623,21 @@ test('console picker, routes, settings targeting and library views stay independ
   coreStatus = {gba: 'ready', gbc: 'missing', gb: 'missing'}
   const brokenGb = makeNav()
   t.after(() => brokenGb.nav.dispose())
-  const redirected = await brokenGb.nav.route({kind: 'library', system: 'gb'})
-  assert.equal(redirected.screen, 'console')
-  assert.equal(redirected.model.items[redirected.model.selected].id, 'gb')
-  assert.equal(redirected.model.items[redirected.model.selected].action, 'Unavailable')
-  hit(redirected, 'return')
-  assert.match(redirected.model.notice, /GB emulator is missing/)
-  assert.doesNotMatch(redirected.model.notice, /GBA emulator/)
-  assert.equal(redirected.selectedSystem, 'gba')
+  const offline = await brokenGb.nav.route({kind: 'library', system: 'gb'})
+  await offline.ready
+  assert.equal(offline.screen, 'library')
+  assert.equal(offline.system, 'gb')
+  assert.equal(offline.model.items[0].action, 'Recover')
+  assert.match(offline.model.notice, /GB emulator is missing/)
+  assert.doesNotMatch(offline.model.notice, /GBA emulator/)
+  assert.equal(peekCatalogV2(root, {registry:handheldRegistry}).lastPlayableSystem, 'gbc')
+  offline.close()
 
   coreStatus = {gba: 'missing', gbc: 'ready', gb: 'ready'}
   const brokenGba = makeNav()
   t.after(() => brokenGba.nav.dispose())
   const gbaDown = await brokenGba.pages.consoleMenu({root, pane: widePane, selectedSystem: 'nes'})
   assert.equal(gbaDown.model.items[gbaDown.model.selected].id, 'gbc')
-  assert.equal(gbaDown.model.items[0].action, 'Unavailable')
-  assert.equal(gbaDown.model.items[2].action, '1 game')
+  assert.equal(gbaDown.model.items[0].action, 'Core not installed')
+  assert.equal(gbaDown.model.items[2].action, 'Ready · 1 game')
 })

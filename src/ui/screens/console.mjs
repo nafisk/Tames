@@ -1,13 +1,11 @@
 import {carouselStride} from '../layouts/consoles.mjs'
+import {homeArt} from '../home-art.mjs'
 
-// Display order only. The host supplies the supported profiles independently.
-const drawings = [
-  ['gba','Game Boy Advance'], ['gbc','Game Boy Color'], ['gb','Game Boy'],
-  ['snes','SNES'], ['nes','NES'], ['genesis','Genesis/Mega Drive'],
-  ['mastersystem','Master System'], ['gamegear','Game Gear'], ['nds','Nintendo DS'],
-  ['ps1','PlayStation 1'], ['psp','PSP'], ['n64','Nintendo 64'], ['dreamcast','Dreamcast'],
-  ['gamecube','GameCube'], ['ps2','PlayStation 2'], ['n3ds','Nintendo 3DS'], ['wii','Wii']
-]
+// The installed v1 picker predates the registered player.
+const legacy = new Map([
+  ['gba',{label:'Game Boy Advance'}], ['gbc',{label:'Game Boy Color',status:'planned'}],
+  ['gb',{label:'Game Boy',status:'planned'}]
+])
 
 const TAP_MS = 215
 const REPEAT_MS = 122
@@ -17,21 +15,24 @@ const FRAME_MS = 16
 const clamp = (n, low, high) => Math.max(low, Math.min(high, n))
 
 export function consoleMenu({
-  selectedSystem = 'gba', back = 'home', pane, gbaCount, profiles,
+  selectedSystem, back = 'home', pane, gbaCount, profiles,
   changed, reducedMotion = false, now = () => performance.now()
 } = {}) {
-  const available = profiles ?? new Map([['gba',{count:gbaCount}]])
-  const items = (profiles ? drawings : drawings.slice(0,3)).map(([id,label]) => {
-    const profile = available.get(id)
-    const action = !profile ? 'Coming soon' : profile.repair ? 'Unavailable'
-      : profile.count + (profile.count === 1 ? ' game' : ' games')
-    return {id,label,art:id,disabled:!profile || !!profile.repair,action}
+  const available = profiles ?? legacy
+  const items = Array.from(available, ([id,{label, status = 'ready', count = gbaCount, repair}]) => {
+    const games = count + (count === 1 ? ' game' : ' games')
+    const planned = status === 'planned'
+    const action = planned ? 'Coming soon' : !profiles ? games :
+      status === 'ready' ? 'Ready · ' + games :
+      status === 'missing' ? 'Core not installed' : 'Core incompatible'
+    return {id,label:label ?? id.toUpperCase(),art:Object.hasOwn(homeArt,id) ? id : undefined,
+      disabled:planned || !!repair && !count,action}
   })
-
-  let index = Math.max(0, items.findIndex(item => item.id === selectedSystem))
-  const fallback = items.find(item => !item.disabled)?.id ?? 'gba'
-  const initial = items[index].disabled ? fallback : items[index].id
-  if (profiles && !available.has(items[index].id)) index = Math.max(0, items.findIndex(item => !item.disabled))
+  const first = items.findIndex(item => !item.disabled && !available.get(item.id).repair)
+  let index = items.findIndex(item => item.id === selectedSystem)
+  if (index < 0) index = Math.max(0,first)
+  const initial = items[index]?.disabled || available.get(items[index]?.id)?.repair
+    ? items[first]?.id : items[index]?.id
   let notice = '', top = 0
   // Let layout() decide graphical deck vs stacked fallback from live dimensions.
   const hasGraphics = ['kitty', 'sixel'].includes(pane?.protocol)
@@ -49,7 +50,7 @@ export function consoleMenu({
   let lastRows = null
   let lastFrameKey = null
 
-  const visibleCount = Math.min(3, items.length)
+  const visibleCount = Math.max(1, Math.min(3, items.length))
   const canAnimate = () => Boolean(profiles && changed && lastWide && !reducedMotion)
 
   function frameKey() {
@@ -178,7 +179,7 @@ export function consoleMenu({
     }
     if (command.type !== 'ui') return
     const {name, ctrl, meta} = command.key
-    if (ctrl || meta) return
+    if (ctrl || meta || !items.length) return
     const last = items.length - 1
     const move = {left:index-1,up:index-1,right:index+1,down:index+1,home:0,end:last}
     if (Object.hasOwn(move,name)) {
@@ -186,7 +187,7 @@ export function consoleMenu({
       const next = profiles ? Math.max(0,Math.min(last,target)) : (target+items.length) % items.length
       if (profiles && index === next) {
         const edge = target < 0 ? -1 : target > last ? 1 : 0
-        if (edge && !command.repeated && canAnimate() && (!motion || motion.kind === 'bump')) {
+        if (items.length > 1 && edge && !command.repeated && canAnimate() && (!motion || motion.kind === 'bump')) {
           return startBump(edge)
         }
         if (!notice) return
@@ -213,7 +214,10 @@ export function consoleMenu({
   return {
     screen: 'console',
     // Only expose playable console IDs so navigation never remembers an unplayable console.
-    get selectedSystem() { return items[index].disabled ? initial : items[index].id },
+    get selectedSystem() {
+      const current = items[index]
+      return current?.disabled || available.get(current?.id)?.repair ? initial : current?.id
+    },
     get animating() { sample(); return Boolean(motion) },
     handle,
     clear() { settle() },
@@ -238,21 +242,21 @@ export function consoleMenu({
         catalog: !!profiles,
         ...(profiles && {
           top,
-          kickerRight: (index+1)+' / '+items.length,
+          kickerRight: Math.min(index+1,items.length)+' / '+items.length,
           carousel: {offset, slot, ...(bump && {bump}), animating: Boolean(motion)}
         }),
         title: 'Select console',
         items,
         selected: index,
-        notice: notice || undefined,
+        notice: notice || available.get(items[index]?.id)?.repair || undefined,
         aside: profiles ? {art:'deck', protocol:pane?.protocol ?? 'blocks'} : hasGraphics ? {art:'deck'} : undefined,
         footer: [
-          {key:'↑ ↓', label:'Move'},
+          ...(items.length > 1 ? [{key:'↑ ↓', label:'Move'}] : []),
           {key:'Enter', label:'Choose'},
           {key:'Esc', label:'Back'}
         ],
         shortFooter: [{key:'Enter', label:'Choose'}, {key:'Esc', label:'Back'}],
-        hint: '↑ ↓ Move    Enter Choose    Esc Back',
+        hint: (items.length > 1 ? '↑ ↓ Move    ' : '') + 'Enter Choose    Esc Back',
         shortHint: 'Enter Choose    Esc Back'
       }
     }

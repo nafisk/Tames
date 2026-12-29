@@ -108,14 +108,20 @@ export function candidateRecoveryMenu({entry, owner, back = 'library', close:rel
   function page(warning) {
     const {report, choices, pending, portable} = owner.inspect()
     const trusted = report.reason !== 'lost-indexes'
-    const available = trusted && pending === false ? choices : []
+    const offline = portable?.exportOnly === true || entry.path === null || (portable && !entry.path) ||
+      ['missing-game','wrong-game','setup','disabled','busy'].includes(report.reason)
+    const available = trusted && !offline && pending === false ? choices : []
     const items = [{id:'cancel', label:'Cancel'}]
-    if (trusted && pending === true) items.push({id:'retry', label:'Retry saving this choice'})
+    if (trusted && !offline && pending === true) items.push({id:'retry', label:'Retry saving this choice'})
     else {
       for (const [i, choice] of available.entries()) items.push({id:'position-' + i,
         label:(i + 1) + '. ' + date(choice.capturedAt) + ' · Frame ' + choice.frameNumber +
           ' · ' + choice.fingerprint.slice(0,8)})
-      if (trusted && portable?.orphan) items.push({id:'adopt',label:'Adopt save'})
+      if (offline) {
+        if (trusted && portable?.exportOnly === true && portable.canTravel === true &&
+            !['disabled','busy'].includes(report.reason))
+          items.push({id:'cartridge',label:'Export in-game save'})
+      } else if (trusted && portable?.orphan) items.push({id:'adopt',label:'Adopt save'})
       else if (trusted && portable) {
         items.push({id:'checkpoint',label:'Back up complete checkpoint'})
         if (portable.canTravel) items.push({id:'cartridge',label:'Export in-game save'},
@@ -124,7 +130,7 @@ export function candidateRecoveryMenu({entry, owner, back = 'library', close:rel
       items.push({id:'inspect', label:labels.inspect}, {id:'copy', label:labels.copy})
     }
     const description = details(report) + (available.length ? ' Choose a verified position.' : '') +
-      (portable?.orphan ? ' Test a copy of the surviving in-game save before adopting it.' :
+      (offline ? '' : portable?.orphan ? ' Test a copy of the surviving in-game save before adopting it.' :
         portable && portable.clock !== 'none' ? ' Clock data requires a complete checkpoint.' : '')
     const view = menu('recovery', {title:'Recover progress', warning, items,
       description, requireDescription:true, hint:'Enter Choose    Esc Cancel'},

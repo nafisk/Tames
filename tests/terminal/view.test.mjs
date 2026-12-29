@@ -9,6 +9,7 @@ import {textField} from '../../src/ui/field.mjs'
 import {createTestRenderer} from '@opentui/core/testing'
 import {screenRows} from '../../src/terminal/view/view.mjs'
 import {paintScreen} from '../../src/ui/screen.mjs'
+import {consoleDrawings} from '../../src/ui/console-art.mjs'
 import {consoleMenu} from '../../src/ui/screens/console.mjs'
 
 test('picker drops superseded paints without clearing the screen or restarting the view',async t => {
@@ -18,7 +19,10 @@ test('picker drops superseded paints without clearing the screen or restarting t
   t.after(() => view.disconnect())
   const {pid} = view
   const focus = inputFocus({owner:'menu',resolve:()=>undefined})
-  const page = consoleMenu({profiles:new Map([['gba',{count:0}]])})
+  const ids = ['gba','gbc','gb',...Object.keys(consoleDrawings)]
+  const page = consoleMenu({profiles:new Map(ids.map(id => [id,{
+    label:id === 'wii' ? 'Wii' : id,status:id === 'gba' ? 'ready' : 'planned',count:0
+  }]))})
   const pending = Promise.withResolvers()
   const sent = []
   const output = {async request(type,data) {

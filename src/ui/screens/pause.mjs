@@ -31,9 +31,7 @@ export function candidatePauseMenu(options) {
   return buildPause(options, true)
 }
 
-const consoleTitles = {gba:'Game Boy Advance', gbc:'Game Boy Color', gb:'Game Boy'}
-
-function buildPause({title, system, speeds, frame, activeMs = 0, legacy, focus, warning, snapshots = true}, candidate) {
+function buildPause({title, system, consoleName, speeds, frame, activeMs = 0, legacy, focus, warning, snapshots = true}, candidate) {
   let field, list
   const resume = {id:'resume', label:'Resume'}
   const home = snapshots ? {id:'return-home', label:'Save & return home'}
@@ -63,7 +61,7 @@ function buildPause({title, system, speeds, frame, activeMs = 0, legacy, focus, 
       items,
       playing: true,
       warning,
-      aside: frame && {art:'frame', frame, label:consoleTitles[system] ?? 'Game Boy Advance'},
+      aside: frame && {art:'frame', frame, label:consoleName ?? system?.toUpperCase() ?? 'Game Boy Advance'},
       ...(candidate ? {mode:'pause', elapsed, canDetach:snapshots && !field} : {
         kickerRight: kicker,
         subtitle: kicker,
