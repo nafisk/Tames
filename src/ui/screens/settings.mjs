@@ -46,7 +46,7 @@ const options = {layout:['fit', 'fill', 'integer'], video:['sharp', 'fast', 'blo
 const capitalize = s => s[0].toUpperCase() + s.slice(1)
 const scopeLabel = scope => scope === 'user' ? 'All games' : 'This game'
 
-function rowHelp(report, preview, id, scope) {
+function rowHelp(report, preview, id, scope, legacy) {
   if (id === 'scope') {
     return scope === 'game' ? 'Changes apply only to this game.' : 'Changes apply to all games by default.'
   }
@@ -85,9 +85,10 @@ function rowHelp(report, preview, id, scope) {
     case 'menuAudio': return value ? 'Plays subtle clicks as you move through menus.' : 'Silences menu clicks and menu music.'
     case 'menuMusic': return value ? 'Plays between games when menu sounds are on.' : 'Keeps menus quiet between games.'
     case 'reducedMotion': return value ? 'Skips menu animations and slide transitions.' : 'Uses subtle menu motion and slide transitions.'
-    case 'speedMode': return flag + (value === 'hold'
-      ? 'Hold the fast-forward key to run at 4× speed.'
-      : 'Press once to toggle 4× speed on or off.')
+    case 'speedMode':
+      if (value === 'toggle') return flag + 'Press once to toggle 4× speed on or off.'
+      return flag + (legacy ? 'Holds expire after 150 ms without repeats. Try Toggle for 4×.'
+        : 'Hold the fast-forward key to run at 4× speed.')
     case 'muteFastForward': return flag + (value
       ? 'Silences game audio while fast-forwarding.'
       : 'Keeps game audio playing while fast-forwarding.')
@@ -287,7 +288,7 @@ export async function settingsMenu({playing, olderGames, speeds, frame, access, 
         const footer = [menuAction('move','Move'), shortFooter[0]]
         if (Object.hasOwn(fields, id) || id === 'menuSize') footer.push(menuAction('reset','Reset'))
         footer.push(shortFooter[1])
-        if (project) return {footer, shortFooter, description:rowHelp(report, page.preview, id, page.scope)}
+        if (project) return {footer, shortFooter, description:rowHelp(report, page.preview, id, page.scope, legacy)}
         if (!Object.hasOwn(fields, id)) return {footer, shortFooter}
         const notes = [preview.reasons[id],
           id === 'speedMode' && legacy && 'Legacy terminal repeat active · Toggle available.'

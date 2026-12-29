@@ -6,6 +6,9 @@ import assert from 'node:assert/strict'
 import {terminalInput} from '../../src/terminal/input.mjs'
 import {terminalProbes} from '../../src/terminal/probes.mjs'
 import {inputFocus} from '../../src/ui/controls/focus.mjs'
+import {bindings} from '../../src/ui/controls/bindings.mjs'
+import {inputTimeline} from '../../src/runtime/playback.mjs'
+import {gba} from '../../src/systems/profile.mjs'
 import {openRunner} from '../fixtures/legacy-runner.mjs'
 import {routeInput} from '../../src/app/controller.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
@@ -159,13 +162,18 @@ function screen(options = {}) {
 }
 
 test('the first focus report confirms a live keyboard once without remeasuring on echoes', async t => {
-  const input = Object.assign(new PassThrough(), {isTTY:true, setRawMode() {}})
+  const input = Object.assign(new PassThrough(), {isTTY:true, setRawMode(raw) { this.isRaw = raw }})
   const exit = Promise.withResolvers(), commands = []
-  const focus = screen({owner:'menu'})
+  const focus = screen({owner:'field'})
+  const path = '"C:\\Games\\Forest Quest\\森.gba"'
   const owner = await openMeasuredTerminal({input,
-    createView: () => ({closed:exit.promise, close() { exit.resolve({code:0}); return exit.promise },
+    createView: ({deferred}) => ({closed:exit.promise, close() { exit.resolve({code:0}); return exit.promise },
       async request(type) {
+        assert.equal(deferred, true)
+        assert.equal(input.isRaw, true)
+        assert.equal(input.listenerCount('data'), 1)
         if (type === 'start') input.write('\x1b[I\x1b[I')
+        if (type === 'control') input.write('\x1b[?3u')
         if (type === 'info') return {columns:80, rows:24}
       }}),
     pane:{size:() => ({width:80,height:24}), waitMs:0},
@@ -173,12 +181,58 @@ test('the first focus report confirms a live keyboard once without remeasuring o
   })
   t.after(() => owner.close())
   const reading = await owner.measured
-  input.write('\x1b[I\x1b[I')
+  input.write('\x1b[I\x1b[I\x1b[200~' + path + '\x1b[201~')
   assert.equal(reading.epoch, 1)
+  assert.equal(reading.source, 'kitty')
+  assert.equal(reading.protocol, 'blocks')
   assert.equal(owner.pane.current, reading)
-  assert.deepEqual(commands, [{type:'event', data:{type:'focus'}}])
+  assert.deepEqual(commands, [{type:'event', data:{type:'focus'}}, {type:'paste',owner:'field',text:path}])
   assert.equal(focus.status().paneFocus, true)
   assert.equal(focus.status().visible, true)
+})
+
+function keyboardSample(source, speedMode) {
+  const keys = bindings(resolveSettings({user:{bindings:{right:'d'}}}))
+  const focus = screen({source,resolve:keys.resolve})
+  const timeline = inputTimeline(gba, {speedMode})
+  let speed = 1
+  return (at, bytes = '') => {
+    for (const event of decode([bytes])) {
+      const command = focus.route(event, at)
+      if (command) timeline.post({...command.data, at})
+    }
+    timeline.drain(at, value => { speed = value })
+    return [timeline.sample(at), speed]
+  }
+}
+
+test('remapped direction, arrow and Space stay held until independent releases', () => {
+  const sample = keyboardSample('kitty', 'hold')
+  assert.deepEqual(sample(0, '\x1b[1;1:1A\x1b[100;1:1u\x1b[32;1:1u'), [['up','right'],4])
+  assert.deepEqual(sample(500, '\x1b[100;1:3u'), [['up'],4])
+  assert.deepEqual(sample(600, '\x1b[32;1:3u'), [['up'],1])
+  assert.deepEqual(sample(700, '\x1b[1;1:3A'), [[],1])
+})
+
+test('repeat-only input expires each hold 150 ms after its last repeat and Toggle stays on', () => {
+  for (const mode of ['hold','toggle']) {
+    const sample = keyboardSample('legacy', mode)
+    assert.deepEqual(sample(0, '\x1b[Ad '), [['up','right'],4])
+    assert.deepEqual(sample(90, 'd '), [['up','right'],4])
+    assert.deepEqual(sample(150), [['right'],4])
+    assert.deepEqual(sample(239), [['right'],4])
+    assert.deepEqual(sample(240), [[],mode === 'hold' ? 1 : 4])
+    if (mode === 'toggle') assert.deepEqual(sample(250, ' '), [[],1])
+  }
+})
+
+test('repeat-only Esc pauses and a remapped D cannot swallow Ctrl+D', () => {
+  const {resolve} = bindings(resolveSettings({user:{bindings:{right:'d'}}}))
+  const focus = screen({source:'legacy',resolve})
+  const [d, detach, esc] = decode(['d\x04\x1b'])
+  assert.equal(screen({source:'legacy',resolve}).route(esc, 0).data.action, 'menu')
+  assert.equal(focus.route(d, 0).data.action, 'right')
+  assert.equal(focus.route(detach, 10).data.action, 'detach')
 })
 
 test('a live pad keeps releases through repaints but never through an interruption', () => {
@@ -287,6 +341,7 @@ for (const source of ['kitty', 'legacy']) {
     assert.equal(f.send('return').owner, 'pause')
     f.push('confirm')
     f.paint()
+    assert.equal(f.route({type:'key',key:{name:'return',shift:true}}, 4), undefined)
     for (const type of ['press', 'repeat', 'press'])
       assert.equal(f.send('return', type, 100), undefined)
     if (source === 'kitty') f.send('return', 'release')
