@@ -156,7 +156,8 @@ export function navigation({root = home, flags, context, open, changed, refresh,
         if (guidance && result.error) return route({kind:'library', warning:guidance.missing})
         return browse(result)
       case 'settings-choice':
-        choice = settingsChoice(result.settings, {back: context().play ? 'library' : 'home'})
+        choice = settingsChoice(result.settings, {back: context().play ? 'library' : 'home',
+          speeds:pages.systems?.profile?.(result.settings.system ?? selection.system)?.speeds})
         return choice
       case 'repair': return repairMenu(repairBack = parent(), guidance?.catalog)
       case 'setup':
@@ -196,7 +197,8 @@ export function navigation({root = home, flags, context, open, changed, refresh,
         const frame = play && (await play.pause()).model.aside?.frame
         const openSettings = pages.settingsMenu ?? settingsMenu
         settings = await openSettings({...options(), frame, scope: play ? settings?.scope : 'user',
-          system:play?.info?.system ?? selection.system, redraw:changed, back: parent()})
+          system:play?.info?.system ?? selection.system, registry:pages.systems,
+          redraw:changed, back: parent()})
         if (settings.screen === 'settings-choice') choice = settings
         return settings
       }

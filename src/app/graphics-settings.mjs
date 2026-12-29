@@ -5,16 +5,16 @@ import {menuSettings} from './settings-owner.mjs'
 
 // Resolve an edit against the same sparse layers as the writer. A preview
 // never updates the disk stamp or claims that a settings write succeeded.
-function predict(report, {scope, field, value}, flags) {
+function predict(report, {scope, field, value}, flags, registry) {
   const {system, choices} = report
   const layers = Object.fromEntries(Object.entries(choices).map(([id, choice]) => [id,choice.overrides]))
-  const overrides = editSettingsV2(layers, {scope, system, changes:{[field]:value}})
+  const overrides = editSettingsV2(layers, {scope, system, registry, changes:{[field]:value}})
   layers[scope] = overrides
-  const view = resolveSettingsV2({...layers,flags}, {}, system)
+  const view = resolveSettingsV2({...layers,flags}, {}, system, registry)
   const next = {...choices}
   for (const [key,choice] of Object.entries(choices)) {
     const through = key === 'user' ? {user:layers.user} : layers
-    next[key] = {...choice, overrides:layers[key], values:resolveSettingsV2(through,{},system).requested}
+    next[key] = {...choice, overrides:layers[key], values:resolveSettingsV2(through,{},system,registry).requested}
   }
   return {...report, ...view, choices:next}
 }
@@ -22,7 +22,7 @@ function predict(report, {scope, field, value}, flags) {
 // Injected only by the candidate. Home owns a menu writer. Pause borrows
 // the session's writer and frozen frame and never starts another player.
 export async function candidateSettings({root, pane, play, frame, flags = {}, system = 'gba',
-  create = menuSettings, redraw, ...options}) {
+  create = menuSettings, registry, redraw, ...options}) {
   let page, closing, measurement = 0
   const writer = !play && create({root, system, flags}, (report, event) => {
     if (!closing && event?.external) page?.sync?.(report)
@@ -43,9 +43,10 @@ export async function candidateSettings({root, pane, play, frame, flags = {}, sy
   }
   try {
     return await settingsPage({...options, playing:!!play, legacy:pane.source !== 'kitty',
+      speeds:play?.info?.speeds ?? registry?.profile(system).speeds,
       access, frame:() => pane.protocol === 'blocks' ? undefined : image,
       previewFor:report => previewSettings(report, pane, image),
-      project:(report, change) => predict(report, change, flags),
+      project:(report, change) => predict(report, change, flags, registry),
       attach(next) {
         page = next
         return Object.assign(page, {close, recheck})

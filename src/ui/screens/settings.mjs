@@ -43,14 +43,14 @@ function formatField(id, value) {
   return {action: '< ' + capitalize(String(value)) + ' >'}
 }
 
-function keyReference(report) {
+function keyReference(report, fastForward) {
   const keys = bindings(report)
   const first = action => keys.name(action).split(' / ')[0]
   return [
     ['A / B', first('a') + ' / ' + first('b')],
     ...(report.actual.bindings.l ? [['L / R', first('l') + ' / ' + first('r')]] : []),
     ['Start / Select', first('start') + ' / ' + first('select')],
-    ['Fast-forward', first('fastForward')],
+    ...(fastForward ? [['Fast-forward', first('fastForward')]] : []),
     ['Pause', 'Esc'],
     ['Detach', first('detach')]
   ]
@@ -71,7 +71,7 @@ function resetDialog(report, scope, apply, back) {
   }), {owner:'confirm'})
 }
 
-export function settingsChoice(report, {apply, back = 'home'} = {}) {
+export function settingsChoice(report, {apply, speeds, back = 'home'} = {}) {
   const scope = report.errors[0].scope
   const items = [{id:'cancel', label:'Cancel'}]
   if (report.lastGood.includes(scope)) items.push({id:'last-good', label:'Use last good settings'})
@@ -91,7 +91,7 @@ export function settingsChoice(report, {apply, back = 'home'} = {}) {
     decorate: item => {
       const defaults = item.id === 'defaults' || !report.lastGood.includes(scope)
       const map = defaults ? {actual:{bindings:report.defaults}} : report
-      return {description:(defaults ? 'Safe defaults · ' : 'Last good · ') + controlMap(map)}
+      return {description:(defaults ? 'Safe defaults · ' : 'Last good · ') + controlMap(map, speeds)}
     },
     select: item => {
       if (item.id === 'cancel') return {kind:back}
@@ -101,8 +101,9 @@ export function settingsChoice(report, {apply, back = 'home'} = {}) {
   })
 }
 
-export async function settingsMenu({playing, frame, access, previewFor, legacy, project, redraw, attach,
+export async function settingsMenu({playing, speeds, frame, access, previewFor, legacy, project, redraw, attach,
   scope = playing ? 'game' : 'user', selected, back = playing ? 'pause' : 'home', warning}) {
+  const fastForward = speeds?.includes(4) ?? true
   let report = await access({op:'read'})
   let stable, revision = 0, writing = false, pending = Promise.resolve()
   if (!report.choices[scope]) scope = 'user'
@@ -115,12 +116,13 @@ export async function settingsMenu({playing, frame, access, previewFor, legacy, 
   }
   function build(field, problem) {
     if (!report.choices[scope]) scope = 'user'
-    if (report.needsChoice) return settingsChoice(report, {back, apply:choice =>
+    if (report.needsChoice) return settingsChoice(report, {back, speeds, apply:choice =>
       change(typeof choice === 'string' ? {op:'choose', value:choice} : choice)})
     const preview = previewFor(report)
     const items = report.choices.game ? [{id:'scope', label:'Apply to', action:'< ' + scopeLabel(scope) + ' >'}] : []
     for (const [id, title] of Object.entries(fields)) {
       if (!project && menuSetting(id)) continue
+      if (!fastForward && (id === 'speedMode' || id === 'muteFastForward')) continue
       const label = fieldScope(id) === scope ? title : title + ' · All games'
       const value = project ? report.requested[id] : preview.actual[id]
       const active = preview.actual[id]
@@ -143,7 +145,7 @@ export async function settingsMenu({playing, frame, access, previewFor, legacy, 
     const picture = typeof frame === 'function' ? frame() : frame
     const aside = picture
       ? {art:'frame', frame:picture, label:preview.caption}
-      : {pairs:keyReference(report), label:project ? preview.caption : 'Customize keys in Controls'}
+      : {pairs:keyReference(report, fastForward), label:project ? preview.caption : 'Customize keys in Controls'}
 
     // Ordinary edits leave the menu, scroll position and row objects intact.
     if (stable && stable.items.length === items.length && items.every((item,i) => item.id === stable.items[i].id)) {
@@ -200,7 +202,7 @@ export async function settingsMenu({playing, frame, access, previewFor, legacy, 
   }
 
   function showControls(selected, warning) {
-    return controls(report, {scope, legacy, selected, warning, change:(command, id) => change(command, id, true)})
+    return controls(report, {scope, speeds, legacy, selected, warning, change:(command, id) => change(command, id, true)})
   }
 
   function appearance(selected) {

@@ -108,6 +108,7 @@ export function inputTimeline(profile, {controllerOrigin = 0, runnerOrigin = 0,
     const time = at + offset
     if ((!buttons.has(action) && action !== 'fastForward') || !Number.isFinite(time) ||
         typeof down !== 'boolean' || typeof repeated !== 'boolean') throw TypeError('Invalid button event.')
+    if (action === 'fastForward' && !profile.speeds.includes(4)) return false
     if (time < cutoff) return false
     if (time < last) throw RangeError('Input arrived out of order.')
     last = time

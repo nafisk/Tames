@@ -4,11 +4,95 @@ import {expectedSystems} from '../../scripts/verify-release.mjs'
 import {menuStream} from '../../src/app/menu-audio.mjs'
 import {boundaryIdentity} from '../../src/contracts/records.mjs'
 import {gameAudio, stereoOutput} from '../../src/runtime/audio.mjs'
+import {adapterFor} from '../../src/systems/adapter.mjs'
+import {systemProfile} from '../../src/systems/profile.mjs'
+import {simulated, testRegistry} from '../fixtures/console.mjs'
 import {loadCandidateAudio} from '../../src/systems/audio.mjs'
 import {loadCandidateAdapter} from '../../src/systems/mgba/load.mjs'
 import {audioRom} from '../../tools/checks/audio-fixture.mjs'
 import {reference} from '../../tools/checks/timing.mjs'
 import {handheld} from '../fixtures/handhelds.mjs'
+
+test('offline stereo stays continuous across resize and fps changes, then primes only new-rate samples', t => {
+  const initial = {width:2, height:2, aspect:1, sampleRate:30000, fps:60, channels:2}
+  const resized = {...initial, width:3, aspect:1.5}
+  const slower = {...resized, fps:50}
+  const changed = {...slower, sampleRate:48000}
+  const modes = [initial, resized, slower, changed]
+  let next, now = 0, resets = 0
+  const player = adapterFor(simulated, {modes, open:() => ({
+    describe:() => ({...initial, memory:'none', clock:false, maxStateBytes:0,
+      build:testRegistry.resolve(simulated.id).defaultBuild}),
+    step:() => next, resetAudio() { ++resets }, reset() {}, close() {}
+  })}).open()
+  const output = stereoOutput('offline', loadCandidateAudio)
+  const audio = gameAudio(player, {output, now:() => now, preferences:{volume:100}})
+  t.after(() => { try { audio.close() } finally { player.close() } })
+  function step(mode, count, value) {
+    next = {...mode, duplicate:false, pixels:new Uint32Array(mode.width * mode.height),
+      samples:new Int16Array(count * 2).fill(value)}
+    const {samples, fps, sampleRate, channels} = player.step()
+    audio.write(samples, {fps, sampleRate, channels})
+  }
+  audio.pause(false)
+  const before = resets
+  step(initial, 500, 1)
+  step(resized, 500, 2)
+  assert.equal(output.read(1).frames, 0)
+  step(resized, 500, 3)
+  // The next step can switch to 50 fps. Its tolerated lower edge needs
+  // 633 frames, even though the current 60 fps batch fits in 532.
+  let room = 532
+  output.room = () => room
+  assert.equal(audio.canStep(), false)
+  room = 632
+  assert.equal(audio.canStep(), false)
+  ++room
+  assert.ok(audio.canStep())
+  assert.throws(() => step(resized, 533, 5), {code:'EAUDIO'})
+  step(slower, 600, 4)
+  assert.equal(resets, before)
+  for (const value of [1, 2, 3])
+    assert.deepEqual(output.read(500), {frames:500, pcm:new Int16Array(1000).fill(value)})
+  assert.equal(output.metrics().depth, 600)
+  assert.ok(audio.canStep())
+  assert.throws(() => step(slower, 633, 5), {code:'EAUDIO'})
+  assert.throws(() => step({...changed, sampleRate:44100}, 1, 5), {code:'EAV'})
+
+  step(changed, 960, -100)
+  assert.equal(resets, before + 1)
+  assert.equal(output.metrics().depth, 960)
+  room = 992
+  assert.equal(audio.canStep(), false)
+  ++room
+  assert.ok(audio.canStep())
+  step(changed, 960, -200)
+  step(changed, 479, -300)
+  assert.equal(output.read(1).frames, 0)
+  audio.write(Int16Array.of(-400, -400))
+  audio.action('quieter')
+  const {frames, pcm} = output.read(2400)
+  assert.equal(frames, 2400)
+  const expected = new Int16Array(4800).fill(-81).fill(-162, 1920).fill(-243, 3840).fill(-324, 4798)
+  assert.deepEqual(pcm, expected)
+  assert.equal(resets, before + 1)
+  room = 0
+  assert.equal(audio.canStep(), false)
+  now = 341
+  assert.equal(audio.canStep(), false)
+  now++
+  assert.ok(audio.canStep() && audio.status().failed)
+  assert.equal(audio.action('mute').effectiveVolume, 90)
+})
+
+test('a declared stereo batch limit must fit every mode and the active output', () => {
+  for (const maxAudioFrames of [0, 1.5, 16384])
+    assert.throws(() => systemProfile({...simulated, maxAudioFrames}), /batch limit/)
+  const high = {...simulated, sampleRate:131072}
+  assert.throws(() => systemProfile({...simulated, modes:[simulated, high], maxAudioFrames:7000}), /batch limit/)
+  const profile = systemProfile({...simulated, maxAudioFrames:7000})
+  assert.throws(() => gameAudio({describe:() => profile}, {output:{capacity:8192}}), /batch limit/)
+})
 
 for (const system of expectedSystems) test(system + ' offline stereo survives speed, mute and Pause', () => {
   const {build, model, sampleRate} = reference(system)
@@ -95,7 +179,8 @@ for (const system of expectedSystems) test(system + ' offline stereo survives sp
     assert.ok(menu)
     try {
       assert.ok(menu.play('move', audio.status().volume))
-      audio.write(muted) // Late game PCM must leave the pending cue alone.
+      // A late timed write must not reset the stream now owned by the menu.
+      audio.write(muted, {sampleRate:48000, fps:60, channels:2})
       const cue = new Int16Array(2 * 2880)
       assert.ok(handle.functions.sound_read(Buffer.from(cue.buffer), 2880) > 0, 'lost Pause cue')
       assert.ok(cue.some(Boolean) && cue.every((v, i) => v === cue[i ^ 1]))
