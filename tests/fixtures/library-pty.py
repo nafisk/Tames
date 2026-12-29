@@ -220,7 +220,8 @@ def picker(home,systems):
         p.step('down','▸ sub/')
         p.step('up','▸ Bundle.zip')
         p.step('up','▸ ..')
-        p.step('up','|Path')
+        p.step('up','▸ sub/')
+        p.step('/','|Path')
         p.send(b'\x1b[200~sub/PL\x1b[201~')
         p.expect('sub/PL|')
         p.key('\t')
@@ -237,7 +238,7 @@ def picker(home,systems):
         p.step('esc','Bundle.zip|')
         p.step('esc','|Path',gone='Bundle.zip|')
         for back in ('/','\t'):
-            p.step('down','▸ ..')
+            p.step('down','▸ sub/')
             p.step(back,'|Path')
             p.send(b'\x1b[200~ls\x1b[201~')
             p.expect('ls|')
@@ -256,7 +257,8 @@ def picker(home,systems):
         p.exit()
     invalid=games/'Invalid.zip'
     with zipfile.ZipFile(invalid,'w') as archive:
-        archive.writestr('Broken.gba',b'invalid')
+        # A plausible size reaches member choice before header validation.
+        archive.writestr('Broken.gba',bytes(len(original)))
         archive.writestr('Valid.gba',original)
     with launch(env,'tames',invalid) as p:
         p.expect('Broken.gba')
@@ -305,7 +307,9 @@ def picker(home,systems):
                 unchanged()
                 p.step('enter','Game added')
             p.expect('Second',gone='Bundle.zip')
-            p.expect('Enter Play · A Add', 'R Remove')
+            p.expect('Enter Play', 'Tab Actions', '/ Search')
+            p.step('\t','▸ Add game','Search','Remove')
+            p.step('esc','▸ Second Play','Tab Actions')
             assert target.read_bytes()==original and rom.read_bytes()==original
             primary=(data/'library.json').read_bytes()
             assert primary==(data/'library.backup.json').read_bytes()
@@ -321,7 +325,7 @@ def picker(home,systems):
     print('Installed · Confirmed ZIP selection survived restart without launching',flush=True)
 
     direct_home=home/'Direct'
-    direct_home.mkdir()
+    (direct_home/'Downloads').mkdir(parents=True)
     directEnv=environment(direct_home)
     with launch(directEnv,'termgba',direct,size=(120,36)) as p:
         p.expect('First.gba')
@@ -352,9 +356,9 @@ def picker(home,systems):
     before=saved.read_bytes()
     copy=Path(row['path'])
     with launch(directEnv,'termgba','library',size=(120,36)) as p:
-        p.expect('R Remove')
+        p.expect('▸ Second Resume','Tab Actions')
         p.step('r','Remove Second?')
-        p.step('enter','R Remove')
+        p.step('enter','▸ Second Resume','Tab Actions')
         assert copy.read_bytes()==original and saved.read_bytes()==before
         p.step('r','Remove Second?')
         p.step('down','Enter Remove copy')
@@ -379,7 +383,7 @@ def picker(home,systems):
     with launch(directEnv,'tames','library') as p:
         p.expect('Enter Locate')
         p.step('enter','Choose the original .gba file for Second.')
-        p.send(b'\x1b[200~~/../Games/sub/plain.gba\x1b[201~')
+        p.send(b'\x1b[200~' + str(rom).encode() + b'\x1b[201~')
         p.expect('plain.gba|')
         p.step('enter','Game located')
         p.expect('Resume')

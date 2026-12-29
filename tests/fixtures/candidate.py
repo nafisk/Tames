@@ -386,11 +386,12 @@ class Player(Terminal):
             selected = '▸ ' + label
             if lines[current] == selected or lines[current].startswith(selected + ' '):
                 return
-            target = next((i for i, line in enumerate(lines)
-                           if line == label or line.startswith(label + ' ')), None)
+            # A heading such as "Load Slot 1?" can share the button's prefix.
+            target = label if label in lines else next(
+                (line for line in lines if line.startswith(label + ' ')), None)
             assert lines[current] not in seen and target is not None, (label, lines)
             seen.add(lines[current])
-            direction = 'down' if target > current else 'up'
+            direction = 'down' if target in lines[current + 1:] else 'up'
             lines = self.step(direction, '▸ ', gone=lines[current])
 
     def choose(self, label, *next_labels):
