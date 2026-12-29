@@ -5,7 +5,9 @@ import {fork} from 'node:child_process'
 export async function openView({fd = 1, width = 80, height = 24, measure = false, deferred = false, currentPane} = {}) {
   const child = fork(new URL('../terminal/view/view.mjs', import.meta.url), [], {
     stdio: ['ignore', fd, 'ignore', 'ipc'], execArgv: ['--experimental-ffi'],
-    serialization: 'advanced'
+    serialization: 'advanced',
+    ...(process.platform === 'win32' && {env:{}, cwd:import.meta.dirname,
+      execArgv:['--experimental-ffi','--no-global-search-paths']})
   })
   const pending = new Map(), exit = Promise.withResolvers()
   let sequence = 0, closing = false, timer, closeResult, measurements, pictures = 0, peak = 0

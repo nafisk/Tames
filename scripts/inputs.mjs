@@ -1,9 +1,10 @@
 import {audioFiles, audioOptions, expectedAudioBuild} from '../src/systems/audio-compat.mjs'
+import {execFileSync} from 'node:child_process'
 import {createHash} from 'node:crypto'
 import {lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync} from 'node:fs'
 import {basename, dirname, join} from 'node:path'
 import {checksum} from '../src/contracts/records.mjs'
-import {checkWindowsRegistration, windowsBuild, windowsImages} from '../src/systems/registry.mjs'
+import {checkWindowsRegistration, imageReaderInputs, windowsBuild, windowsImages} from '../src/systems/registry.mjs'
 import {layoutAt, recordedStep} from './verify-layout.mjs'
 import {fileURLToPath} from 'node:url'
 import {abi3Inputs, abi4Inputs, bridgeFlags, bridgeFrameworks, candidateBuild, candidateFlags, candidateFrameworks,
@@ -173,9 +174,14 @@ export function verifyWindowsStage(stage, pin) {
 
 // Only fixed output names are eligible. An unlinked plan has no artifact digests.
 // Component recipes opt in after linking, never by discovering a DLL on disk.
-export function registerWindowsStage(stage, {common,plans,files}, linked = []) {
+export function registerWindowsStage(stage, {common,plans,files,verifier = null}, linked = []) {
   const cores = {}
   const pending = new Set(readdirSync(join(stage,'images')))
+  if (verifier) {
+    if (!pending.delete('images.dll') || checksum(readSource(join(stage,'images/images.dll'))) !== verifier.digest)
+      throw Error('Incomplete Windows image verifier.')
+    files['images/images.dll'] = verifier.digest
+  }
   for (const [system, {source,build}] of Object.entries(plans)) {
     const images = linked.includes(system) ? {} : null
     if (images) for (const name of windowsImages[system]) {
@@ -189,7 +195,7 @@ export function registerWindowsStage(stage, {common,plans,files}, linked = []) {
     cores[system] = {source,build,images}
   }
   if (pending.size || linked.some(system => !Object.hasOwn(cores,system))) throw Error('Unexpected Windows images.')
-  const bytes = JSON.stringify({common,cores,inventory:inputDigest(files)})
+  const bytes = JSON.stringify({common,cores,verifier,inventory:inputDigest(files)})
   const pin = checksum(bytes)
   checkWindowsRegistration(bytes,pin,'win32-x64')
   writeNew(join(stage,'registration.json'),bytes)
@@ -197,9 +203,52 @@ export function registerWindowsStage(stage, {common,plans,files}, linked = []) {
   return verifyWindowsStage(stage,pin)
 }
 
+const imageFlags = ['-std=c11','-m64','-O2','-Wall','-Wextra','-Werror','-ffreestanding',
+  '-fno-stack-protector','-nostdlib','-shared','-Wl,--entry,0','-Wl,--no-insert-timestamp']
+
+function buildReader(stage, bin, common, put) {
+  const source = readSource(join(root,'native/windows/images.c'))
+  const inputs = inputDigest({'images.c':source,'images.options':JSON.stringify(imageFlags)})
+  if (inputs !== imageReaderInputs) throw Error('Unexpected Windows image reader source or flags.')
+  if (process.platform !== 'win32' || process.arch !== 'x64' || !/^[a-z]:\\/i.test(bin) || bin.includes(';'))
+    throw Error('Expected the verified Windows x64 compiler directory.')
+  for (const name of ['gcc','ld','ar']) {
+    if (checksum(readSource(join(bin,name+'.exe'))) !== common.tools[name].sha256)
+      throw Error('Changed Windows build tool: ' + name)
+  }
+  put('inputs/images.c',source)
+  const cwd = join(stage,'inputs'), {SystemRoot} = process.env
+  execFileSync(join(bin,'gcc.exe'),[...imageFlags,'images.c','-o','../images/images.dll'],{
+    cwd,windowsHide:true,timeout:30000,env:{SystemRoot,PATH:bin+';'+join(SystemRoot,'System32'),TEMP:cwd,TMP:cwd}
+  })
+  const bytes = readSource(join(stage,'images/images.dll'))
+  if (!bytes.length) throw Error('Empty Windows image reader.')
+  return {abi:1,inputs,digest:checksum(bytes)}
+}
+
+// Copy only the dependency tree verified from the locked Windows archives.
+// The native package is already staged separately at its fixed input path.
+function stageViewPackages(put) {
+  const tree = Object.create(null)
+  function visit(dir, prefix) {
+    if (!lstatSync(dir).isDirectory()) throw Error('Expected a Windows package directory.')
+    for (const entry of readdirSync(dir,{withFileTypes:true})) {
+      const name = prefix + entry.name, path = join(dir,entry.name)
+      if (name === '.bin' || name === '.package-lock.json') continue
+      if (entry.isDirectory()) visit(path,name + '/')
+      else tree[name] = readSource(path)
+    }
+  }
+  visit(join(root,'node_modules'),'')
+  if (inputDigest(tree) !== 'f37eb0abd5e25aaf18180c86a438be5181842820fd1e3d79eea59d26065ff6fb')
+    throw Error('Changed Windows view packages.')
+  for (const [name,bytes] of Object.entries(tree))
+    if (!name.startsWith('@opentui/core-win32-x64/')) put('node_modules/'+name,bytes)
+}
+
 // WIN02 emits one JSON line per successful check, common first. Bind the bytes
 // we actually copy to those receipts before any component can use the stage.
-export function stageWindows(stage, {Reports,Core,Recipe,Packages,MgbaTar,FceummTar}, node) {
+export function stageWindows(stage, {Reports,Core,Recipe,Packages,MgbaTar,FceummTar,UcrtBin}, node) {
   if (!lstatSync(stage).isDirectory() || readdirSync(stage).length) throw Error('Expected an empty Windows stage.')
   const [common,...sources] = Reports.split(/\r?\n/).map(line => JSON.parse(line))
   const systems = Core === 'all' ? ['gba','nes'] : Core === 'common' ? [] : [Core]
@@ -246,8 +295,10 @@ export function stageWindows(stage, {Reports,Core,Recipe,Packages,MgbaTar,Fceumm
       put(file,readSource(join(root,file)))
   }
   mkdirSync(join(stage,'images'))
-  // Later component recipes consume the staged inputs and pre-link plans here.
-  return registerWindowsStage(stage,{common,plans,files})
+  // Input-only stages have no verifier and cannot authorize a native load.
+  if (UcrtBin !== undefined) stageViewPackages(put)
+  const verifier = UcrtBin === undefined ? null : buildReader(stage,UcrtBin,common,put)
+  return registerWindowsStage(stage,{common,plans,files,verifier})
 }
 
 export function verifyInputs(root) {
