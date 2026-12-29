@@ -33,3 +33,28 @@ python3 tests/fixtures/upgrade-pty.py
 ```
 
 An older save that needs missing clock data remains a recovery case. Keep the original copy and its matching build. For current games with clocks, retain a complete checkpoint.
+
+## Mixed library after GB and GBC retirement
+
+T234 passed on candidate `69d7b79fd416c3540ed043845852894fd88b2f6b` with GBA as the only playable system. The isolated GBA probe passed. The candidate had no GB bridge.
+
+- GBA ABI 4 build ID `208a0c17c5d339ba4063fbeea73c999f0eb4eac5a3c6289628c0ab299d538341`
+- Release inventory SHA-256 `ac9f578114e63fed941627b85819c59ccf25f19916df935a14d9bbce8ceb6ada`
+
+### Repeat the walkthrough
+
+1. Use a private temporary home, offline audio and the archived v0.1.0 player at `3f4094f2e31160a23d034f3746cfc1efcc037aff`. Use its `tests/fixtures/switch-pty.py` setup to add the GBA keypad game and the same dual-mode MBC3 cartridge as both GB and GBC. Follow `save_slots` in the archived `tests/fixtures/import-pty.py` for each ID. Resume each game, set its controls and volume, then play and detach. Open a separate GB file directly to create a link before detaching GBC last. Check the catalog target against the full GBC key.
+2. Start the candidate without arguments. Home explained retirement and directed us to **Settings → Back up older games**. Dismiss the notice and open the single ready console to see the original GBA game. Direct launches of both `.gb` and `.gbc` failed without changing any home files.
+3. In a new `tames library` session, add a ZIP with a GBC member first and a distinct GBA game second. Only GBA appeared for confirmation and entered the library. Play it, lower volume to 50% and choose **Save & return home**. The driver expected **Select console** to have focus and stopped at this session’s first retirement notice. The save was already complete. We verified frame 30 and the setting on disk, then continued from restart with the same home.
+4. Restart with `tames --menu`, dismiss the notice and use **Settings → Back up older games → Save a copy** in a new folder. The GBA save and volume still matched after restart and export. For all subsequent v0.1.0 launches, set both `TAMES_HOME` and `TERMGBA_HOME` to the export under a separate temporary `HOME`. Check `tames config show`, inspect the slots in each library and resume each automatic position.
+
+### Observed results
+
+| Identity | Game button (key) | Mute key | Volume | Active time before and after exported play |
+| --- | --- | --- | ---: | ---: |
+| GB | A (Z) | A | 50% | 888 to 1,179 ms |
+| GBC | B (X) | S | 70% | 893 to 1,180 ms |
+
+Both automatic positions started at frame 54 and advanced to 71. Their first pictures, input histories, 32 KiB batteries and MBC3 clocks were distinct. Each matched its own saved picture and memory on resume. The clocks advanced by the elapsed capture intervals. Playing GB left the GBC position unchanged. All eight named slot references survived. We verified their state, picture, battery and clock payloads and saw all four load choices per game. We resumed the automatic positions only.
+
+The format 3 home retained the original retired records and files. The format 2 export contained only the older games. Both managed copies had independent ownership records pointing into the export. The linked GB game still referenced its unchanged original. All 226 source files matched their pre-export hashes after both archived sessions. This keyboard walkthrough used a private terminal with the offline audio sink and no physical devices.
