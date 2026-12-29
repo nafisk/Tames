@@ -1,7 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {EventEmitter} from 'node:events'
+import {PassThrough} from 'node:stream'
+import {openSync, closeSync, readFileSync} from 'node:fs'
+import {join} from 'node:path'
+import {openView} from '../../src/app/view-channel.mjs'
+import {supervise} from '../../src/app/supervisor.mjs'
+import {terminalProbes, graphicsProbe, directAppleTerminal} from '../../src/terminal/probes.mjs'
 import {execFileSync} from 'node:child_process'
+import {terminalEnvironment} from '../fixtures/presentation.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
 import {inspectAudio} from '../../src/app/probe.mjs'
 import {measurePane, measureCandidatePane} from '../../src/terminal/pane.mjs'
@@ -9,7 +16,60 @@ import {openMeasuredTerminal} from '../../src/terminal/session.mjs'
 import {launchPreview} from '../../src/diagnostics/preview.mjs'
 import {playback} from '../../src/runtime/playback.mjs'
 
-test('resize storms cannot publish stale measurements and stale views get only one retry', async () => {
+test('only direct Apple Terminal skips mode and Kitty queries, including passive probes', async t => {
+  terminalEnvironment(t, 'Apple_Terminal')
+  for (const extra of [{TMUX:'1'}, {STY:'1'}, {ZELLIJ:'1'}, {TERM:'screen-256color'}, {TERM:'tmux'}])
+    assert.equal(directAppleTerminal({...process.env, ...extra}), false)
+
+  const probes = terminalProbes({passive:true}), graphics = graphicsProbe()
+  assert.equal(probes.begin(0).toString(), '\x1b[>11u\x1b[?u\x1b[14t')
+  assert.deepEqual(probes.result(1).pending, ['keyboard','pixels'])
+  probes.observe('\x1b[?1004;1$y', 2)
+  probes.observe('\x1b[?11u', 2)
+  probes.observe('\x1b[4;480;640t', 2)
+  assert.deepEqual(probes.result(3).pending, [])
+  assert.equal(probes.result(3).focus, 'untested')
+  assert.equal(graphics.query.toString(), '\x1b[c')
+  graphics.observe('\x1b_Gi=42001;OK\x1b\\')
+  assert.equal(graphics.result(), 'untested')
+  graphics.observe('\x1b[?64;4c')
+  assert.equal(graphics.result(), 'sixel')
+
+  const input = Object.assign(new PassThrough(), {isTTY:true, setRawMode() {}})
+  const closed = Promise.resolve({code:1})
+  let rescue
+  const owner = supervise({input, events:new EventEmitter(), probes,
+    view:{closed, close:() => closed}, emergency(bytes) { rescue = bytes.toString() }})
+  await owner.close()
+  assert.ok(rescue.startsWith('\x1b[<u') && rescue.includes('\x1b[?1049l'))
+  assert.ok(!rescue.includes('\x1b_G'))
+})
+
+for (const program of ['Apple_Terminal','xterm']) {
+  test(program + ' view startup, resize, reattach, retry and shutdown preserve terminal modes', async t => {
+    terminalEnvironment(t, program)
+    const path = join(storageFixture(t).root,'output')
+    const fd = openSync(path,'w')
+    const view = await openView({fd, deferred:true}).finally(() => closeSync(fd))
+    t.after(() => view.disconnect())
+    const pane = measureCandidatePane({view, startup:{}, events:new EventEmitter(),
+      size:() => ({width:80, height:24}), waitMs:1})
+    t.after(pane.stop)
+    for (const reason of ['attach','resize','reconnect','retry']) await pane.refresh(reason)
+    assert.equal(pane.current.state.direct, true)
+    assert.equal((await view.close()).code, 0)
+    const output = readFileSync(path,'latin1')
+    for (const mode of ['?1049h','?1049l','?1004h','?1004l','?u','>11u','<u','14t','18t','c'])
+      assert.ok(output.includes('\x1b[' + mode), mode)
+    const ordinary = program !== 'Apple_Terminal'
+    assert.equal(/\x1b\[\?\d+\$p/.test(output), ordinary)
+    for (const sequence of ['\x1b_G','i=31337','\x1b_Ga=q,i=42','\x1b[?1004$p'])
+      assert.equal(output.includes(sequence), ordinary, sequence)
+  })
+}
+
+test('resize storms cannot publish stale measurements and stale views get only one retry', async t => {
+  terminalEnvironment(t)
   const start = Promise.withResolvers(), busy = Promise.withResolvers()
   const events = new EventEmitter(), published = [], invalidated = []
   let count = 0, reset = 0, pending = 0, peak = 0, sound = 0

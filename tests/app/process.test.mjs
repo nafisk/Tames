@@ -1,4 +1,4 @@
-import {presentToMemory} from '../fixtures/presentation.mjs'
+import {presentToMemory, terminalEnvironment} from '../fixtures/presentation.mjs'
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {fork, spawnSync} from 'node:child_process'
@@ -216,6 +216,7 @@ test('scripted play checkpoints at five active seconds, on blur and at clean clo
 })
 
 test('a stopped OpenTUI child cannot block controller input or a real GBA tap', {timeout: 12000}, async t => {
+  terminalEnvironment(t)
   const {root, dir} = storageFixture(t)
   const runner = await play(t, dir)
   const output = join(root, 'screen')
