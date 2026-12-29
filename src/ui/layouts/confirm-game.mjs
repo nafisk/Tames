@@ -49,10 +49,11 @@ export function confirmGameLayout(model, {columns, rows, width, wrap, put, finis
   for (const line of note) put(x,y++,line,'quiet')
   y += gap
   if (model.footer.length === 2 && size >= footer+2 && model.color !== false) {
-    const label = ' Enter ' + model.footer[0].label + ' '
+    const [accept, back] = model.footer
+    const label = ' ' + accept.key + ' ' + accept.label + ' '
     put(x,y,label,'pill')
-    put(x+width(label)+3,y,'Esc','keycap')
-    put(x+width(label)+7,y,model.footer[1].label,'hint')
+    put(x+width(label)+3,y,back.key,'keycap')
+    put(x+width(label)+4+width(back.key),y,back.label,'hint')
   } else renderFooter(put,width,x,y,size,model)
   return finish({accepts:true, top:0, count:1, selected:0, selectedRow:y, art})
 }

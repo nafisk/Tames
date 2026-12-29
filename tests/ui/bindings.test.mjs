@@ -2,6 +2,15 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {readFileSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
+import {setImmediate as nextTurn} from 'node:timers/promises'
+import {runApplication} from '../../src/app/application.mjs'
+import {memoryPaint} from '../fixtures/presentation.mjs'
+import {menuShortcuts, xboxMenu} from '../../src/ui/menu.mjs'
+import {layout} from '../../src/ui/layouts/layout.mjs'
+import {homeMenu, homeShortcuts} from '../../src/ui/screens/home.mjs'
+import {candidatePauseMenu} from '../../src/ui/screens/pause.mjs'
+import {settingsMenu} from '../../src/ui/screens/settings.mjs'
+import {playScreen} from '../../src/ui/screens/play.mjs'
 import {parseKeypress} from '@opentui/core'
 import {storageFixture} from '../fixtures/storage.mjs'
 import {lockGame} from '../../src/data/lock.mjs'
@@ -102,4 +111,124 @@ test('a broken saved binding falls back to fixed exits and swaps remain temporar
   assert.equal(result.source.bindings.a, 'temporary')
   assert.equal(result.source.bindings.b, 'temporary')
   assert.deepEqual(f.snapshot(), before)
+})
+
+test('Xbox hints follow accepted presses, ignore idle samples and reset on disconnect', async t => {
+  const closed = Promise.withResolvers()
+  const screens = []
+  let input, receive, sequence = 0
+  const run = runApplication({kind:'home'}, {
+    resolve:() => ({screen:'home'}), pages:{openMenu:() => homeMenu({}, homeShortcuts)},
+    openPad:callback => { receive = callback },
+    openSession({onInput, pane}) {
+      input = onInput
+      const measured = Promise.resolve().then(() => pane.report({epoch:1, source:'kitty', state:{columns:80, rows:24}}))
+      return {measured, closed:closed.promise, view:{request(type, message) {
+        screens.push(message.model)
+        return memoryPaint(message)
+      }}}
+    }
+  })
+  t.after(() => { closed.resolve({clean:true}); return run })
+  await nextTurn()
+  const sample = held => receive({device:1, sequence:++sequence, held})
+  const footer = () => layout(screens.at(-1), {columns:64, rows:20}).plain.join('\n')
+  sample([])
+  sample(['down'])
+  input({type:'focus', focused:true})
+  sample([])
+  sample(['rightTrigger'])
+  sample([])
+  await nextTurn()
+  assert.equal(screens.length, 1)
+  assert.match(footer(), /Enter Open.*Esc Quit/)
+  sample(['down'])
+  await nextTurn()
+  assert.equal(screens.length, 2)
+  assert.match(footer(), /D-pad\/LS Move.*A Open.*B Quit/)
+  input({type:'key', key:{name:'up'}})
+  await nextTurn()
+  sample([])
+  await nextTurn()
+  assert.equal(screens.length, 3)
+  assert.match(footer(), /Enter Open/)
+  sample(['left']) // Accepted direction, no selection change.
+  await nextTurn()
+  input({type:'key', key:{name:'up', eventType:'release'}})
+  receive({device:1, sequence, held:null})
+  await nextTurn()
+  assert.equal(screens.length, 4)
+  assert.match(footer(), /A Open.*B Quit/)
+  sample(null)
+  await nextTurn()
+  assert.match(footer(), /Enter Open.*Esc Quit/)
+})
+
+function xboxModel(page) {
+  const model = {...page.model}
+  model.shortcuts ??= menuShortcuts(page.screen,model)
+  xboxMenu(page,model)
+  return model
+}
+
+test('Xbox prompts preserve contextual actions and distinguish keyboard-only shortcuts', () => {
+  const pause = candidatePauseMenu({title:'Lake'})
+  const render = (model, columns=64) => layout(model,{columns, rows:20}).plain.join('\n')
+  const setup = xboxModel({screen:'setup',model:{items:[{label:'Save folder'}]}})
+  assert.match(render(setup), /D-pad\/LS Details.*A Retry checks.*B Back/)
+  const text = render(xboxModel(pause))
+  assert.match(text, /A Select.*B Resume/)
+  assert.doesNotMatch(text, /Esc|Ctrl\+D|Enter|home +H/)
+  assert.match(render(pause.model), /Esc/)
+  const footer = [{key:'Enter',label:'Resume'}, {key:'A',label:'Add game'}, {key:'B',label:'Saves'}, {key:'Esc',label:'Back'}]
+  const library = xboxModel({screen:'library', model:{items:[{label:'Lake'}], libraryPreview:true,
+    shortcuts:{full:footer,short:footer,minimal:footer}}})
+  assert.match(render(library,90), /A Resume.*Key A Add game.*Key B Saves.*B Back/)
+  assert.match(render(library,26), /A Resume.*B Back/)
+  const confirm = xboxModel({screen:'import', model:{mode:'confirm-game', title:'Lake', description:'Keep a copy.',
+    items:[{label:'Add game'}], footer:[{key:'Enter',label:'Add game'},{key:'Esc',label:'Back'}]}})
+  assert.match(render(confirm), /A Add game.*B Back/)
+})
+
+test('Xbox controls and status show only supported mappings and name physical holds', async () => {
+  const report = resolveSettings()
+  report.choices = {user:{values:report.actual}}
+  report.errors = []
+  for (const speeds of [[1],[1,4]]) {
+    const settings = await settingsMenu({access:() => report, previewFor:() => report, speeds})
+    const reference = Object.fromEntries(xboxModel(settings).aside.pairs)
+    const blocks = await settingsMenu({access:() => report, project:() => report, speeds,
+      previewFor:() => ({...report, caption:'Blocks'})})
+    assert.equal(xboxModel(blocks).aside.label, 'Blocks')
+    assert.equal(reference['Start / Select'], 'Menu / View')
+    assert.equal(reference.Pause, 'LS click')
+    assert.equal(reference['Fast-forward'], speeds.includes(4) ? 'RT' : undefined)
+    const list = settings.controls()
+    const model = xboxModel(list)
+    assert.match(model.description, /D-pad or left stick.*A confirms.*B goes back.*Menu for Start.*View for Select.*LS click/)
+    assert.equal(model.description.includes('RT'), speeds.includes(4))
+    assert.equal(model.items.find(item => item.id === 'mute').action, 'Key M')
+    const page = list.handle({type:'ui',key:{name:'return'}})
+    const focus = inputFocus({owner:'pad'})
+    focus.route({type:'focus',focused:true})
+    focus.presented(focus.status().epoch)
+    const press = {type:'key',key:{name:'up'}}
+    assert.equal(focus.route(press,0).repeated, false)
+    assert.equal(focus.route(press,50).repeated, true)
+    focus.gamepad({device:1, sequence:1, held:[]})
+    for (const edge of focus.gamepad({device:1, sequence:2, held:['options','leftStick','rightTrigger']})) page.handle(edge)
+    const held = xboxModel(page)
+    assert.deepEqual(held.items.map(item => item.label), ['Select (View)','Pause (LS click)',
+      speeds.includes(4) ? '4× speed (RT)' : 'Unassigned (RT)'])
+    assert.deepEqual(held.shortcuts.full, [{key:'B',label:'Exit test'}])
+    const play = playScreen({settings:report, info:{speeds}, first:{status:{reasons:['wake']},audio:{}},
+      pane:{source:'kitty'}, now:() => 0, videoFor:() => ({})})
+    const {label, shortLabel} = play.picture(true)
+    for (const line of [label, shortLabel]) {
+      assert.match(line, /Press A to resume.*LS click Pause/)
+      assert.equal(line.includes('RT 4×'), speeds.includes(4))
+    }
+    assert.match(label, /Menu Start.*View Select/)
+    assert.match(play.picture(false).label, /Press a key to resume.*Esc Pause/)
+  }
 })

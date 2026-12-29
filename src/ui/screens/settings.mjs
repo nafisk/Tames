@@ -1,5 +1,5 @@
 import {bindings} from '../controls/bindings.mjs'
-import {controls, controlMap} from '../controls/controls.mjs'
+import {controls, controlMap, xboxActions} from '../controls/controls.mjs'
 import {menu} from '../menu.mjs'
 import {themes} from '../../contracts/themes.mjs'
 
@@ -43,16 +43,17 @@ function formatField(id, value) {
   return {action: '< ' + capitalize(String(value)) + ' >'}
 }
 
-function keyReference(report, fastForward) {
-  const keys = bindings(report)
-  const first = action => keys.name(action).split(' / ')[0]
+function keyReference(report, fastForward, xbox = false) {
+  const keys = !xbox && bindings(report)
+  const first = action => xbox ? xboxActions[action] : keys.name(action).split(' / ')[0]
   return [
+    ...(xbox ? [['Move', 'D-pad or left stick']] : []),
     ['A / B', first('a') + ' / ' + first('b')],
     ...(report.actual.bindings.l ? [['L / R', first('l') + ' / ' + first('r')]] : []),
     ['Start / Select', first('start') + ' / ' + first('select')],
     ...(fastForward ? [['Fast-forward', first('fastForward')]] : []),
-    ['Pause', 'Esc'],
-    ['Detach', first('detach')]
+    ['Pause', first('menu')],
+    ...(!xbox ? [['Detach', first('detach')]] : [])
   ]
 }
 
@@ -92,7 +93,7 @@ export function settingsChoice(report, {apply, speeds, olderGames, back = 'home'
     decorate: item => {
       const defaults = item.id === 'defaults' || !report.lastGood.includes(scope)
       const map = defaults ? {actual:{bindings:report.defaults}} : report
-      return {description:(defaults ? 'Safe defaults · ' : 'Last good · ') + controlMap(map, speeds)}
+      return {description:(defaults ? 'Safe defaults · ' : 'Last good · ') + 'Keyboard · ' + controlMap(map, speeds)}
     },
     select: item => {
       if (item.id === 'cancel') return {kind:back}
@@ -197,6 +198,14 @@ export async function settingsMenu({playing, olderGames, speeds, frame, access, 
           return adjust(id, key.name === 'left' ? -1 : 1)
       }
     })
+    page.xboxPrompts = model => {
+      if (model.aside?.pairs) model.aside = {label:project ? model.aside.label : 'Xbox controls', pairs:keyReference(report, fastForward, true)}
+      model.items = model.items.map(item => {
+        if (item.id === 'appearance') return {...item, action:themes[report.actual.theme ?? 'amber'].name+' A'}
+        if (['controls','older-games','setup'].includes(item.id)) return {...item, action:'A'}
+        return item
+      })
+    }
     if (project) {
       stable = {page, model, items}
       Object.assign(page, {sync, drain:() => pending})
