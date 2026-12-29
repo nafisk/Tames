@@ -15,7 +15,8 @@ function age(slot) {
   return Math.floor(seconds/86400)+' d ago'
 }
 
-function picture(slot) {
+function picture(slot, thumb) {
+  if (thumb) return {art:'frame', label:thumb.capturedAt == null ? undefined : time(thumb), frame:thumb}
   if (!slot?.frame) return
   const {width,height,aspect,frame}=slot
   return {art:'frame',label:time(slot),frame:{width,height,aspect,id:slot.ref.hash,
@@ -56,14 +57,14 @@ function choices(screen,model,cancel,select) {
   return page
 }
 
-function startFresh({slots,preReset},run,cancel,position) {
+function startFresh({slots,preReset},run,cancel,position,thumbnails) {
   const title='Start fresh?'
   const reset=options=>run({action:'reset',confirmed:'reset',...options})
   const kept='Restarting keeps your in-game saves. Your '+position+' position '
   if (!preReset) return decision({title,label:'Start fresh',cancel,accept:()=>reset(),
     consequence:kept+'will be saved as Before Start fresh.'})
 
-  const aside=picture(preReset)
+  const aside=picture(preReset,thumbnails?.preReset)
   const warning=kept+'replaces the backup from '+time(preReset)+'. '
   const free=slots.flatMap((slot,i)=>slot===null || (slot.ref===null && !slot.locked) ? [i+1] : [])
   if (!free.length) {
@@ -90,22 +91,22 @@ function startFresh({slots,preReset},run,cancel,position) {
   return choose()
 }
 
-function confirmUndo(slot,id,run,cancel) {
-  return decision({title:'Undo Load',aside:picture(slot),
+function confirmUndo(slot,id,run,cancel,thumb) {
+  return decision({title:'Undo Load',aside:picture(slot,thumb),
     consequence:id==='undo'?'Return to '+time(slot)+' and clear Undo Load.':
       'Give up the option to return to '+time(slot)+'. Your current position stays intact.',
     label:id==='undo'?'Undo Load':'Dismiss undo',cancel,accept:()=>run({action:id,confirmed:id})})
 }
 
-function backupMenu(target,slot,run,cancel) {
-  const undo=target==='undo', subtitle=time(slot), aside=picture(slot)
+function backupMenu(target,slot,run,cancel,thumb) {
+  const undo=target==='undo', subtitle=time(slot), aside=picture(slot,thumb)
   const title=undo?'Undo Load':'Before Start fresh'
   const items=undo ? [{id:'undo',label:'Undo Load'},{id:'dismiss',label:'Dismiss undo'}]
     : [{id:'restore',label:'Restore'},{id:'dismiss-reset',label:'Dismiss'}]
   function choose() {
     return choices(target,{title,subtitle,aside,items,
       footer:[menuAction('select','Review'),menuAction('back','Back')]},cancel,({id,label})=>{
-      if (undo) return confirmUndo(slot,id,run,choose)
+      if (undo) return confirmUndo(slot,id,run,choose,thumb)
       return decision({title,label,aside,cancel:choose,accept:()=>run({action:id,confirmed:id}),
         consequence:id==='restore'
           ? 'Restore the position, in-game saves and clock from '+subtitle+'. This uses the backup. Undo Load is unchanged.'
@@ -115,27 +116,89 @@ function backupMenu(target,slot,run,cancel) {
   return choose()
 }
 
-function confirmLoad(slot,run,cancel,automatic) {
+function confirmLoad(slot,run,cancel,automatic,thumb) {
   const {number}=slot
   const autosave=typeof number==='string'
   const source=(autosave?'Autosave':label(slot))+(slot.capturedAt==null?'':' · '+time(slot))
-  return decision({title:autosave?'Load autosave?':'Load Slot '+number+'?',label:'Load',aside:picture(slot),cancel,
+  return decision({title:autosave?'Load autosave?':'Load Slot '+number+'?',label:'Load',aside:picture(slot,thumb),cancel,
     consequence:source+'. '+(automatic
       ? 'Undo Load keeps the position you leave and replaces the previous undo.'
       : 'Make this your automatic position. The slot and Undo Load stay intact.'),
     accept:()=>run({action:'load',number,confirmed:'load'})})
 }
 
-export function libraryPositionMenu(state,target,run,cancel) {
+function backupsMenu(state,run,cancel,thumbnails) {
+  const items=[]
+  const status=slot=>slot.damaged?'Damaged':(!slot.ref || slot.incompatible)?'Unavailable':'Review'
+  if (state.undo) items.push({id:'undo',label:'Undo Load',action:status(state.undo)})
+  if (state.preReset) items.push({id:'preReset',label:'Before Start fresh',action:status(state.preReset)})
+  if (!state.preReset?.incompatible) items.push({id:'reset',label:'Start fresh',action:'Review'})
+  if (!items.length) return cancel()
+  let selected
+  function open(warning) {
+    const idx=items.findIndex(item=>item.id===selected)
+    return menu('backups',{
+      title:'Backups & reset',
+      description:!state.undo && !state.preReset?'No backups saved yet.':undefined,
+      warning,
+      items,
+      selected:idx>=0?idx:0,
+      footer:[menuAction('select','Review'),menuAction('back','Back')]
+    },{
+      back:cancel,
+      decorate(item) {
+        if (!item) return {}
+        if (item.id==='reset') {
+          return {
+            aside:{pairs:[['Action','Start fresh'],['Saves kept','In-game saves & slots']],
+              label:'Saves current position as Before Start fresh'}
+          }
+        }
+        const slot=state[item.id]
+        if (!slot?.ref || slot.damaged || slot.incompatible) {
+          const reason=slot?.incompatible?'Needs its original emulator build':'Could not verify this backup'
+          return {
+            aside:{pairs:[['Position',item.label],['Status',slot?.damaged?'Damaged':'Unavailable']],label:reason},
+            footer:[menuAction('select','Details'),menuAction('back','Back')]
+          }
+        }
+        const saved=slot.capturedAt==null?undefined:time(slot)
+        return {
+          subtitle:saved,
+          aside:picture(slot,thumbnails?.[item.id]) ?? {
+            pairs:[['Position',item.label],...(saved?[['Saved',saved]]:[]),['Status','No preview frame']],
+            label:'Ready to review'
+          }
+        }
+      },
+      select(item) {
+        selected=item.id
+        if (item.id!=='reset') {
+          const slot=state[item.id]
+          if (slot?.incompatible) return open('This position needs its original emulator build.')
+          if (!slot?.ref || slot.damaged) return open('Could not verify this backup. No saves were changed.')
+        }
+        return libraryPositionMenu(state,item.id,run,()=>open(),thumbnails)
+      }
+    })
+  }
+  return open()
+}
+
+export function libraryPositionMenu(state,target,run,cancel,thumbnails) {
+  if (target==='backups') {
+    if (!state.automatic) return cancel()
+    return backupsMenu(state,run,cancel,thumbnails)
+  }
   if (target==='reset') {
     if (!state.automatic || state.preReset?.incompatible) return cancel()
-    return startFresh(state,run,cancel,'automatic')
+    return startFresh(state,run,cancel,'automatic',thumbnails)
   }
   const backup=target==='undo' || target==='preReset'
   const slot=backup ? state[target] : Number.isInteger(target) && state.slots[target-1]
   if (!slot?.ref || slot.damaged || slot.incompatible) return cancel()
-  if (backup) return backupMenu(target,slot,run,cancel)
-  return confirmLoad({...slot,number:target},run,cancel,state.automatic)
+  if (backup) return backupMenu(target,slot,run,cancel,thumbnails?.[target])
+  return confirmLoad({...slot,number:target},run,cancel,state.automatic,thumbnails?.[target])
 }
 
 function autosaveActions(slot,free,run,back) {

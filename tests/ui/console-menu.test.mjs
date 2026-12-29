@@ -1112,12 +1112,12 @@ test('libraryV2 80ms inline saves opening effect skips on input, clear, close an
   assert.equal(page.model.items.filter(i => i.target !== undefined).length, 1)
   t.mock.timers.tick(40)
   const midCount = page.model.items.filter(i => i.target !== undefined).length
-  assert.ok(midCount > 1 && midCount < 8, `expected partial reveal at 40ms, got ${midCount}`)
+  assert.ok(midCount > 1 && midCount < 5, `expected partial reveal at 40ms, got ${midCount}`)
   t.mock.timers.tick(39)
   assert.equal(page.animating, true)
   t.mock.timers.tick(1)
   assert.equal(page.animating, false)
-  assert.equal(page.model.items.filter(i => i.target !== undefined).length, 8)
+  assert.equal(page.model.items.filter(i => i.target !== undefined).length, 5)
   const settled = paints
   assert.ok(settled > before)
   t.mock.timers.tick(200)
@@ -1130,8 +1130,8 @@ test('libraryV2 80ms inline saves opening effect skips on input, clear, close an
   assert.equal(page.model.items.filter(i => i.target !== undefined).length, 1)
   assert.deepEqual(await hit(page, 'down'), {kind:'paint'})
   assert.equal(page.animating, false)
-  assert.equal(page.model.items.filter(i => i.target !== undefined).length, 8)
-  assert.equal(page.model.items[page.model.selected].target, 'automatic')
+  assert.equal(page.model.items.filter(i => i.target !== undefined).length, 5)
+  assert.equal(page.model.items[page.model.selected].target, 1)
 
   // clear() and close() stop active opening animation cleanly.
   await hit(page, 'left')
@@ -1139,7 +1139,7 @@ test('libraryV2 80ms inline saves opening effect skips on input, clear, close an
   assert.equal(page.animating, true)
   page.clear()
   assert.equal(page.animating, false)
-  assert.equal(page.model.items.filter(i => i.target !== undefined).length, 8)
+  assert.equal(page.model.items.filter(i => i.target !== undefined).length, 5)
   page.close()
 
   // reducedMotion reveals all inline saves immediately without animating.
@@ -1149,7 +1149,7 @@ test('libraryV2 80ms inline saves opening effect skips on input, clear, close an
   const rBefore = reducedPaints
   assert.deepEqual(await hit(reduced, 'right'), {kind:'paint'})
   assert.equal(reduced.animating, false)
-  assert.equal(reduced.model.items.filter(i => i.target !== undefined).length, 8)
+  assert.equal(reduced.model.items.filter(i => i.target !== undefined).length, 5)
   t.mock.timers.tick(200)
   assert.equal(reducedPaints, rBefore)
   reduced.close()

@@ -74,7 +74,7 @@ def readd(p, source, managed, system):
     console = CONSOLES[system]
     p.choose('Select console', '1 / 1', console, 'Ready · 2 games')
     p.step('enter', '▸ South Resume', 'Enter Resume')
-    p.step('right', 'Automatic Resume', '← Close', 'Start fresh Review',
+    p.step('right', 'South Resume', 'Auto ·', '← Close', 'Backups & reset Review',
            *(f'Slot {i} · {name} Load' for i, name in enumerate(NAMES, 1)))
     p.step('left', '▸ South Resume', 'Tab Actions', gone='Slot 4')
     p.step('r', 'Remove South?', '▸ Cancel', 'Only a verified Tames copy will be deleted.',
@@ -226,8 +226,9 @@ def check(home, name, other, system):
         p.choose('Select console', '1 / 1', console, 'Ready · 2 games')
         p.step('enter', '▸ North Resume')
         p.step('down', '▸ South Resume', 'Enter Resume')
-        p.step('right', 'Automatic Resume', 'Slot 1 · Dock Load')
-        p.choose('Slot 1 · Dock Load', 'Load Slot 1?', 'Undo Load')
+        p.step('right', 'South Resume', 'Auto ·', 'Slot 1 · Dock Load', gone='Automatic Resume')
+        p.step('down', '▸ Slot 1 · Dock Load', 'Enter Load')
+        p.step('enter', 'Load Slot 1?', 'Undo Load')
         p.choose('Load', 'Resumed', 'Ctrl+D Detach')
         assert _record(folder / 'game.json', 'index')['undo'] == index['automatic']['ref']
         p.settle(.2)

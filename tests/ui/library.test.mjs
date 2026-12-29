@@ -128,25 +128,28 @@ test('a late selection, changed revision or closed page cannot repaint or launch
 
 test('keep graphemes, title suffix and a measured preview with both times', async () => {
   const title = 'North '+'🌲'.repeat(90)+' South'
-  const page = library({read:() => resume},[title])
+  const capturedAt = new Date(2026,5,4,20,41).getTime()
+  const localResume = {...resume,frame:{...frame,capturedAt}}
+  const page = library({read:() => localResume,clock:() => new Date(2026,5,4,21,0).getTime()},[title])
   await page.ready
   for (const [columns, rows] of [[64,20],[96,22],[136,42]]) {
     const screen = layout(page.model,{columns,rows})
     const line = screen.plain[screen.selectedRow]
-    assert.match(line,/North .*….*South +Resume/u)
+    assert.match(line,/North .*….*South +Resume ›/u)
     assert.doesNotMatch(line,/�/u)
+    assert.match(screen.plain[screen.selectedRow + 1],/Auto · Today 8:41 PM/)
     if (columns === 64) assert.equal(screen.art,undefined)
     else {
-      assert.match(screen.plain.join('\n'),/Saved 2026-06-04 13:45 UTC[\s\S]*Played 00:01:04/)
+      assert.match(screen.plain.join('\n'),/Saved Today 8:41 PM[\s\S]*Played 00:01:04/)
       const pane = {columns,rows,pixels:{width:columns*9,height:rows*18}}
-      const {size} = imageBox(frame,screen.art.frame,pane)
+      const {size} = imageBox(localResume.frame,screen.art.frame,pane)
       assert.equal(size.width / size.height,1.5)
     }
   }
-  const dup = library({read:() => resume},[title,title])
+  const dup = library({read:() => localResume},[title,title])
   await dup.ready
   const screen = layout(dup.model,{columns:64,rows:20})
-  assert.match(screen.plain[screen.selectedRow],/…a+0 +Resume/)
+  assert.match(screen.plain[screen.selectedRow],/…a+0 +Resume ›/)
   assert.match(screen.plain.join('\n'),/…a+1/)
   await press(page,'/')
   assert.equal((await press(page,'return')).kind,'play')
@@ -194,31 +197,66 @@ function draw(page, size = {columns:64,rows:20}) {
 }
 
 test('inline Resume and four manual positions stay separate from rolling autosaves, undo and restart',async () => {
-  const manual = {...frame,capturedAt:frame.capturedAt-10000}
-  const page = library({read:() => ({...saved,autosaves:[slot(7),slot(8)],thumbnails:{1:manual}})},['Map','Ship'])
+  const autoAt = new Date(2026,5,4,20,41).getTime()
+  const manualAt = new Date(2026,5,4,20,32).getTime()
+  const autoFrame = {...frame,capturedAt:autoAt}
+  const manual = {...frame,capturedAt:manualAt,activeMs:42000}
+  const page = library({
+    clock:() => new Date(2026,5,4,21,0).getTime(),
+    read:() => ({...saved,frame:autoFrame,autosaves:[slot(7),slot(8)],thumbnails:{1:manual}})
+  },['Map','Ship'])
   await page.ready
-  assert.match(draw(page),/→ Saves/)
-  await press(page,'right')
-  assert.match(draw(page),/← Close/)
-  assert.deepEqual(page.model.items.map(item => item.target),
-    [undefined,'automatic',1,2,3,4,'undo','preReset','reset',undefined])
-  await press(page,'down')
+  const collapsed = draw(page)
+  assert.match(collapsed,/→ Saves/)
+  assert.match(collapsed,/Map\s+Resume ›/)
+  assert.match(collapsed,/Auto · Today 8:41 PM/)
   assert.equal((await press(page,'return')).ref,saved.ref)
+  await press(page,'right')
+  const expanded = draw(page)
+  assert.match(expanded,/← Close/)
+  assert.match(expanded,/Map\s+Resume ↓/)
+  assert.match(expanded,/Auto · Today 8:41 PM/)
+  assert.match(expanded,/\|[\s\S]*Slot 1 \(locked\)/)
+  assert.match(expanded,/\|[\s\S]*Backups & reset\s+Review/)
+  assert.doesNotMatch(expanded,/Automatic\s+Resume/)
+  assert.deepEqual(page.model.items.map(item => item.target),
+    [undefined,1,2,3,4,'backups',undefined])
+  // Enter on the expanded parent uses the same verified automatic position.
+  const resumed = await press(page,'return')
+  assert.equal(resumed.ref,saved.ref)
+  assert.equal(resumed.revision,11)
+  // First Down moves directly to Slot 1 (never a second selectable Resume).
   await press(page,'down')
-  assert.match(draw(page),/Slot 1 \(locked\)/)
+  assert.equal(page.model.items[page.model.selected].target,1)
+  const slot1View = draw(page,{columns:110,rows:28})
+  assert.match(slot1View,/\| ▸ Slot 1 \(locked\)/)
+  assert.match(slot1View,/Saved Today 8:32 PM[\s\S]*Played 00:00:42/)
   assert.equal(page.model.aside.frame,manual)
   await press(page,'return')
   assert.match(draw(page),/Cancel/)
   assert.equal(page.model.selected,0)
   await cancel(page)
-  assert.equal(page.model.selected,2)
+  assert.equal(page.model.selected,1)
+  // Slot 2 lacks a thumbnail frame: show status, never another save's frame.
   await press(page,'down')
+  assert.equal(page.model.items[page.model.selected].target,2)
+  assert.equal(page.model.aside.frame,undefined)
+  assert.match(draw(page,{columns:110,rows:28}),/No preview frame/)
+  // Slot 3 is damaged: show recovery status and route to recover.
   await press(page,'down')
+  assert.equal(page.model.aside.frame,undefined)
+  assert.match(draw(page,{columns:110,rows:28}),/Damaged[\s\S]*Needs recovery/)
   assert.match(draw(page),/Enter Recover/)
   const recover = await press(page,'return')
   assert.equal(recover.kind,'position')
   assert.deepEqual(recover.command,{action:'recover',number:3})
   assert.equal(recover.shown.revision,11)
+  // Backups & reset keeps preview free of unrelated frames.
+  await press(page,'down')
+  await press(page,'down')
+  assert.equal(page.model.items[page.model.selected].target,'backups')
+  assert.equal(page.model.aside.frame,undefined)
+  assert.match(draw(page,{columns:110,rows:28}),/Undo Load[\s\S]*Before Start fresh[\s\S]*Start fresh/)
   await press(page,'left')
   assert.equal(page.model.selected,0)
   assert.equal(page.model.total,2)
@@ -240,7 +278,7 @@ test('scrolled games wrap past inline saves with the matching preview and scroll
   const first = page.selected
   await press(page,'right')
   await repeat('up')
-  assert.equal(page.model.total,26)
+  assert.equal(page.model.total,25)
   await press(page,'up')
   await page.ready
   assert.equal(page.model.total,24)
@@ -251,10 +289,9 @@ test('scrolled games wrap past inline saves with the matching preview and scroll
   const last = page.selected
   await press(page,'right')
   await press(page,'down')
-  assert.equal(page.model.items[page.model.selected].target,'automatic')
-  await press(page,'down')
+  assert.equal(page.model.items[page.model.selected].target,'backups')
   await repeat('down')
-  assert.equal(page.model.items[page.model.selected].target,'reset')
+  assert.equal(page.model.items[page.model.selected].target,'backups')
   await press(page,'down')
   await page.ready
   assert.equal(page.selected,first)
@@ -262,7 +299,7 @@ test('scrolled games wrap past inline saves with the matching preview and scroll
   assert.equal(page.model.top,0)
   assert.equal(page.model.total,24)
   await press(page,'right')
-  for (let i=0;i<3;i++) await press(page,'down')
+  for (let i=0;i<2;i++) await press(page,'down')
   assert.equal(page.model.selected,1)
   await press(page,'/')
   await page.handle({type:'paste',text:'Map 0'})
@@ -281,9 +318,10 @@ test('manual-only games open occupied slots, never Start fresh, and stale confir
   const page = library({read:() => ({action:'Saves',revision,slots:[null,slot(2),null,null]}),
     tagFor:() => revision})
   await page.ready
+  assert.match(draw(page),/Saves \(1\) ›/)
   await press(page,'return')
   assert.deepEqual(page.model.items.map(item => item.target),[undefined,2])
-  assert.doesNotMatch(draw(page),/Start fresh|Automatic/)
+  assert.doesNotMatch(draw(page),/Start fresh|Backups & reset|Auto ·/)
   await press(page,'return')
   assert.equal(page.owner,'confirm')
   await press(page,'down')
@@ -300,14 +338,27 @@ test('manual-only games open occupied slots, never Start fresh, and stale confir
   assert.equal(intent.command.confirmed,'load')
 })
 
-test('restart and reset backup decisions offer cancellation without blocking Undo Load', async () => {
-  const page = library({read:() => ({...saved,slots:saved.slots.map(s => ({...s,locked:true}))})})
+test('restart and reset backup decisions stay reachable through Backups & reset with safe defaults', async () => {
+  let revision = 11
+  const undoThumb = {...frame,id:'undo-thumb'}
+  const page = library({
+    tagFor:() => revision,
+    read:() => ({...saved,revision,slots:saved.slots.map(s => ({...s,locked:true})),thumbnails:{undo:undoThumb}})
+  })
   await page.ready
   await press(page,'right')
-  for (let i=0;i<6;i++) await press(page,'down')
-  assert.equal(page.model.items[page.model.selected].target,'undo')
-  assert.match(draw(page),/Undo Load/)
+  for (let i=0;i<5;i++) await press(page,'down')
+  assert.equal(page.model.items[page.model.selected].target,'backups')
+  await press(page,'return')
+  assert.deepEqual(page.model.items.map(item => Object.keys(item).sort()),
+    [['action','id','label'],['action','id','label'],['action','id','label']])
+  assert.equal(page.model.aside.frame,undoThumb)
+  assert.match(draw(page),/Backups & reset[\s\S]*Undo Load[\s\S]*Before Start fresh[\s\S]*Start fresh/)
+  await press(page,'return')
+  assert.match(draw(page),/Undo Load[\s\S]*Dismiss undo/)
+  await cancel(page)
   await press(page,'down')
+  assert.equal(page.model.aside.frame,undefined)
   await press(page,'return')
   assert.match(draw(page),/Restore[\s\S]*Dismiss/)
   await cancel(page)
@@ -316,12 +367,24 @@ test('restart and reset backup decisions offer cancellation without blocking Und
   assert.match(draw(page),/locked[\s\S]*Cancel[\s\S]*Replace backup only/)
   assert.equal(page.model.selected,0)
   await press(page,'return')
-  assert.equal(page.model.items[page.model.selected].target,'reset')
+  assert.match(draw(page),/Backups & reset/)
+  // Stale tag while inside Backups & reset confirmation rechecks instead of submitting.
+  await press(page,'return')
+  await press(page,'down')
+  revision++
+  assert.equal((await press(page,'return')).kind,'paint')
+  await page.ready
+  assert.equal(page.model.total,1)
+  await press(page,'right')
+  for (let i=0;i<5;i++) await press(page,'down')
+  await press(page,'return')
+  await press(page,'end')
   await press(page,'return')
   await press(page,'down')
   const intent = await press(page,'return')
   assert.equal(intent.command.action,'reset')
   assert.equal(intent.command.replaceBackup,true)
+  assert.equal(intent.shown.revision,12)
   assert.equal(intent.shown.automatic,resume.ref)
 })
 
@@ -489,14 +552,124 @@ test('opening saves at the bottom of a page keeps the game and its slots visible
   await page.ready
   const game = page.selected
   await press(page,'right')
-  assert.match(draw(page),/Automatic\s+Resume[\s\S]*Slot 4/)
+  const rendered = draw(page)
+  assert.match(rendered,/Resume ↓[\s\S]*Auto ·[\s\S]*Slot 1[\s\S]*Slot 4[\s\S]*Backups & reset/)
   assert.deepEqual(wide().preview,initial.preview)
   assert.equal(wide().first,initial.first)
   await press(page,'down')
   assert.equal(await press(page,'a'),undefined)
   await cancel(page)
   assert.equal(page.selected,game)
-  assert.doesNotMatch(draw(page),/Automatic\s+Resume/)
+  assert.doesNotMatch(draw(page),/Slot 4|Backups & reset/)
+  page.close()
+})
+
+test('tree preserves search, scroll, spacing, local dates and Large 80x24 layout on keyboard and pad', async () => {
+  const {menuPage, palette} = await import('../../src/ui/layouts/layout.mjs')
+  const {menuLine} = await import('../../src/ui/home-art.mjs')
+  const {xboxMenu} = await import('../../src/ui/menu.mjs')
+  const at = new Date(2026,5,4,20,41).getTime()
+  const localFrame = {...frame,capturedAt:at}
+  const thumb1 = {...frame,id:'slot1',capturedAt:new Date(2026,5,4,20,32).getTime(),activeMs:32000}
+  const unavailable = {...slot(2),incompatible:true}
+  for (const [refDate,expected] of [
+    [new Date(2026,5,4,21,0).getTime(),'Today 8:41 PM'],
+    [new Date(2026,5,5,9,0).getTime(),'Yesterday 8:41 PM'],
+    [new Date(2026,8,10,9,0).getTime(),'Jun 4, 8:41 PM'],
+    [new Date(2027,0,2,9,0).getTime(),'Jun 4, 2026, 8:41 PM']
+  ]) {
+    const dated = library({clock:() => refDate,read:() => ({...resume,frame:localFrame})})
+    await dated.ready
+    const text = draw(dated,{columns:110,rows:28})
+    assert.ok(text.includes('Auto · ' + expected), text)
+    assert.ok(text.includes('Saved ' + expected), text)
+    dated.close()
+  }
+
+  let revision = 11
+  const page = library({
+    clock:() => new Date(2026,5,4,21,0).getTime(),
+    tagFor:() => revision,
+    read:() => ({
+      ...resume,revision,frame:localFrame,
+      slots:[slot(1),unavailable,null,null],
+      thumbnails:{1:thumb1},
+      undo:{...slot(5),incompatible:true},
+      preReset:{...slot(6),incompatible:true}
+    })
+  },['Alpha Bay','Alpha Creek','Beta Isle'])
+  await page.ready
+
+  // Expand, verify continuous guide and blank row before the next game on 80x24 Large and roomy Kitty.
+  await press(page,'right')
+  for (const pane of [{columns:80,rows:24,protocol:'kitty'},{columns:80,rows:24,protocol:'blocks'},{columns:200,rows:56,protocol:'kitty'}]) {
+    const model = {...page.model,menuSize:'large'}
+    const view = menuPage(model,pane)
+    assert.ok(view.accepts)
+    const step = view.menuScale
+    const lines = view.plain
+    const parentIdx = lines.findIndex(line => line.includes('Alpha Bay'))
+    const autoIdx = lines.findIndex(line => line.includes('Auto · Today 8:41 PM'))
+    const slot1Idx = lines.findIndex(line => line.includes('Slot 1'))
+    const backupsIdx = lines.findIndex(line => line.includes('Backups & reset'))
+    const nextIdx = lines.findIndex(line => line.includes('Alpha Creek'))
+    assert.equal(autoIdx, parentIdx + step)
+    assert.equal(slot1Idx, autoIdx + step)
+    assert.ok(backupsIdx > slot1Idx)
+    assert.ok(nextIdx > backupsIdx + step, 'expected space before the next game')
+    for (let r = slot1Idx; r <= backupsIdx; r += step) assert.ok(lines[r].includes('|'), lines[r])
+    if (view.labels) assert.ok(view.labels.every(l => menuLine(l.runs, palette)))
+  }
+
+  // Xbox prompts stay coherent on parent, slot and Backups & reset at 80x24 Large.
+  const xboxView = () => {
+    const model = {...page.model,menuSize:'large'}
+    xboxMenu(page,model)
+    return menuPage(model,{columns:80,rows:24,protocol:'kitty'})
+  }
+  assert.match(xboxView().plain.join(' '),/A Resume.*B Close/)
+  await press(page,'down')
+  assert.equal(page.model.aside.frame,thumb1)
+  assert.match(xboxView().plain.join(' '),/A Load.*B Close/)
+
+  // Incompatible slot shows status without another save's frame and explains build requirement.
+  await press(page,'down')
+  assert.equal(page.model.aside.frame,undefined)
+  assert.match(draw(page,{columns:110,rows:28}),/Unavailable[\s\S]*Needs original emulator build/)
+  assert.equal((await press(page,'return')).kind,'paint')
+  assert.match(page.model.notice,/original emulator build/)
+
+  // Backups & reset with incompatible preReset hides Start fresh and blocks restore.
+  await press(page,'down')
+  assert.equal(page.model.items[page.model.selected].target,'backups')
+  await press(page,'return')
+  assert.deepEqual(page.model.items.map(i => i.id),['undo','preReset'])
+  await press(page,'return')
+  assert.match(page.model.warning,/original emulator build/)
+  await cancel(page)
+  assert.equal(page.model.items[page.model.selected].target,'backups')
+
+  // Collapse preserves search and scroll.
+  await press(page,'left')
+  await press(page,'/')
+  await page.handle({type:'paste',text:'Alpha'})
+  assert.equal(page.model.total,2)
+  await press(page,'right')
+  assert.equal(page.model.items[page.model.selected].tree,'expanded')
+  await press(page,'down')
+  await press(page,'left')
+  assert.equal(page.model.field.before,'Alpha')
+  assert.equal(page.model.total,2)
+  assert.equal(page.model.selected,0)
+  await press(page,'right')
+  await cancel(page)
+  assert.equal(page.model.field.before,'Alpha')
+  assert.equal(page.model.total,2)
+  // Stale tag rechecks before launching Resume from expanded parent.
+  await press(page,'right')
+  revision++
+  assert.equal((await press(page,'return')).kind,'paint')
+  await page.ready
   page.close()
 })
 

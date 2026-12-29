@@ -42,7 +42,7 @@ In Finder, select the file and press <kbd>Option</kbd> + <kbd>Command</kbd> + <k
 
 Open **Actions** with <kbd>Tab</kbd> or **X**. **Find games** lists files in Downloads or the last folder you imported from on this console during this session. For a file in a subfolder, enter its path. To import several games, choose **Review folder**, highlight a folder and press <kbd>I</kbd> or use **X** and **Review folder**. Check the list before confirming.
 
-In the library, press <kbd>/</kbd> to search, <kbd>S</kbd> to sort or <kbd>Right</kbd> to see a game's saves. Press <kbd>R</kbd> and confirm to remove the library copy. Add the same game again to reconnect its saves.
+In the library, press <kbd>/</kbd> to search, <kbd>S</kbd> to sort, <kbd>Enter</kbd> to resume the game's automatic position, or <kbd>Right</kbd> to expand its occupied manual slots and **Backups & reset** inline (<kbd>Left</kbd> or <kbd>Esc</kbd> collapses back to the game). Press <kbd>R</kbd> and confirm to remove the library copy. Add the same game again to reconnect its saves.
 
 </details>
 

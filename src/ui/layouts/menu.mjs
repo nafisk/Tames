@@ -114,8 +114,8 @@ export function menuLayout(model, surface, footer) {
   const {items} = model
   const compact = menuSize === 'compact'
   const hasAside = !!model.aside && Boolean(model.aside.art || model.aside.lines?.length || model.aside.pairs?.length)
-  const compactArt = columns >= 80 && columns < 96 && rows >= 22 && model.shortcuts && model.aside?.art &&
-    model.color !== false && ['kitty','sixel'].includes(surface.protocol)
+  const compactArt = columns >= 80 && columns < 96 && rows >= 22 && model.shortcuts && hasAside &&
+    (model.aside?.art || model.libraryPreview) && model.color !== false && ['kitty','sixel'].includes(surface.protocol)
   const wide = Boolean(compactArt || (columns >= 96 && rows >= 22 && hasAside))
   const isForm = model.mode === 'form'
   const shortMenu = !model.libraryPreview && !wide && !isForm && items.length <= 6 && !model.field && !model.requireDescription
@@ -168,6 +168,7 @@ export function menuLayout(model, surface, footer) {
   }
 
   function enlarge() {
+    if (compactArt && !model.aside?.art) return menuLayout({...model, aside:undefined}, surface, footer)
     put(left, Math.min(1, rows - 1), model.failed ? 'Save failed' : model.title, 'error', size)
     put(left, Math.min(2, rows - 1), size < 19 ? 'Enlarge' : 'Enlarge to continue', 'hint', size)
     escapeHint(put,width,left,rows-1,usable,model)
@@ -238,20 +239,39 @@ export function menuLayout(model, surface, footer) {
   for (let idx = 0; idx < count; ++idx) {
     const i = top + idx
     const item = items[i - (model.itemOffset ?? 0)], current = i === selected
-    const action = clean(item.action)
+    const baseAction = clean(item.action)
+    const action = item.tree
+      ? (baseAction ? baseAction + ' ' : '') + (item.tree === 'expanded' ? '↓' : '›')
+      : baseAction
     const meter = clean(item.meter)
+    const indent = item.treeChild ? 4 : 0
     const rightNeed = (action ? width(action) + 1 : 0) + (meter ? width(meter) + 1 : 0)
-    const room = size - 4 - rightNeed
+    const room = size - 4 - indent - rightNeed
     const full = clean(item.label)
     const label = item.libraryTitle ? fitTitle(full, room, width)
       : width(full) > room && item.shortLabel && !model.consequence ? clean(item.shortLabel) : full
     if ((current || compactArt) && (room < 1 || (model.consequence && width(label) > room))) return enlarge()
-    visible.push({label, action, meter, disabled:item.disabled, accent:item.accent, room, current,
-      y:first + relOffsets[idx]})
+    const hasSummary = Boolean(item.summary && (idx + 1 < count
+      ? relOffsets[idx + 1] >= relOffsets[idx] + 2
+      : relOffsets[idx] + 1 < visibleSpan))
+    visible.push({label, action, meter, disabled:item.disabled, accent:item.accent,
+      tree:item.tree, treeChild:item.treeChild, summary:hasSummary ? item.summary : undefined,
+      room, current, y:first + relOffsets[idx]})
   }
 
-  for (const {label, action, meter, disabled, accent, room, current, y} of visible) {
-    if (current) {
+  for (const {label, action, meter, disabled, accent, tree, treeChild, summary, room, current, y} of visible) {
+    if (treeChild) {
+      put(left + 3, y, '|', 'detail', 1)
+      if (current) {
+        putPill(left + 4, y, size - 4, '▸', label, action, meter)
+      } else {
+        const tone = disabled ? 'muted' : accent ? 'detail' : 'text'
+        put(left + 7, y, label, tone, room)
+        const aw = action ? width(action) : 0
+        const ax = left + size - 1 - aw
+        if (action) put(Math.max(left + 8, ax), y, action, disabled ? 'muted' : 'quiet', aw)
+      }
+    } else if (current) {
       if (model.catalog) {
         put(left + 1, y, '▸', 'selected')
         put(left + 3, y, label, 'selected', room)
@@ -263,7 +283,7 @@ export function menuLayout(model, surface, footer) {
         putPill(left, y, size, '▸', label, action, meter)
       }
     } else {
-      const tone = disabled ? 'muted' : accent ? 'detail' : 'text'
+      const tone = disabled ? 'muted' : tree === 'expanded' ? 'selected' : accent ? 'detail' : 'text'
       put(left + 3, y, label, tone, room)
       const rightX = left + size - 1
       const aw = action ? width(action) : 0
@@ -278,9 +298,10 @@ export function menuLayout(model, surface, footer) {
         if (empty) put(startX + width(filled), y, empty, 'barEmpty', width(empty))
       }
       if (action) {
-        put(Math.max(left + 4, ax), y, action, disabled ? 'muted' : 'quiet', aw)
+        put(Math.max(left + 4, ax), y, action, disabled ? 'muted' : tree === 'expanded' ? 'detail' : 'quiet', aw)
       }
     }
+    if (summary) put(left + 3, y + 1, summary, 'quiet', Math.max(1, size - 4))
   }
 
   const afterItemsY = first + itemsSpan
