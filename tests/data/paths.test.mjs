@@ -5,7 +5,8 @@ import {stat} from 'node:fs/promises'
 import {syncBuiltinESMExports} from 'node:module'
 import {join} from 'node:path'
 import test from 'node:test'
-import {completePathPrompt, parsePathPrompt} from '../../src/data/library/paths.mjs'
+import {pastedPath} from '../../src/data/library/import.mjs'
+import {completePathPrompt, encodePath, parseFilePath, parsePathPrompt} from '../../src/data/library/paths.mjs'
 import {registry} from '../../src/systems/registry.mjs'
 import {textField} from '../../src/ui/field.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
@@ -13,6 +14,40 @@ import {storageFixture} from '../fixtures/storage.mjs'
 const unsupported = {kind: 'error', message: 'Unsupported command. Use cd <folder>, ls, or enter a file path.'}
 const missing = {kind: 'error', message: 'Path not found.'}
 const extensions = [registry.profile('gba').extension, '.zip']
+
+test('Windows paste, Add and browser prompts check one literal local path before lookup', async () => {
+  const platform = 'win32', directory = 'C:\\Games', home = 'C:\\Users\\Player'
+  const unexpected = () => assert.fail('unexpected filesystem lookup')
+  const options = {directory, home, platform, stat:unexpected, list:unexpected}
+  const path = directory + '\\Forest Quest\\森.gba'
+  const file = input => parseFilePath(input, directory, home, platform)
+  const paste = input => pastedPath(input, directory, platform)
+  for (const input of [path, '"' + path + '"', 'file:///C:/Games/Forest%20Quest/%E6%A3%AE.gba']) {
+    assert.equal(paste(input), path)
+    assert.equal(file(input).path, path)
+    assert.deepEqual(await parsePathPrompt(input, {...options, stat:value => {
+      assert.equal(value, path)
+      return {isDirectory:() => false}
+    }}), {kind:'path', path})
+  }
+  assert.equal(paste('file:///D:/%253A.gba'), 'D:\\%3A.gba')
+  assert.equal(paste(encodePath('D:\\& Fun\\(森).gba', '', platform)), 'D:\\& Fun\\(森).gba')
+  assert.equal(await completePathPrompt(directory + '\\Fo', {...options, list:parent => {
+    assert.equal(parent, directory + '\\')
+    return [{name:'Forest Quest', directory:true}]
+  }}), directory + '\\Forest Quest\\')
+  for (const input of ['\\\\server\\share\\a.gba', '//server/share/a.gba', '\\\\?\\C:\\a.gba',
+    '\\\\.\\NUL', 'C:a.gba', '\\a.gba', 'a.gba', 'C:\\a.gba:stream', 'C:\\Nul .gba',
+    'C:\\COM¹\\a.gba', 'C:\\a.\\b.gba', 'C:\\a.gba ', 'C:\\a\\\\b.gba', '"C:\\a.gba',
+    'file://server/C:/a.gba', 'file:////server/share/a.gba', 'file:///C:/a%3Astream.gba',
+    'file:///C:/%2e%2e/a.gba', 'file:///C:/%43ON.gba', 'file:///C:/a%5cb.gba',
+    'file:///C:/a%2fb.gba', 'file:///C:/a%00.gba', 'file:///C:/%FF.gba', 'file:///C:/a.gba#b']) {
+    assert.throws(() => paste(input), /local drive path/, input)
+    assert.equal(file(input).kind, 'error', input)
+    assert.equal((await parsePathPrompt(input, options)).kind, 'error', input)
+    assert.equal(await completePathPrompt('cd ' + input, options), 'cd ' + input)
+  }
+})
 
 function browser(t) {
   const {root: home, dir: directory} = storageFixture(t)
