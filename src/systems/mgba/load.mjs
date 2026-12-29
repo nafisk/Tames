@@ -1,18 +1,11 @@
-import {basename, dirname, join, resolve} from 'node:path'
-import {fileURLToPath} from 'node:url'
-import {checkBoundary, checksum, fingerprintId} from '../../contracts/records.mjs'
-import {checkBridgeName, v2Registry, verifyBoundary, verifyBuildFor, verifyProbeRequest} from '../registry.mjs'
-import {lstatSync, readFileSync, realpathSync} from 'node:fs'
+import {checkBoundary, fingerprintId} from '../../contracts/records.mjs'
+import {gbaDescriptor, v2Registry, verifyBoundary, verifyBuildFor, verifyProbeRequest} from '../registry.mjs'
 import {dlopen} from 'node:ffi'
-import {adapterFor} from '../adapter.mjs'
+import {adapterFor, bridgePath, checkedBridge, stageBridge} from '../adapter.mjs'
 import {gba} from '../profile.mjs'
 import {loadedBuild, openGba} from './mgba.mjs'
 import {loadedCandidateBuild, openCandidateGba} from './candidate.mjs'
 import {loadedGbBuild, openGb} from './gb.mjs'
-import {gbBridgeHash} from './compat.mjs'
-
-const nativeDir = resolve(fileURLToPath(new URL('../../../.native', import.meta.url)))
-const legacyDir = join(nativeDir, 'legacy')
 
 const bufferLen = {arguments:['buffer','uint32'],return:'int32'}
 const size = {arguments:[],return:'uint32'}
@@ -32,7 +25,7 @@ const common = {
 const symbols = {
   ...common,
   gba_run:{arguments:['uint32','uint32','buffer','uint32'],return:'void'},
-  gba_volume:{arguments:['uint32'],return:'int32'}, sound_played:size,
+  gba_volume:{arguments:['uint32'],return:'int32'}, sound_played:size, sound_device_changed:size,
   gba_step:{arguments:['uint32','buffer','buffer','uint32'],return:'int32'}
 }
 
@@ -61,96 +54,86 @@ export const gbSymbols = Object.freeze({
   gb_restore:{arguments:['buffer','uint32','int32','buffer','uint32','buffer','uint32'],return:'int32'}
 })
 
-function nativeBuild(path) {
-  const {functions, lib} = dlopen(path, {gba_build:bufferLen, sound_device_changed:size})
-  try { return loadedBuild(functions) }
-  finally { lib.close() }
-}
+// Only these local factories can supply symbols or open a core.
+const factories = new Map([
+  ['mgba-gba', {symbols, report:loadedBuild, open:(bind,profile,rom,options) => openGba(bind,rom,null,options)}],
+  ['mgba-gba-candidate', {symbols:candidateSymbols, report:loadedCandidateBuild,
+    open:(bind,profile,rom,options) => openCandidateGba(bind,rom,options)}],
+  ['mgba-gb', {symbols:gbSymbols, report:loadedGbBuild, open:openGb}]
+])
 
-function nativeCandidateBuild(path) {
-  // Resolve the same core-only ABI as the runner. A standalone build
-  // report cannot prove that a staged library can load a checkpoint.
-  let handle
+// A runner reuses its controller's sealed copy for probing, play and rollback.
+// Direct fixtures share one image while handles are live, including ABI 3 sound.
+const localCopies = new Map()
+function bind(descriptor, methods, buildStage) {
+  function open(stamp) {
+    try { return dlopen(checkedBridge(descriptor,stamp),methods) }
+    catch (cause) { throw Error('The native bridge is incompatible.',{cause}) }
+  }
+  if (process.permission) {
+    if (!process.send) throw Error('Private trial channel required.')
+    return open(process.argv[2])
+  }
+  const runner = process.send && process.argv[2] === 'runner'
+  // The ABI 3 regression fixture also forks directly without a controller.
+  if (process.argv0 === 'tames-core-probe' || (runner &&
+      (descriptor !== gbaDescriptor || process.env.TAMES_CORE_STAMP !== undefined)))
+    return open(process.env.TAMES_CORE_STAMP)
+  const key = buildStage === undefined ? descriptor.factory : bridgePath(descriptor,buildStage)
+  let stage = localCopies.get(key)
+  if (!stage) {
+    stage = stageBridge(descriptor,buildStage)
+    stage.users = 0
+    localCopies.set(key,stage)
+  }
+  stage.users++
+  function release() {
+    if (--stage.users) return
+    localCopies.delete(key)
+    stage.close()
+  }
   try {
-    handle = dlopen(path, candidateSymbols)
-    return loadedCandidateBuild(handle.functions)
-  } catch (cause) {
-    throw Error('The GBA bridge is incompatible.', {cause})
-  } finally { handle?.lib.close() }
+    const {functions,lib} = open(stage.stamp)
+    let closed = false
+    return {functions,lib:{close() {
+      if (closed) return
+      closed = true
+      try { lib.close() } finally { release() }
+    }}}
+  } catch (error) { release(); throw error }
 }
 
-function checkPrivateDir(path, expectedParent) {
-  const stat = lstatSync(path)
-  if (!stat.isDirectory() || stat.uid !== process.getuid() || (stat.mode & 0o077))
-    throw Error('Invalid staged bridge.')
-  if (expectedParent !== undefined && realpathSync(path) !== join(realpathSync(expectedParent), basename(path)))
-    throw Error('Invalid staged bridge.')
-}
-
-function checkPrivateFile(dirPath, filename) {
-  const file = join(dirPath, filename)
-  const dir = lstatSync(dirPath), bridge = lstatSync(file)
-  if (!dir.isDirectory() || dir.uid !== process.getuid() || (dir.mode & 0o077) ||
-      !bridge.isFile() || bridge.uid !== dir.uid || bridge.nlink !== 1 || (bridge.mode & 0o022) ||
-      realpathSync(file) !== join(realpathSync(dirPath), filename))
-    throw Error('Invalid staged bridge.')
-  return file
-}
-
-// Only the build probe sees a staging directory. Resolve the bridge name
-// locally and refuse path components, links and shared staging directories.
-function stagedBridge(name, descriptor) {
-  if (typeof name !== 'string' || !/^build\.[A-Za-z0-9]{8}$/.test(name))
-    throw Error('Invalid build stage.')
-  checkPrivateDir(nativeDir)
-  const stage = join(nativeDir, name)
-  checkPrivateDir(stage, nativeDir)
-  return checkPrivateFile(stage, checkBridgeName(descriptor.bridge))
+function probe(descriptor, buildStage) {
+  const factory = factories.get(descriptor.factory)
+  const handle = bind(descriptor,factory.symbols,buildStage)
+  try {
+    const build = factory.report(handle.functions)
+    if (fingerprintId(build) !== descriptor.defaultBuildId) throw Error('Unexpected bridge fingerprint.')
+    return Object.freeze({system:descriptor.system,build,buildId:descriptor.defaultBuildId})
+  } finally { handle.lib.close() }
 }
 
 export function probeStagedBuild(name) {
-  const file = stagedBridge(name, verifyProbeRequest(gba.id))
-  return verifyBuildFor(gba.id, nativeBuild(file)).build
+  return probe(gbaDescriptor,name ?? null).build
 }
 
 export function probeStagedCandidateBuild(name) {
-  const file = stagedBridge(name, v2Registry.verifyProbeRequest(gba.id))
-  return v2Registry.verifyBuild(gba.id, nativeCandidateBuild(file)).build
+  return probe(v2Registry.resolve(gba.id),name ?? null).build
 }
 
-// This is a build-time check only. It never registers a playable profile.
 export function probeStagedGbBuild(name) {
-  const file = stagedBridge(name, {bridge: 'gb-bridge.dylib'})
-  return nativeGbBuild(file)
-}
-
-function checkedGbBridge(file) {
-  if (checksum(readFileSync(file)) !== gbBridgeHash) throw Error('Unexpected GB bridge fingerprint.')
-  return file
-}
-
-function nativeGbBuild(file) {
-  const {functions, lib} = dlopen(checkedGbBridge(file), gbSymbols)
-  try { return loadedGbBuild(functions) }
-  finally { lib.close() }
-}
-
-// ABI 3 lives only in the explicitly built regression fixture.
-function verifiedLegacyBridge(path) {
-  checkPrivateDir(nativeDir)
-  checkPrivateDir(legacyDir, nativeDir)
-  return checkPrivateFile(legacyDir, basename(path))
+  return probe(v2Registry.resolve('gb'),name ?? null).build
 }
 
 export function openGame(rom, saved = null, options) {
-  return openGba(() => dlopen(verifiedLegacyBridge(bridgePathFor(gba.id)),symbols),rom,saved,options)
+  return openGba(() => bind(gbaDescriptor,symbols),rom,saved,options)
 }
 
 export const mgba = adapterFor(gba, {open: (rom,options) => openGame(rom,null,options)})
 
 // The ABI 3 fixture keeps its original stereo sink in the bridge.
 export function loadSound() {
-  const handle = dlopen(verifiedLegacyBridge(bridgePathFor(gba.id)), {
+  const handle = bind(gbaDescriptor, {
     gba_build: bufferLen,
     sound_start: {arguments: ['uint32', 'double', 'uint32', 'uint32'], return: 'int32'},
     sound_configure: {arguments: ['uint32', 'double', 'uint32'], return: 'int32'},
@@ -172,16 +155,6 @@ export function loadSound() {
   }
 }
 
-// Closed static map from built-in descriptor factory IDs to local bindings.
-// Untrusted input can never select a module, bridge path or factory.
-const factories = new Map([
-  ['mgba-gba', Object.freeze({
-    bridge: 'bridge.dylib',
-    probe: nativeBuild,
-    open: (rom, options) => mgba.open(rom, options)
-  })]
-])
-
 function checkOpenOptions(options) {
   if (options === undefined) return {}
   if (!options || Object.getPrototypeOf(options) !== Object.prototype)
@@ -194,43 +167,18 @@ function checkOpenOptions(options) {
   return options.civilTime ? {civilTime: options.civilTime} : {}
 }
 
-function resolveFactory(descriptor) {
-  if (descriptor.bridge === null)
-    throw Object.assign(Error('System has no native bridge.'), {code: 'EUNSUPPORTED', system: descriptor.system})
-  const name = checkBridgeName(descriptor.bridge)
-  const factory = factories.get(descriptor.factory)
-  if (!factory || factory.bridge !== name)
-    throw Object.assign(Error('Unsupported native adapter factory.'), {code: 'EUNSUPPORTED', system: descriptor.system})
-  const bridgePath = resolve(join(legacyDir, name))
-  if (dirname(bridgePath) !== legacyDir || basename(bridgePath) !== name)
-    throw Error('Invalid native bridge path.')
-  return {factory, bridgePath}
-}
-
 export function bridgePathFor(request) {
-  const descriptor = verifyProbeRequest(request)
-  return resolveFactory(descriptor).bridgePath
+  return bridgePath(verifyProbeRequest(request))
 }
 
-// Probe only the build identity of a locally resolved built-in profile.
 export function probeBuild(request) {
-  const descriptor = verifyProbeRequest(request)
-  const {factory, bridgePath} = resolveFactory(descriptor)
-  const build = factory.probe(verifiedLegacyBridge(bridgePath))
-  const verified = verifyBuildFor(descriptor.system, build)
-  return Object.freeze({system: descriptor.system, build: verified.build, buildId: verified.buildId})
+  return probe(verifyProbeRequest(request))
 }
 
-// Open one verified adapter session at an IPC receiver boundary.
-// Independently checks system, ROM header, size, digest, expected buildId and
-// the actual loaded native library identity before returning the handle.
 export function openAdapter(received, rom, options) {
-  const openOptions = checkOpenOptions(options)
   if (rom === undefined) throw TypeError('Missing cartridge.')
-  const {descriptor, identity} = verifyBoundary(received, {rom})
-  const {factory} = resolveFactory(descriptor)
-  // The driver takes its private copy before invoking the core.
-  return checkInstance(factory.open(rom, openOptions), descriptor, identity)
+  const {descriptor,identity} = verifyBoundary(received,{rom})
+  return openSelected(descriptor,identity,rom,options)
 }
 
 function checkInstance(instance, descriptor, identity) {
@@ -252,7 +200,6 @@ function checkInstance(instance, descriptor, identity) {
 // Bind a closed built-in descriptor to its static adapter boundary.
 export function loadAdapter(request) {
   const descriptor = verifyProbeRequest(request)
-  resolveFactory(descriptor)
   return bindAdapter(descriptor, probeBuild, openAdapter)
 }
 
@@ -277,65 +224,32 @@ function bindAdapter(descriptor, probe, open) {
 }
 
 export function candidateBridgePath(request = gba.id) {
-  const descriptor = v2Registry.verifyProbeRequest(request)
-  const name = checkBridgeName(descriptor.bridge)
-  const bridgePath = resolve(join(nativeDir, name))
-  if (dirname(bridgePath) !== nativeDir || basename(bridgePath) !== name)
-    throw Error('Invalid native candidate bridge path.')
-  return bridgePath
+  return bridgePath(v2Registry.verifyProbeRequest(request))
 }
 
-function verifiedCandidateBridge(request = gba.id) {
-  const bridgePath = candidateBridgePath(request)
-  checkPrivateDir(nativeDir)
-  return checkPrivateFile(nativeDir, basename(bridgePath))
-}
-
-// The child selects a driver from the verified local descriptor. Neither the
-// library filename nor the set of native symbols crosses the IPC boundary.
-function openSelected(descriptor, identity, rom, options, path, trial = false) {
-  const {profile, factory} = descriptor
-  const settings = checkOpenOptions(options)
-  const gb = factory === 'mgba-gb'
-  const legacy = factory === 'mgba-gba'
-  if (!gb && !legacy && factory !== 'mgba-gba-candidate') throw Error('Unknown player adapter.')
-  const bind = () => {
-    if (trial) {
-      const file = lstatSync(path, {bigint: true})
-      if (!process.send || !file.isFile() || file.nlink !== 1n || file.uid !== BigInt(process.getuid()) ||
-          (file.mode & 0o022n) || realpathSync(path) !== path || process.argv[2] !== file.dev + ':' + file.ino)
-        throw Error('The trial bridge changed.')
-    }
-    if (gb) return dlopen(checkedGbBridge(path), gbSymbols)
-    return dlopen(path, legacy ? symbols : candidateSymbols)
-  }
+function openSelected(descriptor, identity, rom, options) {
+  const {profile} = descriptor
+  const factory = factories.get(descriptor.factory)
   const adapter = adapterFor(profile, {open(bytes, config) {
-    if (gb) return openGb(bind, profile, bytes, config)
-    return legacy ? openGba(bind, bytes, null, config) : openCandidateGba(bind, bytes, config)
+    return factory.open(() => bind(descriptor,factory.symbols),profile,bytes,config)
   }})
-  return checkInstance(adapter.open(rom, settings), descriptor, identity)
+  return checkInstance(adapter.open(rom, checkOpenOptions(options)), descriptor, identity)
 }
 
 export function openTrialAdapter(received, rom, options) {
-  const current = v2Registry.acceptsBuild(received.system, received.buildId)
-  const verify = current ? v2Registry.verifyBoundary : verifyBoundary
-  const {descriptor, identity} = verify(received, {rom})
-  const path = current ? candidateBridgePath(identity.system) : bridgePathFor(identity.system)
-  return openSelected(descriptor, identity, rom, options, path, true)
+  if (!process.permission || !process.send) throw Error('Private trial channel required.')
+  return v2Registry.acceptsBuild(received.system,received.buildId)
+    ? openCandidateAdapter(received,rom,options) : openAdapter(received,rom,options)
 }
 
 export function probeCandidateBuild(request = gba.id) {
-  const descriptor = v2Registry.verifyProbeRequest(request)
-  const file = verifiedCandidateBridge(descriptor.system)
-  const build = descriptor.factory === 'mgba-gb' ? nativeGbBuild(file) : nativeCandidateBuild(file)
-  const verified = v2Registry.verifyBuild(descriptor.system, build)
-  return Object.freeze({system: descriptor.system, build: verified.build, buildId: verified.buildId})
+  return probe(v2Registry.verifyProbeRequest(request))
 }
 
 export function openCandidateAdapter(received, rom, options) {
   if (rom === undefined) throw TypeError('Missing cartridge.')
   const {descriptor, identity} = v2Registry.verifyBoundary(received, {rom})
-  return openSelected(descriptor, identity, rom, options, verifiedCandidateBridge(identity.system))
+  return openSelected(descriptor, identity, rom, options)
 }
 
 export function loadCandidateAdapter(request = gba.id) {

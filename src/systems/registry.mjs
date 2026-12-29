@@ -1,7 +1,7 @@
 import {extname} from 'node:path'
 import {boundaryIdentity, checkBoundary, checkBuildId, checkSystem, fields,
   fingerprintId, hash} from '../contracts/records.mjs'
-import {candidateBuild, expectedBuild, gbBuild} from './mgba/compat.mjs'
+import {candidateBuild, expectedBuild, gbBridgeHash, gbBuild} from './mgba/compat.mjs'
 import {gb, gbc} from './gb-profile.mjs'
 import {checkLabel, gba, isSystemProfile} from './profile.mjs'
 
@@ -303,6 +303,28 @@ export const v2Registry = createRegistry(process.platform === 'darwin'
   ? [playerGba, playerHandheld(gbc), playerHandheld(gb)]
   : [playerGba])
 export const registry = createRegistry([gbaDescriptor])
+// Only the two local GBA builds have source pins instead of a binary pin.
+// An injected registry can describe a system but cannot authorize its code.
+export function bridgeRecord(descriptor) {
+  const legacy = descriptor === gbaDescriptor
+  const systems = legacy ? registry : v2Registry
+  const {system, defaultBuild, bridge, factory} = descriptor
+  const mac = process.platform === 'darwin' && process.arch === 'arm64'
+  const linux = process.platform === 'linux' && process.arch === 'x64'
+  if (!systems.authorize(system, 'probe').allowed || systems.resolve(system) !== descriptor ||
+      !(mac || (linux && descriptor === playerGba)) || defaultBuild.abi !== (legacy ? 3 : 4))
+    throw Error('Unsupported native bridge.')
+  if (legacy || descriptor === playerGba) {
+    if (bridge !== 'bridge.dylib' || factory !== (legacy ? 'mgba-gba' : 'mgba-gba-candidate'))
+      throw Error('Unexpected GBA binding.')
+    return {legacy}
+  }
+  if (factory !== 'mgba-gb' || bridge !== 'gb-bridge.dylib' ||
+      descriptor.defaultBuildId !== fingerprintId(gbBuild)) throw Error('Unsupported optional bridge.')
+  hash(gbBridgeHash)
+  return {legacy, pin:gbBridgeHash}
+}
+
 export const systems = registry.systems
 export const descriptors = registry.descriptors
 export const hasSystem = registry.has

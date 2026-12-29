@@ -76,6 +76,11 @@ test('aliases, diagnostic helpers and cross-store re-exports cannot bypass the g
     'src/diagnostics/player.mjs':"import {openDiagnosticGame} from '../runtime/runner-entry.mjs'",
     'src/runtime/runner-entry.mjs':''
   }),/Unauthorized runner/)
+  assert.throws(() => check({
+    'src/app/controller.mjs':"import('../runtime/runner-entry.mjs')",
+    'src/runtime/runner-entry.mjs':''
+  }),/Unauthorized runner/)
+  assert.throws(() => check({[loader]:"dlopen(candidateBridgePath('gba'), symbols)"}),/Unverified native/)
   for (const [from,to] of [['library','storage'],['storage','library']]) {
     assert.throws(() => check({
       ['src/data/'+from+'/entry.mjs']:"export * from '../helper.mjs'",
@@ -110,7 +115,7 @@ test('trace native opens for passive commands, isolated doctor probe and offline
     import {basename} from 'node:path'
     const ffi = process.getBuiltinModule('node:ffi'), open = ffi.dlopen
     ffi.dlopen = function(file,symbols) {
-      appendFileSync(${JSON.stringify(trace)},JSON.stringify({library:basename(file),
+      appendFileSync(${JSON.stringify(trace)},JSON.stringify({file,library:basename(file),
         script:basename(process.argv[1] ?? ''),symbols:Object.keys(symbols)})+'\\n')
       return open.apply(this,arguments)
     }
@@ -146,6 +151,7 @@ test('trace native opens for passive commands, isolated doctor probe and offline
   `)
   const bridge = opened.filter(o => o.library === 'bridge.dylib')
   assert.equal(bridge.length,2)
+  assert.equal(new Set(bridge.map(o => o.file)).size,1)
   assert.ok(bridge.every(o => o.script === 'legacy-runner.mjs'))
   assert.equal(bridge.filter(o => o.symbols.includes('gba_open')).length,1)
   assert.equal(bridge.filter(o => o.symbols.includes('sound_submit')).length,1)
@@ -158,6 +164,18 @@ test('trace native opens for passive commands, isolated doctor probe and offline
   const core = candidate.filter(o => o.library === 'bridge.dylib')
   assert.equal(core.filter(o => o.symbols.includes('gba_open')).length,1)
   assert.ok(core.every(o => o.script === 'runner-entry.mjs' && !o.symbols.some(name => name.startsWith('sound_'))))
+  const diagnostic = run('--input-type=module','-e',`
+    import {openDiagnosticGame} from './src/runtime/runner-entry.mjs'
+    import {testRom} from './src/diagnostics/test-rom.mjs'
+    const game = await openDiagnosticGame(testRom())
+    game.close()
+  `)
+  assert.equal(diagnostic.length,1)
+  assert.ok(diagnostic[0].symbols.includes('gba_open'))
+  for (const row of [...coreProbes,...bridge,...core,...diagnostic]) {
+    assert.match(row.file,/\/tames-core-[a-f0-9]{32}\/(gb-)?bridge\.dylib$/)
+    assert.equal(fs.existsSync(row.file),false)
+  }
   const streams = candidate.filter(o => o.library === 'audio.dylib')
   assert.equal(streams.length,1)
   assert.equal(streams[0].script,'runner-entry.mjs')

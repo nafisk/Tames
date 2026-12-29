@@ -1,5 +1,10 @@
 import {timing} from './profile.mjs'
-import {fingerprintId, limits} from '../contracts/records.mjs'
+import fs from 'node:fs'
+import {randomBytes} from 'node:crypto'
+import {dirname, join} from 'node:path'
+import {bridgeRecord} from './registry.mjs'
+import {bridgeFrameworks, candidateFrameworks} from './mgba/compat.mjs'
+import {checksum, fingerprintId, limits} from '../contracts/records.mjs'
 
 const checkpointActions = ['autosave', 'detach', 'slots', 'save-slot', 'load-slot', 'undo',
   'switch-rollback', 'capture', 'restore']
@@ -206,4 +211,178 @@ export function adapterFor(profile, driver) {
       throw error
     }
   }})
+}
+
+// Inspect loader metadata without running the image or any of its dependencies.
+function compatible(ok) {
+  if (!ok) throw Error('The native bridge is incompatible.')
+}
+
+function checkMachO(bytes, legacy) {
+  const word = offset => bytes.readUInt32LE(offset)
+  compatible(word(0) === 0xfeedfacf && word(4) === 0x0100000c && word(12) === 6)
+  const frameworks = legacy ? bridgeFrameworks : candidateFrameworks
+  const allowed = new Set(['/usr/lib/libSystem.B.dylib',
+    ...frameworks.map(name => '/System/Library/Frameworks/'+name+'.framework/Versions/A/'+name)])
+  // Only LC_LOAD_DYLIB can name a dependency. LC_ID_DYLIB is the image itself.
+  const metadata = [0x19,0xd,0x80000034,0x80000033,0x80000022,2,0xb,0x1b,0x2a,0x26,0x29,0x1d]
+  const end = 32 + word(20)
+  let offset = 32, mac = false
+  for (let i = 0; i < word(16); i++) {
+    const cmd = word(offset), size = word(offset+4)
+    compatible(size >= 8 && offset+size <= end && end <= bytes.length)
+    if (cmd === 0xc) {
+      const start = offset + word(offset+8), zero = bytes.indexOf(0,start)
+      compatible(start >= offset+24 && zero >= start && zero < offset+size &&
+        allowed.has(bytes.toString('latin1',start,zero)))
+    } else if (cmd === 0x32) {
+      compatible(size >= 24 && word(offset+8) === 1)
+      mac = true
+    } else compatible(metadata.includes(cmd))
+    offset += size
+  }
+  compatible(mac && offset === end)
+}
+
+// Linux x64 glibc. Follow PT_DYNAMIC through the file-backed PT_LOAD mapping,
+// not the optional section headers. Refuse loader search paths and filters.
+function checkElf(bytes) {
+  const half = offset => bytes.readUInt16LE(offset)
+  function quad(offset) {
+    const value = Number(bytes.readBigUInt64LE(offset))
+    compatible(Number.isSafeInteger(value))
+    return value
+  }
+  compatible(bytes.subarray(0,7).equals(Buffer.from([127,69,76,70,2,1,1])) &&
+    [0,3].includes(bytes[7]) && half(16) === 3 && half(18) === 62 && half(54) === 56)
+  const loads = [], needed = []
+  let dynamic, strings, length
+  for (let i = 0; i < half(56); i++) {
+    const pos = quad(32) + i*56, type = bytes.readUInt32LE(pos)
+    if (type !== 1 && type !== 2) continue
+    const segment = {offset:quad(pos+8), address:quad(pos+16), size:quad(pos+32)}
+    compatible(segment.offset + segment.size <= bytes.length)
+    if (type === 1) loads.push(segment)
+    else { compatible(!dynamic); dynamic = segment }
+  }
+  function fileOffset(address, size) {
+    const matches = loads.filter(s => address >= s.address && address+size <= s.address+s.size)
+    compatible(matches.length === 1)
+    return matches[0].offset + (address-matches[0].address)
+  }
+  compatible(dynamic && fileOffset(dynamic.address,dynamic.size) === dynamic.offset)
+  for (let pos = dynamic.offset; ; pos += 16) {
+    compatible(pos+16 <= dynamic.offset+dynamic.size)
+    const tag = quad(pos), value = quad(pos+8)
+    if (!tag) break
+    compatible(![15,29,0x6ffffefb,0x6ffffefc,0x7ffffffd,0x7fffffff].includes(tag))
+    if (tag === 1) needed.push(value)
+    if (tag === 5) { compatible(strings === undefined); strings = value }
+    if (tag === 10) length = value
+  }
+  compatible(needed.length && length)
+  const table = fileOffset(strings,length)
+  for (const index of needed) {
+    const start = table+index, end = bytes.indexOf(0,start)
+    compatible(end >= start && end < table+length &&
+      ['libc.so.6','libm.so.6','libpthread.so.0','libdl.so.2'].includes(bytes.toString('latin1',start,end)))
+  }
+}
+
+const native = join(import.meta.dirname,'../../.native')
+const scratch = process.platform === 'darwin' ? '/private/tmp' : '/tmp'
+
+export function bridgePath(descriptor, stage) {
+  const {legacy} = bridgeRecord(descriptor)
+  if (stage !== undefined && (typeof stage !== 'string' || !/^build\.[A-Za-z0-9]{8}$/.test(stage)))
+    throw Error('Invalid build stage.')
+  return join(native,stage ?? (legacy ? 'legacy' : ''),descriptor.bridge)
+}
+
+function privateDirectory(path) {
+  const dir = fs.lstatSync(path)
+  if (!dir.isDirectory() || dir.uid !== process.getuid() || (dir.mode & 0o077) ||
+      fs.realpathSync(path) !== path) throw Error('Invalid staged bridge.')
+}
+
+function identity(stat) {
+  return [stat.dev,stat.ino,stat.ctimeNs,stat.size].join(':')
+}
+
+function readBridge(path, sealed) {
+  const stat = fs.lstatSync(path,{bigint:true})
+  if (!stat.isFile() || stat.nlink !== 1n || stat.uid !== BigInt(process.getuid()) ||
+      (stat.mode & 0o022n) || (sealed && (stat.mode & 0o7777n) !== 0o400n) ||
+      stat.size > (32n << 20n) || fs.realpathSync(path) !== path) throw Error('Invalid staged bridge.')
+  const fd = fs.openSync(path,fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK)
+  try {
+    const id = identity(stat)
+    compatible(id === identity(fs.fstatSync(fd,{bigint:true})))
+    const bytes = fs.readFileSync(fd)
+    compatible(BigInt(bytes.length) === stat.size && id === identity(fs.fstatSync(fd,{bigint:true})) &&
+      id === identity(fs.lstatSync(path,{bigint:true})))
+    return {bytes,id,digest:checksum(bytes)}
+  } finally { fs.closeSync(fd) }
+}
+
+function checkImage(descriptor, {bytes,digest}) {
+  const {legacy,pin} = bridgeRecord(descriptor)
+  if (pin && digest !== pin) throw Error('Unexpected GB bridge fingerprint.')
+  compatible(bytes.includes(JSON.stringify(descriptor.defaultBuild)+'\0'))
+  if (process.platform === 'darwin') checkMachO(bytes,legacy)
+  else checkElf(bytes)
+}
+
+function copyDirectory(token) {
+  if (!/^[a-f0-9]{32}$/.test(token)) throw Error('Invalid bridge token.')
+  return join(scratch,'tames-core-'+token)
+}
+
+export function stageBridge(descriptor, buildStage) {
+  const source = bridgePath(descriptor,buildStage)
+  privateDirectory(native)
+  if (dirname(source) !== native) privateDirectory(dirname(source))
+  const image = readBridge(source,false)
+  checkImage(descriptor,image)
+  const token = randomBytes(16).toString('hex')
+  const dir = copyDirectory(token), path = join(dir,descriptor.bridge)
+  fs.mkdirSync(dir,{mode:0o700})
+  const owner = fs.lstatSync(dir,{bigint:true})
+  function close() {
+    try {
+      const current = fs.lstatSync(dir,{bigint:true})
+      if (current.dev !== owner.dev || current.ino !== owner.ino) return
+      fs.rmSync(path,{force:true})
+      fs.rmdirSync(dir)
+    } catch { /* Never follow a replacement or throw from a child exit listener. */ }
+  }
+  try {
+    fs.writeFileSync(path,image.bytes,{flag:'wx',mode:0o400})
+    const {id,digest} = readBridge(path,true)
+    compatible(digest === image.digest)
+    const stamp = [token,descriptor.defaultBuildId,id,digest].join(':')
+    return {path,stamp,close}
+  } catch (error) { close(); throw error }
+}
+
+export function checkedBridge(descriptor, stamp) {
+  compatible(typeof stamp === 'string')
+  const token = stamp.split(':',1)[0]
+  const path = join(copyDirectory(token),descriptor.bridge)
+  if (!process.permission) privateDirectory(dirname(path))
+  const image = readBridge(path,true)
+  compatible(stamp === [token,descriptor.defaultBuildId,image.id,image.digest].join(':'))
+  checkImage(descriptor,image)
+  return path
+}
+
+// The process that owns the directory cleans up even on a failed spawn or kill.
+export function spawnWithBridge(descriptor, launch) {
+  const stage = stageBridge(descriptor)
+  try {
+    const child = launch(stage)
+    child.once('exit',stage.close)
+    child.once('error',() => { if (!child.pid) stage.close() })
+    return child
+  } catch (error) { stage.close(); throw error }
 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {copyFileSync, cpSync, mkdirSync, readFileSync, unlinkSync, writeFileSync} from 'node:fs'
+import {chmodSync, copyFileSync, cpSync, mkdirSync, readFileSync, unlinkSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {deflateRawSync} from 'node:zlib'
 import {createRegistry, v2Registry as systems, registry} from '../../src/systems/registry.mjs'
@@ -111,12 +111,21 @@ test('operation policy requires a matching ready build and limits offline and in
 // access or inherited environment, so check their trace before the IPC reply.
 const trace = `
   import {syncBuiltinESMExports} from 'node:module'
-  import {join} from 'node:path'
+  import {basename,dirname,join} from 'node:path'
+  import {lstatSync} from 'node:fs'
   import assert from 'node:assert/strict'
   const ffi = process.getBuiltinModule('node:ffi'), open = ffi.dlopen
   const seen = new Set()
   ffi.dlopen = function(path, symbols) {
     if (path.endsWith('bridge.dylib')) {
+      const stamp = process.permission ? process.argv[2] : process.env.TAMES_CORE_STAMP
+      assert.equal(basename(dirname(path)),'tames-core-'+stamp.split(':')[0])
+      assert.equal(lstatSync(path).mode & 0o777,0o400)
+      if (process.permission) {
+        assert.equal(process.permission.has('fs.read',join(import.meta.dirname,'../../.native',basename(path))),false)
+      } else assert.equal(lstatSync(dirname(path)).mode & 0o777,0o700)
+      if (process.argv0 === 'tames-core-probe')
+        assert.equal(basename(path),${JSON.stringify(bridges)}[process.argv[2]])
       seen.add(path)
       assert.equal(seen.size,1)
     }
@@ -124,11 +133,11 @@ const trace = `
   }
   syncBuiltinESMExports()
   const send = process.send
-  process.send = function(message) {
+  if (send) process.send = function(message) {
     const identity = message?.ticket?.identity ?? (message?.type === 'ready' && message.identity)
     if (identity) {
       const bridge = ${JSON.stringify(bridges)}[identity.system]
-      assert.deepEqual([...seen],[join(import.meta.dirname,'../../.native',bridge)])
+      assert.deepEqual([...seen].map(path => basename(path)),[bridge])
     }
     return send.apply(this,arguments)
   }
@@ -143,8 +152,8 @@ async function install(t) {
   for (const name of new Set(['legacy-owner','audio.dylib',...enabled.map(id => bridges[id])])) add(name)
   cpSync(join(project,'src'),join(root,'src'),{recursive:true})
   writeFileSync(join(root,'src/systems/trace.mjs'),trace)
-  for (const entry of ['runner-entry','trial']) {
-    const file = join(root,'src/runtime',entry+'.mjs')
+  for (const entry of ['runtime/runner-entry','runtime/trial','app/probe']) {
+    const file = join(root,'src',entry+'.mjs')
     writeFileSync(file,"import '../systems/trace.mjs'\n" + readFileSync(file,'utf8'))
   }
   const load = file => import(join(root,'src',file+'.mjs'))
@@ -226,6 +235,37 @@ test('doctor and launch probes isolate bridge failures and leave offline menu so
     assert.equal(await audio.ready,true)
     assert.ok(audio.play('move'))
   } finally { await audio.close() }
+})
+
+test('install checks reject a different build, architecture, dependency, mode and optional pin before spawn',async t => {
+  const f = await install(t)
+  const {stageBridge} = await f.load('systems/adapter')
+  const {v2Registry} = await f.load('systems/registry')
+  const path = join(f.root,'.native',bridges.gba)
+  const bytes = readFileSync(path)
+  const gba = v2Registry.resolve('gba')
+  const dependency = process.platform === 'darwin' ? '/usr/lib/libSystem.B.dylib' : 'libc.so.6'
+  for (const offset of [bytes.indexOf(gba.defaultBuild.revision),bytes.indexOf(dependency),
+    process.platform === 'darwin' ? 4 : 18]) {
+    assert.ok(offset >= 0)
+    const changed = Buffer.from(bytes)
+    changed[offset] ^= 1
+    writeFileSync(path,changed)
+    assert.throws(() => stageBridge(gba),/incompatible/)
+  }
+  writeFileSync(path,bytes)
+  chmodSync(path,0o666)
+  assert.throws(() => stageBridge(gba),/Invalid staged/)
+  assert.throws(() => stageBridge(systems.resolve('gba')),/Unsupported native/)
+  if (v2Registry.has('gb')) {
+    const file = join(f.root,'.native',bridges.gb)
+    const changed = readFileSync(file)
+    changed[changed.length-1] ^= 1
+    writeFileSync(file,changed)
+    assert.throws(() => stageBridge(v2Registry.resolve('gb')),/GB bridge fingerprint/)
+    const {inspectBuild} = await f.load('app/probe')
+    assert.equal((await inspectBuild({system:'gb'})).status,'incompatible')
+  }
 })
 
 async function changes(runner, actions = ['save','load','undo','reset','restore']) {

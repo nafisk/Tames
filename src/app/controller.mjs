@@ -1,7 +1,8 @@
 import {fork} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
 import {checkBoundary, checkGame, checkRunnerFields} from '../contracts/records.mjs'
-import {v2Registry} from '../systems/registry.mjs'
+import {spawnWithBridge} from '../systems/adapter.mjs'
+import {registry, v2Registry} from '../systems/registry.mjs'
 
 const monotonic = () => Number(process.hrtime.bigint()) / 1e6
 
@@ -44,10 +45,15 @@ async function connect(systems, spawn, {purpose = 'play', scripted = false, onSa
   const session = randomUUID(), branch = randomUUID()
   const origin = scripted ? 0 : monotonic()
   const now = () => monotonic() - origin
-  const child = spawn(['runner', session, branch], {
+  const launch = stage => spawn(['runner', session, branch], {
+    env:{...process.env,TAMES_CORE_STAMP:stage?.stamp},
     execArgv: ['--experimental-ffi'], stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
     serialization: 'advanced'
   })
+  // Re-resolve fixture registrations too. Never take a factory or filename from a caller.
+  const local = registry.has(system) && registry.acceptsBuild(system,identity.buildId) ? registry : v2Registry
+  const child = systems.resolve(system).bridge === null ? launch()
+    : spawnWithBridge(local.verifyBoundary(identity).descriptor,launch)
   const pending = new Map()
   let sequence = 0, last = 0, closing = false, shutdown
   // An IPC-only fork may exit without emitting close after both ends
