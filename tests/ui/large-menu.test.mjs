@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import {rgbToHex} from '@opentui/core'
 import {createTestRenderer} from '@opentui/core/testing'
 import {xboxMenu} from '../../src/ui/menu.mjs'
 import {homeMenu, homeShortcuts} from '../../src/ui/screens/home.mjs'
@@ -174,6 +175,42 @@ test('Blocks Home keeps readable shortcuts and adapts the wordmark to the grid',
     previous = width
     assert.match(page.plain[y + height + 1], /Games for your Terminal/)
     assert.ok(page.lines[page.selectedRow].some(run => run.tone === 'pill'))
+  }
+})
+
+test('Blocks Home paints multirow letters and moves the filled selection with focus', async t => {
+  const pane = {columns:252, rows:63, protocol:'blocks'}
+  const view = await createTestRenderer({width:pane.columns, height:pane.rows})
+  t.after(() => view.dispose())
+  const art = illustrations(view.renderer)
+  const home = homeMenu({art:true}, homeShortcuts)
+  for (const menuSize of ['standard','large','auto']) {
+    const model = {...home.model, menuSize}
+    if (menuSize === 'large') xboxMenu(home, model)
+    const page = layout(model, pane)
+    assert.ok(await art.place(page, pane))
+    await view.renderOnce()
+    art.finish(true)
+    const lines = view.captureSpans().lines
+    assert.equal(page.selectedRow, page.first + model.selected * page.stride)
+    const left = (pane.columns - 104) / 2
+    for (const [i, item] of model.items.entries()) {
+      const row = page.first + i * page.stride
+      const active = row === page.selectedRow
+      assert.ok(page.plain[row].includes((active ? '▸ ' : '') + item.label))
+      const paper = (active ? palette.pillBg : palette.base).toLowerCase()
+      const ink = (active ? palette.pillInk : palette.title).toLowerCase()
+      // Decode each half cell and read the first letter and caret independently.
+      const pixels = lines.slice(row - 3, row + 4).flatMap(({spans}) => [0,1].map(half =>
+        spans.flatMap(({text,fg,bg}) => Array.from(text, ch => rgbToHex(ch === '▀' && !half ? fg : bg)))
+          .slice(left,left + 104)))
+      assert.ok(pixels.slice(0,13).every(line => line[0] === paper && line.at(-1) === paper))
+      const strokes = (x, width) => pixels.slice(3,10).map(line =>
+        line.slice(x,x + width).reduce((bits, color) => bits * 2 + Number(color === ink), 0))
+      assert.deepEqual(strokes(14,5), item.id === 'quit' ? [14,17,17,17,21,18,13] : [15,16,16,14,1,1,30])
+      assert.deepEqual(strokes(5,4), active ? [0,8,12,14,12,8,0] : [0,0,0,0,0,0,0])
+    }
+    hit(home, 'down')
   }
 })
 
@@ -646,8 +683,8 @@ test('global Menu size scales Compact, Standard and Large across screens, resize
   assert.equal(anim.animating, false)
   anim.close()
 
-  // Text-only roomy pane adapts row spacing; oversized consequence steps down scale cleanly.
-  for (const [model, expectedLarge] of [[home.model, 3], [pause.model, 2], [library, 2], [settings, 2]]) {
+  // Blocks Home paints full buttons while other screens adapt row spacing.
+  for (const [model, expectedLarge] of [[home.model, 7], [pause.model, 2], [library, 2], [settings, 2]]) {
     assert.equal(menuPage({...model, menuSize:'compact'}, textRoomy).stride, 1)
     assert.equal(menuPage({...model, menuSize:'large'}, textRoomy).stride, expectedLarge)
   }

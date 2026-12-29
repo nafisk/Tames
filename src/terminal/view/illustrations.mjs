@@ -126,10 +126,10 @@ export function illustrations(renderer) {
     const palette = page.palette ?? defaultPalette
     const art = Object.entries(page.art ?? {})
     const blocks = pane.protocol === 'blocks'
-    if (blocks && (page.labels || page.lettering)) return false
+    if (blocks && page.labels) return false
     const budget = blocks ? null : imageBudget(pane)
     if (!blocks && (art.length || page.labels) && (!budget || budget.available <= 0)) return false
-    const needsArt = page.labels || art.some(([id, area]) => (area.image ?? id) !== 'frame')
+    const needsArt = page.labels || page.lettering || art.some(([id, area]) => (area.image ?? id) !== 'frame')
     const catalog = needsArt ? await import('../../ui/home-art.mjs') : null
     // OpenTUI clears cells under Kitty and Sixel images to the terminal default.
     // Only leave holes when that color is known to match. Never probe during a paint.
@@ -188,17 +188,25 @@ export function illustrations(renderer) {
       entries.push({image, size, bounds, smooth, content, crop, transparent:area.transparent})
     }
 
-    // Either all Home rows use the same type treatment or fail before placement
-    // so the view can retry a smaller size before falling back to native text.
+    // Keep Home choices together. Blocks already has native rows underneath,
+    // while Kitty can retry a smaller size before falling back to text.
     if (page.lettering) {
       const labels = []
-      for (const {row, footer, ...bounds} of page.lettering) {
-        const size = {width:Math.round(bounds.width * pane.pixels.width / pane.columns),
-          height:Math.round(bounds.height * pane.pixels.height / pane.rows)}
-        bytes += imageBytes(protocol, size.width, size.height)
-        if (bytes > budget.available) return false
-        const image = catalog.homeLine(page.lines[row], size, footer, palette)
-        if (!image) return false
+      for (const {row, footer, subtitle, ...bounds} of page.lettering) {
+        const size = blocks ? {width:bounds.width, height:bounds.height * 2, blocks}
+          : {width:Math.round(bounds.width * pane.pixels.width / pane.columns),
+            height:Math.round(bounds.height * pane.pixels.height / pane.rows)}
+        if (!blocks) {
+          bytes += imageBytes(protocol, size.width, size.height)
+          if (bytes > budget.available) return false
+        }
+        const image = catalog.homeLine(page.lines[row], size, footer || subtitle, palette)
+        if (!image) {
+          if (!blocks) return false
+          if (footer || subtitle) continue
+          labels.length = 0
+          break
+        }
         labels.push({image, size, bounds, content:JSON.stringify([image.id, size, protocol])})
       }
       entries.push(...labels)
