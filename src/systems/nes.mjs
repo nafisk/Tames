@@ -18,10 +18,22 @@ const mode = {width:256, height:240, aspect:128 / 105, fps:1008307711 / 16777215
 // FCEUmm serializes volatile CHR RAM with its own record header.
 const chrRomState = 25272, chrRamState = 33472
 
+// Diagnostic only. Require an unambiguous iNES header and its exact payload,
+// including any trainer, even for cartridges outside the playable size range.
+function unsupportedMapper(header, size) {
+  if (header.length < 16 || header.readUInt32BE(0) !== 0x4e45531a || !header[4] ||
+      (header[7] & 12) || header.subarray(12,16).some(Boolean)) return
+  const trainer = header[6] & 4 ? 512 : 0
+  if (size !== 16 + trainer + header[4]*16384 + header[5]*8192) return
+  const mapper = (header[7] & 0xf0) | (header[6] >> 4)
+  if (mapper) return 'Unsupported NES mapper '+mapper+'. Choose a plain NTSC iNES game with mapper 0.'
+}
+
 export const nes = systemProfile({
   id:'nes', name:'Nintendo Entertainment System', extension:'.nes', firmware:'none', bindings, speeds:[1, 4],
   ...mode, modes:[mode], minBytes:16 + 16384, maxBytes:16 + 32768 + 8192,
   probe: (path, options) => readCartridge(path, nes, '16400 through 40976 bytes', options),
+  explainHeader:unsupportedMapper,
   validate(rom) {
     const prg = rom[4], chr = rom[5]
     // Only the mirroring bit may vary. No battery, trainer, four-screen,

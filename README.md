@@ -29,18 +29,18 @@ When `tames doctor` reports **GBA build ready**, you can play offline. Try [Ghos
 
 🎮 Run `tames` and open the library for your handheld. Your library starts empty. You can also [try the built-in demo](#try-it-without-a-game-file) without a game file.
 
-1. Press <kbd>A</kbd> and drag a local file into the terminal. Use `.gba` for Game Boy Advance, `.gbc` for Game Boy Color or `.gb` for Game Boy. ZIP files containing a matching game work too. You can also paste a path or a local `file://` link.
-2. Press <kbd>Enter</kbd> to preview the game. If the ZIP contains several games, choose one.
-3. Press <kbd>Enter</kbd> to add a copy. When the game appears in your library, press <kbd>Enter</kbd> to play.
+1. Press <kbd>A</kbd> to open **Add game**. Paste a game path or drag a file into the terminal. The screen lists the formats for your console. Local `file://` links work too.
+2. Press <kbd>Enter</kbd> to check the file. If a ZIP contains several matching games, choose one.
+3. Review the game and console. Press <kbd>Enter</kbd> to add a copy or <kbd>Esc</kbd> to edit the path. Choose **Show game** if it’s already in your library.
 
 Use a game you have permission to play. Tames leaves your original file in place. No BIOS is required.
 
 <details>
 <summary>Find a file or import a folder</summary>
 
-In Finder, select the file and press <kbd>Option</kbd> + <kbd>Command</kbd> + <kbd>C</kbd> to copy its path.
+In Finder, select the file and press <kbd>Option</kbd> + <kbd>Command</kbd> + <kbd>C</kbd> to copy its path. On a controller, press **Y** to enter a path.
 
-**Add game** opens Downloads or the last folder you imported from on this console. Press <kbd>Enter</kbd> to review the highlighted game, then <kbd>Enter</kbd> again to add it. Use <kbd>P</kbd> for Places. Paste a path anywhere in the picker or press <kbd>/</kbd> to type one. Press <kbd>Tab</kbd> to complete a path or type `cd ~/Games` to change folders. Press <kbd>I</kbd> to review a highlighted folder before importing. On a file or `../`, this previews the current folder instead.
+Open **Actions** with <kbd>Tab</kbd> or **X**. **Find games** lists files in Downloads or the last folder you imported from on this console during this session. For a file in a subfolder, enter its path. To import several games, choose **Review folder**, highlight a folder and press <kbd>I</kbd> or use **X** and **Review folder**. Check the list before confirming.
 
 In the library, press <kbd>/</kbd> to search, <kbd>S</kbd> to sort or <kbd>Right</kbd> to see a game's saves. Press <kbd>R</kbd> and confirm to remove the library copy. Add the same game again to reconnect its saves.
 

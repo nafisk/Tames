@@ -99,7 +99,9 @@ def check(home,name):
             p.paste('Same edition')
         p.expect(*('Same edition · gba:'+original[home/f'Title {i}.gba'][:8] for i in (7,8)))
         p.step('esc','Search',gone='Clear search')
-        p.step('a','Places','▸ Downloads',gone='Title 0.gba')
+        p.step('a','Enter Check','Tab Actions',gone='Title 0.gba')
+        p.step('\t','Find games','Review folder')
+        p.choose('Review folder','Places','▸ Downloads')
         p.step('/','Tab Complete','|Path')
         p.paste('cd ~/Add here')
         p.step('enter','~/Add here','First arrival.gba',gone='Unsupported.gb')
@@ -142,10 +144,13 @@ def first_game(home):
     game.write_bytes(rom)
     with Player(env, ['library'], graphics=False) as p:
         p.expect('▸ + Add game')
-        p.step('enter', 'Add to Game Boy Advance', '▸ Brook.gba', 'P Places')
+        p.step('enter', 'Add to Game Boy Advance', 'Enter Check', gone='Brook.gba')
+        p.step('\t', '▸ Find games · Downloads')
+        p.step('enter', '▸ Brook.gba', 'Enter Check')
         p.step('enter', 'Brook.gba', 'Enter Add game', 'Esc Back')
         p.step('enter', 'Game added', '▸ Brook Play')
-        p.step('a', '▸ Brook.gba')
+        p.step('a', 'Enter Check', gone='Brook.gba')
+        p.paste('~/Downloads/Brook.gba')
         p.step('enter', 'Already in your library', 'Show game')
         p.step('enter', '▸ Brook Play')
         p.step('esc', 'Select console')
@@ -153,7 +158,7 @@ def first_game(home):
         p.quit_home()
     copies = list((home / 'data' / 'roms' / 'gba').glob('*.gba'))
     assert len(copies) == 1 and copies[0].read_bytes() == game.read_bytes() == rom
-    print('Installed · Three Enter presses add a game, Show game reuses it', flush=True)
+    print('Installed · Find games adds one file, Show game reuses it', flush=True)
 
 
 def picker(home,systems):
@@ -200,7 +205,18 @@ def picker(home,systems):
         p.expect('▸ + Add game')
         unchanged()
         p.key('enter')
-        p.expect('~/Downloads', 'P Places', '▸ Parent.gba')
+        p.expect('Paste a game path or drag a file here','Enter Check',gone='Parent.gba')
+        p.paste('~/Downloads')
+        p.step('enter','Choose one regular game file','~/Downloads|',gone='Parent.gba')
+        p.paste('"~/Downloads/Game Boy/First.gba"')
+        p.step('enter','First.gba','Enter Add game','Esc Back')
+        unchanged()
+        p.step('esc','First.gba"|','Enter Check')
+        p.step('\t','▸ Find games · Downloads','Review folder')
+        p.step('enter','▸ Parent.gba',gone='Game Boy/')
+        p.step('esc','Enter Check','First.gba"|')
+        p.step('\t','Review folder')
+        p.choose('Review folder','~/Downloads','P Places','▸ Parent.gba')
         p.step('p','Places','▸ Downloads','Launch folder')
         p.step('enter','~/Downloads','▸ Parent.gba','Game Boy/')
         p.step('down','▸ Game Boy/')
@@ -295,10 +311,10 @@ def picker(home,systems):
         with launch(env,name,'library') as p:
             if name=='tames':
                 p.expect('+ Add game')
-                p.step('enter','P Places',gone='Incoming/')
+                p.step('enter','Enter Check',gone='Incoming/')
                 p.step('esc','+ Add game')
                 unchanged()
-                p.step('enter','P Places',gone='Incoming/')
+                p.step('enter','Enter Check',gone='Incoming/')
                 p.send(b'\x1b[200~~/Games/Bundle.zip\x1b[201~')
                 p.expect('Bundle.zip|')
                 p.step('enter','First.gba')
@@ -365,7 +381,7 @@ def picker(home,systems):
         p.step('enter','+ Add game')
         assert not copy.exists() and saved.read_bytes()==before
         assert json.loads((base/'library.json').read_bytes())['record']['target'] is None
-        p.step('enter','P Places',gone='Incoming/')
+        p.step('enter','Enter Check',gone='Incoming/')
         p.send(b'\x1b[200~~/../Games/sub/plain.gba\x1b[201~')
         p.expect('plain.gba|')
         p.step('enter','plain.gba','Enter Add game','Esc Back')
