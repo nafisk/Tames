@@ -281,6 +281,10 @@ export function readBackup(folder) {
 function exportCopy(lock, destination, kind, ref, {manifest, payloads}, recheck) {
   checkGame(manifest.game, ownedGame(lock))
   validatePosition(manifest, payloads)
+  return publishBackup(lock, destination, kind, ref, manifest, payloads, recheck)
+}
+
+function publishBackup(lock, destination, kind, ref, manifest, payloads, recheck) {
   const header = headerFor(kind, ref, manifest)
   if (kind === 'cartridge' && !canTravel(manifest))
     return {status: 'unavailable', ...header, actions: ['checkpoint', 'cancel'],
@@ -304,6 +308,48 @@ function exportCopy(lock, destination, kind, ref, {manifest, payloads}, recheck)
   }
   const path = publishCopy(destination, rootOf(lock), write, verify)
   return {status: 'copied', source: ref.id, destination: path, ...header}
+}
+
+// Only the active cartridge can be proved without a ROM or a complete
+// checkpoint. Never use this evidence for a restore or a save change.
+export function cartridgeExportV2(lock, positions, systems) {
+  let offered
+  function checked() {
+    const {current,previous,writable} = classifyIndexesV2(lock)
+    const index = current.index
+    if (!writable || !index.automatic.ref) throw Error('Inspect both save indexes.')
+    const {ref,fingerprint} = index.automatic
+    const {manifest,battery} = cartridgeEvidence(lock,ref)
+    positions.route(index,manifest,fingerprint)
+    const bytes = decodePart(battery,manifest,'battery')
+    if (!canTravel(manifest) || exists(join(lock.dir,'generations',ref.id,filenames.clock)) ||
+        !systems.authorize(index.game.system,'export-cartridge',{verified:true}).allowed)
+      throw Error('Cartridge export unavailable.')
+    const tag = [checksum(current.bytes),previous.bytes && checksum(previous.bytes),positions.destination].join(':')
+    const choice = {...headerFor('cartridge',ref,manifest),tag,canTravel:true,exportOnly:true}
+    return {choice,manifest,bytes}
+  }
+  function inspect() {
+    offered = undefined
+    try {
+      offered = checked().choice
+      return structuredClone(offered)
+    } catch { lock.assertHeld(); return null }
+  }
+  function exportSave({choice,destination,kind,confirmed}) {
+    const shown = offered
+    if (confirmed !== 'export' || kind !== 'cartridge' || !shown || !isDeepStrictEqual(choice,shown))
+      throw Error('Confirm cartridge export first.')
+    function recheck() {
+      const data = checked()
+      if (!isDeepStrictEqual(data.choice,shown)) throw Error('Review the changed position.')
+      return data
+    }
+    const {manifest,bytes} = recheck()
+    const copy = publishBackup(lock,destination,kind,shown.ref,manifest,{battery:bytes},recheck)
+    return {...copy,bytes:bytes.length}
+  }
+  return {inspect,exportSave}
 }
 
 // The candidate owner holds the game lease for selection, the disposable

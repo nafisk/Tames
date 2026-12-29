@@ -24,7 +24,7 @@ import {beginMigration,verifyBarrier,checkLegacyInputs,legacyInputs} from '../da
 import {classifyIndexes} from '../data/storage/index.mjs'
 import {positionReader} from '../data/storage/read.mjs'
 import {historyRecoveryV2, recoveryFailure, recoveryOptions, restoreEarlier} from '../data/storage/recovery.mjs'
-import {backupGame,prepareAdoption} from '../data/storage/portable.mjs'
+import {backupGame,cartridgeExportV2,prepareAdoption} from '../data/storage/portable.mjs'
 import {boundaryIdentity, checkBoundary, checkGame, fingerprintId} from '../contracts/records.mjs'
 import {pathField} from '../ui/decision.mjs'
 import {candidateRecoveryMenu,slotRecoveryMenu} from '../ui/screens/recovery.mjs'
@@ -143,7 +143,7 @@ export async function candidateRecovery({root, entry, systems, run, present, bac
     const allowed = (operation, proof = evidence) => {
       if (!systems.authorize(game.system,operation,proof).allowed) throw Error('Recovery action unavailable.')
     }
-    const positions = report ? undefined : reader()
+    const positions = !inspectOnly && systems.has(game.system) ? reader() : undefined
     const trial = trialService(run,undefined,undefined,systems)
     const owner = report ? {inspect:() => ({report, choices:[], pending:false})} : historyRecoveryV2(lock, {
       positions, aspect:profile.aspect, readRom, trial,
@@ -162,7 +162,11 @@ export async function candidateRecovery({root, entry, systems, run, present, bac
       allowed('backup',{newDestination:true})
       return backupGame(lock,destination)
     }
-    if (!report) {
+    if (positions && ['setup','missing-game','wrong-game'].includes(report?.reason)) {
+      const cartridge = cartridgeExportV2(lock,positions,systems)
+      owner.inspect = () => ({report,choices:[],pending:false,portable:cartridge.inspect()})
+      owner.exportSave = cartridge.exportSave
+    } else if (!report) {
       const {restore,prepare,adopt,exportSave} = owner
       owner.restore = request => { allowed('recover'); return restore(request) }
       owner.prepare = request => { allowed(request.choice?.orphan ? 'adopt' : 'import'); return prepare(request) }

@@ -1,5 +1,9 @@
-import {trialService} from '../../../src/data/storage/trial.mjs'
-import {runTrial} from '../../../src/app/controller.mjs'
+import {trialService, upgradeAutomatic} from '../../../src/data/storage/trial.mjs'
+import {runPlayerTrial, runTrial} from '../../../src/app/controller.mjs'
+import {restoreTrial} from '../../../src/runtime/trial.mjs'
+import {createRegistry, v2Registry} from '../../../src/systems/registry.mjs'
+import {openCandidateAdapter} from '../../../src/systems/mgba/load.mjs'
+import {memoryPaint} from '../../fixtures/presentation.mjs'
 import assert from 'node:assert/strict'
 import {libraryPages} from '../../../src/app/library.mjs'
 import {test} from 'node:test'
@@ -193,6 +197,45 @@ test('the final bridge refuses an unknown build and missing clock evidence befor
   }
   restoreCheckpoint(core,game,build,screen)
   assert.equal(core.gba_restore.mock.callCount(),1)
+})
+
+test('one upgrade ticket must restore the destination serialization before changing the active save',async t => {
+  const f = await createV1(t,2)
+  const rom = fs.readFileSync(f.path)
+  await reopen({...f,game:id(f)},async ({lock,current,saved}) => {
+    const upgrade = (run,present = assert.fail) => upgradeAutomatic(lock,{systems:v2Registry,rom,run,present})
+    const {profile,factory,bridge,defaultBuild} = v2Registry.resolve('gba')
+    const systems = createRegistry([{profile,factory,bridge,builds:[{...defaultBuild,options:'f'.repeat(64)}]}])
+    await assert.rejects(upgradeAutomatic(lock,{systems,rom,run:assert.fail,present:assert.fail}),
+      {code:'EINCOMPATIBLE'})
+    assert.deepEqual(ownedIndexesV2(lock).current,current)
+
+    const builds = []
+    await assert.rejects(upgrade(({ticket,input}) => {
+      const player = openCandidateAdapter(ticket.identity,rom)
+      return restoreTrial({...player,restore(snapshot) {
+        builds.push(snapshot.build.abi)
+        if (builds.length === 2) throw Error('Destination rejected.')
+        return player.restore(snapshot)
+      }},ticket,input)
+    }),/Destination rejected/)
+    assert.deepEqual(builds,[3,4])
+    assert.deepEqual(ownedIndexesV2(lock).current,current)
+    const calls = []
+    const result = await upgrade(request => {
+      calls.push(request.ticket.kind)
+      return runPlayerTrial(request)
+    },picture => {
+      const pending = {...picture,action:'frame',kind:'first',epoch:1,paneRevision:1,geometry:1,sequence:1,ticket:1}
+      return {pending,receipt:memoryPaint(pending)}
+    })
+    assert.deepEqual(calls,['upgrade'])
+    assert.equal(result.outcome,'committed')
+    const after = ownedIndexesV2(lock).current
+    assert.deepEqual(after.fallback,current.automatic)
+    assert.equal(after.automatic.fingerprint,v2Registry.resolve('gba').defaultBuildId)
+    assert.deepEqual(readGeneration(lock,saved.ref).payloads,saved.payloads)
+  })
 })
 
 test('finish registration after conversion, stop after A, retry A and B twice and preserve a hide', async t => {
