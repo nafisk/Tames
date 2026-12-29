@@ -7,7 +7,8 @@ import {checkPrivateDirectory} from '../files.mjs'
 import {sessionParts} from '../session.mjs'
 import {checkGame, filenames, fingerprintId, modeMetadata} from '../../contracts/records.mjs'
 import {gameKey} from './catalog-records.mjs'
-import {rowAction} from './query.mjs'
+import {readManagedCopy} from './managed.mjs'
+import {readLinkedGame, rowAction} from './query.mjs'
 
 const exists = path => fs.lstatSync(path,{throwIfNoEntry:false}) !== undefined
 const flatSave = (root, game) => game.system === 'gba' && ['.json', '.srm'].some(ext => exists(join(root, game.digest + ext)))
@@ -133,12 +134,16 @@ export function libraryPreviewV2(inspectIndexes, positions, options = {}) {
     if (!available || !registry.has(row.game.system)) return {action:'Unavailable'}
     if (busy) return {action:'Busy'}
     const profile = registry.profile(row.game.system)
-    let before, file
+    let before, rom
     try {
       if (!row.path || (row.key && row.key !== gameKey(row.game))) return {action:'Locate'}
       before = fs.lstatSync(row.path, {bigint:true})
-      file = profile.probe(row.path, {noFollow:true})
-      checkGame(file.identity, row.game)
+      if (row.managedCopy) rom = readManagedCopy(root,row,registry)
+      else {
+        const file = readLinkedGame(row.path,row.game.system,registry)
+        checkGame(file.identity, row.game)
+        rom = file.rom
+      }
     } catch { return {action:'Locate'} }
 
     let result
@@ -147,7 +152,7 @@ export function libraryPreviewV2(inspectIndexes, positions, options = {}) {
       if (tag !== undefined && tag !== current.tag) return {action:'Recover'}
       if (current.index && !current.index.migration && (row.legacy || flatSave(root, row.game)))
         return {action:'Recover'}
-      result = current.index ? saved(current, row, file.rom, profile) :
+      result = current.index ? saved(current, row, rom, profile) :
         {action:current.reason === 'new' ? 'Play' : 'Recover'}
       if (tagFor(root, row) !== current.tag) return {action:'Recover'}
     } catch { return {action:'Recover'} }

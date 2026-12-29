@@ -269,7 +269,7 @@ test('Locate accepts only the selected game and leaves a damaged private copy in
   assert.deepEqual(row(),{...first,path,managedCopy:null,importId:null})
   assert.equal(fs.readFileSync(first.path,'utf8'),'changed')
   await assert.rejects(link(),stale)
-  await withCatalogWriter(dir,lease => removeGameV2(lease,row()))
+  await withCatalogWriter(dir,lease => removeGameV2(lease,row(),{confirmed:true}))
   assert.deepEqual(fs.readFileSync(path),rom)
 })
 
@@ -313,7 +313,7 @@ test('removal holds the game through the durable hide and keeps a file swapped d
     }
     return count
   })
-  const result = await withCatalogWriter(dir,owner => removeGameV2(owner,row))
+  const result = await withCatalogWriter(dir,owner => removeGameV2(owner,row,{confirmed:true}))
   hook.mock.restore()
   assert.ok(swapped)
   assert.deepEqual(result,{removed:true,deletedCopy:false,retainedCopy:true})
@@ -341,7 +341,7 @@ test('re-add reports restored progress only after reading the saved position and
   const session = join(dir,'games',key)
   const [id] = fs.readdirSync(join(session,'generations'))
   const saves = snapshot(session)
-  const remove = () => withCatalogWriter(dir,lease => removeGameV2(lease,row()))
+  const remove = () => withCatalogWriter(dir,lease => removeGameV2(lease,row(),{confirmed:true}))
   for (const file of ['manifest.json',...Object.values(filenames)]) {
     assert.equal((await remove()).deletedCopy,true)
     const part = join(session,'generations',id,file)
@@ -359,7 +359,7 @@ test('re-add reports restored progress only after reading the saved position and
   assert.equal(result.restored,true)
   assert.equal(result.selected,key)
   assert.equal(peekCatalogV2(dir).target,null)
-  await assert.rejects(withCatalogWriter(dir,lease => removeGameV2(lease,old)),stale)
+  await assert.rejects(withCatalogWriter(dir,lease => removeGameV2(lease,old,{confirmed:true})),stale)
   assert.equal(row().hidden,false)
   assert.deepEqual(snapshot(session),saves)
   assert.deepEqual(fs.readFileSync(path),rom)

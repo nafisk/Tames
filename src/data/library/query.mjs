@@ -1,4 +1,5 @@
 import {basename, extname} from 'node:path'
+import {readCartridge} from '../../systems/identity.mjs'
 import {consoleSorts} from './catalog-records.mjs'
 import {hasSystem, profileFor, v2Registry as defaultRegistry} from '../../systems/registry.mjs'
 import {priorEntries, checkedPriorEntry, retiredTitle} from '../upgrade/starters.mjs'
@@ -32,7 +33,7 @@ function visible(catalog, {root, registry = defaultRegistry} = {}) {
     const id = game.system + ':' + game.digest.slice(0, length)
     const name = row.title ?? (row.path ? basename(row.path, extname(row.path)) : 'Saved game ' + id)
     const label = name.replace(/[\p{Cc}\p{Bidi_Control}]/gu, '').trim() || id
-    const managed = !!root && (catalog.version !== 1 || !retiredTitle(game)) && isManagedCopy(root, game, row.path)
+    const managed = !!root && (catalog.version !== 1 || !retiredTitle(game)) && isManagedCopy(root, game, row.path, {registry})
     return {...row, key: gameKey(game), label, id, managed}
   })
 }
@@ -184,6 +185,14 @@ export async function rememberLastPlayableSystem(root, system, {registry = defau
     if (data.lastPlayableSystem === system) return false
     data.lastPlayableSystem = system
   }, {registry})
+}
+
+// Resolve the saved system first. A shared suffix never changes the selected board.
+export function readLinkedGame(path, system, registry) {
+  const profile = registry.profile(system)
+  const extension = extname(path).toLowerCase()
+  if (!registry.candidates(extension).includes(profile) || path.split('/').includes('..')) return null
+  return readCartridge(path,{...profile,extension},'the registered size range',{noFollow:true})
 }
 
 // Used on deliberate selection, never from the browse loop.

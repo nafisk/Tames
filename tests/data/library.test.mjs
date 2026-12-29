@@ -476,7 +476,7 @@ async function removalFixture(t) {
   const rows = [{label:'A.gba',token:await inspectSelection(original)}]
   assert.equal((await previewImports(dir,rows).confirm()).status,'added')
   const catalog = () => peekCatalogV2(dir)
-  const remove = row => withCatalogWriter(dir,lease => removeGameV2(lease,row))
+  const remove = row => withCatalogWriter(dir,lease => removeGameV2(lease,row,{confirmed:true}))
   return {dir,catalog,original,remove}
 }
 

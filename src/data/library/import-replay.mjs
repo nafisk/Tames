@@ -1,7 +1,6 @@
 import fs from 'node:fs'
 import {dirname, resolve} from 'node:path'
 import {isDeepStrictEqual as equal} from 'node:util'
-import {v2Registry} from '../../systems/registry.mjs'
 import {hashPrivateFile, syncDirectory} from '../files.mjs'
 import {lockGuard} from '../lock.mjs'
 import {gameKey, peekCatalogV2, recoverImportCatalog} from './catalog.mjs'
@@ -19,8 +18,8 @@ export function reconcileImport(lease, lock, saved, heldCatalog, expected) {
   if (expected) requireEvidence(journal)
   if (!journal) return
   const {record:intent} = journal
-  const {key, game, operation, path, stage, existed, identity, phase, prior, revision} = intent
-  const limit = v2Registry.profile(game.system).maxBytes
+  const {key, operation, path, stage, existed, identity, phase, prior, revision} = intent
+  const limit = journal.profile.maxBytes
   const row = data => data.entries.find(entry => gameKey(entry.game) === key) ?? null
   const guard = heldCatalog ?? lockGuard(lease,'catalog',true)
 
@@ -50,7 +49,7 @@ export function reconcileImport(lease, lock, saved, heldCatalog, expected) {
       !(original.mode & 0o077n) && String(original.dev) === identity.device && String(original.ino) === identity.inode)
     if (phase === 'ready') verify(file)
     else requireEvidence(phase === 'writing' && file === stage)
-    requireEvidence(equal(peekCatalogV2(lease.dir),data))
+    requireEvidence(equal(peekCatalogV2(lease.dir,{registry:lease.registry}),data))
     current()
     const now = stat(file)
     requireEvidence(now && now.dev === original.dev && now.ino === original.ino && now.ctimeNs === original.ctimeNs)
@@ -80,7 +79,7 @@ export function reconcileImport(lease, lock, saved, heldCatalog, expected) {
     // attempt already removed the file or published both mirrors.
     syncDirectory(dirname(path))
     syncDirectory(lease.dir)
-    requireEvidence(equal(peekCatalogV2(lease.dir),data))
+    requireEvidence(equal(peekCatalogV2(lease.dir,{registry:lease.registry}),data))
     if (entry?.importId === operation) committed(data)
     current()
     journal.retire()

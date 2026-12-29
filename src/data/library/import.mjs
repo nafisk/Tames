@@ -1,11 +1,12 @@
 import fs from 'node:fs'
 import {homedir} from 'node:os'
 import {extname, isAbsolute, join, resolve} from 'node:path'
-import {profileForExtension} from '../../systems/registry.mjs'
+import {lockGuard} from '../lock.mjs'
+import {profileForExtension, v2Registry} from '../../systems/registry.mjs'
 import {home} from '../root.mjs'
 import {additionTime, gameKey, libraryEntry, peekCatalog, peekCatalogV2, previewCatalogV2, updateCatalog} from './catalog.mjs'
 import {libraryEntryV2, nextOrdinal} from './catalog-records.mjs'
-import {copyManagedRom, displayNameForPath, isManagedCopy, managedRomPath, stageManagedImport} from './managed.mjs'
+import {copyManagedRom, displayNameForPath, isManagedCopy, managedRomPath, readManagedCopy, stageManagedImport} from './managed.mjs'
 import {cancelSelection, confirmSelection} from './selection.mjs'
 import {sourceGuard} from './source.mjs'
 
@@ -172,21 +173,25 @@ export function previewSelection(readPreview, path, input = path, root = home, {
   return preview(root, input, folder, classify(files, catalog, root, options), options)
 }
 
-function describeImport(root, row, known, seen) {
+function describeImport(root, row, known, seen, registry) {
   const {token} = row
   if (!token) return {...row, status:row.code === 'EUNSUPPORTED' ? 'unsupported' : 'skipped'}
+  const {system} = token.game
+  if (!registry.candidates(extname(token.name)).some(profile => profile.id === system))
+    return {...row,status:'unsupported',reason:'This console or file type is unavailable.'}
   const key = gameKey(token.game)
   const prior = known.get(key)
   const title = displayNameForPath(token.name) || token.game.digest.slice(0, 8)
   const repeated = seen.has(key)
   seen.add(key)
-  const duplicate = repeated || (prior && !prior.hidden && prior.path === managedRomPath(root,token.game))
+  const duplicate = repeated || (prior && !prior.hidden &&
+    prior.path === managedRomPath(root,token.game,{registry}) && fs.existsSync(prior.path))
   const reason = repeated ? 'Same game in this selection.'
     : duplicate ? 'Already in your library.'
     : prior?.hidden ? 'Re-add removed game.'
     : prior ? 'Copy linked game into Tames.'
     : token.archive ? token.name : 'Copy into Tames.'
-  return {...row,key,title,reason,status:duplicate ? 'duplicate' : 'new'}
+  return {...row,key,title,reason,status:duplicate ? 'duplicate' : 'new',repeated}
 }
 
 // Only the first committed addition changes the selection. Keep the original
@@ -216,25 +221,44 @@ function importProblem(code) {
   return 'Could not verify the copy. Check the files before retrying.'
 }
 
-// Keep descriptions only. Reopen one source at a time, under its own game
-// lock. The app supplies the writer so preview never needs to prepare a home.
-export function previewImports(root, rows, withWriter, verifiedProgress) {
-  const known = new Map(previewCatalogV2(root).entries.map(row => [gameKey(row.game),row]))
+// A duplicate never claims the game or retires a surviving intent.
+function duplicateImport(lease,file,item,checkSource) {
+  const {dir,registry} = lease
+  const path = managedRomPath(dir,file.game,{registry})
+  if (item.status !== 'duplicate' && !fs.existsSync(path)) return false
+  const guard = lockGuard(lease,'catalog',true)
+  try {
+    const row = peekCatalogV2(dir,{registry}).entries.find(row => gameKey(row.game) === item.key)
+    if (row && !row.hidden && row.path === path) {
+      if (!readManagedCopy(dir,row,registry).equals(file.rom))
+        throw Object.assign(Error('Game changed.'),{code:'EIDENTITY'})
+      guard.assertHeld()
+      checkSource()
+      return true
+    }
+    if (item.status === 'duplicate') throw Object.assign(Error('Selection changed.'),{code:'ESTALE'})
+    return false
+  } finally { guard.close() }
+}
+
+// Keep descriptions only. The app supplies the writer after confirmation.
+export function previewImports(root, rows, withWriter, verifiedProgress, {registry = v2Registry} = {}) {
+  const known = new Map(previewCatalogV2(root,{registry}).entries.map(row => [gameKey(row.game),row]))
   const seen = new Set()
   const counts = {new:0,duplicate:0,unsupported:0,skipped:0}
   const items = rows.map(row => {
-    const item = describeImport(root,row,known,seen)
+    const item = describeImport(root,row,known,seen,registry)
     counts[item.status]++
-    if (item.token && item.status !== 'new') cancelSelection(item.token)
+    if (item.token && (item.repeated || item.status === 'unsupported')) cancelSelection(item.token)
     return Object.freeze(item)
   })
   const controller = new AbortController()
   let decision
   async function commit(signal) {
-    let selected = null, count = 0, restored = false
+    let selected = null, count = 0, restored = false, duplicate = false
     const failures = []
     for (const item of items) {
-      if (item.status !== 'new') continue
+      if (!item.key || item.repeated) continue
       const {token, key, title, label} = item
       if (signal.aborted) {
         cancelSelection(token)
@@ -242,12 +266,13 @@ export function previewImports(root, rows, withWriter, verifiedProgress) {
         continue
       }
       try {
-        await withWriter(root, async lease => {
+        const added = await withWriter(root, async lease => {
           signal.throwIfAborted()
-          const lock = lease.claim({games:[token.game]}).sessions.get(key)
           const checkSource = sourceGuard(token.path)
           const file = await confirmSelection(token,{signal})
-          const current = peekCatalogV2(lease.dir)
+          if (duplicateImport(lease,file,item,checkSource)) return false
+          const lock = lease.claim({games:[token.game]}).sessions.get(key)
+          const current = peekCatalogV2(lease.dir,{registry})
           const entry = current.entries.find(row => gameKey(row.game) === key)
           const prior = known.get(key)
           if (entry?.visibility !== prior?.visibility || entry?.path !== prior?.path ||
@@ -260,10 +285,12 @@ export function previewImports(root, rows, withWriter, verifiedProgress) {
           if (prior?.hidden && !selected && verifiedProgress) {
             const row = committed.entries.find(entry => gameKey(entry.game) === key)
             // Verification cannot turn an already committed addition into a failure.
-            try { restored = verifiedProgress(lease.dir,row) }
+            try { restored = verifiedProgress(lease.dir,row,undefined,registry) }
             catch { restored = false }
           }
-        })
+          return true
+        },{registry})
+        if (!added) { duplicate = true; continue }
         selected ??= key
         count++
       } catch (error) {
@@ -272,7 +299,7 @@ export function previewImports(root, rows, withWriter, verifiedProgress) {
       }
     }
     const status = count ? 'added' : failures.length ? 'failed'
-      : !signal.aborted && counts.duplicate ? 'duplicate' : 'cancelled'
+      : !signal.aborted && duplicate ? 'duplicate' : 'cancelled'
     return {status,count,selected,failures,...(count === 1 && restored && {restored:true})}
   }
   function confirm({signal} = {}) {

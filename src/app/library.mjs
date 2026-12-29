@@ -188,10 +188,10 @@ export const libraryPages = libraryActions()
 export function candidateLibrary({catalog, system, root = home, lease, build, available, systems = v2Registry, ...options}) {
   const config = {registry:systems}
   return libraryV2({system, query:consoleQuery(catalog,system,config),
-    remove:row => withCatalogWriter(root,owner => removeGameV2(owner,row)),
+    remove:row => withCatalogWriter(root,owner => removeGameV2(owner,row,{...config,confirmed:true}),config),
     rememberView:view => lease ? saveConsoleView(lease,system,view,config) :
-      withCatalogWriter(root,writer => saveConsoleView(writer,system,view,config)),
-    ...previewServiceV2(root,{build:build ?? systems.resolve(system).defaultBuild,available}), ...options})
+      withCatalogWriter(root,writer => saveConsoleView(writer,system,view,config),config),
+    ...previewServiceV2(root,{...config,build:build ?? systems.resolve(system).defaultBuild,available}), ...options})
 }
 
 // Only the private composition supplies the candidate settings and save pages.
@@ -203,7 +203,7 @@ export function candidatePages({settingsMenu:openSettings, positions, systems = 
     setup:({liveBuild = {}}) => menuGuidance.launch(liveBuild)})
   return {...pages, systems, positions,
     addGameScreen({root = home, cwd, system = 'gba', ...options} = {}) {
-      const extensions = [systems.profile(system).extension,'.zip']
+      const extensions = [...systems.profile(system).extensions,'.zip']
       const last = recent.get(system)
       const browser = directoryBrowser({cwd,extensions,recent:last?.root === root ? last.directory : undefined})
       return directoryPicker({...options,system,extensions,resolve:absolute,browser,display:browser.display,
@@ -246,7 +246,7 @@ export function launchPagesV2({systems = v2Registry, inspectCore = inspectCandid
         result.catalog = await withCatalogWriter(root,lease => editCatalogV2(lease,data => {
           if (data.lastPlayableSystem === system) return false
           data.lastPlayableSystem = system
-        },{registry:systems}))
+        },{registry:systems}),{registry:systems})
       } catch { result.notice = 'Could not remember this console.' }
     }
     return result
@@ -266,17 +266,17 @@ export function launchPagesV2({systems = v2Registry, inspectCore = inspectCandid
     },
     findGame(entry,root = home,changed) {
       const {system} = entry.game
-      const extensions = [systems.profile(system).extension]
+      const extensions = systems.profile(system).extensions
       const browser = directoryBrowser({extensions})
       return directoryPicker({browser,extensions,system,resolve:absolute,display:browser.display,changed,
-        locating:true,warning:'Choose the original ' + extensions[0] + ' file for ' +
+        locating:true,warning:'Choose the original ' + extensions.join(' or ') + ' file for ' +
           (entry.label ?? entry.title ?? entry.game.digest.slice(0,8)) + '.',
         async review({path,signal}) {
           try {
             const result = await withCatalogWriter(root,lease => {
               signal.throwIfAborted()
-              return locateGameV2(lease,entry,path)
-            })
+              return locateGameV2(lease,entry,path,{registry:systems})
+            },{registry:systems})
             if (result.status === 'located')
               return {kind:'library',system,selected:result.key,notice:'Game located'}
             return {kind:'error',message:'Different game. Choose the matching file or add it separately.'}
@@ -298,7 +298,7 @@ export function launchPagesV2({systems = v2Registry, inspectCore = inspectCandid
     },
     async repairFromMenu({root = home,back = 'home',...options}) {
       try {
-        await withCatalogWriter(root)
+        await withCatalogWriter(root,undefined,{registry:systems})
         return openMenu({kind:back === 'library' ? 'library' : 'home'},{root,...options})
       } catch (error) { return repairMenu(back,pages.guidance.repair(error.code)) }
     }}

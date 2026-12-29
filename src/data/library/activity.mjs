@@ -1,10 +1,11 @@
-import {dirname, extname} from 'node:path'
+import {dirname} from 'node:path'
 import {isDeepStrictEqual} from 'node:util'
 import {v2Registry} from '../../systems/registry.mjs'
+import {readLinkedGame} from './query.mjs'
 import {sourceGuard} from './source.mjs'
 import {libraryEntryV2, nextOrdinal} from './catalog-records.mjs'
 import {editCatalogV2, gameKey, guardedCatalogV2, libraryEntry, peekCatalog, updateCatalog} from './catalog.mjs'
-import {isManagedCopy, managedRomPath, removeManagedRom, removeOwnedCopy, verifyManagedCopy} from './managed.mjs'
+import {isManagedCopy, managedRomPath, readManagedCopy, removeManagedRom, removeOwnedCopy, verifyManagedCopy} from './managed.mjs'
 import {checkedPriorEntry, retiredTitle} from '../upgrade/starters.mjs'
 import {lockGame, lockGuard, ownedGame} from '../lock.mjs'
 import {checkGame} from '../../contracts/records.mjs'
@@ -189,9 +190,10 @@ function selectedEntry(catalog, key, selected) {
   return entry
 }
 
-export async function removeGameV2(lease,selected,{registry = v2Registry} = {}) {
+export async function removeGameV2(lease,selected,{registry = lease.registry, confirmed} = {}) {
   const {game} = selected
   registry.resolve(game.system)
+  if (confirmed !== true) return {removed:false,deletedCopy:false}
   const key = gameKey(game)
   const lock = lease.claim({games:[game]}).sessions.get(key)
   let guard, prior
@@ -204,6 +206,7 @@ export async function removeGameV2(lease,selected,{registry = v2Registry} = {}) 
     const catalog = guardedCatalogV2(guard,data => {
       lock.assertHeld()
       const entry = selectedEntry(data,key,selected)
+      // The confirmed snapshot must still match before we hide or delete anything.
       prior = {...entry}
       entry.hidden = true
       entry.visibility = data.revision + 1
@@ -217,26 +220,29 @@ export async function removeGameV2(lease,selected,{registry = v2Registry} = {}) 
     }, {registry})
     // The hide is durable. Failure here must leave the saved game hidden
     // and report the remaining file, never retry using an old proof.
-    try { return {removed:true,...removeOwnedCopy(guard,lock,prior,catalog.revision)} }
+    try { return {removed:true,...removeOwnedCopy(guard,lock,prior,catalog.revision,{registry,confirmed})} }
     catch { return {removed:true,deletedCopy:false,retainedCopy:true} }
   } finally { guard.close() }
 }
 
-export async function locateGameV2(lease,selected,path,{registry = v2Registry} = {}) {
+export async function locateGameV2(lease,selected,path,{registry = lease.registry} = {}) {
   const {game} = selected
   const key = gameKey(game)
-  const profile = registry.profile(game.system)
-  if (extname(path).toLowerCase() !== profile.extension) return {status:'mismatch'}
   const check = sourceGuard(path)
-  const file = profile.probe(path,{noFollow:true})
-  if (gameKey(file.identity) !== key) return {status:'mismatch'}
+  const file = readLinkedGame(path,game.system,registry)
+  if (!file || gameKey(file.identity) !== key) return {status:'mismatch'}
   const lock = lease.claim({games:[game]}).sessions.get(key)
   await editCatalogV2(lease,data => {
     lock.assertHeld()
     const entry = selectedEntry(data,key,selected)
     // Never replace a working private copy with an external link.
-    const keep = entry.path === file.location || entry.path === managedRomPath(lease.dir,game) &&
-      verifyManagedCopy(lease.dir,game,entry.path)
+    let keep = entry.path === file.location
+    if (entry.path === managedRomPath(lease.dir,game,{registry})) {
+      try { keep = readManagedCopy(lease.dir,entry,registry).equals(file.rom) }
+      catch {
+        if (keep) throw Object.assign(Error('Managed copy changed.'),{code:'ESTALE'})
+      }
+    }
     check()
     if (keep) return false
     entry.path = file.location
@@ -261,7 +267,7 @@ export async function reserveOrderV2(lease, lock, {path, direct, fresh, registry
   const game = ownedGame(lock)
   registry.resolve(game.system)
   const key = gameKey(game)
-  const managed = direct && managedRomPath(lease.dir,game)
+  const managed = direct && managedRomPath(lease.dir,game,{registry})
   let ticket
   await editCatalogV2(lease, catalog => {
     lock.assertHeld()
