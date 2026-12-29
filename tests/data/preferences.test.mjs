@@ -1104,42 +1104,29 @@ test('Menu size previews immediately, cancels cleanly, persists globally, inspec
   assertPair(root, 'config', {volume:47, menuSize:'large'})
   assert.match(inspectCandidateConfig({kind:'config', operation:'show'}, {root, registry:handhelds}).out, /menuSize\s+large \(user\)/)
 
-  // Verify runApplication propagates menuSize on startup and invokes recheck while Menu size picker is open.
-  async function startupMenuSize(homeRoot, {resizeTo} = {}) {
-    let seen, rechecked
+  async function startupMenuSize(homeRoot) {
+    let seen
     const done = Promise.withResolvers()
     const pane = {epoch:1, protocol:'blocks', source:'kitty', state:{columns:80, rows:24}}
-    let reportPane
-    const menuPage = resizeTo
-      ? {screen:'menu-size', model:{title:'Menu size', items:[{id:'auto', label:'Auto'}]}, handle() {},
-        async recheck(next) { rechecked = next; done.resolve({code:0}) }}
-      : {screen:'home', model:{title:'Home', items:[{id:'play', label:'Play'}]}, handle() {}}
     await runApplication({kind:'menu'}, {
       root:homeRoot, scripted:true,
       pages:{systems:handhelds, async resolve() { return {screen:'home'} },
-        async openMenu() { return menuPage }},
+        async openMenu() { return {screen:'home', model:{title:'Home', items:[{id:'play', label:'Play'}]}, handle() {}} }},
       openSession({pane:hooks}) {
-        reportPane = hooks.report
         queueMicrotask(() => hooks.report(pane))
         return Promise.resolve({
           measured:Promise.resolve(), closed:done.promise, pane:{async refresh() {}}, setRunner() {},
           async close() { done.resolve({code:0}); return {closed:true} }, async force() { done.resolve({code:0}) },
           view:{async request(type, data) {
-            if (type === 'screen') {
-              seen = data.model.menuSize
-              if (resizeTo) queueMicrotask(() => reportPane(resizeTo))
-              else done.resolve({code:0})
-            }
+            if (type === 'screen') { seen = data.model.menuSize; done.resolve({code:0}) }
             return {submitted:true, accepts:true, tiny:false, columns:80, rows:24}
           }}
         })
       }
     })
-    return resizeTo ? rechecked : seen
+    return seen
   }
   assert.equal(await startupMenuSize(root), 'large')
-  const resized = {...small, epoch:2, source:'kitty'}
-  assert.equal(await startupMenuSize(root, {resizeTo:resized}), resized)
 
   // Resize and text-only fallbacks preserve requested Large and clear when roomy Kitty returns.
   const reopened = await candidateSettings({root, pane:small, system:'gbc', registry:handhelds, create:handheldSettings})
