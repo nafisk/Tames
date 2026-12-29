@@ -86,7 +86,7 @@ async function tick() {
 // returns the view's receipt. The worker verifies the picture and ticket.
 async function presentSlot(picture) {
   if (ended || !process.connected) throw Error('Controller disconnected.')
-  const proof = slotPicture = Promise.withResolvers()
+  const proof = slotPicture = {...Promise.withResolvers(), sequence, transitionId:picture.branch}
   try {
     process.send({type:'slot-picture', session, branch, sequence, picture},
       error => { if (error) proof.reject(error) })
@@ -539,8 +539,9 @@ export function runChild(registry, load, sound, stats, storageWorker) {
   process.on('message', command => {
     if (trials.receive(command)) return
     if (command?.type === 'slot-receipt') {
-      if (command.session === session && command.branch === branch && command.sequence === sequence)
-        slotPicture?.resolve(command.proof)
+      if (slotPicture && command.session === session && command.branch === branch &&
+          command.sequence === slotPicture.sequence && command.transitionId === slotPicture.transitionId)
+        slotPicture.resolve(command.proof)
       return
     }
     ordered = ordered.then(() => dispatch(command)).catch(() => stop(1))

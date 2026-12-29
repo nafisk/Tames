@@ -371,7 +371,7 @@ export function checkTransitionPicture({session, branch, frameNumber, width, hei
       !acceptsPresentation(pending, receipt)) throw Error('Unconfirmed transition picture.')
 }
 
-async function presentBranch(lock, positions, job, candidate, {aspect, present, beforePublish}) {
+async function presentBranch(lock, positions, job, candidate, {aspect:defaultAspect, present, beforePublish}) {
   const {ticket, state, damaged} = job
   const {session, id, operation} = ticket
   const prior = state.current.index
@@ -380,6 +380,7 @@ async function presentBranch(lock, positions, job, candidate, {aspect, present, 
   const change = decodeTransitionV2(bytes, ownedGame(lock))
   const data = verifyBranch(lock, positions, change)
   const {width, height, frameNumber, payloads} = data.manifest
+  const aspect = data.manifest.version === 2 ? data.manifest.aspect : defaultAspect
   if (data.source !== positions.destination) throw Error('Expected a destination checkpoint.')
   function recheck() {
     const now = classifyIndexesV2(lock)
@@ -477,7 +478,10 @@ export function transitionServiceV2(lock, writer, positions, {aspect, prepare, p
     const {ticket, state} = job
     const prior = state.current.index
     const candidate = await prepare({...ticket, base:structuredClone(prior), input})
-    return presentBranch(lock, positions, job, candidate, {aspect,present})
+    return presentBranch(lock, positions, job, candidate, {aspect, present, beforePublish() {
+      checkSaveOwner(lock)
+      if (!isDeepStrictEqual(writer.status(),job.status)) throw Error('Stale branch barrier.')
+    }})
   }
 
   function finish(job) {

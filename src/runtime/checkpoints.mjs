@@ -263,7 +263,9 @@ export async function checkpointService(player, {root, game, session, onFailure,
       verifySnapshot(verified, game, {build:committed ? native : manifest.build, width:manifest.width,
         height:manifest.height, clock:manifest.clock !== 'none', maxStateBytes:limits.state}, lookup)
       result.position.snapshot = verified
-      return !committed || shown.frameNumber === frameNumber && shown.hash === verified.hashes.frame
+      return !committed || shown.frameNumber === frameNumber && shown.hash === verified.hashes.frame &&
+        shown.width === verified.width && shown.height === verified.height &&
+        (manifest.version !== 2 || shown.aspect === verified.aspect)
     } catch { return false }
   }
 

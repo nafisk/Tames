@@ -2,7 +2,7 @@ import {fileURLToPath} from 'node:url'
 import {checkTrialRequest, checkTrialTicket, receiveTrial, trialOwner} from '../runtime/trial.mjs'
 import {fork} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
-import {checkBoundary, checkGame, checkRunnerFields, fields} from '../contracts/records.mjs'
+import {checkBoundary, checkGame, checkId, checkRunnerFields, fields} from '../contracts/records.mjs'
 import {spawnWithBridge} from '../systems/adapter.mjs'
 import {registry, v2Registry} from '../systems/registry.mjs'
 
@@ -41,7 +41,7 @@ function startTrial(request,signal,systems,deadline = monotonic()+10000) {
   fields(request,['ticket','rom','input'])
   if (!request.rom) throw Error('Missing trial cartridge.')
   const {descriptor} = systems.verifyBoundary(request.ticket.identity, {rom:request.rom})
-  checkTrialRequest(request)
+  checkTrialRequest(request,systems)
   checkOwner(request.ticket.identity)
   const child = spawnWithBridge(descriptor,({stamp,path}) => {
     const files = [path]
@@ -59,7 +59,7 @@ function startTrial(request,signal,systems,deadline = monotonic()+10000) {
     if (child.exitCode === null && !child.signalCode) quarantine(request.ticket.identity,child)
   }
   signal?.addEventListener('abort',abandoned,{once:true})
-  return receiveTrial(child, request, signal, deadline).catch(error => {
+  return receiveTrial(child, request, signal, deadline, systems).catch(error => {
     if (error.unconfirmed && !signal?.aborted) abandoned()
     throw error
   }).finally(() => signal?.removeEventListener('abort',abandoned))
@@ -283,16 +283,19 @@ async function connect(systems, spawn, {purpose = 'play', scripted = false, onSa
       leaving = Math.min(leaving,op.deadline)
     else if (storage || reply.action === 'close' || reply.action === 'recover') leaving = Infinity
   }
-  async function paintSlot(request, picture) {
+  async function paintSlot(op, picture) {
+    const {request, transitionId} = op
     let proof
     try {
-      if (!closing && picture?.session === session) proof = await presentPosition?.(picture)
+      const result = !closing && await presentPosition?.(picture)
+      if (result?.pending?.session === session && result.pending.branch === transitionId &&
+          result.receipt?.session === session && result.receipt.branch === transitionId) proof = result
     } catch {
       // No receipt cancels publication. The worker reopens the frozen source.
     }
-    if (!child.connected || !pending.has(request.sequence)) return
+    if (!child.connected || first() !== op) return
     try {
-      child.send({...request, type:'slot-receipt', proof:closing ? undefined : proof},
+      child.send({...request, type:'slot-receipt', transitionId, proof:closing ? undefined : proof},
         error => { if (error) stop() })
     } catch { stop() }
   }
@@ -331,9 +334,12 @@ async function connect(systems, spawn, {purpose = 'play', scripted = false, onSa
     }
     const op = pending.get(reply.sequence)
     if (reply.type === 'slot-picture') {
-      if (allowSlot && op === first() && op?.request.action === 'slots' && !op.painting && !trials.busy && !checking) {
+      if (allowSlot && op === first() && op?.request.action === 'slots' && !op.painting && !trials.busy && !checking &&
+          ['load','undo','reset','restore'].includes(op.slotAction) && reply.picture?.session === session) {
+        try { checkId(reply.picture.branch) } catch { return }
         op.painting = true
-        void paintSlot(op.request, reply.picture)
+        op.transitionId = reply.picture.branch
+        void paintSlot(op, reply.picture)
       }
       return
     }
@@ -347,7 +353,7 @@ async function connect(systems, spawn, {purpose = 'play', scripted = false, onSa
     if (reply.saves?.session === session && Number.isSafeInteger(reply.saves.branch) &&
         reply.saves.branch >= (writerBranch ?? 0)) writerBranch = reply.saves.branch
     if (op.request.action === 'slots')
-      retryAction = reply.result?.status === 'uncertain' ? op.slotAction : undefined
+      retryAction = reply.result?.status === 'uncertain' ? retryAction ?? op.slotAction : undefined
     acknowledge(op,reply)
     watch()
     if (reply.type === 'failure') op.reject(Object.assign(Error(reply.message), reply))

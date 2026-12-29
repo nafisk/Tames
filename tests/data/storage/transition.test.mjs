@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {once} from 'node:events'
+import {EventEmitter, once} from 'node:events'
 import {MessageChannel} from 'node:worker_threads'
 import {memoryPaint} from '../../fixtures/presentation.mjs'
 import {expectedBuild, generationSnapshot} from '../../../src/systems/mgba/compat.mjs'
@@ -9,14 +9,19 @@ import {saveWriterV2} from '../../../src/data/storage/writer.mjs'
 import {runStorageWorkerV2} from '../../../src/data/storage/worker.mjs'
 import {pruneGenerationsV2} from '../../../src/data/storage/retention.mjs'
 import {indexV2Codec} from '../../../src/data/storage/schema.mjs'
-import {checkpointService} from '../../../src/runtime/checkpoints.mjs'
+import {simulated, testRegistry} from '../../fixtures/console.mjs'
+import {systemProfile, timing} from '../../../src/systems/profile.mjs'
+import {createRegistry} from '../../../src/systems/registry.mjs'
+import {runnerFactory} from '../../../src/app/controller.mjs'
+import {slotPositionV2, slotServiceV2} from '../../../src/data/storage/slot-service.mjs'
+import {checkpointService, slotCommandsV2} from '../../../src/runtime/checkpoints.mjs'
 import fs from 'node:fs'
 import {join} from 'node:path'
 import {storageFixture, snapshot} from '../../fixtures/storage.mjs'
 import {game, build, capture, savedMoment} from '../../fixtures/records.mjs'
 import {lockGame} from '../../../src/data/lock.mjs'
 import {prepareGenerationV2, stageGeneration} from '../../../src/data/storage/generation.mjs'
-import {checkpointIndex, classifyIndexes, classifyIndexesV2, initializeIndex, publishIndex, publishIndexV2} from '../../../src/data/storage/index.mjs'
+import {bindSaveOwner, checkpointIndex, classifyIndexes, classifyIndexesV2, initializeIndex, publishIndex, publishIndexV2} from '../../../src/data/storage/index.mjs'
 import {commitTransition, decodeTransitionV2, resolveTransition, resolveTransitionV2, transitionServiceV2} from '../../../src/data/storage/transition.mjs'
 
 function seed(t) {
@@ -945,5 +950,164 @@ test('v2 lost rename, unlink and reopen acknowledgments never advance the writer
     assert.equal(writer.status().branch,1)
     assert.deepEqual(calls,{trial:1,paint:1})
     lock.close()
+  }
+})
+
+test('v2 revoked permission after paint keeps the source and the old Undo without starting publication', async t => {
+  let allowed = true
+  const f = await branch(t,'load',() => { allowed = false })
+  bindSaveOwner(f.lock,{authorize() { if (!allowed) throw Error('Save disabled.') }})
+  assert.equal((await f.start()).outcome,'rolled-back')
+  assert.deepEqual(f.calls,{trial:1,paint:1})
+  const {current,journal} = classifyIndexesV2(f.lock)
+  assert.equal(journal,false)
+  assert.deepEqual(current.index,f.base)
+})
+
+test('v2 consecutive slots use the saved mode, reject a replay and retry only the decided reopen', async t => {
+  const {dir:root} = storageFixture(t)
+  const {rom,identity:game} = simulated.probe('fixture.sim')
+  const {defaultBuild:build} = testRegistry.resolve(game.system)
+  const wide = {...timing(simulated),width:256,height:144,aspect:16/9}
+  const profile = systemProfile({...simulated,memory:['none'],modes:[simulated,wide],save:{
+    stateBase:1,stateBytes:() => 1,clockFormat:'none',maxima:{state:1,battery:0,clock:0},
+    memorySizes:{none:[0]},portable:() => false,accepts:b => b.adapter === build.adapter,layout:() => 1
+  }})
+  const systems = createRegistry([{profile,builds:[build],factory:profile.id,bridge:null}])
+  const lookup = systems.saveProfile
+  const {port1,port2} = new MessageChannel()
+  port1.once('close',() => port1.emit('exit',0))
+  port1.terminate = () => port1.close()
+  let context, parked = false, frameNumber = 1, failOpen = false
+  const mode = () => frameNumber === 1 ? wide : timing(simulated)
+  const player = {
+    describe:() => ({snapshots:true,build,...mode()}),
+    capture:() => ({game,build,...mode(),format:'xrgb8888-le',cartridge:'none',clock:'none',
+      payloads:{state:Buffer.of(frameNumber),frame:Buffer.alloc(mode().width * mode().height * 4,frameNumber)}})
+  }
+  const trials = [], pictures = [], opens = []
+  const saves = await checkpointService(player,{root,game,lookup,session:'slots',
+    launch(options) {
+      void runStorageWorkerV2(port2,options,systems,undefined,undefined,owner => {
+        context = owner
+        return slotServiceV2(owner)
+      })
+      return port1
+    },
+    trials:{close() {},run({ticket,input}) {
+      trials.push({ticket,parked,state:input.payloads.state[0]})
+      return {ticket,result:{verified:true,restored:checksum(input.payloads.state),snapshot:input}}
+    }}})
+  t.after(() => saves.close({abandon:true}))
+  const current = () => classifyIndexesV2(context.lock).current.index
+  const run = slotCommandsV2(saves,{rom,lookup,
+    paused:() => ({player,timing:{paused:true,frameNumber,activeMs:frameNumber * 17}}),
+    park() { parked = true },
+    present(picture) {
+      const proof = paint(picture)
+      pictures.push(proof)
+      // Same slot, identical picture and view counters. Only the operation changed.
+      if (pictures.length === 3) proof.receipt = pictures[0].receipt
+      return proof
+    },
+    reopen(position) {
+      const {snapshot} = position
+      opens.push([position.frameNumber,snapshot.payloads.state[0],snapshot.aspect])
+      if (failOpen) {
+        snapshot.payloads.state.fill(0)
+        throw Error('Open failed.')
+      }
+      frameNumber = position.frameNumber
+      parked = false
+      return player
+    }})
+  async function command(action,number) {
+    const {stamp,revision} = await run({action:'read'})
+    return (await run({action,number,stamp,revision,confirmed:action})).status
+  }
+  await saves.save('manual',{frameNumber,activeMs:17})
+  assert.equal(await command('save',1),'committed')
+  frameNumber = 2
+  assert.equal(await command('save',2),'committed')
+  const list = await run({action:'read'})
+  assert.equal(slotPositionV2(context.lock,context.positions,1,list.revision,list.slots[0]).snapshot.aspect,wide.aspect)
+  const {branch,revision} = saves.status()
+  frameNumber = 3
+  assert.equal(await command('load',1),'completed')
+  assert.equal(pictures[0].pending.frame.aspect,wide.aspect)
+  assert.deepEqual(current().automatic.ref,list.slots[0].ref)
+  failOpen = true
+  assert.equal(await command('load',2),'uncertain')
+  const decided = current()
+  assert.equal(decided.revision,revision + 4)
+  assert.deepEqual(decided.automatic.ref,list.slots[1].ref)
+  assert.equal(context.positions.read(context.lock.dir,decided,'undo').manifest.frameNumber,1)
+  assert.equal(parked,true)
+  assert.throws(() => lockGame(game,root),{code:'EBUSY'})
+  assert.equal((await run({action:'read'})).status,'uncertain')
+  failOpen = false
+  assert.equal((await run({action:'retry'})).status,'completed')
+  assert.deepEqual(current(),decided)
+  assert.equal(saves.status().branch,branch + 2)
+  assert.equal(await command('load',1),'unavailable')
+  assert.deepEqual(current().undo,decided.undo)
+  assert.equal(current().revision,decided.revision + 1)
+  assert.equal(saves.status().branch,branch + 3)
+  assert.deepEqual(opens,[[1,1,wide.aspect],[2,2,simulated.aspect],[2,2,simulated.aspect],[2,2,simulated.aspect]])
+  assert.equal(new Set(pictures.map(p => p.pending.branch)).size,3)
+  assert.equal(new Set(trials.map(t => t.ticket.operation)).size,6)
+  assert.deepEqual(trials.map(({ticket,parked,state}) => [ticket.kind,ticket.branch - branch,parked,state]),[
+    ['source',0,true,3],['load',0,true,1],['source',1,true,1],['load',1,true,2],
+    ['source',2,true,2],['load',2,true,1]])
+})
+
+test('v2 the controller keeps the original slot retry and pairs each receipt with its runner command', async () => {
+  const {rom} = simulated.probe('fixture.sim')
+  const system = simulated.id
+  const {game,identity,descriptor} = testRegistry.prepareBoundary({system,rom})
+  let command, previous
+  const receipts = []
+  const child = Object.assign(new EventEmitter(),{connected:true,
+    send(message) {
+      if (message.type === 'slot-receipt') receipts.push(message)
+      else command = message
+    },
+    disconnect() { this.connected = false; this.emit('disconnect') }})
+  const open = runnerFactory(testRegistry,() => child,{allowSlot:true})
+  const opening = open({system,rom,scripted:true,presentPosition(picture) {
+    previous ??= paint(picture)
+    return previous
+  }})
+  const {session,branch} = command
+  child.emit('message',{...command,type:'ready',game,identity,info:{system,build:descriptor.defaultBuild},
+    saves:{session,branch:0}})
+  const runner = await opening
+  try {
+    for (const action of ['load','read']) {
+      const pending = runner.request('slots',{action})
+      child.emit('message',{...command,type:'result',result:{status:'uncertain'}})
+      await pending
+    }
+    for (const [i,action] of ['retry','load'].entries()) {
+      const pending = runner.request('slots',{action})
+      const {sequence} = command
+      const transitionId = String(i).repeat(32)
+      const picture = {session,branch:transitionId,frameNumber:1}
+      const message = {type:'slot-picture',session,branch,sequence,picture}
+      for (const stale of [{session:'old'},{branch:'old'},{sequence:sequence-1},{picture:{...picture,session:'old'}}])
+        child.emit('message',{...message,...stale})
+      child.emit('message',message)
+      await Promise.resolve()
+      assert.equal(receipts.length,i+1)
+      const receipt = receipts[i]
+      assert.deepEqual([receipt.session,receipt.branch,receipt.sequence,receipt.transitionId],
+        [session,branch,sequence,transitionId])
+      assert.equal(receipt.proof,i === 0 ? previous : undefined)
+      child.emit('message',{...command,type:'result',result:{status:i ? 'unavailable' : 'completed'}})
+      await pending
+    }
+  } finally {
+    child.emit('exit',0,null)
+    await runner.closed
   }
 })

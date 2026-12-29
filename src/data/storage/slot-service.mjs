@@ -11,8 +11,9 @@ import {syncDirectory} from '../files.mjs'
 import {resetSlotsV2,resolveTransition} from './transition.mjs'
 import {ownedGame,publicationPending} from '../lock.mjs'
 import {ownCapture,prepareGenerationV2,readGeneration} from './generation.mjs'
-import {generationSnapshot,timedCapture} from '../../systems/mgba/compat.mjs'
-import {checkGame, checksum, fingerprintId} from '../../contracts/records.mjs'
+import {generationSnapshot,timedCapture} from '../../contracts/snapshot.mjs'
+import {saveProfile} from '../../systems/mgba/compat.mjs'
+import {checkGame, checksum, fingerprintId, modeFields} from '../../contracts/records.mjs'
 
 export function recoverSlotV2(lock, positions, {number, revision, ref}) {
   const base = ownedIndexesV2(lock)?.current
@@ -75,16 +76,16 @@ export function prepareSlotOpenV2(lock, positions, {key,slot,expectedRevision,co
   const damage = verifyPositionsV2(lock,state)
   const data = positions.read(lock.dir,base,slot)
   const {manifest,ref} = data
-  const snapshot = generationSnapshot(data,ref)
+  const snapshot = generationSnapshot(data,ref,positions.saveProfile ?? saveProfile)
   const {frameNumber,activeMs} = manifest
   let staged
   function publish(ticket, activity, capture) {
     if (!isDeepStrictEqual(ownedIndexesV2(lock),pair)) throw Error('Save slots changed.')
     verifyPositionsV2(lock,classifyIndexesV2(lock),base,base,pair.previous,damage)
-    const current = ownCapture(capture,base.game)
+    const current = ownCapture(capture,base.game,positions.saveProfile)
     positions.check(base,{manifest:current,payloads:current.payloads},positions.destination)
     if (current.frameNumber !== frameNumber || current.activeMs !== activeMs ||
-        current.cartridge !== manifest.cartridge || current.clock !== manifest.clock ||
+        ['width','height','cartridge','clock',...modeFields].some(key => current[key] !== manifest[key]) ||
         ['frame','battery','clock'].some(part => current.payloads[part]
           ? checksum(current.payloads[part]) !== snapshot.hashes[part] : !!snapshot.hashes[part]))
       throw Error('Slot readback changed.')
@@ -109,7 +110,7 @@ export function slotPositionV2(lock, positions, target, revision, shown) {
     throw Object.assign(Error('Save position changed.'), {code: 'ESTALE'})
   lock.assertHeld()
   const {frameNumber,activeMs} = data.manifest
-  return {frameNumber,activeMs,snapshot:generationSnapshot(data,data.ref),
+  return {frameNumber,activeMs,snapshot:generationSnapshot(data,data.ref,positions.saveProfile ?? saveProfile),
     source:data.source,destination:data.destination,loader:data.loader}
 }
 
@@ -148,7 +149,7 @@ export async function preparePositionV2(lock,positions,verify,base,frozen,select
   await checkedTrial(verify,lock,selected.rom,upgrade ? 'upgrade' : 'source',frozen)
   const convert = target.source !== positions.destination
   const proof = await checkedTrial(verify,lock,selected.rom,convert ? 'upgrade' : trialKind,
-    generationSnapshot(target,target.ref))
+    generationSnapshot(target,target.ref,positions.saveProfile ?? saveProfile))
   let next
   if (convert) {
     const capture = timedCapture(proof,target.manifest)
@@ -168,7 +169,7 @@ export function slotServiceV2({lock, writer, positions, verify}) {
 
   async function edit(request, state, pair) {
     const command = {...request}
-    if (command.snapshot) command.snapshot = ownCapture(command.snapshot, pair.current.game)
+    if (command.snapshot) command.snapshot = ownCapture(command.snapshot, pair.current.game, positions.saveProfile)
     let barrier, answer, expected = pair
     async function finish() {
       // A failed drain admitted no edit. Retry only the failed barrier.
@@ -251,7 +252,7 @@ export function slotServiceV2({lock, writer, positions, verify}) {
       throw Error('Stale slot confirmation.')
     const source = positions.read(lock.dir, base)
     const {manifest, ref} = source
-    const frozen = generationSnapshot(source, ref)
+    const frozen = generationSnapshot(source, ref, positions.saveProfile ?? saveProfile)
     if (source.source !== positions.destination || manifest.parent !== selected.index.automatic.ref.id ||
         !isDeepStrictEqual(base, checkpointIndex(selected.index, manifest.build, ref)) ||
         manifest.frameNumber !== input.frameNumber || manifest.activeMs !== input.activeMs ||
@@ -265,7 +266,7 @@ function currentPosition(lock,build) {
   const history=initializeIndex(lock).histories.find(item=>item.fingerprint===fingerprintId(build))
   const data=readGeneration(lock,history.current)
   const {frameNumber,activeMs}=data.manifest
-  return {frameNumber,activeMs,snapshot:generationSnapshot(data,history.current)}
+  return {frameNumber,activeMs,snapshot:generationSnapshot(data,history.current,saveProfile)}
 }
 
 export function slotService(lock,writer,build,verify) {

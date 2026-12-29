@@ -22,7 +22,7 @@ export function snapshot(root, prefix = '') {
 export function storageFixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'tames-io-'))
   const dir = join(root, 'data')
-  mkdirSync(dir)
+  mkdirSync(dir, {mode: 0o700})
   const env = {PATH: process.env.PATH, HOME: root, TMPDIR: root,
     TAMES_HOME: dir, TERMGBA_HOME: dir}
   const active = new Set()
