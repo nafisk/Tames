@@ -2,7 +2,7 @@
 // never decides which tests to run or which processes can run together.
 import {spawnSync} from 'node:child_process'
 import {readdirSync} from 'node:fs'
-import {join, relative} from 'node:path'
+import path, {join, relative} from 'node:path'
 
 const root = join(import.meta.dirname, '..')
 const smoke = 'tests/diagnostics/test.mjs'
@@ -105,14 +105,14 @@ const parallel = [
 ]
 
 const ignored = new Set(['.git', '.native', 'node_modules', 'roms', 'saves', 'bios'])
-export function suiteInventory(source = root) {
+export function suiteInventory(source = root, style = path) {
   const paths = [smoke, install, build, ...serial, ...parallel]
   const remaining = new Set(paths)
   if (remaining.size !== paths.length) throw Error('Duplicate test path in suite inventory')
 
   function scan(dir) {
     for (const item of readdirSync(join(source, dir), {withFileTypes:true})) {
-      const file = join(dir, item.name)
+      const file = style.join(dir, item.name).split(style.sep).join('/')
       if (item.isDirectory()) {
         if (!ignored.has(item.name)) scan(file)
       } else if (item.name === 'test.mjs' || item.name.endsWith('.test.mjs')) {
@@ -125,24 +125,29 @@ export function suiteInventory(source = root) {
   return {smoke, install, build, serial, parallel}
 }
 
+const slashes = file => file.replaceAll('\\','/')
+
 // Node reports a summary for each test process, then one for the run.
 // Never infer suite coverage from a successful exit or a single pass count.
 export default async function* report(events) {
   const failures = new Map()
   for await (const {type,data} of events) {
-    if (type === 'test:fail' && data.file && Number.isSafeInteger(data.line)) {
-      if (!failures.has(data.file)) failures.set(data.file, new Set())
-      failures.get(data.file).add(data.line)
+    if (type !== 'test:fail' && type !== 'test:summary') continue
+    const file = data.file ? slashes(relative(root,slashes(data.file))) : null
+    if (type === 'test:fail') {
+      if (file && Number.isSafeInteger(data.line)) {
+        if (!failures.has(file)) failures.set(file, new Set())
+        failures.get(file).add(data.line)
+      }
+      continue
     }
-    if (type !== 'test:summary') continue
-    const file = data.file ? relative(root,data.file) : null
-    const lines = failures.get(data.file)
+    const lines = failures.get(file)
     yield JSON.stringify({file,success:data.success,...data.counts,lines:lines && [...lines]})+'\n'
   }
 }
 
 export function countResults(paths, output) {
-  const missing = new Set(paths)
+  const missing = new Set(paths.map(slashes))
   const fail = () => { throw Error('Incomplete test run') }
   if (!paths.length || missing.size !== paths.length) fail()
   let total = 0, complete = false
@@ -155,7 +160,7 @@ export function countResults(paths, output) {
       if (missing.size || row.tests !== total) fail()
       complete = true
     } else {
-      if (!missing.delete(row.file)) fail()
+      if (typeof row.file !== 'string' || !missing.delete(slashes(row.file))) fail()
       total += row.tests
     }
   }
