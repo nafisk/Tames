@@ -181,8 +181,10 @@ export async function createView({width, height, measure}) {
             submitted = false
           }
           if (submitted || resized()) break
-          if (graphics && (page.menuScale ?? 1) > 2) {
-            page = menuPage(model,{...dimensions,maxScale:page.menuScale - 1})
+          // Large and Standard Home can share a scale but use different label sizes.
+          const tryStandard = step === 0 && page.lettering && model.menuSize === 'large'
+          if (graphics && (page.menuScale > 2 || tryStandard)) {
+            page = menuPage(model,{...dimensions,maxScale:Math.max(2, page.menuScale - 1)})
           } else if (graphics && (page.labels || page.lettering)) {
             page = layout(model,{...dimensions,scale:1,maxScale:1})
           } else if (page.art) {
