@@ -66,7 +66,7 @@ function rowHelp(report, preview, id, scope) {
     return 'Back up overrides and restore defaults for ' + scopeLabel(id.slice(6)) + '.'
   }
   const value = preview.actual?.[id]
-  const active = typeof value === 'boolean' ? (value ? 'On' : 'Off') : capitalize(String(value))
+  const active = id === 'volume' ? value + '%' : typeof value === 'boolean' ? (value ? 'On' : 'Off') : capitalize(String(value))
   const reason = preview.reasons?.[id]
   const flag = report.source?.[id] === 'flags' ? 'Command line · ' : ''
   if (reason) {
@@ -75,8 +75,13 @@ function rowHelp(report, preview, id, scope) {
     return flag + 'Active: ' + active + ' · ' + reason.split(' · ')[0]
   }
   switch (id) {
-    case 'volume': return flag + 'Adjusts game audio and menu sounds.'
-    case 'muted': return flag + (value ? 'Silences game audio and menu sounds.' : 'Plays game audio and menu sounds.')
+    case 'volume': return flag + (scope === 'user'
+      ? 'Sets menu volume and the maximum game volume. Reset removes the limit.'
+      : report.audioLimits?.volume < 100 ? 'All games limits volume to ' + report.audioLimits.volume + '%.'
+      : 'Adjusts volume for this game.')
+    case 'muted':
+      if (scope === 'game' && report.audioLimits?.muted) return 'Turn off Mute in All games to hear this game.'
+      return flag + (scope === 'game' ? 'Mutes this game and its Pause menu.' : 'Mutes all games and menu sounds.')
     case 'menuAudio': return value ? 'Plays subtle clicks as you move through menus.' : 'Silences menu clicks and menu music.'
     case 'menuMusic': return value ? 'Plays between games when menu sounds are on.' : 'Keeps menus quiet between games.'
     case 'reducedMotion': return value ? 'Skips menu animations and slide transitions.' : 'Uses subtle menu motion and slide transitions.'
@@ -184,6 +189,11 @@ export async function settingsMenu({playing, olderGames, speeds, frame, access, 
   const menuSetting = field => field === 'menuAudio' || field === 'menuMusic' || field === 'reducedMotion'
   const fieldScope = field => menuSetting(field) ? 'user' : scope
 
+  function audioValue(id) {
+    const choice = report.choices[scope]
+    return choice.overrides?.[id] ?? choice.values[id]
+  }
+
   function render(field, problem) {
     const next = build(field, problem)
     return attach ? attach(next) : next
@@ -199,7 +209,8 @@ export async function settingsMenu({playing, olderGames, speeds, frame, access, 
     function addField(id, title, groupBreak) {
       if (!fastForward && (id === 'speedMode' || id === 'muteFastForward')) return
       const label = fieldScope(id) === scope ? title : title + ' · All games'
-      const value = project ? report.requested[id] : preview.actual[id]
+      const value = !project ? preview.actual[id] :
+        id === 'volume' || id === 'muted' ? audioValue(id) : report.requested[id]
       const active = preview.actual[id]
       const changed = value !== active && ['layout','video','smooth','statusRow'].includes(id)
       const now = changed && (typeof active === 'boolean' ? (active ? 'On' : 'Off') : capitalize(active))
@@ -387,7 +398,8 @@ export async function settingsMenu({playing, olderGames, speeds, frame, access, 
     if (field === 'reload') return change({op:'reload'}, field)
     if (field.startsWith('reset-')) return resetDialog(report, field.slice(6), change, 'settings')
     const currentScope = fieldScope(field)
-    const before = report.choices[currentScope].values[field]
+    const before = project && (field === 'volume' || field === 'muted')
+      ? audioValue(field) : report.choices[currentScope].values[field]
     const range = options[field]
     const value = range ? range[stepSelection(range.indexOf(before), direction, range.length)]
       : field === 'volume' ? Math.max(0, Math.min(100, before + 10 * direction)) : !before

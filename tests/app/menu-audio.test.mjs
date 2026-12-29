@@ -159,6 +159,26 @@ test('text, disabled sound, mute, zero, blur and return to play stay silent', as
   await feedback.close()
 })
 
+test('Home and Pause respect All games limits without raising quieter game cues', t => {
+  const {dir:root} = storageFixture(t)
+  const cues = []
+  const feedback = menuFeedback({root, open:() => ({
+    play:(_, volume) => cues.push(volume), cancel() {}, close() {}
+  })})
+  t.after(() => feedback.close())
+  const home = homeMenu({}), next = consoleMenu({gbaCount:0})
+  for (const [volume, muted] of [[80,false],[10,false],[80,true]]) {
+    const user = {volume:20, muted, systems:{gba:{volume:70, muted:false}}}
+    const settings = resolveSettingsV2({user,game:{volume,muted:false}})
+    settings.choices = {user:{values:resolveSettingsV2({user}).requested}}
+    for (const play of [{settings}, null]) {
+      feedback.update(home, play, true)
+      feedback.begin(home,key('return'))({kind:'console'}, next)
+    }
+  }
+  assert.deepEqual(cues, [20,20,10,20])
+})
+
 test('a delayed menu device cannot delay Pause navigation or advance the cartridge', {timeout:10000}, async t => {
   const {dir:root} = storageFixture(t)
   const settings = resolveSettingsV2({user:{volume:37},game:{volume:21}})

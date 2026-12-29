@@ -59,7 +59,9 @@ def check_audio(home, system, *, first=False):
     path.unlink()
     hz = 65536 if system == 'gba' else 131072
     assert stops and all(s['hz'] == hz and not s['drops'] for s in stops), stops
-    assert stops[0]['speed'] == 1 and stops[0]['volume'] == (60 if first else VOLUME[system]), stops
+    # The native mixer gets the calibrated level, settings retain the displayed percentage.
+    level = 60 if first else VOLUME[system]
+    assert stops[0]['speed'] == 1 and stops[0]['volume'] == (level * 29 + 50) // 100, stops
     if first:
         assert [s['speed'] for s in stops[-3:]] == [1, 1, 4], stops
         # The last three streams end on mute, fast-forward and Pause.

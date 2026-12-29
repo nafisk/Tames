@@ -201,6 +201,25 @@ import {readFileSync, writeFileSync} from 'node:fs'
 
 const audioPlayer = {describe: () => simulated, resetAudio() {}}
 
+test('current game output trims startup and live gain while keeping the displayed level', t => {
+  const output = stereoOutput('offline', loadCandidateAudio)
+  const audio = gameAudio(audioPlayer, {output, preferences:{volume:20}})
+  t.after(() => audio.close())
+  audio.pause(false)
+  const block = Int16Array.from({length:1000}, (_, i) => i % 2 ? -10000 : 20000)
+  for (let i = 0; i < 3; i++) audio.write(block)
+  assert.equal(audio.status().effectiveVolume, 20)
+  assert.deepEqual([...output.read(1).pcm], [72, -36])
+  assert.equal(audio.action('louder').volume, 30)
+  assert.deepEqual([...output.read(1).pcm], [162, -81])
+  assert.equal(audio.action('quieter').volume, 20)
+  assert.deepEqual([...output.read(1).pcm], [72, -36])
+  assert.ok(output.gain(simulated.sampleRate, 1))
+  assert.deepEqual([...output.read(1).pcm], [2, -1])
+  assert.ok(output.gain(simulated.sampleRate, 0))
+  assert.deepEqual([...output.read(1).pcm], [0, 0])
+})
+
 test('pause and optional 4× mute keep volume edits silent until 1× playback', t => {
   const output = stereoOutput('offline', loadCandidateAudio)
   const audio = gameAudio(audioPlayer, {output, preferences: {muteFastForward: true}})
@@ -224,7 +243,7 @@ test('pause and optional 4× mute keep volume edits silent until 1× playback', 
   t.mock.restoreAll()
   audio.speed(1)
   for (let i = 0; i < 3; ++i) audio.write(block)
-  assert.deepEqual([...output.read(1).pcm], [360, -180])
+  assert.deepEqual([...output.read(1).pcm], [28, -14])
 })
 
 test('M after unplug starts a fresh 4× stereo group at the selected volume', t => {
@@ -263,7 +282,7 @@ test('M after unplug starts a fresh 4× stereo group at the selected volume', t 
   audio.write(Int16Array.of(400, -800))
   const silence = new Int16Array(1000)
   for (let i = 0; i < 12; ++i) audio.write(silence)
-  assert.deepEqual([...output.read(2).pcm], [62, -125, 0, 0])
+  assert.deepEqual([...output.read(2).pcm], [5, -11, 0, 0])
 })
 
 test('a default-device change racing submit reopens once and discards the entire burst', t => {
@@ -335,11 +354,11 @@ test('volume and played pairs belong to the audio output even after the emulator
     try {
       assert.ok(output.start(game.describe().sampleRate,100,1))
       for (const level of [NaN,-1,101,0.5,2**32]) assert.throws(()=>output.gain(65536,level),/volume/)
-      const samples = new Int16Array(8192).fill(800)
+      const samples = new Int16Array(8192).fill(10000)
       assert.ok(output.write(samples))
     } finally { game.close() }
     const before = output.metrics().played
-    for (const [level, sample] of [[10,8],[25,50],[50,200],[100,800]]) {
+    for (const [level, sample] of [[10,9],[25,49],[50,225],[100,841]]) {
       assert.ok(output.gain(65536,level))
       assert.deepEqual([...output.read(1).pcm],[sample,sample])
     }
@@ -374,7 +393,8 @@ test('the loaded libraries, byte guards and offline recorders agree on stereo ca
       assert.equal(output.metrics().depth,0)
       assert.ok(output.write(slice))
       assert.equal(output.room(),0)
-      assert.deepEqual(output.read(capacity),{frames:capacity,pcm:slice})
+      const expected = bind === loadSound ? slice : slice.map(sample => sample * 841 / 10000)
+      assert.deepEqual(output.read(capacity),{frames:capacity,pcm:expected})
     } finally { output.close() }
   }
 })
@@ -427,7 +447,7 @@ for (const bind of [loadSound, loadCandidateAudio]) test(
     assert.equal(audio.status().volume, 60)
     audio.pause(false)
     prefill()
-    assert.deepEqual([...output.read(1).pcm], bind === loadSound ? [600, -300] : [360, -180])
+    assert.deepEqual([...output.read(1).pcm], bind === loadSound ? [600, -300] : [28, -14])
     assert.equal(audio.action('mute').muted, true)
     assert.equal(audio.status().metrics.depth, 0)
     assert.deepEqual([...output.read(1).pcm], [0, 0])
@@ -438,14 +458,14 @@ for (const bind of [loadSound, loadCandidateAudio]) test(
     audio.write(Int16Array.of(4, -8, 12, -16))
     audio.write(Int16Array.of(20, -24, 28, -32))
     for (let i = 0; i < 4; ++i) prefill()
-    assert.deepEqual([...output.read(1).pcm], [16, -20])
+    assert.deepEqual([...output.read(1).pcm], bind === loadSound ? [16, -20] : [1, -1])
     audio.write(pairs.subarray(0, 6))
     audio.speed(1)
     audio.speed(4)
     audio.speed(1)
     assert.equal(audio.status().metrics.depth, 0)
     prefill()
-    assert.deepEqual([...output.read(1).pcm], [1000, -500])
+    assert.deepEqual([...output.read(1).pcm], bind === loadSound ? [1000, -500] : [84, -42])
     for (let i = 0; i < 11; ++i) audio.action('quieter')
     assert.equal(audio.status().volume, 0)
     assert.equal(audio.action('mute').effectiveVolume, 10)
@@ -640,7 +660,7 @@ for (const change of ['speed', 'mute', 'pause', 'device', 'during step', 'retry'
       for (let i = 0; i < factor * 3; ++i) audio.write(new Int16Array(2 * 1092))
       const {frames, pcm} = output.read(3277)
       assert.equal(frames, 3277)
-      assert.deepEqual([...pcm.subarray(0, 2)], [-1568, 3724])
+      assert.deepEqual([...pcm.subarray(0, 2)], bind === loadSound ? [-1568, 3724] : [-131, 313])
       assert.ok(pcm.subarray(2).every(n => n === 0))
       assert.equal(audio.status().metrics.underruns + audio.status().metrics.drops, 0)
     } finally { audio?.close(); game.close() }

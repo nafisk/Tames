@@ -7,9 +7,16 @@ const cues = ['move','accept','back','error']
 // startup, then follow the menu or session owner's accepted changes.
 export function menuFeedback({root, open = warmMenuAudio}) {
   let user, stream, volume = 0, generation = 0
+  function remember(report) {
+    const values = report?.choices?.user?.values
+    if (!values) return
+    const limits = report.audioLimits
+    user = limits ? {...values, volume:Math.min(values.volume, limits.volume),
+      muted:values.muted || limits.muted} : values
+  }
   try {
     const initial = openSettingsV2({root}).review()
-    if (!initial.needsChoice) user = initial.choices.user.values
+    if (!initial.needsChoice) remember(initial)
   }
   catch { /* The settings screen owns recovery. Keep navigation silent. */ }
 
@@ -20,7 +27,7 @@ export function menuFeedback({root, open = warmMenuAudio}) {
   }
   function update(page, play, focused) {
     const report = page?.report?.choices ? page.report : play?.settings
-    if (report?.choices?.user?.values) user = report.choices.user.values
+    remember(report)
     const values = play ? report?.actual : user
     const enabled = values?.menuAudio ?? user?.menuAudio
     if (!page || !focused || report?.needsChoice || !enabled || values?.muted || !values?.volume) {

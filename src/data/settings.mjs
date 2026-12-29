@@ -188,7 +188,18 @@ export function resolveSettingsV2(layers = {}, capabilities = {}, system = 'gba'
     report.requested[key] = report.actual[key] = value
     report.source[key] = Object.hasOwn(user, key) ? 'user' : 'built-in'
   }
-  return {...report, inactiveErrors}
+  // Only an explicit All games setting limits playback. Keep the original
+  // requests intact so lifting a limit restores the player's preferences.
+  const audioLimits = {volume:shared.volume ?? 100, muted:shared.muted ?? false}
+  if (report.actual.volume > audioLimits.volume) {
+    report.actual.volume = audioLimits.volume
+    report.reasons.volume = 'Limited by All games.'
+  }
+  if (audioLimits.muted && !report.actual.muted) {
+    report.actual.muted = true
+    report.reasons.muted = 'Muted in All games.'
+  }
+  return {...report, audioLimits, inactiveErrors}
 }
 
 // Old config had a single flat GBA map. Split it only after checking the
@@ -294,7 +305,8 @@ export function editSettingsV2(layers, {system = 'gba', scope, changes, registry
     } else {
       if (scope === 'shared' || !(Object.hasOwn(checks, field) || (scope === 'user' && Object.hasOwn(globalDefaults, field))))
         invalid(field, scope)
-      put(next, field, value, inherited[field])
+      // Setting 60% explicitly sets a ceiling. Reset removes it.
+      put(next, field, value, scope === 'user' && field === 'volume' ? undefined : inherited[field])
     }
   }
   const {inactiveErrors} = resolveSettingsV2({...layers, [file]: next}, {}, system, registry)

@@ -30,7 +30,7 @@ test('offline stereo stays continuous across resize and fps changes, then primes
   t.after(() => { try { audio.close() } finally { player.close() } })
   function step(mode, count, value) {
     next = {...mode, duplicate:false, pixels:new Uint32Array(mode.width * mode.height),
-      samples:new Int16Array(count * 2).fill(value)}
+      samples:new Int16Array(count * 2).fill(value * 50)}
     const {samples, fps, sampleRate, channels} = player.step()
     audio.write(samples, {fps, sampleRate, channels})
   }
@@ -53,7 +53,7 @@ test('offline stereo stays continuous across resize and fps changes, then primes
   step(slower, 600, 4)
   assert.equal(resets, before)
   for (const value of [1, 2, 3])
-    assert.deepEqual(output.read(500), {frames:500, pcm:new Int16Array(1000).fill(value)})
+    assert.deepEqual(output.read(500), {frames:500, pcm:new Int16Array(1000).fill(value * 50 * 841 / 10000)})
   assert.equal(output.metrics().depth, 600)
   assert.ok(audio.canStep())
   assert.throws(() => step(slower, 633, 5), {code:'EAUDIO'})
@@ -69,11 +69,11 @@ test('offline stereo stays continuous across resize and fps changes, then primes
   step(changed, 960, -200)
   step(changed, 479, -300)
   assert.equal(output.read(1).frames, 0)
-  audio.write(Int16Array.of(-400, -400))
+  audio.write(Int16Array.of(-20000, -20000))
   audio.action('quieter')
   const {frames, pcm} = output.read(2400)
   assert.equal(frames, 2400)
-  const expected = new Int16Array(4800).fill(-81).fill(-162, 1920).fill(-243, 3840).fill(-324, 4798)
+  const expected = new Int16Array(4800).fill(-338).fill(-676, 1920).fill(-1014, 3840).fill(-1352, 4798)
   assert.deepEqual(pcm, expected)
   assert.equal(resets, before + 1)
   room = 0
@@ -134,7 +134,8 @@ for (const system of expectedSystems) test(system + ' offline stereo survives sp
       const expected = new Int16Array(pcm.length)
       for (let i = 0; i < expected.length; i++) {
         const j = (i & ~1) * speed + (i & 1)
-        expected[i] = speed === 1 ? raw[i] : (raw[j] + raw[j+2] + raw[j+4] + raw[j+6]) / 4
+        const sample = speed === 1 ? raw[i] : Math.trunc((raw[j] + raw[j+2] + raw[j+4] + raw[j+6]) / 4)
+        expected[i] = sample * 841 / 10000
       }
       assert.deepEqual(pcm, expected)
       assert.ok(pcm.some((v, i) => !(i % 2) && v && pcm[i+1] && v !== pcm[i+1]), 'missing stereo')
