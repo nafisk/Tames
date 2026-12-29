@@ -3,11 +3,14 @@ import {boundaryIdentity, checkBoundary, checkBuildId, checkSystem, fields,
   fingerprintId, gbaSave, hash, saveProfile} from '../contracts/records.mjs'
 import {candidateBuild, expectedBuild, gbBuild} from './mgba/compat.mjs'
 import {gb, gbc} from './gb-profile.mjs'
-import {gba, timing} from './profile.mjs'
+import {checkLabel, gba, isSystemProfile} from './profile.mjs'
 
 const bridgeBasename = /^[a-z0-9][a-z0-9-]{0,63}\.dylib$/
 const systemToken = /^[a-z][a-z0-9-]{0,31}$/
-const descriptorKeys = new Set(['profile', 'model', 'factory', 'bridge', 'builds', 'clockFormat', 'memorySizes'])
+const descriptorKeys = new Set(['system', 'label', 'order', 'status', 'profile', 'model', 'factory',
+  'bridge', 'builds', 'clockFormat', 'memorySizes'])
+const readyOperations = new Set(['import', 'play', 'resume', 'demo', 'test-rom', 'recover', 'repair',
+  'migrate', 'reset', 'load', 'undo', 'save', 'adopt', 'start-fresh', 'settings'])
 const boundaryInputKeys = new Set(['system', 'rom', 'digest', 'build', 'buildId'])
 const receiverOptionKeys = new Set(['rom', 'build'])
 const validDescriptors = new WeakSet()
@@ -54,40 +57,47 @@ function freezeMemorySizes(memory, sizes) {
 // It never imports or binds a native core library.
 export function systemDescriptor(spec) {
   checkAllowedKeys(spec, descriptorKeys, 'Invalid system descriptor field')
-  const {profile, model = profile?.model ?? profile?.id, factory, bridge, builds,
-    clockFormat, memorySizes} = spec
-  requireDescriptor(profile && typeof profile === 'object' && Object.isFrozen(profile) &&
-    typeof profile.probe === 'function' && typeof profile.validate === 'function' &&
-    typeof profile.identify === 'function' && typeof profile.extension === 'string' &&
-    Number.isSafeInteger(profile.minBytes) && Number.isSafeInteger(profile.maxBytes) &&
-    profile.minBytes >= 1 && profile.maxBytes >= profile.minBytes &&
-    Array.isArray(profile.memory) && ['none', 'optional', 'required'].includes(profile.clock), 'profile')
-  timing(profile)
-  const system = checkSystem(profile.id)
+  const {profile = null, system = profile?.id, label = profile?.name, order = 0, status = 'enabled',
+    model = profile?.model ?? system, factory = null, bridge, builds = [], clockFormat, memorySizes} = spec
+  checkSystem(system)
+  checkLabel(label)
   checkSystem(model)
-  checkSystem(factory)
-  if (bridge !== null) checkBridgeName(bridge)
-  requireDescriptor(Array.isArray(builds) && builds.length > 0, 'builds')
+  requireDescriptor(Number.isSafeInteger(order) && order >= 0, 'order')
+  requireDescriptor(['enabled', 'planned', 'disabled', 'retired'].includes(status), 'status')
+  requireDescriptor(profile === null || (isSystemProfile(profile) && system === profile.id), 'profile')
+  requireDescriptor(Array.isArray(builds), 'builds')
+  if (status === 'enabled') {
+    requireDescriptor(profile && builds.length, 'enabled profile and builds')
+    checkSystem(factory)
+    if (bridge !== null) checkBridgeName(bridge)
+  } else {
+    requireDescriptor(factory === null && bridge == null, 'inactive factory')
+  }
   const frozenBuilds = []
   const buildIds = []
   const seenBuilds = new Set()
   for (const entry of builds) {
-    const id = fingerprintId(entry)
+    checkPlain(entry, 'Invalid build record')
+    const build = Object.freeze({...entry})
+    const id = fingerprintId(build)
     requireDescriptor(!seenBuilds.has(id), 'duplicate build')
     seenBuilds.add(id)
-    frozenBuilds.push(Object.freeze({...entry}))
+    frozenBuilds.push(build)
     buildIds.push(id)
   }
-  const clockCodec = clockFormat ?? (profile.clock === 'none' ? 'none' : 'cartridge-v1')
+  const clockCodec = clockFormat ?? (!profile || profile.clock === 'none' ? 'none' : 'cartridge-v1')
   checkSystem(clockCodec)
-  const sizes = freezeMemorySizes(profile.memory, memorySizes)
+  const sizes = freezeMemorySizes(profile?.memory ?? [], memorySizes)
   const frozenIds = Object.freeze(buildIds)
   const descriptor = Object.freeze({
     system,
+    label,
+    order,
+    status,
     profile,
     model,
     factory,
-    bridge,
+    bridge: bridge ?? null,
     builds: Object.freeze(frozenBuilds),
     buildIds: frozenIds,
     defaultBuild: frozenBuilds[0],
@@ -107,33 +117,70 @@ export function createRegistry(entries) {
   if (!Array.isArray(entries) || !entries.length)
     throw TypeError('System registry requires at least one descriptor.')
   const byId = new Map()
-  const byExtension = new Map()
-  const list = []
-  const profiles = []
+  const factories = new Map()
+  const bridges = new Map()
   for (const entry of entries) {
     const desc = validDescriptors.has(entry) ? entry : systemDescriptor(entry)
     if (byId.has(desc.system)) throw TypeError('Duplicate system in registry: ' + desc.system)
-    const ext = desc.profile.extension.toLowerCase()
-    if (byExtension.has(ext)) throw TypeError('Duplicate extension in registry: ' + ext)
     byId.set(desc.system, desc)
-    byExtension.set(ext, desc)
-    list.push(desc)
-    profiles.push(desc.profile)
+    if (desc.status !== 'enabled') continue
+    // A shared binding (GB and GBC) must select the same executable build.
+    const prior = factories.get(desc.factory) ?? bridges.get(desc.bridge)
+    if (prior && (prior.factory !== desc.factory || prior.bridge !== desc.bridge ||
+        prior.defaultBuildId !== desc.defaultBuildId))
+      throw TypeError('Conflicting build registration for ' + desc.system)
+    factories.set(desc.factory, desc)
+    if (desc.bridge !== null) bridges.set(desc.bridge, desc)
+  }
+  const list = [...byId.values()].sort((a, b) => a.order - b.order)
+  const lineup = Object.freeze(list.filter(d => d.status === 'enabled' || d.status === 'planned'))
+  const enabled = list.filter(d => d.status === 'enabled')
+  const profiles = Object.freeze(enabled.map(d => d.profile))
+
+  // Only a fresh, local probe of this system's selected build can permit play.
+  // Offline operations still need their own destination and ownership checks.
+  function authorize(system, operation, evidence) {
+    const desc = byId.get(system)
+    const allow = {allowed: true, operation}
+    const deny = reason => ({allowed: false, reason})
+    if (!desc) return deny('unknown')
+    if (desc.status === 'retired') return operation === 'preserve' ? allow : deny('retired')
+    if (desc.status === 'planned') return deny('planned')
+    if (operation === 'inspect') return allow
+    if (operation === 'backup') return evidence?.newDestination === true ? allow : deny('destination')
+    if (desc.status === 'disabled') return deny('disabled')
+    if (operation === 'probe') return allow
+    if (operation === 'export-cartridge') return evidence?.verified === true ? allow : deny('unverified')
+    if (operation === 'remove-copy')
+      return evidence?.managed === true && evidence.confirmed === true ? allow : deny('unconfirmed')
+    if (!readyOperations.has(operation)) return deny('unsupported')
+    if (!evidence) return deny('unverified')
+    if (evidence.status === 'missing') return deny('missing')
+    if (evidence.status !== 'ready' || evidence.system !== system || evidence.buildId !== desc.defaultBuildId)
+      return deny('incompatible')
+    return allow
   }
 
   function resolve(system) {
     if (typeof system !== 'string' || !systemToken.test(system))
       throw Object.assign(Error('Invalid system ID.'), {code: 'EUNSUPPORTED'})
     const desc = byId.get(system)
-    if (!desc) throw Object.assign(Error('Unsupported system: ' + system), {code: 'EUNSUPPORTED', system})
+    if (desc?.status !== 'enabled')
+      throw Object.assign(Error('Unsupported system: ' + system), {code: 'EUNSUPPORTED', system})
     return desc
+  }
+
+  function candidates(suffix) {
+    if (typeof suffix !== 'string' || !/^\.[a-z0-9]{1,10}$/i.test(suffix)) return []
+    const ext = suffix.toLowerCase()
+    return profiles.filter(profile => profile.extensions.includes(ext))
   }
 
   function forExtension(input) {
     if (typeof input !== 'string' || !input || input.includes('\0') || !input.isWellFormed())
       return null
-    const ext = (/^\.[a-z0-9]{1,10}$/i.test(input) ? input : extname(input)).toLowerCase()
-    return byExtension.get(ext) ?? null
+    const matches = candidates(/^\.[a-z0-9]{1,10}$/i.test(input) ? input : extname(input))
+    return matches.length === 1 ? resolve(matches[0].id) : null
   }
 
   function verifyBuild(system, build) {
@@ -202,10 +249,13 @@ export function createRegistry(entries) {
   }
 
   return Object.freeze({
-    systems: Object.freeze(profiles),
+    systems: profiles,
     descriptors: Object.freeze(list),
-    ids: Object.freeze(list.map(d => d.system)),
-    has: system => typeof system === 'string' && byId.has(system),
+    ids: Object.freeze(enabled.map(d => d.system)),
+    has: system => byId.get(system)?.status === 'enabled',
+    lineup: () => lineup,
+    candidates,
+    authorize,
     resolve,
     profile: system => resolve(system).profile,
     forExtension,

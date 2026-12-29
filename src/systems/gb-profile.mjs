@@ -52,7 +52,7 @@ export function inspectGbCartridge(rom, system) {
 
 function handheld(id, model, name, fps) {
   const profile = systemProfile({
-    id, model, name, extension: '.' + id, firmware: 'none', minBytes, maxBytes,
+    id, model, name, extensions: ['.' + id], speeds: [1, 4], firmware: 'none', minBytes, maxBytes,
     fps, width: 160, height: 144, aspect: 10 / 9, sampleRate: 131072, channels: 2,
     clock: 'optional', memory: ['none', 'mbc1', 'mbc3', 'mbc5'], bindings,
     validate: bytes => inspectGbCartridge(bytes, id),
