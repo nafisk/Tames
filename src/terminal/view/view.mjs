@@ -1,4 +1,4 @@
-import {PassThrough, Writable} from 'node:stream'
+import {PassThrough} from 'node:stream'
 import {BoxRenderable, createCliRenderer, FrameBufferRenderable, NativeSession, TextRenderable, resolveImageRenderProtocol} from '@opentui/core'
 import {videoCounters} from '../../contracts/metrics.mjs'
 import {directAppleTerminal} from '../probes.mjs'
@@ -104,14 +104,22 @@ export function screenRows(renderer) {
 // OpenTUI 0.9.19 can disable its Kitty query, but still sends DECRQM
 // before entering the alternate screen. Filter only its startup writes.
 function appleOutput() {
+  const output = process.stdout
+  // Let NativeSession manage drain, errors and teardown on stdout itself.
+  const sink = Object.create(output)
+  sink.on = output.on.bind(output)
+  sink.off = output.off.bind(output)
+  sink.emit = output.emit.bind(output)
   let startup = true
-  return new Writable({write(bytes, encoding, done) {
-    if (startup) {
-      startup = !bytes.includes('\x1b[?1049h')
-      bytes = Buffer.from(bytes.toString('latin1').replace(/\x1b\[\?\d+\$p/g, ''), 'latin1')
+  sink.write = (bytes, encoding, done) => {
+    if (startup && bytes.length) {
+      const text = Buffer.from(bytes).toString('latin1')
+      startup = !text.includes('\x1b[?1049h')
+      bytes = Buffer.from(text.replace(/\x1b\[\?\d+\$p/g, ''), 'latin1')
     }
-    process.stdout.write(bytes, done)
-  }})
+    return output.write(bytes, encoding, done)
+  }
+  return sink
 }
 
 export async function createView({width, height, measure}) {
@@ -146,7 +154,7 @@ export async function createView({width, height, measure}) {
   function info() {
     return {columns: renderer.width, rows: renderer.height, pixels: renderer.resolution,
       protocol: resolveImageRenderProtocol('auto', renderer.capabilities, !!renderer.resolution),
-      capacity: Number(writer.maxAtomicWriteBytes), direct: writer.usesOutput(process.stdout),
+      capacity: Number(writer.maxAtomicWriteBytes), direct: writer.usesOutput(stdout),
       physicalInput: !!process.stdin.isTTY, controlled: renderer.stdin === replies}
   }
   async function run(type, data) {

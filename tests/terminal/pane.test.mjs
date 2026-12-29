@@ -56,6 +56,7 @@ for (const program of ['Apple_Terminal','xterm']) {
       size:() => ({width:80, height:24}), waitMs:1})
     t.after(pane.stop)
     for (const reason of ['attach','resize','reconnect','retry']) await pane.refresh(reason)
+    assert.equal(pane.current.state.direct, true)
     assert.equal((await view.close()).code, 0)
     const output = readFileSync(path,'latin1')
     for (const mode of ['?1049h','?1049l','?1004h','?1004l','?u','>11u','<u','14t','18t','c'])
