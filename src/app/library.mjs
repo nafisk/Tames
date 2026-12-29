@@ -93,7 +93,7 @@ export function libraryActions({resolve = resolveLaunch, exists = existsSync, pe
       if (!catalog) return repairMenu('home', guidance?.catalog ?? 'Library unavailable. Check the saved copies.')
       return {screen:'library', catalog, warning}
     }
-    return homeMenu({damaged:!catalog, warning, art:['kitty', 'sixel'].includes(pane?.protocol)}, decorateHome)
+    return homeMenu({damaged:!catalog, warning, art:!!decorateHome || ['kitty', 'sixel'].includes(pane?.protocol)}, decorateHome)
   }
 
   // Home and Recovery share this repair operation. Re-read the repaired
@@ -262,7 +262,7 @@ export function launchPagesV2({systems = v2Registry, inspectCore = inspectCandid
     positions:services.positions && {...services.positions,systems,inspect:inspectCore},
     peekCatalog:root => previewCatalogV2(root,{registry:systems})})
   const {guidance:menuGuidance} = pages
-  async function openMenu(request,{root = home,pane,rememberConsole = true,initial} = {}) {
+  async function openMenu(request,{root = home,rememberConsole = true,initial} = {}) {
     const result = initial ?? await resolve(request,{root})
     if (result.screen === 'home') {
       // Start the slow child probe alongside first paint, before the selection key.
@@ -270,7 +270,7 @@ export function launchPagesV2({systems = v2Registry, inspectCore = inspectCandid
       else for (const {system,status} of systems.lineup()) if (status === 'enabled') void inspectMenu({system})
       const page = homeMenu({damaged:result.damaged,retirement:result.retirement,
         warning:result.damaged ? pages.guidance.catalog : undefined,
-        art:['kitty','sixel'].includes(pane?.protocol)},homeShortcuts)
+        art:true},homeShortcuts)
       if (result.catalog) page.selectedSystem = resolveLastPlayableSystem(result.catalog,{registry:systems})
       return page
     }

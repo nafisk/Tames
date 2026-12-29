@@ -1,4 +1,7 @@
-import {ImageRenderable, NativeImagePool} from '@opentui/core'
+import {FrameBufferRenderable, ImageRenderable, NativeImagePool} from '@opentui/core'
+import {gameCells} from '../cells.mjs'
+import {fitCells} from '../fallback.mjs'
+import {paintCells} from '../renderer.mjs'
 import {palette as defaultPalette} from '../../ui/layouts/layout.mjs'
 import {rasterPlan} from '../raster.mjs'
 import {imageBudget, imageBytes} from '../video.mjs'
@@ -21,7 +24,8 @@ export function imageBox(image,area,pane,limit = Infinity) {
     return {left:visLeft, top:full.top, width:visWidth, height:full.height, size:full.size,
       crop:{left:cropLeft, width:cropWidth}}
   }
-  const cw = pane.pixels.width/pane.columns, ch = pane.pixels.height/pane.rows
+  const cw = pane.protocol === 'blocks' ? 1 : pane.pixels.width/pane.columns
+  const ch = pane.protocol === 'blocks' ? 2 : pane.pixels.height/pane.rows
   const ratio = (image.aspect ?? image.width/image.height)*ch/cw
   let width, height, size, placement
   // Each card keeps the same budget as its neighbors change. Sixel can
@@ -57,10 +61,17 @@ function slicePixels(bytes, fullWidth, height, left, width) {
 }
 
 function createImage(renderer, {image, bounds, size, smooth, crop, transparent}, protocol) {
-  const upload = crop ? {width:crop.width, height:size.height} : size
-  const pool = new NativeImagePool({...upload, capacity:2, owner:renderer.nativeScene.resourceContext})
-  let surface
+  let surface, pool
   try {
+    if (protocol === 'blocks') {
+      const cells = gameCells(image.pixels, image.width, image.height)
+      surface = new FrameBufferRenderable(renderer, {position:'absolute', ...bounds})
+      paintCells(surface, fitCells(cells, bounds.width, bounds.height))
+      renderer.root.add(surface)
+      return {surface}
+    }
+    const upload = crop ? {width:crop.width, height:size.height} : size
+    pool = new NativeImagePool({...upload, capacity:2, owner:renderer.nativeScene.resourceContext})
     const full = rasterPlan(image.width, image.height, size, smooth).render(image.pixels)
     const pixels = crop ? slicePixels(full, size.width, size.height, crop.left, crop.width) : full
     const published = pool.publishPixels(pixels, {format:'bgra8', alpha:transparent ? 'straight' : 'opaque'})
@@ -73,14 +84,14 @@ function createImage(renderer, {image, bounds, size, smooth, crop, transparent},
     return {surface, pool}
   } catch (error) {
     surface?.destroy()
-    pool.dispose()
+    pool?.dispose()
     throw error
   }
 }
 
 function retire({surface, pool}) {
   surface.destroy()
-  pool.dispose()
+  pool?.dispose()
 }
 
 function sameBounds(a, b) {
@@ -108,16 +119,21 @@ export function illustrations(renderer) {
     current.forEach(retire)
     current = []
   }
+  function clearCells() {
+    if (current.some(({surface}) => surface instanceof FrameBufferRenderable)) clear()
+  }
   async function place(page, pane, frame) {
     const palette = page.palette ?? defaultPalette
     const art = Object.entries(page.art ?? {})
-    const budget = imageBudget(pane)
-    if ((art.length || page.labels) && (!budget || budget.available <= 0)) return false
+    const blocks = pane.protocol === 'blocks'
+    if (blocks && (page.labels || page.lettering)) return false
+    const budget = blocks ? null : imageBudget(pane)
+    if (!blocks && (art.length || page.labels) && (!budget || budget.available <= 0)) return false
     const needsArt = page.labels || art.some(([id, area]) => (area.image ?? id) !== 'frame')
     const catalog = needsArt ? await import('../../ui/home-art.mjs') : null
     // OpenTUI clears cells under Kitty and Sixel images to the terminal default.
     // Only leave holes when that color is known to match. Never probe during a paint.
-    const terminal = renderer.paletteDetectionStatus === 'cached' && art.some(([,area]) => area.transparent)
+    const terminal = !blocks && renderer.paletteDetectionStatus === 'cached' && art.some(([,area]) => area.transparent)
       ? await renderer.getPalette({size:1}).catch(() => null) : null
     if (pending) throw Error('Finish the previous image submission first.')
     const {protocol} = pane
@@ -137,7 +153,7 @@ export function illustrations(renderer) {
       entries.push({image,size,bounds:{left,top,width,height},content:JSON.stringify(['label',palette.base,runs,size])})
     }
     const slots = page.artSlots ?? art.length
-    const share = slots ? (budget.available-bytes)/slots : 0
+    const share = slots && !blocks ? (budget.available-bytes)/slots : Infinity
     const ordered = art.some(([,area]) => area.frame)
       ? [...art].sort((a,b) => Number(!!a[1].frame) - Number(!!b[1].frame))
       : art
@@ -145,12 +161,19 @@ export function illustrations(renderer) {
       const area = slot.transparent && terminal?.defaultBackground !== palette.base.toLowerCase()
         ? {...slot, transparent:false} : slot
       const key = area.image ?? id
+      if (blocks && (area.frame || key === 'frame' || (key !== 'logo' && !id.startsWith('console-')))) return false
       const image = key === 'frame' ? frame : catalog.menuArt(key,palette,area.transparent)
       if (!image) return false
       const box = imageBox(image, area, pane, area.card || page.labels ? share : Infinity)
       if (!box) return false
       if (box.hidden) continue
       const {size, crop, ...bounds} = box
+      if (blocks) {
+        if (bounds.left < 0 || bounds.top < 0 || bounds.left + bounds.width > pane.columns ||
+            bounds.top + bounds.height > pane.rows) return false
+        entries.push({image, bounds, content:JSON.stringify([protocol,image.id,bounds.width,bounds.height])})
+        continue
+      }
       const upload = crop ? {width:crop.width, height:size.height} : size
       const cost = imageBytes(protocol, upload.width, upload.height, area.transparent)
       if (bytes + cost > budget.available) {
@@ -219,7 +242,7 @@ export function illustrations(renderer) {
       throw error
     }
   }
-  return {place, finish, clear, get failed() {
+  return {place, finish, clear, clearCells, get failed() {
     return (pending?.next ?? current).some(({surface}) => !!surface.loadError)
   }}
 }

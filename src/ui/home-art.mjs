@@ -603,7 +603,8 @@ export function menuArt(key, palette = defaultPalette, transparent = false) {
   const base = transparent ? 'transparent' : palette.base
   if (cached?.base === base) return cached
   const background = transparent ? 0 : pixel(base)
-  const canvas = key === 'banner' || key === 'bannerNoCursor'
+  const canvas = key === 'logo' ? logo(palette)
+    : key === 'banner' || key === 'bannerNoCursor'
     ? brandLockup(logo(palette),subtitleArt(palette,key === 'bannerNoCursor'),palette.base)
     : {...original, pixels:original.pixels.map(ink => ink === BG ? background : ink)}
   const image = {...canvas, id:original.id + base, base}

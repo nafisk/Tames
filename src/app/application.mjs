@@ -116,7 +116,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     if (current && usingPad) xboxMenu(current,model)
     if (pane.protocol==='blocks' || request.flags?.video==='blocks') {
       model.graphics=false
-      if (model.aside?.art) model.aside=undefined
+      if (model.aside?.art && !['home','deck'].includes(model.aside.art)) model.aside=undefined
     }
     return paintScreen(owner.view,focus,model,{keepFocus}).then(result=>{
       if (current!==(editor ?? page) || !result.visible) return
