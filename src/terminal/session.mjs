@@ -20,7 +20,7 @@ export async function openTerminal({createView = openView, ...options}) {
 export const openMeasuredTerminal = options => measuredSession(options, measurePane)
 export const openCandidateTerminal = options => measuredSession(options, measureCandidatePane)
 
-async function measuredSession({onInput, pane: options = {}, ...config}, measure) {
+async function measuredSession({onInput, literalText, pane: options = {}, ...config}, measure) {
   // A byte-only session never needs OpenTUI's keyboard parser or its FFI.
   const {terminalInput} = await import('./input.mjs')
   const probes = terminalProbes()
@@ -49,7 +49,7 @@ async function measuredSession({onInput, pane: options = {}, ...config}, measure
     }
     canRecheck = true
     onInput(event)
-  })
+  },{literalText})
   // Claim raw input before OpenTUI emits any queries. Otherwise early
   // responses can be echoed, missed or mistaken for the next measurement.
   const output = {...config.output, deferred: true, currentPane: () => focused === false ? undefined : pane?.current}

@@ -233,9 +233,9 @@ export function inputFocus(router = {}) {
   function route(event, at, carousel = false) {
     if (event.type === 'focus' || event.type === 'resize') return terminal(event)
     const owner = current()
-    if (event.type === 'paste') {
+    if (event.type === 'paste' || event.type === 'text') {
       stopRepeat()
-      if (visible() && accepts && (owner === 'field' || owner === 'editor')) return {type: 'paste', owner, text: event.text}
+      if (visible() && accepts && (owner === 'field' || owner === 'editor')) return {type:event.type, owner, text:event.text}
       return
     }
     if (event.type !== 'key') return

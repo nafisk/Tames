@@ -6,7 +6,7 @@ const pasteEnd = esc + '[201~'
 
 // Frame controls before asking OpenTUI to decode one complete keystroke.
 // The renderer must never see a user's key or a pasted string as a reply.
-export function terminalInput(emit, {escapeMs = 35, partialMs = 350, maxPaste = 65536} = {}) {
+export function terminalInput(emit, {escapeMs = 35, partialMs = 350, maxPaste = 65536, literalText} = {}) {
   let decoder = new StringDecoder('utf8')
   let mode = '', sequence = '', overflow = false, timer, end = '', mouse = 0
   function reset() {
@@ -88,7 +88,27 @@ export function terminalInput(emit, {escapeMs = 35, partialMs = 350, maxPaste = 
   }
   return {
     push(bytes) {
-      for (const char of decoder.write(bytes)) take(char)
+      // A terminal can send a dropped path as plain text, without paste
+      // markers or key releases. Keep its line ending out of the key stream.
+      const decoded = decoder.write(bytes), literal = literalText?.()
+      if (!mode && !mouse && literal && decoded !== '\r' && /^[\r\n]+$/.test(decoded)) return
+      let text = '', pasted = false
+      for (const char of decoded) {
+        if (!mode && !mouse && literal) {
+          if (char === '\r' || char === '\n') {
+            if (pasted && !text) continue
+            if (text || char === '\n') { text += char; continue }
+          } else if (!/\p{Cc}/u.test(char)) {
+            text += char
+            continue
+          }
+        }
+        if (text) { emit({type:'text',text}); text = '' }
+        const paste = mode === 'paste'
+        take(char)
+        pasted = paste && !mode
+      }
+      if (text) emit({type:'text',text})
       // A dropped string terminator must not eat every future key. Never
       // treat the tail of a slow paste as a fresh set of commands.
       if (mode !== 'esc') {

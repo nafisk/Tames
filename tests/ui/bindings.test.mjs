@@ -3,6 +3,9 @@ import assert from 'node:assert/strict'
 import {readFileSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {setImmediate as nextTurn} from 'node:timers/promises'
+import {candidatePages} from '../../src/app/library.mjs'
+import {testRom} from '../../src/diagnostics/test-rom.mjs'
+import {terminalInput} from '../../src/terminal/input.mjs'
 import {runApplication} from '../../src/app/application.mjs'
 import {memoryPaint} from '../fixtures/presentation.mjs'
 import {menuShortcuts, xboxMenu} from '../../src/ui/menu.mjs'
@@ -164,13 +167,15 @@ test('discrete settings wrap in both directions and zero volume stays at zero', 
 async function menuSession(t, openMenu, pages = {}) {
   const closed = Promise.withResolvers()
   const screens = []
-  let input, receive, sequence = 0
+  let input, receive, raw, report, sequence = 0
   const run = runApplication({kind:'home'}, {
     pages:{resolve:() => ({screen:'home'}), openMenu,...pages},
     openPad:callback => { receive = callback },
-    openSession({onInput, pane}) {
+    openSession({onInput, literalText, pane}) {
       input = onInput
-      const measured = Promise.resolve().then(() => pane.report({epoch:1, source:'kitty', state:{columns:80, rows:24}}))
+      raw = terminalInput(input,{literalText})
+      report = () => pane.report({epoch:1, source:'kitty', state:{columns:80, rows:24}})
+      const measured = Promise.resolve().then(report)
       return {measured, closed:closed.promise, force:()=>closed.resolve({clean:false}), view:{request(type, message) {
         screens.push(message.model)
         return {...memoryPaint(message),top:0,count:12}
@@ -181,8 +186,58 @@ async function menuSession(t, openMenu, pages = {}) {
   await nextTurn()
   const sample = held => receive({device:1, sequence:++sequence, held})
   const staleDisconnect = () => receive({device:1, sequence, held:null})
-  return {input, sample, screens, staleDisconnect}
+  return {input, sample, screens, staleDisconnect, report, send:bytes => raw.push(Buffer.from(bytes))}
 }
+
+test('Add keeps a Ghostty drop through focus return and waits for fresh Check and Add presses',async t => {
+  const f = storageFixture(t)
+  const file = join(f.root,"Pat's Game (USA).gba")
+  writeFileSync(file,testRom())
+  const add = candidatePages({settingsMenu:assert.fail}).addGameScreen({root:f.dir})
+  const {send,report,screens} = await menuSession(t,()=>add)
+  const focus = '\x1b[O\x1b[I'
+  const enter = '\x1b[13;1:1u\x1b[13;1:3u'
+  const drop = file.replace(/[ '()]/g,'\\$&')+' '
+  send('\x1b[Oignored')
+  send('\x1b[I'+drop+'\r\n')
+  await nextTurn()
+  assert.equal(add.value,'')
+  report()
+  await nextTurn()
+  assert.equal(add.value,drop)
+  assert.equal(screens.at(-1).mode,'picker')
+  const rawReview = await add.handle({type:'ui',key:{name:'return'}})
+  assert.equal(rawReview.model.title,"Pat's Game (USA).gba")
+  rawReview.handle({type:'cancel'})
+  send('\x7f')
+  await nextTurn()
+  assert.equal(add.value,drop.slice(0,-1))
+  send('\x15')
+  await nextTurn()
+  send(focus+'stale\x1b[O\x1b[I')
+  report()
+  await nextTurn()
+  assert.equal(add.value,'')
+  send('Own.')
+  send('gba')
+  send('\r\n')
+  await nextTurn()
+  assert.equal(add.value,'Own.gba')
+  assert.equal(screens.at(-1).mode,'picker')
+  send('\x1b[D!')
+  await nextTurn()
+  assert.equal(add.value,'Own.gb!a')
+  send(focus+'\x1b[200~"'+file+'" \r\x1b[201~\r')
+  report()
+  await nextTurn()
+  assert.equal(add.value,'"'+file+'" ')
+  assert.equal(screens.at(-1).mode,'picker')
+  send(enter)
+  await nextTurn()
+  assert.equal(screens.at(-1).mode,'confirm-game')
+  assert.equal(screens.at(-1).title,"Pat's Game (USA).gba")
+  assert.deepEqual(f.snapshot(),[])
+})
 
 test('a held deck direction repeats after 280 ms then every 90 ms and opens only the final system', async t => {
   t.mock.timers.enable({apis:['setTimeout']})
