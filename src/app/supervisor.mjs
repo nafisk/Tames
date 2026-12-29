@@ -1,4 +1,4 @@
-import {execFileSync, spawn} from 'node:child_process'
+import {spawn, spawnSync} from 'node:child_process'
 import {join} from 'node:path'
 import {checksum} from '../contracts/records.mjs'
 import {openSync, writeSync, closeSync, constants, fstatSync, lstatSync, statSync, readFileSync} from 'node:fs'
@@ -7,19 +7,23 @@ import {claimKeyboard} from './controller.mjs'
 
 export const gamepadImage = '0b9b2e115322874593c96c3c5dc19876857e1df9f475a3d5c307a033dd56dd8a'
 
-// A forwarded TERM_PROGRAM or a PTY alone cannot establish locality. Follow
-// only the foreground terminal's shell/login chain, never process arguments.
-function terminalProcess(pid) {
-  return execFileSync('/bin/ps', ['-ww', '-p', String(pid), '-o', 'ppid=,state=,tty=,comm='],
-    {encoding:'utf8', timeout:250, stdio:['ignore','pipe','ignore'], env:{LC_ALL:'C'}}).trim().split(/\s+/)
-}
-
-export function localTerminal(inspect = terminalProcess, terminal = name => statSync('/dev/' + name).rdev) {
+// ps provides the controlling TTY and parent, but comm can be a login
+// shell name or a forged argv[0]. Query the running image by PID instead.
+export function localTerminal(run = spawnSync, terminal = name => statSync('/dev/' + name).rdev) {
+  const options = {encoding:'utf8', timeout:250, maxBuffer:4096, env:{LC_ALL:'C'}}
+  function inspect(pid) {
+    const {status, stdout} = run('/bin/ps', ['-p', String(pid), '-o', 'ppid=,state=,tty='], options)
+    return status === 0 ? stdout.trim().split(/\s+/) : []
+  }
   let [pid, state, tty] = inspect(process.pid)
-  if (!state.includes('+') || !/^ttys\d+$/.test(tty) || terminal(tty) !== fstatSync(0).rdev) return false
+  if (!state?.includes('+') || !/^ttys\d+$/.test(tty) || terminal(tty) !== fstatSync(0).rdev) return false
   for (let depth = 0; depth < 5 && pid > 1; depth++) {
-    const [parent, , name, path, extra] = inspect(pid)
-    if (extra) return false
+    const [parent, , name] = inspect(pid)
+    if (!name) return false
+    // Display mode reports the executable on stderr, including for root-owned login.
+    const {status, stderr} = run('/usr/bin/codesign', ['-d', pid], options)
+    if (status !== 0) return false
+    const path = /^Executable=([^\n]+)\n$/.exec(stderr)?.[1]
     if (['/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal',
       '/Applications/Ghostty.app/Contents/MacOS/ghostty', '/Applications/Rex.app/Contents/MacOS/Rex',
       '/Applications/iTerm.app/Contents/MacOS/iTerm2'].includes(path)) return true

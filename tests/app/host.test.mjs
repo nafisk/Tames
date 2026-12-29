@@ -39,21 +39,52 @@ const interactive = {platform:'darwin', env:{}, input:tty, output:tty, local:() 
 test('gamepad admission needs a foreground local Mac terminal without remote or multiplexer hints', () => {
   let launches = 0
   const tryOpen = options => openGamepad(assert.fail, {...interactive, launch() { launches++ }, ...options})
-  const terminal = (path, state = 'S+') => () => {
-    const rows = [['4',state,'ttys004'], ['3','S','ttys004','/bin/zsh'], ['1','S','??',path]]
-    return localTerminal(() => rows.shift(), () => fs.fstatSync(0).rdev)
-  }
-  const ghostty = '/Applications/Ghostty.app/Contents/MacOS/ghostty'
   for (const name of ['SSH_TTY','SSH_CONNECTION','SSH_CLIENT','TMUX','STY','MOSH_CONNECTION'])
     tryOpen({env:{[name]:'', TERM_PROGRAM:'ghostty'}})
   for (const denied of [{platform:'linux'}, {input:{...tty,isTTY:false}}, {output:{...tty,isTTY:false}},
-    {local:() => undefined}, {local:() => { throw Error() }}, {local:terminal(ghostty,'S')},
-    {local:terminal('/usr/sbin/sshd'),env:{TERM_PROGRAM:'ghostty'}}, {local:terminal('/other/ghostty')}])
+    {local:() => undefined}, {local:() => { throw Error() }}, {local:() => false,env:{TERM_PROGRAM:'ghostty'}}])
     tryOpen(denied)
   assert.equal(launches, 0)
-  for (const path of [ghostty, '/Applications/Rex.app/Contents/MacOS/Rex']) tryOpen({local:terminal(path)})
-  assert.equal(launches, 2)
+  tryOpen({})
+  assert.equal(launches, 1)
   tryOpen({launch() { throw Error('Missing helper') }})
+})
+
+test('gamepad locality follows login shells by running image and excludes detached Rex servers', () => {
+  const ghostty = '/Applications/Ghostty.app/Contents/MacOS/ghostty'
+  const rex = '/Applications/Rex.app/Contents/MacOS/Rex'
+  const server = '/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex'
+  function local(gui, {state='S+', shell='/bin/zsh', name='-zsh', comm=gui, tty='ttys004', direct=false} = {}) {
+    const rows = {
+      [process.pid]: [direct ? 3 : 5,state,'ttys004','node'],
+      5: [4,'S',tty,name,shell],
+      4: [3,'Ss','ttys004','/usr/bin/login','/usr/bin/login'],
+      3: [1,'S','??',comm,gui]
+    }
+    function run(file, args) {
+      const [parent, status, terminal, command, image] = rows[args[1]]
+      if (file === '/bin/ps') {
+        const fields = [parent,status,terminal]
+        if (args.at(-1).includes('comm=')) fields.push(command)
+        return {status:0, stdout:fields.join(' ') + '\n'}
+      }
+      assert.equal(file, '/usr/bin/codesign')
+      assert.equal(args[0], '-d')
+      return {status:image ? 0 : 1, stderr:'Executable=' + image + '\n'}
+    }
+    return localTerminal(run, () => fs.fstatSync(0).rdev)
+  }
+  assert.ok(local(ghostty))
+  assert.ok(local(ghostty, {direct:true}))
+  assert.ok(local(rex, {name:'zsh'}))
+  assert.ok(!local(ghostty, {state:'S'}))
+  assert.ok(!local(ghostty, {tty:'ttys005'}))
+  assert.ok(!local(ghostty, {shell:'/usr/local/bin/tmux'}))
+  assert.ok(!local(undefined, {comm:ghostty}))
+  assert.ok(!local('/usr/sbin/sshd', {comm:ghostty}))
+  assert.ok(!local('/other/ghostty', {comm:ghostty}))
+  assert.ok(!local(server, {comm:'rex'}))
+  assert.ok(!local(server, {comm:rex}))
 })
 
 test('one private gamepad stream preserves first holds and releases and drops late events', () => {
