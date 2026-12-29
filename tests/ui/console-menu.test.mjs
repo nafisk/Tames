@@ -4,7 +4,7 @@ import {test} from 'node:test'
 import {candidatePages, launchPagesV2, libraryActions, libraryPages} from '../../src/app/library.mjs'
 import {expectedSystems, verifySystems} from '../../scripts/verify-release.mjs'
 import {handheld} from '../fixtures/handhelds.mjs'
-import {createRegistry, systems, v2Registry, hasSystem, descriptorForExtension} from '../../src/systems/registry.mjs'
+import {createRegistry, nesTrial, systems, v2Registry, hasSystem, descriptorForExtension} from '../../src/systems/registry.mjs'
 import {createTestRenderer} from '@opentui/core/testing'
 import {illustrations, imageBox} from '../../src/terminal/view/illustrations.mjs'
 import {rendererLimit} from '../../src/terminal/video.mjs'
@@ -12,6 +12,8 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import {join} from 'node:path'
 import {storageFixture, snapshot} from '../fixtures/storage.mjs'
+import {nesRom} from '../fixtures/cartridges.mjs'
+import {candidatePosition} from '../../src/app/recovery.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
 import {readGba} from '../../src/systems/identity.mjs'
 import {checksum} from '../../src/contracts/records.mjs'
@@ -307,6 +309,34 @@ test('missing and broken enabled cores give contextual repair without exposing d
     }
     assert.equal(hit(page,'return').kind,'paint')
     assert.doesNotMatch(page.model.notice,/core/)
+  }
+})
+
+test('a separately supplied emulator uses the same repair advice before play and save changes', async t => {
+  const {dir:root,root:parent} = storageFixture(t)
+  const systems = createRegistry([v2Registry.resolve('gba'),nesTrial])
+  const path = join(parent,'Pulse.nes')
+  fs.writeFileSync(path,nesRom())
+  const game = nesTrial.profile.probe(path).identity
+  for (const status of ['missing','incompatible']) {
+    const inspect = () => ({status,system:'gba',message:'/private/build',libretro:false})
+    const pages = launchPagesV2({systems,settingsMenu:assert.fail,inspectCore:inspect})
+    const result = await pages.resolve({kind:'open',path},{root,interactive:false})
+    assert.equal(result.screen,'setup')
+    assert.equal(result.report.status,status)
+    const picker = await pages.consoleMenu({root,selectedSystem:game.system,pane:{protocol:'kitty'}})
+    assert.equal(picker.model.items[picker.model.selected].action,status === 'missing' ? 'Core not installed' : 'Core incompatible')
+    const rendered = layout(picker.model,{columns:94,rows:22}).plain.join(' ').replace(/\s+/g,' ')
+    assert.ok(rendered.includes(picker.model.notice),rendered)
+    const library = await pages.library({root,system:game.system,catalog:emptyCatalogV2()})
+    assert.equal(library.model.notice,picker.model.notice)
+    library.close()
+    const add = await pages.addGameScreen({root,system:game.system})
+    const change = await candidatePosition({entry:{game},command:{action:'undo'}},{root,systems,inspect})
+    for (const text of [result.message,picker.model.notice,add.model.warning,change.notice]) {
+      assert.match(text,/Restore this Tames build with its original emulator and retry\./)
+      assert.doesNotMatch(text,/npm run core|private|GBA/)
+    }
   }
 })
 
