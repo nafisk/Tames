@@ -506,13 +506,13 @@ function lettering(text, draw) {
 
 // Use whole device pixels per stroke. Leave the terminal row intact if the
 // text is unknown or the measured cells cannot fit a larger face.
-export function homeLine(runs, {width, height, blocks}, centered, palette = defaultPalette) {
+export function homeLine(runs, {width, height, blocks, gap = 4}, centered, palette = defaultPalette) {
   const parts = runs.map(({text, tone}) => ({text:text.trim(), tone})).filter(r => r.text)
   const active = parts[0]?.tone === 'pill'
   const pillRun = active ? runs.find(r => r.tone === 'pill') : null
   const nudged = Boolean(pillRun && /^ {2,}▸/.test(pillRun.text) && parts[0].text.startsWith('▸'))
   const label = nudged ? parts[0].text.slice(1).trimStart() : ''
-  const span = parts.reduce((sum, part, i) => sum + lettering(i === 0 && nudged ? '▸ ' + label : part.text) + 4, -4)
+  const span = parts.reduce((sum, part, i) => sum + lettering(i === 0 && nudged ? '▸ ' + label : part.text) + gap, -gap)
   // One source pixel maps directly to one half block.
   const scale = blocks ? 1 : Math.floor(Math.min(height / (centered ? 18 : 13), width / (centered ? Math.max(225, span) : 104)))
   if (!parts.length || !Number.isFinite(span) || !centered && span > 90) return
@@ -530,11 +530,11 @@ export function homeLine(runs, {width, height, blocks}, centered, palette = defa
       lettering('▸', (dx, dy) => rect(caretX + dx * scale, top + dy * scale, scale, scale, ink))
       const labelX = start + 14 * scale
       const advance = lettering(label, (dx, dy) => rect(labelX + dx * scale, top + dy * scale, scale, scale, ink))
-      x = labelX + (advance + 4) * scale
+      x = labelX + (advance + gap) * scale
       continue
     }
     const advance = lettering(part.text, (dx, dy) => rect(x + dx * scale, top + dy * scale, scale, scale, ink))
-    x += (advance + 4) * scale
+    x += (advance + gap) * scale
   }
   return {...canvas, id:JSON.stringify(nudged ? ['home', palette.base, centered, 'nudge', parts] : ['home', palette.base, centered, parts])}
 }

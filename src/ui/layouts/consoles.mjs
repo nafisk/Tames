@@ -48,9 +48,14 @@ export function consoleLayout(model, surface) {
   const left = Math.floor((columns - stageW) / 2)
   const headerGap = compact ? 2 : roomy || (model.catalog && rows >= 24) ? 3 : 2
   const labelGap = roomy ? 2 : 1
-  const footerGap = compact ? 2 : rows < 22 ? 2 : roomy ? 4 : 3
   const noticeH = (model.notice || model.warning) ? 2 : (model.catalog ? (rows < 22 ? 1 : 2) : 0)
-  const chrome = headerGap + labelGap + 2 + noticeH + footerGap + 1
+  // Home's seven-pixel type takes five half-block rows including padding.
+  const lettering = blocks && model.catalog && !compact && !model.warning && surface.maxScale !== 1 &&
+    columns >= 160 && rows >= 44 && items.every(({id}) => /^[a-z]{2,4}$/.test(id)) ? [] : undefined
+  const footerGap = compact || rows < 22 ? 2 : roomy && !lettering ? 4 : 3
+  const headingH = lettering ? 5 : 0
+  const footerH = lettering ? 5 : 1
+  const chrome = headerGap + labelGap + headingH + 2 + noticeH + footerGap + footerH
   const maxArtH = compact ? 14 : 20
   const minArtH = rows < 22 ? 6 : 8
   const artH = scaled
@@ -60,7 +65,7 @@ export function consoleLayout(model, surface) {
   const topY = Math.max(rows < 22 ? 0 : 1, Math.floor((rows - totalH) / 2))
   const title = clean(model.title)
   const artTop = topY + headerGap
-  const nameRow = artTop + artH + labelGap
+  const nameRow = artTop + artH + labelGap + headingH
   const subRow = nameRow + 1
   const art = {}
   const selectedRow = nameRow
@@ -161,6 +166,8 @@ export function consoleLayout(model, surface) {
     const nameW = Math.min(colW, width(rawName))
     const nx = cx + Math.floor((colW - nameW) / 2)
     const tone = current ? 'selected' : item.disabled ? 'muted' : 'text'
+    lettering?.push({runs:[{text:item.id.toUpperCase(), tone}], subtitle:true,
+      left:cx, top:nameRow - headingH, width:colW, height:headingH})
     putClipped(put, width, nx, nameRow, rawName, tone, Math.max(left, cx), Math.min(stageRight, cx + colW))
     if (item.action) {
       const act = clean(item.action)
@@ -177,7 +184,7 @@ export function consoleLayout(model, surface) {
   const markX = clamp(markCenterX - Math.floor(markW / 2), left, stageRight - markW)
   put(markX, markRow, '━'.repeat(markW), 'selected', markW)
 
-  const bottom = Math.min(rows - (rows < 22 ? 1 : 2), subRow + noticeH + footerGap)
+  const bottom = Math.min(rows - footerH - (rows < 22 ? 0 : 1), subRow + noticeH + footerGap)
   if (model.notice || model.warning) {
     const noticeY = roomy && markRow + 3 < bottom ? markRow + 2 : markRow + 1
     const message = wrap(clean(model.warning || model.notice), stageW)
@@ -194,9 +201,10 @@ export function consoleLayout(model, surface) {
     {key:'Esc', label:'Back'}
   ]
   renderFooter(put, width, left, bottom, stageW, model, count > 1 ? deckFooter : deckFooter.slice(1))
+  lettering?.push({row:bottom, footer:true, gap:2, left:0, top:bottom, width:columns, height:footerH})
   return finish({
     wide: !blocks, accepts: true, top, count, selected, displaySelected,
     offset, slot, selectedRow, markRow, left, first: nameRow, stride: 1,
-    carouselStride: strideX, art, artSlots: count
+    carouselStride: strideX, art, artSlots: count, lettering
   })
 }
