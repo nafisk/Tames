@@ -30,7 +30,7 @@ export function imageBox(image,area,pane,limit = Infinity) {
     width = Math.min(area.width,Math.max(1,Math.round(rows*ratio)))
     height = Math.min(rows,Math.max(1,Math.round(width/ratio)))
     size = {width:Math.round(width*cw),height:Math.round(height*ch)}
-    if (limit === Infinity || imageBytes(pane.protocol,size.width,size.height) <= limit) break
+    if (limit === Infinity || imageBytes(pane.protocol,size.width,size.height,area.transparent) <= limit) break
     // Kitty scales the uploaded bitmap to its cell rectangle. Keep that
     // rectangle fixed when a different selection leaves fewer bytes for art.
     if (pane.protocol === 'kitty') placement ??= {width,height}
@@ -56,14 +56,14 @@ function slicePixels(bytes, fullWidth, height, left, width) {
   return out
 }
 
-function createImage(renderer, image, bounds, size, smooth, protocol, crop) {
+function createImage(renderer, {image, bounds, size, smooth, crop, transparent}, protocol) {
   const upload = crop ? {width:crop.width, height:size.height} : size
   const pool = new NativeImagePool({...upload, capacity:2, owner:renderer.nativeScene.resourceContext})
   let surface
   try {
     const full = rasterPlan(image.width, image.height, size, smooth).render(image.pixels)
     const pixels = crop ? slicePixels(full, size.width, size.height, crop.left, crop.width) : full
-    const published = pool.publishPixels(pixels, {format:'bgra8', alpha:'opaque'})
+    const published = pool.publishPixels(pixels, {format:'bgra8', alpha:transparent ? 'straight' : 'opaque'})
     if (!published) throw Error('Could not publish menu image.')
     try {
       surface = new ImageRenderable(renderer, {position:'absolute', ...bounds, fit:'fill', protocol})
@@ -139,14 +139,14 @@ export function illustrations(renderer) {
       : art
     for (const [id, area] of ordered) {
       const key = area.image ?? id
-      const image = key === 'frame' ? frame : catalog.menuArt(key,palette)
+      const image = key === 'frame' ? frame : catalog.menuArt(key,palette,area.transparent)
       if (!image) return false
       const box = imageBox(image, area, pane, area.card || page.labels ? share : Infinity)
       if (!box) return false
       if (box.hidden) continue
       const {size, crop, ...bounds} = box
       const upload = crop ? {width:crop.width, height:size.height} : size
-      const cost = imageBytes(protocol, upload.width, upload.height)
+      const cost = imageBytes(protocol, upload.width, upload.height, area.transparent)
       if (bytes + cost > budget.available) {
         if (area.frame) continue
         return false
@@ -156,7 +156,7 @@ export function illustrations(renderer) {
       const content = image.id == null ? null : JSON.stringify([key === 'frame', image.id,
         image.width, image.height, size.width, size.height, smooth, protocol,
         ...(crop ? [crop.left, crop.width] : [])])
-      entries.push({image, size, bounds, smooth, content, crop})
+      entries.push({image, size, bounds, smooth, content, crop, transparent:area.transparent})
     }
 
     // Either all Home rows use the same type treatment or fail before placement
@@ -187,7 +187,8 @@ export function illustrations(renderer) {
     }
     pending = {departing, added, moved, next}
     try {
-      for (const {image, size, bounds, smooth, content, fixed, crop} of entries) {
+      for (const entry of entries) {
+        const {bounds, content, fixed} = entry
         if (fixed) {
           next.push(fixed)
           continue
@@ -200,7 +201,7 @@ export function illustrations(renderer) {
           moved.push(prior)
           Object.assign(resource.surface, bounds)
         } else {
-          resource = createImage(renderer, image, bounds, size, smooth, protocol, crop)
+          resource = createImage(renderer, entry, protocol)
           added.push(resource)
         }
         next.push({content, bounds, surface:resource.surface, pool:resource.pool})
