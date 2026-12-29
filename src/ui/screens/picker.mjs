@@ -1,5 +1,5 @@
 import {chord, menuAction, menuCommand} from '../controls/bindings.mjs'
-import {actionMenu, listSelection, menu, wantsActions} from '../menu.mjs'
+import {actionMenu, listSelection, menu} from '../menu.mjs'
 import {textField} from '../field.mjs'
 
 // The typed path takes precedence. Only deliberately entering a folder
@@ -153,9 +153,12 @@ export function pathPicker({browser,extensions,system,consoleName,review,changed
     if (choices) return choices.handle(command)
     if (command.type === 'search' && !pending && !command.repeated)
       return field.edit('Enter path',() => { warning = undefined })
-    if (!pending && wantsActions(command)) return actions()
-    if (command.type === 'ui' && chord(command.key) === 'return')
-      return !pending && !command.repeated ? check() : undefined
+    const action = command.type === 'actions' ? 'actions'
+      : command.type === 'ui' && menuCommand(['select','actions'],chord(command.key))
+    if (action) {
+      if (pending || command.repeated) return
+      return action === 'select' ? check() : actions()
+    }
     if (command.type === 'paste') field = textField()
     const edited = field.handle(command)
     if (edited === undefined) return

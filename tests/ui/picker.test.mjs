@@ -332,7 +332,9 @@ test('Add starts with just a path, keeps invalid input editable and reviews one 
   for (const input of ['"'+file+'"', 'Game\\ One.gba ',pathToFileURL(file).href]) {
     paste(page,input+'\r\n')
     assert.equal(page.handle({type:'ui',key:{name:'return'},repeated:true}),undefined)
-    const review = await hit(page,'return')
+    const checking = hit(page,'return')
+    assert.equal(page.handle({type:'ui',key:{name:'tab',sequence:'\t'}}),undefined)
+    const review = await checking
     assert.equal(review.model.title,'Game One.gba')
     assert.equal(esc(review).value,input)
   }
