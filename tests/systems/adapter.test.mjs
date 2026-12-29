@@ -737,18 +737,112 @@ function mockCandidateBind(overrides = {}) {
   return {bind, functions, stats, setLastError, setFrameStatus}
 }
 
-test('C injection harness verifies exact AV, 0.01% tolerance, stride, first repeat, overflow and callbacks', t => {
-  const {root, env, snapshot} = storageFixture(t)
-  const repoRoot = fileURLToPath(new URL('../..', import.meta.url))
+function writeLibretroHeader(inc) {
   const mgbaSrc = join(homedir(), 'Developer', 'termgba-mgba')
-  const inc = join(root, 'inc')
-  fs.mkdirSync(inc)
   const libretroHeader = execFileSync('git', ['-C', mgbaSrc, 'show',
     candidateBuild.revision + ':src/platform/libretro/libretro.h'], {
     encoding: 'utf8',
     env: {...process.env, GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1'}
   })
   fs.writeFileSync(join(inc, 'libretro.h'), libretroHeader)
+}
+
+test('libretro owns one software step, repeats and changes modes without mixing callbacks',
+  {skip: process.platform !== 'darwin' || process.arch !== 'arm64'}, async t => {
+    const {root, snapshot} = storageFixture(t)
+    const repo = join(import.meta.dirname, '../..')
+    const native = join(root, '.native')
+    fs.mkdirSync(native, {mode:0o700})
+    writeLibretroHeader(root)
+    function compile(source, name) {
+      const file = join(native, name)
+      execFileSync('cc', ['-std=c11', '-dynamiclib', '-O2', '-Wall', '-Wextra', '-Werror',
+        '-I' + root, join(repo, source), '-o', file])
+      return checksum(fs.readFileSync(file))
+    }
+    const bridge = 'libretro-host.dylib', core = 'callback.dylib'
+    const libretro = {platform:'darwin', arch:'arm64', core, library:'Callback fixture', version:'1',
+      options:{}, hostDigest:compile('native/libretro/host.c', bridge),
+      coreDigest:compile('tests/native/libretro-test.c', core)}
+
+    // Only the private copy registers the two freshly built images. Exercise the
+    // production stage, child rechecks and loader with no optional core installed.
+    fs.cpSync(join(repo, 'src'), join(root, 'src'), {recursive:true})
+    const systems = join(root, 'src/systems')
+    const file = join(systems, 'registry.mjs')
+    const entry = {factory:'libretro', bridge, builds:[build], libretro}
+    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('export const registry = createRegistry([', `
+      import {systemProfile} from './profile.mjs'
+      const initial = {width:2,height:2,aspect:1,fps:60,sampleRate:48000,channels:2}
+      const fixture = systemProfile({...initial,id:'callback',name:'Callback',extension:'.bin',
+        firmware:'none',probe(){},memory:['none'],clock:'none',bindings:{a:'z'},
+        modes:[initial,{...initial,width:1,aspect:0.5},
+          {...initial,height:1,aspect:2,fps:50,sampleRate:32000}],
+        save:{stateBase:1,stateBytes:() => 1,clockFormat:'none',maxima:{state:1,battery:0,clock:0},
+          memorySizes:{none:[0]},portable:() => false,accepts:() => true,layout:assertNever}})
+      function assertNever() { throw Error('Unexpected save') }
+      export const registry = createRegistry([{profile:fixture,...${JSON.stringify(entry)}},
+    `))
+    fs.appendFileSync(join(systems, 'libretro.mjs'), '\nexport {openCore}\n')
+    const {registry} = await import(file)
+    const {stageBridge, bridgeEnvironment} = await import(join(systems, 'adapter.mjs'))
+    const stage = stageBridge(registry.resolve('callback'))
+    t.after(stage.close)
+    const script = join(root, 'check.mjs')
+    fs.writeFileSync(script, `
+      import assert from 'node:assert/strict'
+      import {adapterFor} from './src/systems/adapter.mjs'
+      import {registry} from './src/systems/registry.mjs'
+      import {openCore} from './src/systems/libretro.mjs'
+      const descriptor = registry.resolve('callback')
+      const {profile} = descriptor
+      // Only the test driver supplies the capability needed for adapterFor's
+      // saved-picture path. Stepping must never call either method.
+      const adapter = adapterFor(profile,{open(rom) {
+        const driver = openCore(descriptor,rom)
+        return {...driver,describe:() => ({...driver.describe(),maxStateBytes:profile.save.maxima.state}),
+          capture:assert.fail,restore:assert.fail}
+      }})
+      const session = adapter.open(Buffer.of(0))
+      try {
+        const first = session.step(['a'])
+        const colors = [0xffff0000,0xff00ff00,0xff0000ff,0xffffffff]
+        assert.deepEqual([...first.pixels],colors)
+        assert.deepEqual([...first.samples],[101,-101,201,-200])
+        first.pixels.fill(0)
+        const repeat = session.step()
+        assert.equal(repeat.duplicate,true)
+        assert.deepEqual([...repeat.pixels],colors)
+        assert.deepEqual([...repeat.samples],[100,-100,202,-200])
+        assert.deepEqual([...first.samples],[101,-101,201,-200])
+        const narrow = session.step()
+        assert.deepEqual([narrow.width,narrow.height,narrow.aspect,narrow.fps],[1,2,0.5,60])
+        assert.deepEqual([...narrow.pixels],[colors[0],colors[2]])
+        assert.throws(() => session.step(),/Invalid libretro output/)
+      } finally { session.close() }
+      const other = adapter.open(Buffer.of(1))
+      try {
+        const wide = other.step()
+        assert.deepEqual([wide.width,wide.height,wide.aspect,wide.fps,wide.sampleRate],[2,1,2,50,32000])
+        assert.deepEqual([...wide.pixels],[0xff123456,0xff789abc])
+        assert.deepEqual([...wide.samples],[-1,1])
+        assert.throws(() => other.step(),/Invalid libretro output/)
+      } finally { other.close() }
+      const mixed = adapter.open(Buffer.of(1))
+      try { assert.throws(() => mixed.step(['a']),/Invalid libretro output/) }
+      finally { mixed.close() }
+    `)
+    execFileSync(process.execPath, ['--experimental-ffi', script],
+      {...bridgeEnvironment(stage), argv0:'tames-core-probe', timeout:5000})
+    assert.deepEqual(snapshot(), [])
+  })
+
+test('C injection harness verifies exact AV, 0.01% tolerance, stride, first repeat, overflow and callbacks', t => {
+  const {root, env, snapshot} = storageFixture(t)
+  const repoRoot = fileURLToPath(new URL('../..', import.meta.url))
+  const inc = join(root, 'inc')
+  fs.mkdirSync(inc)
+  writeLibretroHeader(inc)
   fs.writeFileSync(join(inc, 'build-info.h'),
     '#define TAMES_BUILD_JSON ' + JSON.stringify(JSON.stringify(candidateBuild)) + '\n' +
     '#define TAMES_STATE_VERSION ' + candidateBuild.serialization + 'u\n')
