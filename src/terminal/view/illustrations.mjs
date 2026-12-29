@@ -161,8 +161,9 @@ export function illustrations(renderer) {
       const area = slot.transparent && terminal?.defaultBackground !== palette.base.toLowerCase()
         ? {...slot, transparent:false} : slot
       const key = area.image ?? id
-      if (blocks && (area.frame || key === 'frame' || (key !== 'logo' && !id.startsWith('console-')))) return false
-      const image = key === 'frame' ? frame : catalog.menuArt(key,palette,area.transparent)
+      const blockConsole = blocks && id.startsWith('console-')
+      if (blocks && (area.frame || key === 'frame' || (key !== 'logo' && !blockConsole))) return false
+      const image = key === 'frame' ? frame : catalog.menuArt(key,palette,area.transparent,blockConsole)
       if (!image) return false
       const box = imageBox(image, area, pane, area.card || page.labels ? share : Infinity)
       if (!box) return false

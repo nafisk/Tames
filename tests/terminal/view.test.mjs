@@ -200,6 +200,23 @@ test('Blocks draws both consoles with native labels, then drops the art when spa
   assert.equal((await view.close()).code,0)
 })
 
+test('Blocks magnifies both console sprites using only half blocks and solid cells', async t => {
+  const pane = {columns:161,rows:32,protocol:'blocks'}
+  const view = await createTestRenderer({width:pane.columns,height:pane.rows})
+  t.after(() => view.dispose())
+  const art = illustrations(view.renderer)
+  const palette = themePalette('sakura')
+  assert.ok(await art.place({palette,art:{
+    'console-0':{image:'gba',x:0,y:0,width:65,height:32},
+    'console-1':{image:'nes',x:65,y:0,width:96,height:32}
+  }},pane))
+  await view.renderOnce()
+  art.finish(true)
+  assert.match(view.captureCharFrame(),/^[ ▀\n]+$/u)
+  const colors = view.captureSpans().lines.flatMap(row => row.spans.flatMap(s => [rgbToHex(s.bg),rgbToHex(s.fg)]))
+  for (const ink of [palette.base,'#ff586f','#ff393f']) assert.ok(colors.includes(ink.toLowerCase()))
+})
+
 test('Blocks reuses the deck cells and clears them for the themed Home logo', async t => {
   const view = await createTestRenderer({width:80,height:24})
   t.after(() => view.dispose())
