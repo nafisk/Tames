@@ -3,7 +3,7 @@ import {consoleDrawings} from './console-art.mjs'
 
 // The original Tames pixel artwork, drawn into native-size pixel buffers.
 // Keep all artwork local and independent of game files and emulation.
-// Background key pixel for built-in sprites; menuArt replaces it with palette.base.
+// Background key pixel for built-in sprites; menuArt clears it or fills it with the theme base.
 const BG = 0xff0e171e
 const pixel = color => 0xff000000 + Number.parseInt(color.slice(1),16)
 
@@ -596,16 +596,17 @@ Object.freeze(homeArt)
 // Only built-in artwork has a replaceable canvas. Game and save frames
 // never enter this cache, even when a pixel exactly matches the old base.
 const themed = new WeakMap()
-export function menuArt(key, palette = defaultPalette) {
+export function menuArt(key, palette = defaultPalette, transparent = false) {
   const original = homeArt[key]
   if (!original || !palette?.shade) return original
   const cached = themed.get(original)
-  if (cached?.base === palette.base) return cached
-  const base = pixel(palette.base)
+  const base = transparent ? 'transparent' : palette.base
+  if (cached?.base === base) return cached
+  const background = transparent ? 0 : pixel(base)
   const canvas = key === 'banner' || key === 'bannerNoCursor'
     ? brandLockup(logo(palette),subtitleArt(palette,key === 'bannerNoCursor'),palette.base)
-    : {...original, pixels:original.pixels.map(ink => ink === BG ? base : ink)}
-  const image = {...canvas, id:original.id + palette.base, base:palette.base}
+    : {...original, pixels:original.pixels.map(ink => ink === BG ? background : ink)}
+  const image = {...canvas, id:original.id + base, base}
   themed.set(original,image)
   return image
 }
