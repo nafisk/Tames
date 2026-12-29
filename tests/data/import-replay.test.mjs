@@ -9,7 +9,7 @@ import {encodeCatalogV2, gameKey, libraryEntryV2} from '../../src/data/library/c
 import {editCatalogV2, peekCatalogV2, readCatalogV2, repairCatalogV2} from '../../src/data/library/catalog.mjs'
 import {managedRomPath, verifyManagedOwnership} from '../../src/data/library/managed.mjs'
 import {inventoryTree} from '../../src/data/upgrade/inventory.mjs'
-import {openWriter} from '../../src/data/upgrade/replay.mjs'
+import {openCurrentWriter as openWriter} from '../../src/data/upgrade/replay.mjs'
 import {lockGame, lockGuard} from '../../src/data/lock.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
 import {gba} from '../../src/systems/profile.mjs'
@@ -31,7 +31,7 @@ const writer = String.raw`
   import {basename} from 'node:path'
   import {addImportedGame} from './src/data/library/import.mjs'
   import {stageManagedImport} from './src/data/library/managed.mjs'
-  import {openWriter} from './src/data/upgrade/replay.mjs'
+  import {openCurrentWriter as openWriter} from './src/data/upgrade/replay.mjs'
   import {gba} from './src/systems/profile.mjs'
   import {gb} from './src/systems/gb-profile.mjs'
   import {gbBuild} from './src/systems/mgba/compat.mjs'
@@ -366,7 +366,10 @@ test('a disabled import survives a GBA edit, repair and direct claim without cle
     assert.deepEqual(inventoryTree(f.root),before)
     assert.deepEqual(fs.readFileSync(f.source),f.rom)
     // Prove these were recoverable decisions, including a journal awaiting only unlink.
-    const allowed = await openWriter(f.root,{registry:enabled})
+    const allowed = await openWriter(f.root,{registry:enabled,inspectImport:system => {
+      assert.equal(system,gb.id)
+      return {system,status:'ready',buildId:enabled.resolve(system).defaultBuildId}
+    }})
     try { allowed.claim({games:[f.game]}) }
     finally { allowed.close() }
     assert.equal(fs.existsSync(f.journal),false)
@@ -418,8 +421,8 @@ const otherLaunch = String.raw`
   import {boundaryIdentity} from './src/contracts/records.mjs'
   import {prepareLaunchV2} from './src/data/launch.mjs'
   import {runStorageWorkerV2} from './src/data/storage/worker.mjs'
-  import {openWriter} from './src/data/upgrade/replay.mjs'
-  import {expectedBuild as build} from './src/systems/mgba/compat.mjs'
+  import {openCurrentWriter as openWriter} from './src/data/upgrade/replay.mjs'
+  import {candidateBuild as build} from './src/systems/mgba/compat.mjs'
   import {gba} from './src/systems/profile.mjs'
   import {savedMoment} from './tests/fixtures/records.mjs'
   const root = process.env.TAMES_HOME

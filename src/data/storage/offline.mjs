@@ -196,9 +196,9 @@ export function pinOffline(game, root, destination, catalogFiles, candidate = fa
       if (present('games')) verifyGameTree(join(target,'games'),digest)
       recheck()
     }
-    function verifyPrepared(hasSnapshot) {
+    function verifyPrepared(seals) {
       confirm()
-      verify(join(target,'rollback'),rollback,hasSnapshot ? ['v1'] : [])
+      verify(join(target,'rollback'),rollback,seals)
       verify(target,inputs,['rollback',digest+'.json.pid','format.json','upgrade.lock','migration.lock',
         'settings.lock','catalog.lock','games','roms','library.json','library.backup.json',
         ...(present('catalog.pending.json') ? ['catalog.pending.json'] : [])])

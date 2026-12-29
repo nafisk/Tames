@@ -1,6 +1,6 @@
 import {freshRoot, home} from '../data/root.mjs'
 import {openSettingsV2} from '../data/settings-writer.mjs'
-import {openWriter} from '../data/upgrade/replay.mjs'
+import {openCurrentWriter} from '../data/upgrade/replay.mjs'
 import {inspectAudio} from './probe.mjs'
 import {frameTimer} from '../runtime/frames.mjs'
 import {openMeasuredTerminal} from '../terminal/session.mjs'
@@ -39,7 +39,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
   if (explicit && initial.error && ['open','library','home','setup'].includes(initial.screen))
     usage(initial.message ?? 'Run tames doctor and check the game path.')
   if (initialize && !initial.error && ['home','library'].includes(initial.screen) && freshRoot(root)) {
-    const writer = await openWriter(root,{registry:pages.systems})
+    const writer = await openCurrentWriter(root,{registry:pages.systems})
     writer.close()
   }
   let owner,game,play,pane,page,interrupted,question,closing=false,checking=true,returningHome=false

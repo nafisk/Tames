@@ -1,3 +1,4 @@
+import {registry as legacyRegistry} from '../../fixtures/mgba.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import {test} from 'node:test'
@@ -505,7 +506,7 @@ test('v2 worker confirms detach, reopens the same raw position and rejects v1 co
     t.after(() => { port1.close(); port2.close() })
     const receive = () => once(port1, 'message').then(([message]) => message)
     const ready = receive()
-    await runStorageWorkerV2(port2, options)
+    await runStorageWorkerV2(port2, options,legacyRegistry)
     const info = await ready
     assert.equal(info.ready, true)
     const send = (op, request) => {

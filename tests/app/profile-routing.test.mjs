@@ -8,13 +8,13 @@ import {systemProfile} from '../../src/systems/profile.mjs'
 import {simulated, testRegistry} from '../fixtures/console.mjs'
 import {gameKey, peekCatalogV2, editCatalogV2} from '../../src/data/library/catalog.mjs'
 import {verifiedProgress} from '../../src/data/preview.mjs'
-import {openWriter} from '../../src/data/upgrade/replay.mjs'
+import {openCurrentWriter as openWriter} from '../../src/data/upgrade/replay.mjs'
 import {repairActivityV2, reconcileGame} from '../../src/data/launch.mjs'
 import {ownedIndexesV2} from '../../src/data/storage/index.mjs'
 import {positionReader} from '../../src/data/storage/read.mjs'
 import {trialService} from '../../src/data/storage/trial.mjs'
 import {historyRecoveryV2} from '../../src/data/storage/recovery.mjs'
-import {generationSnapshot} from '../../src/systems/mgba/compat.mjs'
+import {expectedBuild,gbBuild,generationSnapshot} from '../../src/systems/mgba/compat.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
 import {memoryPaint, presentToMemory} from '../fixtures/presentation.mjs'
 import {keypadRom} from '../fixtures/keypad.mjs'
@@ -27,6 +27,24 @@ import {expectedSystems as enabled} from '../../scripts/verify-release.mjs'
 
 const fixture = testRegistry.resolve(simulated.id)
 const registration = {profile: simulated, factory: fixture.factory, bridge: null, builds: fixture.builds}
+
+test('the player rejects retired factories and earlier execution identities before staging', async () => {
+  const {runPlayerTrial,openPlayerRunner} = await import('../../src/app/controller.mjs')
+  const {fingerprintId} = await import('../../src/contracts/records.mjs')
+  const rom = keypadRom()
+  const identity = {...systems.prepareBoundary({system:'gba',rom}).identity,buildId:fingerprintId(expectedBuild)}
+  assert.throws(() => systems.verifyBoundary(identity),{code:'EINCOMPATIBLE'})
+  assert.throws(() => runPlayerTrial({ticket:{identity},rom,input:{}}),{code:'EINCOMPATIBLE'})
+  await assert.rejects(openPlayerRunner({system:'gba',identity,rom}),{code:'EINCOMPATIBLE'})
+  for (const id of ['gb','gbc']) {
+    const retired = systems.descriptors.find(d => d.system === id)
+    assert.equal(retired.factory,null)
+    assert.equal(retired.bridge,null)
+    assert.equal(systems.saveProfile(id,gbBuild),retired.profile.save)
+    assert.equal(systems.authorize(id,'preserve').allowed,true)
+    assert.throws(() => systems.verifyProbeRequest(id),{code:'EUNSUPPORTED'})
+  }
+})
 
 test('ordered registrations keep shared suffixes ambiguous and inactive profiles out of selection', () => {
   const gba = registry.resolve('gba')
@@ -200,6 +218,7 @@ async function play(f, target, action) {
 }
 
 test('doctor and launch probes isolate bridge failures and leave offline menu sound independent', async t => {
+  assert.equal(registry,systems)
   assert.deepEqual(registry.ids,['gba'])
   assert.deepEqual(systems.ids, enabled)
   const f = await install(t)

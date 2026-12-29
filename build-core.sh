@@ -60,7 +60,7 @@ if [ "${1-}" = --legacy ]; then
   test ! -L .native/legacy || exit 1
   mkdir -p .native/legacy
   node scripts/build.mjs --legacy "$src" "$stage" "$PWD/.native/legacy"
-  node --experimental-ffi --input-type=module -e 'import {inspectLegacyStage} from "./src/app/probe.mjs"; console.log(JSON.stringify(await inspectLegacyStage(process.argv[1])))' "${stage##*/}"
+  node --experimental-ffi --input-type=module -e 'import {inspectLegacyStage} from "./tests/fixtures/mgba.mjs"; console.log(JSON.stringify(await inspectLegacyStage(process.argv[1])))' "${stage##*/}"
   node -e 'require("node:fs").renameSync(process.argv[1], ".native/legacy/bridge.dylib")' "$stage/bridge.dylib"
   exit 0
 fi

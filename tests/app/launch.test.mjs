@@ -18,7 +18,8 @@ import {candidateRecovery} from '../../src/app/recovery.mjs'
 import {readArchive} from '../../src/data/library/selection.mjs'
 import {stageManagedImport} from '../../src/data/library/managed.mjs'
 import {addImportedGame} from '../../src/data/library/import.mjs'
-import {loadCandidateAdapter,openAdapter} from '../../src/systems/mgba/load.mjs'
+import {openAdapter, registry as legacyRegistry} from '../fixtures/mgba.mjs'
+import {loadCandidateAdapter} from '../../src/systems/mgba/load.mjs'
 import {reconcileLibrary,withCatalogWriter} from '../../src/app/reconcile.mjs'
 import {hideGame,removeGameV2} from '../../src/data/library/activity.mjs'
 import {browse} from '../../src/data/library/query.mjs'
@@ -1049,7 +1050,7 @@ import {timedCapture} from '../../src/contracts/snapshot.mjs'
 import {frameDelivery} from '../../src/runtime/frames.mjs'
 import {presentFirst} from '../../src/app/startup.mjs'
 import {prepareLaunchV2, repairActivityV2} from '../../src/data/launch.mjs'
-import {openWriter} from '../../src/data/upgrade/replay.mjs'
+import {openCurrentWriter as openWriter} from '../../src/data/upgrade/replay.mjs'
 import {runStorageWorkerV2} from '../../src/data/storage/worker.mjs'
 import {checkpointIndex, initializeIndexV2, inspectIndexesV2, publishIndexV2} from '../../src/data/storage/index.mjs'
 import {indexV2Codec} from '../../src/data/storage/schema.mjs'
@@ -1074,7 +1075,7 @@ function launchHome(t) {
     const ready = receive()
     const route = {path,direct:true,...options}
     await runStorageWorkerV2(port2, {root,game,session,route,build:expectedBuild,
-      identity:boundaryIdentity(game,expectedBuild)}, undefined, {openWriter,prepareLaunchV2}, prepareTransition)
+      identity:boundaryIdentity(game,expectedBuild)}, legacyRegistry, {openWriter,prepareLaunchV2}, prepareTransition)
     const info = await ready
     if (!info.ready) {
       port1.close()

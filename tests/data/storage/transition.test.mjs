@@ -1,3 +1,4 @@
+import {registry as legacyRegistry} from '../../fixtures/mgba.mjs'
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {EventEmitter, once} from 'node:events'
@@ -519,7 +520,7 @@ test('v2 a new worker resolves the prior journal before opening, and preserves d
       const {port1,port2} = new MessageChannel()
       const ready = once(port1,'message')
       const closed = once(port1,'close')
-      await runStorageWorkerV2(port2,data)
+      await runStorageWorkerV2(port2,data,legacyRegistry)
       const [reply] = await ready
       if (reply.ready) port1.postMessage({op:'release',request:{abandon:false}})
       await closed
@@ -554,7 +555,7 @@ async function transitionRunner(t, root, prepare = loadFourth, standby = false) 
   const errors = [], trials = {run:t.mock.fn(), close() {}}
   const service = await checkpointService(player, {root,game,session:'parked',trials,standby,onFailure:error => errors.push(error),
     launch(options) {
-      void runStorageWorkerV2(port2,options,undefined,undefined,prepare)
+      void runStorageWorkerV2(port2,options,legacyRegistry,undefined,prepare)
       return port1
     }})
   t.after(() => service.close({abandon:true}))

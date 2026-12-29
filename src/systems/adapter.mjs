@@ -3,8 +3,8 @@ import fs from 'node:fs'
 import {randomBytes} from 'node:crypto'
 import {dirname, join} from 'node:path'
 import {spawnSync} from 'node:child_process'
-import {bridgeRecord, v2Registry} from './registry.mjs'
-import {bridgeFrameworks, candidateFrameworks} from './mgba/compat.mjs'
+import {bridgeRecord, checkBridgeName, v2Registry} from './registry.mjs'
+import {candidateFrameworks} from './mgba/compat.mjs'
 import {checkGame, checksum, fields, fingerprintId, limits, modeFields, withinTolerance} from '../contracts/records.mjs'
 import {sealSnapshot, verifySnapshot} from '../contracts/snapshot.mjs'
 export {avTolerance} from '../contracts/records.mjs'
@@ -335,10 +335,9 @@ function compatible(ok) {
   if (!ok) throw Error('The native bridge is incompatible.')
 }
 
-function checkMachO(bytes, legacy) {
+function checkMachO(bytes, frameworks) {
   const word = offset => bytes.readUInt32LE(offset)
   compatible(word(0) === 0xfeedfacf && word(4) === 0x0100000c && word(12) === 6)
-  const frameworks = legacy ? bridgeFrameworks : candidateFrameworks
   const allowed = new Set(['/usr/lib/libSystem.B.dylib',
     ...frameworks.map(name => '/System/Library/Frameworks/'+name+'.framework/Versions/A/'+name)])
   // Only LC_LOAD_DYLIB can name a dependency. LC_ID_DYLIB is the image itself.
@@ -409,11 +408,12 @@ function checkElf(bytes) {
 const native = join(import.meta.dirname,'../../.native')
 const scratch = process.platform === 'darwin' ? '/private/tmp' : '/tmp'
 
-export function bridgePath(descriptor, stage) {
-  const {legacy} = bridgeRecord(descriptor)
+function imagePath(descriptor, stage, folder) {
+  checkBridgeName(descriptor.bridge)
+  if (folder && !/^[a-z0-9-]+$/.test(folder)) throw Error('Invalid bridge directory.')
   if (stage !== undefined && (typeof stage !== 'string' || !/^build\.[A-Za-z0-9]{8}$/.test(stage)))
     throw Error('Invalid build stage.')
-  return join(native,stage ?? (legacy ? 'legacy' : ''),descriptor.bridge)
+  return join(native,stage ?? folder,descriptor.bridge)
 }
 
 function privateDirectory(path) {
@@ -442,11 +442,10 @@ function readBridge(path, sealed) {
   } finally { fs.closeSync(fd) }
 }
 
-function checkImage(descriptor, {bytes,digest}) {
-  const {legacy,pin} = bridgeRecord(descriptor)
+function checkImage(descriptor, {bytes,digest}, frameworks, pin) {
   if (pin && digest !== pin) throw Error('Unexpected GB bridge fingerprint.')
   compatible(bytes.includes(JSON.stringify(descriptor.defaultBuild)+'\0'))
-  if (process.platform === 'darwin') checkMachO(bytes,legacy)
+  if (process.platform === 'darwin') checkMachO(bytes,frameworks)
   else checkElf(bytes)
 }
 
@@ -455,12 +454,11 @@ function copyDirectory(token) {
   return join(scratch,'tames-core-'+token)
 }
 
-export function stageBridge(descriptor, buildStage) {
-  const source = bridgePath(descriptor,buildStage)
+function stageImage(descriptor, source, frameworks, pin) {
   privateDirectory(native)
   if (dirname(source) !== native) privateDirectory(dirname(source))
   const image = readBridge(source,false)
-  checkImage(descriptor,image)
+  checkImage(descriptor,image,frameworks,pin)
   const token = randomBytes(16).toString('hex')
   const dir = copyDirectory(token), path = join(dir,descriptor.bridge)
   fs.mkdirSync(dir,{mode:0o700})
@@ -482,16 +480,67 @@ export function stageBridge(descriptor, buildStage) {
   } catch (error) { close(); throw error }
 }
 
-export function checkedBridge(descriptor, stamp) {
+function checkedImage(descriptor, stamp, frameworks, pin) {
   compatible(typeof stamp === 'string')
   const token = stamp.split(':',1)[0]
   const path = join(copyDirectory(token),descriptor.bridge)
   if (!process.permission) privateDirectory(dirname(path))
   const image = readBridge(path,true)
   compatible(stamp === [token,descriptor.defaultBuildId,image.id,image.digest].join(':'))
-  checkImage(descriptor,image)
+  checkImage(descriptor,image,frameworks,pin)
   return path
 }
+
+// A binding owns its policy. Only the installed binding is used by player processes.
+export function bridgeFiles(resolve, {folder = '', frameworks = candidateFrameworks, pin} = {}) {
+  function bridgePath(descriptor, stage) {
+    return imagePath(resolve(descriptor),stage,folder)
+  }
+  function stageBridge(descriptor, stage) {
+    return stageImage(descriptor,bridgePath(descriptor,stage),frameworks,pin)
+  }
+  function checkedBridge(descriptor, stamp) {
+    return checkedImage(resolve(descriptor),stamp,frameworks,pin)
+  }
+  function spawnWithBridge(descriptor, launch) {
+    const stage = stageBridge(descriptor)
+    try {
+      const child = launch(stage)
+      child.once('exit',stage.close)
+      child.once('error',() => { if (!child.pid) stage.close() })
+      return child
+    } catch (error) { stage.close(); throw error }
+  }
+  // Direct opens share one verified image until the final handle closes.
+  const localCopies = new Map()
+  function bindLocal(descriptor, buildStage, open) {
+    const key = buildStage === undefined ? descriptor.factory : bridgePath(descriptor,buildStage)
+    let stage = localCopies.get(key)
+    if (!stage) {
+      stage = stageBridge(descriptor,buildStage)
+      stage.users = 0
+      localCopies.set(key,stage)
+    }
+    stage.users++
+    function release() {
+      if (--stage.users) return
+      localCopies.delete(key)
+      stage.close()
+    }
+    try {
+      const {functions,lib} = open(stage.stamp)
+      let closed = false
+      return {functions,lib:{close() {
+        if (closed) return
+        closed = true
+        try { lib.close() } finally { release() }
+      }}}
+    } catch (error) { release(); throw error }
+  }
+  return {bridgePath,stageBridge,checkedBridge,spawnWithBridge,bindLocal}
+}
+
+export const {bridgePath,stageBridge,checkedBridge,spawnWithBridge,bindLocal} = bridgeFiles(bridgeRecord)
 
 export function checkedProbe(system, output) {
   const build = JSON.parse(output)
@@ -517,15 +566,4 @@ export function probeImport(system) {
     const {buildId} = checkedProbe(system,result.stdout)
     return {status:'ready',system,buildId}
   } finally { stage.close() }
-}
-
-// The process that owns the directory cleans up even on a failed spawn or kill.
-export function spawnWithBridge(descriptor, launch) {
-  const stage = stageBridge(descriptor)
-  try {
-    const child = launch(stage)
-    child.once('exit',stage.close)
-    child.once('error',() => { if (!child.pid) stage.close() })
-    return child
-  } catch (error) { stage.close(); throw error }
 }

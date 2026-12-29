@@ -1,7 +1,7 @@
 import {extname} from 'node:path'
 import {boundaryIdentity, checkBoundary, checkBuildId, checkSystem, fields,
   fingerprintId, hash} from '../contracts/records.mjs'
-import {candidateBuild, expectedBuild, gbBridgeHash, gbBuild} from './mgba/compat.mjs'
+import {candidateBuild, gbBuild} from './mgba/compat.mjs'
 import {gb, gbc} from './gb-profile.mjs'
 import {checkLabel, gba, isSystemProfile} from './profile.mjs'
 
@@ -282,47 +282,21 @@ export function createRegistry(entries) {
   })
 }
 
-export const gbaDescriptor = systemDescriptor({
-  profile: gba,
-  model: 'gba',
-  factory: 'mgba-gba',
-  bridge: 'bridge.dylib',
-  builds: [expectedBuild]
-})
+export const gbaDescriptor = systemDescriptor({profile:gba, factory:'mgba-gba-candidate',
+  bridge:'bridge.dylib', builds:[candidateBuild]})
 
-// Keep launch identities distinct from the earlier save and regression reader.
-const playerGba = systemDescriptor({profile: gba, factory: 'mgba-gba-candidate',
-  bridge: 'bridge.dylib', builds: [candidateBuild]})
+export const registry = createRegistry([gbaDescriptor,
+  ...[gbc,gb].map(profile => ({profile,status:'retired',builds:[gbBuild]}))])
+export {registry as v2Registry}
 
-function playerHandheld(profile) {
-  return systemDescriptor({profile, factory: 'mgba-gb', bridge: 'gb-bridge.dylib',
-    builds: [gbBuild]})
-}
-
-export const v2Registry = createRegistry(process.platform === 'darwin'
-  ? [playerGba, playerHandheld(gbc), playerHandheld(gb)]
-  : [playerGba])
-export const registry = createRegistry([gbaDescriptor])
-// Only the two local GBA builds have source pins instead of a binary pin.
-// An injected registry can describe a system but cannot authorize its code.
+// Only a descriptor from this installation can authorize a native load.
 export function bridgeRecord(descriptor) {
-  const legacy = descriptor === gbaDescriptor
-  const systems = legacy ? registry : v2Registry
-  const {system, defaultBuild, bridge, factory} = descriptor
   const mac = process.platform === 'darwin' && process.arch === 'arm64'
   const linux = process.platform === 'linux' && process.arch === 'x64'
-  if (!systems.authorize(system, 'probe').allowed || systems.resolve(system) !== descriptor ||
-      !(mac || (linux && descriptor === playerGba)) || defaultBuild.abi !== (legacy ? 3 : 4))
-    throw Error('Unsupported native bridge.')
-  if (legacy || descriptor === playerGba) {
-    if (bridge !== 'bridge.dylib' || factory !== (legacy ? 'mgba-gba' : 'mgba-gba-candidate'))
-      throw Error('Unexpected GBA binding.')
-    return {legacy}
-  }
-  if (factory !== 'mgba-gb' || bridge !== 'gb-bridge.dylib' ||
-      descriptor.defaultBuildId !== fingerprintId(gbBuild)) throw Error('Unsupported optional bridge.')
-  hash(gbBridgeHash)
-  return {legacy, pin:gbBridgeHash}
+  if (!(mac || linux) || descriptor !== gbaDescriptor || !registry.authorize(descriptor.system,'probe').allowed ||
+      descriptor.defaultBuild.abi !== 4 || descriptor.bridge !== 'bridge.dylib' ||
+      descriptor.factory !== 'mgba-gba-candidate') throw Error('Unsupported native bridge.')
+  return descriptor
 }
 
 export const systems = registry.systems

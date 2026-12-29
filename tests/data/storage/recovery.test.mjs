@@ -7,9 +7,8 @@ import {EventEmitter} from 'node:events'
 import {syncBuiltinESMExports} from 'node:module'
 import {checkpointService} from '../../../src/runtime/checkpoints.mjs'
 import {candidateTrial} from '../../fixtures/candidate-trial.mjs'
-import {runTrial} from '../../../src/app/controller.mjs'
+import {runTrial, trialService} from '../../fixtures/legacy-runner.mjs'
 import {trialOwner} from '../../../src/runtime/trial.mjs'
-import {trialService} from '../../../src/data/storage/trial.mjs'
 import {mgba} from '../../fixtures/mgba.mjs'
 import {keypadRom} from '../../fixtures/keypad.mjs'
 import {storageFixture, snapshot} from '../../fixtures/storage.mjs'
@@ -23,7 +22,7 @@ import {libraryEntryV2} from '../../../src/data/library/catalog-records.mjs'
 import {editCatalogV2} from '../../../src/data/library/catalog.mjs'
 import {captureMoment} from '../../../src/runtime/snapshot.mjs'
 import {generationSnapshot, candidateBuild, expectedBuild} from '../../../src/systems/mgba/compat.mjs'
-import {openWriter} from '../../../src/data/upgrade/replay.mjs'
+import {openCurrentWriter as openWriter} from '../../../src/data/upgrade/replay.mjs'
 import {inspectIndexesV2, inspectOrphanV2} from '../../../src/data/storage/index.mjs'
 import {libraryPreviewV2} from '../../../src/data/library/preview.mjs'
 import {readBackup} from '../../../src/data/storage/portable.mjs'
@@ -78,7 +77,7 @@ test('trial has no terminal, write permission, other processes or sound and exit
     }})
   `
   const stub = t.mock.method(childProcess,'fork',(path,args,options) => {
-    assert.match(path,/trial\.mjs$/)
+    assert.match(path,/fixtures\/mgba\.mjs$/)
     assert.deepEqual(options.stdio,['ignore','ignore','ignore','ipc'])
     assert.deepEqual(options.env,{})
     const hook = '--import=data:text/javascript,' + encodeURIComponent(guard)

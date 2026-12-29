@@ -11,7 +11,7 @@ import {sourcePath} from './verify-layout.mjs'
 import {v2Registry} from '../src/systems/registry.mjs'
 
 // This list is reviewed separately from the systems the player registers.
-export const expectedSystems = Object.freeze(['gba','gbc','gb'])
+export const expectedSystems = Object.freeze(['gba'])
 export function verifySystems(ids = v2Registry.ids) {
   if (ids.length !== expectedSystems.length || ids.some((id, index) => id !== expectedSystems[index]))
     throw new Failure('registered systems differ from the release recipe')

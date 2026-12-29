@@ -62,7 +62,7 @@ export function copyMarker(entries) {
   return marker(entries,2,randomUUID(),null)
 }
 
-export function formatVersion(dir) {
+export function formatMarker(dir) {
   let bytes, record
   try {
     bytes = readPrivate(join(dir,'format.json'),16384)
@@ -84,7 +84,11 @@ export function formatVersion(dir) {
       if (checksum(bytes) !== item.hash || name === 'catalog.lock' && bytes.toString() !== '1') stop()
     }
   }
-  return body.version
+  return body
+}
+
+export function formatVersion(dir) {
+  return formatMarker(dir).version
 }
 
 export function verifyFormat(dir, version = 2) {
@@ -322,6 +326,10 @@ export function prepareStorage(lease, {version = 2} = {}) {
   complete(context)
   if (version === 3 && context.intent.version === 1) complete(continueUpgrade(context))
 }
+
+// The released writer and rollback verifier retain their format 2 contract.
+export const openCurrentWriter = (root, options) => openWriter(root,{...options,version:3})
+export const verifyCurrentFormat = dir => verifyFormat(dir,3)
 
 export async function openWriter(root, {version = 2, registry = v2Registry, inspectImport = probeImport} = {}) {
   if (version !== 2 && version !== 3) stop()

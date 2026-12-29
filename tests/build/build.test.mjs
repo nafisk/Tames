@@ -277,9 +277,9 @@ import {expectedAudioBuild} from '../../src/systems/audio-compat.mjs'
 import {abi4Files, stageCandidateInputs, verifyCandidateInputs,
   verifyStagedCandidateInputs} from '../../scripts/inputs.mjs'
 import {verifyCandidateCache} from '../../scripts/build.mjs'
-import {candidateBridgePath, openAdapter, openCandidateAdapter, probeCandidateBuild} from '../../src/systems/mgba/load.mjs'
+import {openAdapter, gbaDescriptor} from '../fixtures/mgba.mjs'
+import {candidateBridgePath, openCandidateAdapter, probeCandidateBuild} from '../../src/systems/mgba/load.mjs'
 import {inspectBuild, inspectCandidateBuild, inspectCandidateStage, inspectStage} from '../../src/app/probe.mjs'
-import {gbaDescriptor} from '../../src/systems/registry.mjs'
 
 test('the ABI 4 candidate pin is independent of source paths and rejects tampering before compile', t => {
   const {dir, root} = storageFixture(t)
@@ -488,7 +488,7 @@ test('failed updates preserve the installed pair, device probe and ABI 3 fixture
   const cache = '.native/core-' + fingerprintId(candidateBuild)
   fs.mkdirSync(join(native, 'legacy'), {recursive: true, mode: 0o700})
   for (const name of ['src', 'scripts', 'native', 'build-core.sh', '.node-version', 'package.json',
-    'package-lock.json', 'terminal.mjs', '.native/legacy/bridge.dylib'])
+    'package-lock.json', 'terminal.mjs', 'tests/fixtures/mgba.mjs', '.native/legacy/bridge.dylib'])
     fs.cpSync(join(source, name), join(cwd, name), {recursive: true})
   for (const dir of [cache, '.native/core-' + fingerprintId(gbBuild)]) {
     if (fs.existsSync(join(source, dir))) fs.cpSync(join(source, dir), join(cwd, dir), {recursive:true})
@@ -557,7 +557,7 @@ esac
   assert.match(rejected().stderr, /rebuilding/)
 
   const {loadCandidateAudio} = await import(join(cwd, 'src/systems/audio.mjs'))
-  const {loadSound} = await import(join(cwd, 'src/systems/mgba/load.mjs'))
+  const {loadSound} = await import(join(cwd, 'tests/fixtures/mgba.mjs'))
   for (const [load, expected] of [[loadSound, [500, -250]], [loadCandidateAudio, [250, -125]]]) {
     const {lib, functions: sound} = load()
     try {
@@ -576,7 +576,7 @@ esac
     ['--experimental-ffi', 'src/app/probe.mjs', 'gba'], {cwd, env}).status
   const probeLegacy = () => spawnSync(process.execPath,
     ['--experimental-ffi', '--input-type=module', '-e',
-      "import {probeBuild} from './src/systems/mgba/load.mjs'; probeBuild('gba')"], {cwd,env}).status
+      "import {probeBuild} from './tests/fixtures/mgba.mjs'; probeBuild('gba')"], {cwd,env}).status
   assert.equal(probe(), 0)
   assert.equal(probeLegacy(), 0)
   fs.renameSync(core, legacy)

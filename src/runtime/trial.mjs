@@ -3,16 +3,14 @@ import {boundaryIdentity, checkBoundary, checkGame, checkRef, checksum, fields, 
   limits, manifestCodecFor, modeFields, number, text} from '../contracts/records.mjs'
 import {verifySnapshot} from '../contracts/snapshot.mjs'
 import {sameMode} from '../systems/adapter.mjs'
-import {registry, v2Registry} from '../systems/registry.mjs'
-import {decodeGbClock, gbClockFormat} from '../systems/mgba/gb-clock.mjs'
+import {registry} from '../systems/registry.mjs'
 import {inspectCartridge} from '../systems/cartridge.mjs'
 import {compatibleSources, saveProfile} from '../systems/mgba/compat.mjs'
 
 const failure = () => Object.assign(Error('Could not verify this save.'),{code:'ETRIAL'})
 
-function trialLookup(identity, systems) {
+function trialLookup(identity, systems = registry) {
   const {system,buildId} = identity
-  systems ??= v2Registry.has(system) && v2Registry.acceptsBuild(system,buildId) ? v2Registry : registry
   systems.verifyBuild(system,buildId)
   return (id, build) => {
     const source = fingerprintId(build)
@@ -257,26 +255,16 @@ async function check(request) {
   const {ticket,rom,input} = request
   checkTrialTicket(ticket)
   const {kind,identity} = ticket
-  const current = v2Registry.acceptsBuild(identity.system,identity.buildId)
-  const {profile} = (current ? v2Registry : registry).verifyBoundary(identity,{rom})
+  const {profile} = registry.verifyBoundary(identity,{rom})
+  checkTrialRequest(request,registry)
   if (kind === 'migrate' && identity.system !== 'gba') throw Error('Expected a GBA legacy save.')
   const {openTrialAdapter} = await import('../systems/mgba/load.mjs')
   if (kind === 'adopt') {
     const open = () => openTrialAdapter(identity,rom)
     return {ticket,result:inspectCartridge({profile,open},rom,input)}
   }
-  if (current && kind === 'reset') return resetTrial(openTrialAdapter,request)
-  if (!['migrate','recover','source','load','undo'].includes(kind) &&
-      !(current && ['upgrade','restore'].includes(kind)))
-    throw Error('Unknown trial operation.')
-  if (!current || identity.system !== 'gba') checkBoundary(boundaryIdentity(input.game,input.build),identity)
-  // A read-only restore compares the saved clock before the next live step.
-  let options
-  if (input.clock === gbClockFormat) {
-    const {civilMs} = decodeGbClock(identity.system,input.payloads.clock)
-    options = {civilTime:() => civilMs}
-  }
-  return restoreTrial(openTrialAdapter(identity,rom,options), ticket, input)
+  if (kind === 'reset') return resetTrial(openTrialAdapter,request)
+  return restoreTrial(openTrialAdapter(identity,rom), ticket, input)
 }
 
 // Capture the destination's own serialization without running one frame.

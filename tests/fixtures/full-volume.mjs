@@ -6,6 +6,7 @@ import {randomBytes,randomUUID} from 'node:crypto'
 import {execFileSync} from 'node:child_process'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
+import {launchWorker} from './legacy-runner.mjs'
 import {mgba} from './mgba.mjs'
 import {clockRom} from './cartridges.mjs'
 import {checkpointService} from '../../src/runtime/checkpoints.mjs'
@@ -43,7 +44,7 @@ async function check() {
   try {
     for (let i=0;i<6;i++) player.step([])
     const {game}=player.capture()
-    const open=()=>checkpointService(player,{game,root:join(mount,'data'),session:randomUUID()})
+    const open=()=>checkpointService(player,{launch:launchWorker,game,root:join(mount,'data'),session:randomUUID()})
     const service=await open()
     const timing={frameNumber:39,activeMs:650}
     let expected

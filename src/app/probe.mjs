@@ -48,11 +48,6 @@ export function capture(command, args, timeout = 10000, descriptor, parent = Inf
 
 // Invoked by build-core.sh before promotion. Normal preflight has no
 // staging argument and never accepts a file path from its caller.
-export async function inspectLegacyStage(name) {
-  const {probeStagedBuild} = await import('../systems/mgba/load.mjs')
-  return probeStagedBuild(name)
-}
-
 export async function inspectStage(name) {
   const {probeStagedCandidateBuild} = await import('../systems/mgba/load.mjs')
   return probeStagedCandidateBuild(name)

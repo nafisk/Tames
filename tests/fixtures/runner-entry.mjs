@@ -1,11 +1,14 @@
-import {startRunner} from '../../src/runtime/runner-entry.mjs'
+import {runChild} from '../../src/runtime/child.mjs'
+import {loadAdapter, loadSound} from './mgba.mjs'
+import {launchWorker} from './legacy-runner.mjs'
 import {testRegistry, simulated, testConsole} from './console.mjs'
 
 let consoleStats
-await startRunner(testRegistry, system => {
+runChild(testRegistry, system => {
   if (system === simulated.id) {
     const machine = testConsole()
     consoleStats = machine.stats
     return machine.adapter
   }
-}, () => consoleStats)
+  return loadAdapter(system)
+}, loadSound, () => consoleStats, launchWorker)

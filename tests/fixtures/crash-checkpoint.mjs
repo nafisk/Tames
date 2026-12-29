@@ -29,7 +29,7 @@ if (!isMainThread) {
     }
   }
   syncBuiltinESMExports()
-  await import('../../src/data/worker-entry.mjs')
+  await (await import('./legacy-runner.mjs')).startWorker()
 }
 
 export async function runWorker(root,stop) {

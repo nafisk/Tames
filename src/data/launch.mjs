@@ -22,7 +22,7 @@ import {trialService} from './storage/trial.mjs'
 import {inspectRecovery, recoveryFailure} from './storage/recovery.mjs'
 import {profileFor, v2Registry} from '../systems/registry.mjs'
 import {preparedRoot} from './root.mjs'
-import {verifyFormat} from './upgrade/replay.mjs'
+import {verifyCurrentFormat} from './upgrade/replay.mjs'
 import {sessionParts} from './session.mjs'
 import {checkPrivateDirectory} from './files.mjs'
 import {lockGuard, ownedGame, publicationPending} from './lock.mjs'
@@ -58,7 +58,7 @@ export function switchPosition(root, game, registry, route, lock) {
     let dir = lock?.dir
     if (!lock) {
       root = fs.realpathSync(root)
-      if (!preparedRoot(root,verifyFormat)) return
+      if (!preparedRoot(root,verifyCurrentFormat)) return
       dir = root
       for (const part of sessionParts(game)) {
         dir = join(dir,part)

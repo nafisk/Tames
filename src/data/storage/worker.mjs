@@ -58,7 +58,7 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner, 
     catch (error) { port1.close(); port2.close(); reject(error) }
   })
   const verify = trialService(request => exchange('trial',request),session,()=>writer?.status().branch ?? 0,
-    v2 ? systems : undefined)
+    systems)
   function status() {
     const branch = changes ? changes.status() : writer?.status() ??
       {session, branch:0, sequence:0, revision:route.launchSlot.expectedRevision, paused:true}
@@ -123,10 +123,7 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner, 
       }
     } else if (v2 && (route || launchOwner)) {
       if (!launchOwner) throw Error('Unsupported launch route.')
-      // The ABI 3 fixture has no installed candidate probe. Its worker
-      // already verified this exact build against its GBA-only registry.
-      lease = await launchOwner.openWriter(root,{registry:systems,
-        ...(systems === registry && {inspectImport:system => system === verified.system ? evidence : undefined})})
+      lease = await launchOwner.openWriter(root,{registry:systems})
       if (!route?.demo) {
         try { lease.recoverPendingImport(game) }
         catch (error) {

@@ -3,7 +3,7 @@ import {candidatePages,libraryActions,libraryPages} from '../../src/app/library.
 import {candidateSettings} from '../../src/app/graphics-settings.mjs'
 import {candidateRecovery} from '../../src/app/recovery.mjs'
 import {candidateRecoveryMenu} from '../../src/ui/screens/recovery.mjs'
-import {openWriter} from '../../src/data/upgrade/replay.mjs'
+import {openCurrentWriter} from '../../src/data/upgrade/replay.mjs'
 import {pastedPath} from '../../src/data/library/import.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
 import {identifyGba} from '../../src/systems/identity.mjs'
@@ -1017,7 +1017,7 @@ test('candidate recovery only inspects or copies untrusted saves and releases th
   const options = {root, entry:{game,path}, systems:registry, run:assert.fail, present:assert.fail}
   await assert.rejects(candidateRecovery(options),/Storage preparation required/)
   assert.deepEqual(f.snapshot(),[])
-  const lease = await openWriter(root)
+  const lease = await openCurrentWriter(root)
   try {
     const [lock] = lease.claim({games:[game]}).sessions.values()
     fs.writeFileSync(join(lock.dir,'game.json'),'damaged',{mode:0o600})

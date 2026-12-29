@@ -133,7 +133,12 @@ test('trace native opens for passive commands, isolated doctor probe and offline
     ffi.dlopen = function(file,symbols) {
       appendFileSync(${JSON.stringify(trace)},JSON.stringify({file,library:basename(file),
         script:basename(process.argv[1] ?? ''),symbols:Object.keys(symbols)})+'\\n')
-      return open.apply(this,arguments)
+      const handle = open.apply(this,arguments)
+      if (!handle.functions.gba_open) return handle
+      return {...handle,functions:{...handle.functions,gba_open(...args) {
+        appendFileSync(${JSON.stringify(trace)},JSON.stringify({opened:file})+'\\n')
+        return handle.functions.gba_open(...args)
+      }}}
     }
     syncBuiltinESMExports()
   `)
@@ -153,6 +158,7 @@ test('trace native opens for passive commands, isolated doctor probe and offline
   assert.deepEqual(probes.map(row=>row.library).sort(),['audio.dylib',...expectedBridges].sort())
   const coreProbes = probes.filter(row=>row.script==='probe.mjs')
   assert.equal(coreProbes.length,expectedSystems.length)
+  assert.ok(!probes.some(row => row.opened))
   for (const report of coreProbes) {
     const symbol = report.library === 'bridge.dylib' ? 'gba_build' : 'gb_build'
     assert.ok(report.symbols.includes(symbol) && !report.symbols.some(s=>s.startsWith('sound_')))
@@ -167,6 +173,7 @@ test('trace native opens for passive commands, isolated doctor probe and offline
   `)
   const bridge = opened.filter(o => o.library === 'bridge.dylib')
   assert.equal(bridge.length,2)
+  assert.deepEqual(opened.filter(o => o.opened),[{opened:bridge[0].file}])
   assert.equal(new Set(bridge.map(o => o.file)).size,1)
   assert.ok(bridge.every(o => o.script === 'legacy-runner.mjs'))
   assert.equal(bridge.filter(o => o.symbols.includes('gba_open')).length,1)
@@ -178,7 +185,11 @@ test('trace native opens for passive commands, isolated doctor probe and offline
     await runner.disconnect()
   `)
   const core = candidate.filter(o => o.library === 'bridge.dylib')
-  assert.equal(core.filter(o => o.symbols.includes('gba_open')).length,1)
+  // Probe and execution bind the same sealed image. Only execution opens a game.
+  assert.equal(core.length,2)
+  assert.equal(new Set(core.map(o => o.file)).size,1)
+  assert.deepEqual(candidate.filter(o => o.opened),[{opened:core[0].file}])
+  assert.ok(core.every(o => o.symbols.includes('gba_open') && o.symbols.includes('gba_seed_cartridge')))
   assert.ok(core.every(o => o.script === 'runner-entry.mjs' && !o.symbols.some(name => name.startsWith('sound_'))))
   const diagnostic = run('--input-type=module','-e',`
     import {openDiagnosticGame} from './src/runtime/runner-entry.mjs'
@@ -186,9 +197,12 @@ test('trace native opens for passive commands, isolated doctor probe and offline
     const game = await openDiagnosticGame(testRom())
     game.close()
   `)
-  assert.equal(diagnostic.length,1)
-  assert.ok(diagnostic[0].symbols.includes('gba_open'))
-  for (const row of [...coreProbes,...bridge,...core,...diagnostic]) {
+  const bindings = diagnostic.filter(o => o.library === 'bridge.dylib')
+  assert.equal(diagnostic.length,3)
+  assert.equal(bindings.length,2)
+  assert.deepEqual(diagnostic.filter(o => o.opened),[{opened:bindings[1].file}])
+  assert.ok(bindings.every(o => o.symbols.includes('gba_open') && o.symbols.includes('gba_seed_cartridge')))
+  for (const row of [...coreProbes,...bridge,...core,...bindings]) {
     assert.match(row.file,/\/tames-core-[a-f0-9]{32}\/(gb-)?bridge\.dylib$/)
     assert.equal(fs.existsSync(row.file),false)
   }

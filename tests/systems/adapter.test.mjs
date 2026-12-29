@@ -16,11 +16,12 @@ import {boundaryIdentity, checkBoundary, checkBuildId, checkSystem, checksum,
 import {expectedBuild} from '../../src/systems/mgba/compat.mjs'
 import {gbaLimits, gbaMaxBytes, gbaMinBytes, identifyGba, readGba,
   validateGba} from '../../src/systems/identity.mjs'
-import {checkBridgeName, createRegistry, descriptors, descriptorForExtension, gbaDescriptor,
+import {checkBridgeName, createRegistry, systemDescriptor} from '../../src/systems/registry.mjs'
+import {descriptors, descriptorForExtension, gbaDescriptor,
   hasSystem, prepareBoundary, profileFor, profileForExtension, registry, resolveSystem,
-  systems, systemDescriptor, verifyBoundary, verifyBuildFor,
-  verifyProbeRequest} from '../../src/systems/registry.mjs'
-import {bridgePathFor, loadAdapter, openAdapter, probeBuild} from '../../src/systems/mgba/load.mjs'
+  systems, verifyBoundary, verifyBuildFor,
+  verifyProbeRequest} from '../fixtures/mgba.mjs'
+import {bridgePathFor, loadAdapter, openAdapter, probeBuild} from '../fixtures/mgba.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
 
 const profile = systemProfile({...gba, id: 'test', extension: '.test', name: 'Test system',
@@ -623,8 +624,8 @@ test('native loader resolves bridges locally, verifies build and ROM identity an
     import fs from 'node:fs'
     import assert from 'node:assert/strict'
     import {testRom} from '../../src/diagnostics/test-rom.mjs'
-    import {verifyBoundary, verifyProbeRequest} from '../../src/systems/registry.mjs'
-    import {openAdapter, probeBuild} from '../../src/systems/mgba/load.mjs'
+    import {verifyBoundary, verifyProbeRequest} from '../fixtures/mgba.mjs'
+    import {openAdapter, probeBuild} from '../fixtures/mgba.mjs'
     const received = JSON.parse(fs.readFileSync(0, 'utf8'))
     const rom = testRom()
     const desc = verifyProbeRequest({system: received.system})
@@ -897,7 +898,7 @@ test('staged ABI 4 candidate opens, boots and stays isolated from ABI 3 activati
   const candidateIdentity = boundaryIdentity(gba.identify(rom), candidateBuild)
   const abi3Identity = boundaryIdentity(gba.identify(rom), expectedBuild)
 
-  // Installed ABI 3 boundary rejects ABI 4; candidate boundary rejects ABI 3.
+  // Regression ABI 3 boundary rejects ABI 4; candidate boundary rejects ABI 3.
   assert.throws(() => openAdapter(candidateIdentity, rom), {code: 'EINCOMPATIBLE'})
   assert.throws(() => openCandidateAdapter(abi3Identity, rom), {code: 'EINCOMPATIBLE'})
   assert.throws(() => probeCandidateBuild('nes'), {code: 'EUNSUPPORTED'})
@@ -946,7 +947,7 @@ test('staged ABI 4 candidate opens, boots and stays isolated from ABI 3 activati
     session.close()
   }
 
-  // Installed ABI 3 probe and adapter remain live and unchanged.
+  // Regression ABI 3 probe and adapter remain live and unchanged.
   assert.deepEqual(probeBuild('gba').build, expectedBuild)
 })
 
@@ -964,7 +965,8 @@ test('closed adapters reject calls without disturbing a new owner on either ABI'
       const before = next.capture()
       closed.close()
       // Even invalid arguments must be rejected before any native access.
-      const {close,flushMemory,...methods} = closed
+      const {close,flushMemory,modes,...methods} = closed
+      assert.equal(modes,undefined)
       for (const [name,call] of Object.entries(methods))
         assert.throws(call,{code:'ECLOSED'},'ABI '+build.abi+' '+name)
       await assert.rejects(flushMemory({}),{code:'ECLOSED'})

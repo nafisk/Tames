@@ -1,3 +1,4 @@
+import {registry as legacyRegistry} from '../../fixtures/mgba.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import {join} from 'node:path'
@@ -660,7 +661,7 @@ test('v2 active time survives pause, blur, 4x, game switches and off-cycle detac
     const player = {describe:() => ({...gba, snapshots:true, build:expectedBuild}),
       step:() => ++frame, capture:() => ({...fixedV2(frame), game:identity})}
     const service = await checkpointService(player,{root,game:identity,session:randomUUID(),launch(options) {
-      void runStorageWorkerV2(port2,options)
+      void runStorageWorkerV2(port2,options,legacyRegistry)
       return port1
     }})
     t.after(() => service.close({abandon:true}))
