@@ -1,7 +1,8 @@
+import {readFileSync} from 'node:fs'
 import {extname} from 'node:path'
 import {boundaryIdentity, checkBoundary, checkBuildId, checksum, checkSystem, fields,
   fingerprintId, hash} from '../contracts/records.mjs'
-import {candidateBuild, gbBuild} from './mgba/compat.mjs'
+import {candidateBuild, coreSettings, gbBuild} from './mgba/compat.mjs'
 import {nes, nesBuild, fceumm} from './nes.mjs'
 import {gb, gbc} from './gb-profile.mjs'
 import {checkLabel, gba, isSystemProfile} from './profile.mjs'
@@ -319,14 +320,82 @@ export function createRegistry(entries) {
   })
 }
 
-export const gbaDescriptor = systemDescriptor({profile:gba, factory:'mgba-gba-candidate',
-  bridge:'bridge.dylib', builds:[candidateBuild]})
+// This pin is filled only in the private build's copy, after staging succeeds.
+// No process accepts a registration path or digest from its caller or the library.
+const windowsPin = null
+export const windowsImages = Object.freeze({
+  gba:Object.freeze(['bridge.dll']), nes:Object.freeze(['libretro-host.dll','fceumm.dll'])
+})
 
-// The private trial copy adds this descriptor to its local registry.
-export const nesTrial = systemDescriptor({profile:nes, order:1, factory:'libretro',
-  bridge:'libretro-host.dylib', builds:[nesBuild], libretro:fceumm})
+// The compatibility record must be available to a compiler before any DLL exists.
+export function windowsBuild(common, system, source) {
+  const {target,tools} = common
+  requireDescriptor(common.common === 'verified' && target === 'win32-x64' &&
+    Object.hasOwn(windowsImages,system) && source[system] === 'verified','Windows target')
+  const gbaCore = system === 'gba'
+  const {adapter,revision,abi,serialization} = gbaCore ? candidateBuild : nesBuild
+  fields(source, [system,'revision','sha256','patches','options',...(gbaCore ? ['bridge','frame','cmake'] : ['host','header'])])
+  if (gbaCore) {
+    fields(source.patches,['battery','restore'])
+    fields(source.cmake,['version','sha256'])
+  }
+  hash(source.sha256)
+  for (const pin of gbaCore ? [source.bridge,source.frame,source.cmake.sha256] : [source.host,source.header]) hash(pin)
+  requireDescriptor(source.revision === revision &&
+    JSON.stringify(source.options) === JSON.stringify(gbaCore ? coreSettings : fceumm.options) &&
+    (gbaCore ? source.patches.restore === candidateBuild.patch && source.patches.battery === coreSettings.batteryPatch
+      : Array.isArray(source.patches) && !source.patches.length), 'Windows core inputs')
+  const inputs = checksum(JSON.stringify({target,tools,source}))
+  return Object.freeze({adapter,revision,abi,serialization,
+    patch:gbaCore ? candidateBuild.patch : inputs, options:gbaCore ? inputs : nesBuild.options})
+}
 
-export const registry = createRegistry([gbaDescriptor,
+export function checkWindowsRegistration(bytes, pin, target) {
+  requireDescriptor(checksum(bytes) === pin, 'Windows registration digest')
+  const registration = JSON.parse(bytes, (key,value) => Object.freeze(value))
+  fields(registration,['common','cores','inventory'])
+  hash(registration.inventory)
+  const {common,cores} = registration
+  fields(common,['common','target','windows','ntfs','terminal','recipe','tools','lock','ffi','opentui','dll'])
+  fields(common.tools,['node','npm','gcc','ar','ld','mingw32-make'])
+  for (const tool of Object.values(common.tools)) {
+    fields(tool,['version','sha256'])
+    hash(tool.sha256)
+  }
+  for (const pin of [common.recipe,common.lock,common.dll]) hash(pin)
+  requireDescriptor(target === 'win32-x64' && common.target === target && common.common === 'verified' &&
+    common.ntfs === true && common.ffi === true && common.opentui === '0.9.19',
+    'Windows target')
+  checkAllowedKeys(cores,new Set(Object.keys(windowsImages)),'Invalid Windows core')
+  for (const [system,record] of Object.entries(cores)) {
+    fields(record,['source','build','images'])
+    const expected = windowsBuild(common,system,record.source)
+    requireDescriptor(fingerprintId(record.build) === fingerprintId(expected),'Windows compatibility')
+    if (record.images === null) continue
+    fields(record.images,windowsImages[system])
+    const digests = Object.values(record.images)
+    digests.forEach(hash)
+    requireDescriptor(new Set(digests).size === digests.length,'Windows images')
+  }
+  return cores
+}
+
+export const windowsCores = windowsPin === null ? null : checkWindowsRegistration(
+  readFileSync(new URL('../../registration.json',import.meta.url)), windowsPin, process.platform + '-' + process.arch)
+
+function stagedDescriptor(profile, order) {
+  const entry = windowsCores[profile.id]
+  return systemDescriptor({profile,order,status:'disabled',builds:entry ? [entry.build] : []})
+}
+
+export const gbaDescriptor = windowsCores ? stagedDescriptor(gba,0) : systemDescriptor({profile:gba,
+  factory:'mgba-gba-candidate', bridge:'bridge.dylib', builds:[candidateBuild]})
+
+// The private Mac trial copy adds this descriptor to its local registry.
+export const nesTrial = windowsCores ? stagedDescriptor(nes,1) : systemDescriptor({profile:nes, order:1,
+  factory:'libretro', bridge:'libretro-host.dylib', builds:[nesBuild], libretro:fceumm})
+
+export const registry = createRegistry([gbaDescriptor, ...(windowsCores ? [nesTrial] : []),
   ...[gbc,gb].map(profile => ({profile,status:'retired',builds:[gbBuild]}))])
 export {registry as v2Registry}
 

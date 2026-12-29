@@ -590,3 +590,143 @@ esac
   assert.equal(probe(), 1)
   assert.equal(probeLegacy(), 1)
 })
+
+import {pathToFileURL} from 'node:url'
+import {hash} from 'node:crypto'
+import {registerWindowsStage, verifyWindowsStage} from '../../scripts/inputs.mjs'
+import {checkWindowsRegistration, windowsBuild} from '../../src/systems/registry.mjs'
+import {coreSettings} from '../../src/systems/mgba/compat.mjs'
+import {fceumm,nesBuild} from '../../src/systems/nes.mjs'
+
+function windowsReceipts() {
+  const tool = {version:'fixture',sha256:checksum('node')}
+  const tools = Object.fromEntries(['node','npm','gcc','ar','ld','mingw32-make'].map(name => [name,tool]))
+  const common = {common:'verified',target:'win32-x64',windows:'26300',ntfs:true,terminal:'1.25',
+    recipe:checksum('recipe'),tools,lock:checksum('lock'),ffi:true,opentui:'0.9.19',dll:checksum('dll')}
+  const gba = {gba:'verified',revision:candidateBuild.revision,sha256:checksum('mgba'),cmake:tool,
+    bridge:checksum('bridge'),frame:checksum('frame'),options:coreSettings,
+    patches:{battery:coreSettings.batteryPatch,restore:candidateBuild.patch}}
+  const nes = {nes:'verified',revision:nesBuild.revision,sha256:checksum('fceumm'),
+    host:checksum('host'),header:checksum('header'),options:fceumm.options,patches:[]}
+  return {common,gba,nes}
+}
+
+test('Windows staging binds verified copies to the private registry in each process', async t => {
+  const {root,env} = storageFixture(t)
+  const stage = () => fs.mkdtempSync(join(root,'stage-'))
+  const checkout = join(root,'checkout')
+  function input(file, bytes) {
+    const path = join(checkout,file)
+    fs.mkdirSync(join(path,'..'),{recursive:true})
+    fs.writeFileSync(path,bytes)
+    return path
+  }
+  for (const file of ['src','terminal.mjs','scripts/inputs.mjs','scripts/verify-layout.mjs','scripts/history.mjs'])
+    fs.cpSync(file,join(checkout,file),{recursive:true})
+  const {stageWindows} = await import(pathToFileURL(join(checkout,'scripts/inputs.mjs')))
+  const {common,gba,nes} = windowsReceipts()
+  const lock = JSON.stringify({packages:{fixture:{resolved:'fixture.tgz',
+    integrity:'sha512-' + hash('sha512','package','base64')}}})
+  common.lock = checksum(lock)
+  input('package-lock.json',lock)
+  input('fixture.tgz','package')
+  input('node_modules/@opentui/core-win32-x64/opentui.dll','dll')
+  input('native/mgba/bridge-v4.c','bridge')
+  input('native/mgba/frame.h','frame')
+  input('native/libretro/host.c','host')
+  const node = input('node.exe','node')
+  const reports = (...records) => records.map(record => JSON.stringify(record)).join('\r\n')
+  const args = {Core:'gba',Reports:reports(common,gba),Recipe:input('recipe','recipe'),
+    MgbaTar:input('gba.tar','mgba'),Packages:checkout}
+  const dir = stage()
+  const pin = stageWindows(dir,args,node)
+  const registration = join(dir,'registration.json')
+  const {cores} = JSON.parse(fs.readFileSync(registration))
+  assert.equal(checksum(fs.readFileSync(registration)),pin)
+  assert.deepEqual(Object.keys(cores),['gba'])
+  assert.equal(cores.gba.images,null)
+  assert.equal(fs.readFileSync(join(dir,'inputs/gba/source.tar'),'utf8'),'mgba')
+  assert.ok(fs.readFileSync(join(dir,'inputs/gba/build-info.h'),'utf8').includes(JSON.stringify(JSON.stringify(cores.gba.build))))
+  assert.throws(() => stageWindows(dir,args,node), /empty/)
+  assert.throws(() => stageWindows(stage(),{...args,Core:'all'},node), /Incomplete/)
+  const both = stage()
+  stageWindows(both,{...args,Core:'all',Reports:reports(common,gba,nes),FceummTar:input('nes.tar','fceumm')},node)
+  fs.writeFileSync(join(root,'registration.json'),'decoy')
+  const run = (arch,base = both) => spawnSync(process.execPath,['--input-type=module','-e',`
+    // Keep the fixture's host-specific CMake settings when simulating just the registry target.
+    const url = new URL(${JSON.stringify(pathToFileURL(join(base,'src/systems/registry.mjs')).href)})
+    await import(new URL('./mgba/compat.mjs',url))
+    Object.defineProperty(process,'platform',{value:'win32'})
+    Object.defineProperty(process,'arch',{value:${JSON.stringify(arch)}})
+    const {registry,v2Registry,windowsCores,bridgeRecord} = await import(url)
+    if (registry !== v2Registry || registry.ids.length) throw Error('unexpected activation')
+    for (const desc of registry.descriptors.filter(d => d.status === 'disabled')) {
+      if (registry.authorize(desc.system,'probe').allowed) throw Error('unsafe registration')
+      if (!windowsCores[desc.system] && !desc.builds.length) continue
+      if (!Object.isFrozen(windowsCores[desc.system].build)) throw Error('mutable registration')
+      try { bridgeRecord(desc) } catch { console.log(desc.system,desc.defaultBuildId) }
+    }
+  `],{cwd:root,env,encoding:'utf8'})
+  const expected = ['gba','nes'].map(system => system + ' ' +
+    fingerprintId(windowsBuild(common,system,system === 'gba' ? gba : nes))).join('\n')
+  for (let i = 0; i < 2; i++) {
+    const child = run('x64')
+    assert.equal(child.status,0,child.stderr)
+    assert.equal(child.stdout.trim(),expected)
+  }
+  assert.equal(run('x64',dir).stdout.trim(),expected.split('\n')[0])
+  assert.match(run('arm64').stderr,/Windows target/)
+  fs.copyFileSync(registration,join(both,'registration.json'))
+  assert.match(run('x64').stderr,/registration digest/)
+  fs.writeFileSync(join(dir,'inputs/gba/source.tar'),'altered')
+  assert.throws(() => verifyWindowsStage(dir,pin),/incomplete/)
+  input('gba.tar','changed')
+  const failed = stage()
+  assert.throws(() => stageWindows(failed,args,node), /Changed Windows input/)
+  assert.ok(!fs.existsSync(join(failed,'registration.json')))
+  input('fixture.tgz','changed')
+  assert.throws(() => stageWindows(stage(),args,node), /Changed Windows package/)
+})
+
+test('Windows registration separates pre-link identity from exact complete image sets', t => {
+  const {dir} = storageFixture(t)
+  const {common,gba,nes} = windowsReceipts()
+  const plans = {gba:{source:gba,build:windowsBuild(common,'gba',gba)},
+    nes:{source:nes,build:windowsBuild(common,'nes',nes)}}
+  assert.notEqual(fingerprintId(plans.gba.build),fingerprintId(candidateBuild))
+  assert.notEqual(fingerprintId(plans.nes.build),fingerprintId(nesBuild))
+  const images = join(dir,'images')
+  fs.mkdirSync(images)
+  fs.writeFileSync(join(images,'bridge.dll'),'first')
+  fs.writeFileSync(join(images,'libretro-host.dll'),'second')
+  const finish = () => registerWindowsStage(dir,{common,plans,files:{}},['gba','nes'])
+  assert.throws(finish,/Incomplete/)
+  assert.ok(!fs.existsSync(join(dir,'registration.json')))
+  fs.writeFileSync(join(images,'fceumm.dll'),'third')
+  const pin = finish()
+  const bytes = fs.readFileSync(join(dir,'registration.json'))
+  const records = checkWindowsRegistration(bytes,pin,'win32-x64')
+  assert.deepEqual(records.gba.images,{'bridge.dll':checksum('first')})
+  assert.deepEqual(records.nes.images,{'libretro-host.dll':checksum('second'),'fceumm.dll':checksum('third')})
+  assert.deepEqual(records.gba.build,plans.gba.build)
+  assert.deepEqual(records.nes.build,plans.nes.build)
+  fs.writeFileSync(join(images,'bridge.dll'),'replaced')
+  assert.throws(() => verifyWindowsStage(dir,pin),/incomplete/)
+  fs.writeFileSync(join(images,'bridge.dll'),'first')
+  fs.unlinkSync(join(images,'fceumm.dll'))
+  assert.throws(() => verifyWindowsStage(dir,pin),/incomplete/)
+  for (const mutate of [
+    data => data.common.target = 'linux-x64',
+    data => data.cores.gba.build.abi++,
+    data => data.cores.nes.source.options.fceumm_region = 'PAL',
+    data => data.cores.nes.images['other.dll'] = checksum('extra'),
+    data => delete data.cores.nes.images['fceumm.dll'],
+    data => data.cores.gba.status = 'enabled',
+    data => data.cores.gb = data.cores.gba
+  ]) {
+    const data = JSON.parse(bytes)
+    mutate(data)
+    const changed = JSON.stringify(data)
+    assert.throws(() => checkWindowsRegistration(changed,checksum(changed),'win32-x64'))
+  }
+})
