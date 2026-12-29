@@ -1,20 +1,23 @@
 import {test} from 'node:test'
-import {spawn} from 'node:child_process'
+import childProcess, {spawn} from 'node:child_process'
+import {syncBuiltinESMExports} from 'node:module'
+import {PassThrough} from 'node:stream'
+import {sessionBusy} from '../../src/data/lock.mjs'
 import {EventEmitter, once} from 'node:events'
-import {gamepadImage, localTerminal, openGamepad} from '../../src/app/supervisor.mjs'
+import {gamepadImage, localTerminal, openGamepad, supervise} from '../../src/app/supervisor.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import {join} from 'node:path'
 import {createHash} from 'node:crypto'
 import {keypadRom,keypadLog} from '../fixtures/keypad.mjs'
-import {simulated} from '../fixtures/console.mjs'
+import {simulated,testRegistry} from '../fixtures/console.mjs'
 import {testRunner} from '../fixtures/runner.mjs'
 import {memoryPaint} from '../fixtures/presentation.mjs'
 import {saveFault, storageFixture} from '../fixtures/storage.mjs'
 import {gba} from '../../src/systems/profile.mjs'
 import {systems,v2Registry} from '../../src/systems/registry.mjs'
 import {receiveTrial,trialChannel} from '../../src/runtime/trial.mjs'
-import {controllerTrials,openPlayerRunner,openVerified,openView} from '../../src/app/controller.mjs'
+import {controllerTrials,runnerFactory,openPlayerRunner,openVerified,openView} from '../../src/app/controller.mjs'
 import {runApplicationV2} from '../../src/app/application.mjs'
 import {playerServices} from '../../src/app/app.mjs'
 import {switchGame} from '../../src/app/switch.mjs'
@@ -70,6 +73,89 @@ test('trial requests stay with the issuing child, command and writer branch', as
   await slow
   assert.equal(trial.busy,false)
   assert.deepEqual(seen,['first','source','slow'])
+})
+
+test('an unconfirmed trial retires a standalone recovery owner without replying',async () => {
+  const {identity} = testRegistry.prepareBoundary({system:'simulated',rom:simulated.probe('fixture.sim').rom})
+  const child = Object.assign(new EventEmitter(),{connected:true,send:assert.fail,
+    disconnect() { this.connected = false; this.emit('disconnect') }})
+  const trials = controllerTrials(child,'game','branch',identity,async () => {
+    throw Object.assign(Error('Unconfirmed exit'),{unconfirmed:true})
+  })
+  const op = {...Promise.withResolvers(),request:{sequence:2,op:'restore'},kinds:[['recover']]}
+  const ticket = {session:'game',branch:0,revision:1,kind:'recover',identity,operation:'restore'}
+  await trials.relay(child,op,{session:'game',branch:'branch',sequence:2,ticket},0)
+  await assert.rejects(op.promise,{unconfirmed:true})
+  assert.equal(child.connected,false)
+  await trials.close()
+})
+
+test('only advancing completions on the accepted position renew play, and Retry remains bounded',async t => {
+  const system = 'simulated', {rom} = simulated.probe('fixture.sim')
+  const {game,identity,descriptor} = testRegistry.prepareBoundary({system,rom})
+  let clock = 100000, command, killed
+  t.mock.timers.enable({apis:['setTimeout']})
+  t.mock.method(process.hrtime,'bigint',() => BigInt(clock)*1000000n)
+  function tick(ms) { clock += ms; t.mock.timers.tick(ms) }
+  const child = Object.assign(new EventEmitter(),{connected:true,
+    send(message) { command = message },
+    disconnect() { this.connected = false; this.emit('disconnect') },
+    kill(signal) { killed = signal }})
+  const open = runnerFactory(testRegistry,() => child)
+  const options = {system,rom,scripted:true}
+  const opening = open(options)
+  const {session,branch} = command
+  function reply(frameNumber,reasons,extra) {
+    child.emit('message',{...command,type:'result',position:1,...extra,
+      status:{frameNumber,reasons,paused:!!reasons.length}})
+  }
+  tick(3000)
+  reply(0,['present'],{type:'ready',game,identity,info:{system,build:descriptor.defaultBuild}})
+  const runner = await opening
+  const presented = runner.request('event',{type:'presented'})
+  reply(20,[])
+  await presented
+  assert.equal(runner.deadline,110000)
+  tick(2000)
+  const progress = {session,branch,type:'progress',position:1,frameNumber:21,completedAt:104000}
+  child.emit('message',progress)
+  tick(2000)
+  const pause = runner.request('event',{type:'menu'})
+  for (const change of [{},{completedAt:clock},{frameNumber:22,completedAt:clock+1},
+    {frameNumber:22,completedAt:clock,branch:'old'},{frameNumber:22,completedAt:103000}])
+    child.emit('message',{...progress,...change})
+  assert.equal(runner.deadline,114000)
+  reply(21,['menu'])
+  await pause
+  tick(30000)
+  assert.equal(runner.deadline,Infinity)
+  const load = runner.request('slots',{action:'load'})
+  const position = command.sequence
+  reply(2,['menu'],{position,result:{status:'completed'}})
+  await load
+  const resume = runner.request('event',{type:'resume'})
+  reply(2,[],{position})
+  await resume
+  tick(1000)
+  child.emit('message',{...progress,position,frameNumber:3,completedAt:clock})
+  const deadline = runner.deadline
+  assert.equal(deadline,clock+10000)
+  tick(1000)
+  child.emit('message',{...progress,frameNumber:22,completedAt:clock})
+  assert.equal(runner.deadline,deadline)
+  child.emit('message',{session,branch,position,type:'save-failure',status:{paused:true,reasons:['storage']},
+    saves:{session,failed:true}})
+  assert.equal(runner.deadline,Infinity)
+  const retry = assert.rejects(runner.request('recover',{action:'retry'}),{code:'ECHILD'})
+  tick(8000)
+  assert.equal(child.connected,false)
+  tick(1000)
+  assert.equal(killed,'SIGKILL')
+  tick(1000)
+  await retry
+  assert.ok((await runner.closed).quarantined)
+  await assert.rejects(open(options),{code:'EBUSY'})
+  child.emit('exit',null,'SIGKILL')
 })
 
 test('a repeated result cannot complete a later trial on the same blocked command', async () => {
@@ -547,6 +633,143 @@ test('paused v2 slot changes require the live view and reopen the exact position
   assert.equal(hash((await runner.request('picture',{geometry:1})).result.pixels),second[1])
   assert.equal((await runner.close()).code,0)
   assert.equal(runner.receipt.outcome,'committed')
+})
+
+for (const both of [true,false]) test(both
+  ? 'stalled runner and trial exit before cleanup and Home can launch another game'
+  : 'stalled paused trial exits before cleanup and the source keeps its lock through retry',
+  {timeout:18000}, async t => {
+  const {root,dir} = storageFixture(t)
+  const flags = {video:'blocks'}
+  const games = [true,false].map(animate => {
+    const path = join(root,String(animate)+'.gba'), rom = keypadRom({animate})
+    fs.writeFileSync(path,rom)
+    return {screen:'ready',system:'gba',rom,root:dir,route:{path,direct:true,flags}}
+  })
+  const children = [], {fork} = childProcess
+  const now = () => Number(process.hrtime.bigint())/1e6
+  let source, trial, armed = false
+  // Observe only this fixture's private forks. Stop at the actual trial
+  // send, before the disposable verifier can deliver its first result.
+  const stub = t.mock.method(childProcess,'fork',(entry,args,options) => {
+    const child = fork(entry,args,options)
+    const stamp = options.env.TAMES_CORE_STAMP ?? args[0]
+    const workspace = join(process.platform === 'darwin' ? '/private/tmp' : '/tmp',
+      'tames-core-'+stamp.split(':')[0])
+    const record = {child,workspace,exit:once(child,'exit')}
+    children.push(record)
+    child.prependOnceListener('exit',() => {
+      record.exited = now()
+      record.present = fs.existsSync(workspace)
+    })
+    if (args[0] === 'runner') source ??= record
+    else if (armed && String(entry).endsWith('/trial.mjs')) {
+      const send = child.send.bind(child)
+      child.send = (message,...rest) => {
+        const sent = send(message,...rest)
+        if (armed && message.ticket?.kind === 'source') {
+          armed = false
+          trial = record
+          record.stopped = child.kill('SIGSTOP')
+          if (both) source.stopped = source.child.kill('SIGSTOP')
+        }
+        return sent
+      }
+    }
+    return child
+  })
+  syncBuiltinESMExports()
+  const live = Promise.withResolvers(), next = Promise.withResolvers(), home = Promise.withResolvers()
+  const input = new PassThrough()
+  input.isTTY = true
+  input.setRawMode = raw => { input.isRaw = raw }
+  let owner, press, app, first = true
+  try {
+    app = runApplicationV2({kind:'open',flags}, {
+      root:dir,openRunner:openPlayerRunner,scripted:true,audioSink:'silent',
+      observe(value) {
+        if (first) live.resolve(value)
+        else next.resolve(value)
+        first = false
+      },
+      pages:{
+        resolve:() => games[first ? 0 : 1],
+        openMenu:() => ({screen:'home',model:{items:[]},painted:home.resolve,handle:() => ({kind:'play'})})
+      },
+      openSession({pane,onRunnerFailure,onInput}) {
+        const done = Promise.withResolvers()
+        const view = {closed:done.promise,close() { done.resolve({code:0}); return done.promise },
+          async request(type,message) { return memoryPaint(message) }}
+        owner = supervise({view,input,events:new EventEmitter(),onRunnerFailure,onBytes:assert.fail})
+        press = onInput
+        const measured = Promise.resolve().then(() =>
+          pane.report({epoch:1,source:'kitty',protocol:'blocks',state:{columns:80,rows:24}}))
+        return {...owner,view,measured}
+      }
+    })
+    const wait = promise => Promise.race([promise,app.then(() => assert.fail('Terminal closed early.'))])
+    const {game,play} = await wait(live.promise)
+    const {runner} = game
+    assert.equal(source.child.pid,runner.pid)
+    play.focus.show('pause')
+    async function pause(at) {
+      await runner.request('advance',{},at)
+      return (await runner.request('event',{type:'menu'})).status.frameNumber
+    }
+    const read = () => play.slots({action:'read'})
+    const command = ({stamp,revision},action) => play.slots({stamp,revision,action,confirmed:action,number:1,name:'Saved'})
+    const saved = await pause(120)
+    assert.equal((await command(await read(),'save')).status,'committed')
+    await runner.request('event',{type:'resume'})
+    const frozen = await pause(450)
+    assert.ok(frozen > saved)
+    const slots = await read()
+    armed = true
+    const start = now()
+    const load = command(slots,'load')
+    const guard = AbortSignal.timeout(10500)
+    const timeout = new Promise((_,reject) => guard.addEventListener('abort',() => reject(guard.reason)))
+    const result = await Promise.race([timeout,wait(both
+      ? Promise.all([assert.rejects(load,{code:'ECHILD'}),runner.closed,home.promise])
+      : load)])
+    const elapsed = now()-start
+    assert.ok(elapsed < 10000, 'Recovery took '+elapsed+' ms')
+    for (const record of both ? [trial,source] : [trial]) {
+      assert.ok(record?.stopped)
+      assert.ok(record.exited >= start+8000 && record.exited < start+10000)
+      assert.ok(['SIGTERM','SIGKILL'].includes(record.child.signalCode))
+      assert.equal(record.present,true)
+      assert.equal(fs.existsSync(record.workspace),false)
+    }
+    assert.equal(input.isRaw,true)
+    assert.equal(sessionBusy(game.game,dir),!both)
+    t.diagnostic('Recovery completed in '+Math.round(elapsed)+' ms')
+    if (both) {
+      assert.ok(result[2].visible)
+      press(key('return'))
+      const other = await wait(next.promise)
+      assert.notDeepEqual(other.game.game,game.game)
+      assert.ok(other.game.first.presented)
+    } else {
+      assert.equal(result.status,'unavailable')
+      assert.deepEqual(play.status.reasons,['menu'])
+      assert.equal(play.status.frameNumber,frozen)
+      assert.ok(fs.existsSync(source.workspace))
+      assert.equal((await command(await read(),'load')).status,'completed')
+      assert.equal(play.status.frameNumber,saved)
+      assert.ok(sessionBusy(game.game,dir))
+    }
+    assert.ok((await owner.close()).saved)
+    assert.equal((await app).clean,true)
+  } finally {
+    stub.mock.restore()
+    syncBuiltinESMExports()
+    for (const {child} of children)
+      if (child.exitCode === null && !child.signalCode) child.kill('SIGKILL')
+    await Promise.all(children.map(record => record.exit))
+    await owner?.force('test')
+    await app
+  }
 })
 
 test('automatic startup stays on Home when another player saves during measurement', {timeout:10000}, async t => {

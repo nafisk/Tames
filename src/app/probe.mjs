@@ -5,33 +5,44 @@ import {expectedAudioBuild} from '../systems/audio-compat.mjs'
 import {spawnWithBridge} from '../systems/adapter.mjs'
 import {v2Registry} from '../systems/registry.mjs'
 
+const now = () => Number(process.hrtime.bigint()) / 1e6
 const local = path => fileURLToPath(new URL(path, import.meta.url))
 
 // Never inherit a terminal or forward child diagnostics. Even a successful
 // probe is untrusted until the caller validates the entire response.
-export function capture(command, args, timeout = 2000, descriptor) {
+export function capture(command, args, timeout = 10000, descriptor, parent = Infinity) {
+  const deadline = Math.min(parent,now()+Math.min(timeout,10000))
   return new Promise(resolve => {
     const launch = stage => spawn(command, args, {stdio: ['ignore', 'pipe', 'ignore'],
       ...(stage && {argv0:'tames-core-probe',env:{...process.env,TAMES_CORE_STAMP:stage.stamp}})})
     const child = descriptor ? spawnWithBridge(descriptor,launch) : launch()
-    let output = '', ended = false
-    function finish(status) {
-      if (ended) return
-      ended = true
-      clearTimeout(timer)
-      child.stdout.destroy()
-      if (status !== 'ok') child.kill('SIGKILL')
-      resolve(status === 'ok' ? {status, output} : {status})
+    let output = '', failure
+    function stop(status) {
+      failure ??= status
+      if (child.exitCode === null && !child.signalCode) child.kill('SIGTERM')
     }
-    const timer = setTimeout(() => finish('timeout'), timeout)
-    child.once('error', err => finish(err.code === 'ENOENT' ? 'missing' : 'failed'))
-    child.stdout.on('error', () => finish('failed'))
+    // A shorter caller limit includes the same shutdown stages.
+    const reserve = Math.min(1000,timeout/10)
+    const cancel = setTimeout(() => stop('timeout'), Math.ceil(deadline-2*reserve-now()))
+    const force = setTimeout(() => {
+      if (child.exitCode === null && !child.signalCode) child.kill('SIGKILL')
+    },Math.ceil(deadline-reserve-now()))
+    const limit = setTimeout(() => resolve({status:'failed',unconfirmed:true}),Math.ceil(deadline-now()))
+    child.once('error', err => stop(err.code === 'ENOENT' ? 'missing' : 'failed'))
+    child.stdout.on('error', () => stop('failed'))
     child.stdout.setEncoding('utf8').on('data', chunk => {
-      if (output.length + chunk.length > 2048) return finish('failed')
+      if (failure) return
+      if (output.length + chunk.length > 2048) return stop('failed')
       output += chunk
     })
-    child.once('close', code => finish(code === 0 ? 'ok' : code === 2 ? 'missing' :
-      descriptor && code === 3 ? 'incompatible' : 'failed'))
+    child.once('close', code => {
+      clearTimeout(cancel)
+      clearTimeout(force)
+      clearTimeout(limit)
+      const status = failure ?? (code === 0 ? 'ok' : code === 2 ? 'missing' :
+        descriptor && code === 3 ? 'incompatible' : 'failed')
+      resolve(status === 'ok' ? {status, output} : {status})
+    })
   })
 }
 
@@ -58,7 +69,7 @@ export async function inspectBuild({run = capture, ...request} = {}) {
   try {
     const descriptor = v2Registry.verifyProbeRequest(Object.keys(request).length ? request : 'gba')
     const {system} = descriptor
-    const result = await run(process.execPath, ['--experimental-ffi', local('./probe.mjs'), system],2000,descriptor)
+    const result = await run(process.execPath, ['--experimental-ffi', local('./probe.mjs'), system],10000,descriptor)
     if (result.status !== 'ok') return {status:['missing','timeout','incompatible'].includes(result.status)
       ? result.status : 'failed'}
     const build = JSON.parse(result.output)
@@ -96,10 +107,12 @@ export function menuBuildStatus(inspect = inspectBuild, revision = menuRevision)
 }
 
 export async function inspectAudio({audio = local('../../.native/audio-probe'), run = capture} = {}) {
-  const library = await run(process.execPath, ['--experimental-ffi', local('../systems/audio.mjs')])
+  const deadline = now()+10000
+  const library = await run(process.execPath, ['--experimental-ffi', local('../systems/audio.mjs')],10000,undefined,deadline)
   if (library.status !== 'ok') return {status: library.status}
   if (library.output !== JSON.stringify(expectedAudioBuild)) return {status:'incompatible'}
-  const result = await run(audio, [])
+  if (now() >= deadline-2000) return {status:'timeout'}
+  const result = await run(audio, [],10000,undefined,deadline)
   if (result.status !== 'ok') return {status: result.status}
   const word = result.output.trim()
   return {status: ['available', 'no-output'].includes(word) ? word : 'failed'}

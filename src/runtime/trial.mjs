@@ -84,16 +84,21 @@ function checkedResult(reply, ticket) {
   return reply
 }
 
+const monotonic = () => Number(process.hrtime.bigint()) / 1e6
+
 // The command queue is waiting for the worker. Match this separate IPC
 // exchange against the exact ticket, including its fresh operation ID.
-export function trialChannel(session, branch, sequence, channel = process) {
+export function trialChannel(session, branch, sequence, channel = process, deadline = () => monotonic()+10000) {
   let pending, closed = false
   async function run({ticket,rom,input}) {
     if (closed || pending || !channel.connected || ticket.session !== session) throw failure()
     const op = pending = {...Promise.withResolvers(),ticket,sequence:sequence()}
-    const timer = setTimeout(() => op.reject(failure()),10000)
+    const until = deadline()
+    const remaining = until - monotonic()
+    const timer = setTimeout(() => op.reject(failure()),Math.ceil(remaining))
     try {
-      channel.send({type:'trial-request',session,branch,sequence:op.sequence,ticket,rom,input},
+      if (!(remaining > 0)) throw failure()
+      channel.send({type:'trial-request',session,branch,sequence:op.sequence,deadline:until,ticket,rom,input},
         error => { if (error) op.reject(error) })
       return await op.promise
     } finally {
@@ -102,9 +107,20 @@ export function trialChannel(session, branch, sequence, channel = process) {
     }
   }
   function receive(message) {
+    // A parked runner can acknowledge cancellation outside the blocked
+    // command queue. Wait for confirmed trial exit before reopening.
+    if (message?.type === 'trial-cancel') {
+      if (pending && message.session === session && message.branch === branch &&
+          message.sequence === pending.sequence && message.operation === pending.ticket.operation) {
+        pending.cancelled = true
+        channel.send({...message,type:'trial-parked'}, error => { if (error) close() })
+      }
+      return true
+    }
     if (message?.type !== 'trial-result') return false
     if (pending && message.session === session && message.branch === branch &&
         message.sequence === pending.sequence && isDeepStrictEqual(message.ticket,pending.ticket)) {
+      if (pending.cancelled) { pending.reject(failure()); return true }
       try { pending.resolve(checkedResult({ticket:message.ticket,result:message.result},pending.ticket)) }
       catch { pending.reject(failure()) }
     }
@@ -117,32 +133,37 @@ export function trialChannel(session, branch, sequence, channel = process) {
   return {run,receive,close}
 }
 
-export function receiveTrial(child, request, signal) {
+export function receiveTrial(child, request, signal, deadline = monotonic()+10000) {
   return new Promise((resolve,reject) => {
     let answer, failed = false
     function abort() {
       failed = true
       if (child.pid && child.exitCode === null && !child.signalCode) child.kill('SIGKILL')
     }
-    const timer = setTimeout(abort,8000)
-    signal?.addEventListener('abort',abort,{once:true})
-    child.on('error',() => {
-      if (child.pid) return abort()
-      clearTimeout(timer)
+    const cancel = setTimeout(() => {
+      failed = true
+      if (child.exitCode === null && !child.signalCode) child.kill('SIGTERM')
+    },Math.ceil(deadline-2000-monotonic()))
+    const force = setTimeout(abort,Math.ceil(deadline-1000-monotonic()))
+    const limit = setTimeout(() => reject(Object.assign(failure(),{unconfirmed:true})),
+      Math.ceil(deadline-250-monotonic()))
+    function finish(code,exitSignal) {
+      clearTimeout(cancel)
+      clearTimeout(force)
+      clearTimeout(limit)
       signal?.removeEventListener('abort',abort)
-      reject(failure())
-    })
+      if (failed || code !== 0 || exitSignal || !answer || monotonic() >= deadline-2000) reject(failure())
+      else resolve(answer)
+    }
+    signal?.addEventListener('abort',abort,{once:true})
+    child.on('error',() => child.pid ? abort() : finish())
     child.on('message',reply => {
       if (answer || failed) return abort()
       try { answer = checkedResult(reply,request.ticket) }
       catch { abort() }
     })
-    child.once('close',(code,exitSignal) => {
-      clearTimeout(timer)
-      signal?.removeEventListener('abort',abort)
-      if (failed || code !== 0 || exitSignal || !answer) reject(failure())
-      else resolve(answer)
-    })
+    child.once('close',finish)
+    if (signal?.aborted || monotonic() >= deadline-2000) return abort()
     try { child.send(request,error => { if (error) abort() }) }
     catch { abort() }
   })
@@ -153,9 +174,9 @@ export function receiveTrial(child, request, signal) {
 export function trialOwner(execute) {
   const stop = new AbortController()
   let active
-  async function run(request) {
+  async function run(request, deadline) {
     if (active) throw Error('Trial already running.')
-    active = execute(request,stop.signal)
+    active = execute(request,stop.signal,deadline)
     try { return await active }
     finally { active = undefined }
   }
