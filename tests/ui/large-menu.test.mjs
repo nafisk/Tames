@@ -8,7 +8,7 @@ import {consoleDrawings} from '../../src/ui/console-art.mjs'
 import {consoleMenu} from '../../src/ui/screens/console.mjs'
 import {layout, cellTools, screenText, menuPage, palette} from '../../src/ui/layouts/layout.mjs'
 import {candidatePauseMenu} from '../../src/ui/screens/pause.mjs'
-import {homeArt, homeLine, menuLine} from '../../src/ui/home-art.mjs'
+import {homeArt, homeLine, menuArt, menuLine} from '../../src/ui/home-art.mjs'
 import {illustrations, imageBox} from '../../src/terminal/view/illustrations.mjs'
 import {imageBudget, imageBytes, rendererLimit} from '../../src/terminal/video.mjs'
 
@@ -260,6 +260,36 @@ test('Home enlarges the glyphs, focus and shortcuts together while keeping the k
     assert.match(page.plain.join(' '),/Select console/)
   }
   assert.equal(homeLine([{text:'π',tone:'text'}],{width:360,height:48}),undefined)
+})
+
+test('Blocks console cards grow only when both pane dimensions allow it', () => {
+  const profiles = new Map([['gba',{label:'Game Boy Advance',count:1}],['nes',{label:'NES',count:0}]])
+  const {model} = consoleMenu({profiles, pane:{protocol:'blocks'}})
+  for (const [columns, rows, minW, maxW, minH, maxH] of [
+    [164, 47, 68, 74, 23, 25],
+    [252, 63, 96, 110, 32, 36],
+    [252, 24, 26, 40, 9, 13],
+    [80, 63, 32, 38, 11, 14]
+  ]) {
+    const pane = {columns,rows,protocol:'blocks'}
+    for (const menuSize of ['standard','large','auto','compact']) {
+      const page = menuPage({...model,menuSize},pane)
+      assertFitsPane(page, columns, rows)
+      const [first, last] = Object.values(page.art)
+      assert.ok(Math.abs(first.x - (columns - last.x - last.width)) <= 1)
+      assert.ok(first.x + first.width < last.x)
+      for (const card of [first,last]) {
+        const box = imageBox(menuArt(card.image,page.palette,false,true),card,pane)
+        assert.ok(box.top + box.height <= page.selectedRow)
+        if (menuSize === 'compact') {
+          assert.ok(card.width <= 40 && card.height <= 14)
+        } else {
+          assert.ok(box.width >= minW && box.width <= maxW)
+          assert.ok(box.height >= minH && box.height <= maxH)
+        }
+      }
+    }
+  }
 })
 
 test('Console deck scales cards up at 200x56, preserves all 17 proportions, labels and notices', () => {
