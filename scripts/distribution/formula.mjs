@@ -1,4 +1,5 @@
 import {candidateBuild} from '../../src/systems/mgba/compat.mjs'
+import {v2Registry} from '../../src/systems/registry.mjs'
 import {nodeURL, archiveHash} from './bundle.mjs'
 
 export function formula({version, file, digest}) {

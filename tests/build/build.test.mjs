@@ -13,6 +13,7 @@ import {boundaryIdentity, checksum, fingerprintId} from '../../src/contracts/rec
 import {cartridgeRom, cartridges, clockRom} from '../fixtures/cartridges.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
 import {countResults, suiteInventory} from '../../scripts/suites.mjs'
+import {formula} from '../../scripts/distribution/formula.mjs'
 import {releaseCommands, playWindows} from '../../scripts/release-plan.mjs'
 
 test('release counts require every selected file and a matching complete total', t => {
@@ -81,6 +82,8 @@ test('release selects every terminal variant and keeps hardware manual', () => {
 })
 
 test('release rejects the retired handheld recipes', () => {
+  const recipe = formula({version:'0.0.0', file:'tames-test.tar.gz', digest:'0'.repeat(64)})
+  assert.match(recipe, /%w\[gba\]\.each/)
   for (const systems of [['gba','gbc','gb'], ['gba','gb'], ['gbc'], []])
     assert.throws(() => releaseCommands(systems), /Unreviewed/)
 })
