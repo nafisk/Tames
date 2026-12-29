@@ -1,28 +1,9 @@
-import {clean, menuSizePlan, scaledGrid} from './width.mjs'
+import {clean} from './width.mjs'
 import {renderFooter} from './footer.mjs'
 import {menuLayout} from './menu.mjs'
 
 const graphemes = new Intl.Segmenter('en', {granularity:'grapheme'})
 const clamp = (n, low, high) => Math.max(low, Math.min(high, n))
-
-function deckMetrics(cols, count, scaled = true, menuSize = 'auto') {
-  const compact = menuSize === 'compact'
-  const pad = scaled
-    ? (compact ? 4 : Math.min(16, 4 + Math.max(0, Math.floor((cols - 100) / 8) * 2)))
-    : 4
-  const gutter = scaled
-    ? (compact ? 2 : Math.min(6, 2 + Math.max(0, Math.floor((cols - 104) / 16))))
-    : 2
-  const maxColW = !scaled ? 30 : compact ? 40 : 52
-  const colW = Math.min(maxColW, Math.floor((cols - pad - gutter * (count - 1)) / count))
-  return {pad, gutter, colW, strideX:colW + gutter}
-}
-
-export function carouselStride(columns, rows, protocol, count = 3, menuSize = 'auto') {
-  const plan = menuSizePlan(menuSize, {columns, rows, protocol})
-  const cols = plan.scale >= 2 ? scaledGrid(columns, rows, plan.scale).columns : columns
-  return deckMetrics(cols, count, true, plan.density).strideX
-}
 
 function putClipped(put, width, x, y, text, tone, minX, maxX) {
   if (x >= maxX) return
@@ -58,7 +39,10 @@ export function consoleLayout(model, surface) {
   const scaled = Boolean(model.catalog || model.shortcuts)
   const compact = menuSize === 'compact'
   const roomy = !compact && scaled && (menuSize === 'large' ? columns >= 100 && rows >= 28 : columns >= 120 && rows >= 34)
-  const {gutter, colW, strideX} = deckMetrics(columns, count, scaled, menuSize)
+  const pad = scaled ? (compact ? 4 : Math.min(16, 4 + Math.max(0, Math.floor((columns - 100) / 8) * 2))) : 4
+  const gutter = scaled ? (compact ? 2 : Math.min(6, 2 + Math.max(0, Math.floor((columns - 104) / 16)))) : 2
+  const colW = Math.min(!scaled ? 30 : compact ? 40 : 52, Math.floor((columns - pad - gutter * (count - 1)) / count))
+  const strideX = colW + gutter
   const stageW = colW * count + gutter * (count - 1)
   const left = Math.floor((columns - stageW) / 2)
   const headerGap = compact ? 2 : roomy || (model.catalog && rows >= 24) ? 3 : 2
@@ -208,6 +192,7 @@ export function consoleLayout(model, surface) {
   renderFooter(put, width, left, bottom, stageW, model, count > 1 ? deckFooter : deckFooter.slice(1))
   return finish({
     wide: true, accepts: true, top, count, selected, displaySelected,
-    offset, slot, selectedRow, markRow, left, first: nameRow, stride: 1, art, artSlots: count
+    offset, slot, selectedRow, markRow, left, first: nameRow, stride: 1,
+    carouselStride: strideX, art, artSlots: count
   })
 }

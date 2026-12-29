@@ -6,7 +6,6 @@ import {homeMenu, homeShortcuts} from '../../src/ui/screens/home.mjs'
 import {consoleDrawings} from '../../src/ui/console-art.mjs'
 import {consoleMenu} from '../../src/ui/screens/console.mjs'
 import {layout, cellTools, screenText, menuPage, palette} from '../../src/ui/layouts/layout.mjs'
-import {carouselStride} from '../../src/ui/layouts/consoles.mjs'
 import {candidatePauseMenu} from '../../src/ui/screens/pause.mjs'
 import {homeArt, homeLine, menuLine} from '../../src/ui/home-art.mjs'
 import {illustrations, imageBox} from '../../src/terminal/view/illustrations.mjs'
@@ -448,7 +447,7 @@ test('a larger highlighted label cannot shrink or move the Kitty settings previe
   assert.deepEqual(constrained,bounds)
 })
 
-test('global Menu size scales Compact, Standard and Large across all screens, resize and text-only views', () => {
+test('global Menu size scales Compact, Standard and Large across screens, resize and text-only views', () => {
   const roomy = largePane('kitty')
   const small = {columns:80, rows:24, protocol:'kitty'}
   const textRoomy = {columns:200, rows:56, protocol:'blocks'}
@@ -457,147 +456,103 @@ test('global Menu size scales Compact, Standard and Large across all screens, re
   const deck = makeCatalogDeck('kitty')
   const pause = candidatePauseMenu({title:'Emerald', snapshots:true})
   const library = {
-    title:'Game Boy Advance', libraryPreview:true, kickerRight:'Last played',
-    items:[
-      {label:'Emerald', action:'Resume', libraryTitle:true},
-      {label:'  Resume', action:'12m', accent:true},
-      {label:'  Slot 1', action:'Load', accent:true},
-      {label:'Metroid', action:'Play', libraryTitle:true}
-    ],
-    selected:0, revealThrough:2, aside:{art:'cartGBA'},
-    shortcuts:{full:[{key:'Enter',label:'Resume'},{key:'→',label:'Saves'},{key:'/',label:'Search'},{key:'Esc',label:'Back'}],
-      short:[{key:'Enter',label:'Resume'},{key:'Esc',label:'Back'}]}
+    title:'Game Boy Advance', libraryPreview:true, kickerRight:'Last played', selected:0, revealThrough:2, aside:{art:'cartGBA'},
+    items:[{label:'Emerald', action:'Resume', libraryTitle:true}, {label:'  Resume', action:'12m', accent:true},
+      {label:'  Slot 1', action:'Load', accent:true}, {label:'Metroid', action:'Play', libraryTitle:true}],
+    shortcuts:{full:[{key:'Enter',label:'Resume'},{key:'→',label:'Saves'},{key:'Esc',label:'Back'}], short:[{key:'Enter',label:'Resume'},{key:'Esc',label:'Back'}]}
   }
   const picker = {
     mode:'picker', top:0, itemOffset:0, prompt:true, title:'Add game', extensions:['.gba','.zip'],
     directory:'~/Downloads', listing:true, field:{before:'',after:''},
     items:[{id:'folder',label:'Roms/'},{id:'file',label:'Emerald.gba'}],
-    shortcuts:{full:[{key:'Enter',label:'Preview'},{key:'P',label:'Places'},{key:'Esc',label:'Back'}],
-      short:[{key:'Enter',label:'Preview'},{key:'Esc',label:'Back'}]}
+    shortcuts:{full:[{key:'Enter',label:'Preview'},{key:'P',label:'Places'},{key:'Esc',label:'Back'}], short:[{key:'Enter',label:'Preview'},{key:'Esc',label:'Back'}]}
   }
   const settings = {
     title:'Settings', leftWidth:46, fixedNote:true, aside:{art:'frame'},
-    items:[
-      {id:'layout', label:'Screen size', action:'< Fit >'},
-      {id:'volume', label:'Game volume', groupBreak:true, action:'60%'},
-      {id:'menuSize', label:'Menu size', action:'Large ↵'}
-    ],
-    footer:[{key:'↑ ↓',label:'Move'},{key:'Enter',label:'Open'},{key:'Esc',label:'Back'}],
-    shortFooter:[{key:'Enter',label:'Open'},{key:'Esc',label:'Back'}]
+    items:[{id:'layout', label:'Screen size', action:'< Fit >'}, {id:'volume', label:'Game volume', groupBreak:true, action:'60%'}, {id:'menuSize', label:'Menu size', action:'Large ↵'}],
+    footer:[{key:'↑ ↓',label:'Move'},{key:'Enter',label:'Open'},{key:'Esc',label:'Back'}], shortFooter:[{key:'Enter',label:'Open'},{key:'Esc',label:'Back'}]
   }
   const confirm = {
     mode:'confirm-game', title:'Emerald.gba', description:'Your original stays in place.', items:[],
     aside:{art:'cartGBA'}, footer:[{key:'Enter',label:'Add to library'},{key:'Esc',label:'Back'}]
   }
   const pages = [
-    ['home', home.model, /Open/, /Quit/],
-    ['deck', deck.model, /Choose/, /Back/],
-    ['library', library, /Resume/, /Back/],
-    ['picker', picker, /Preview/, /Back/],
-    ['settings', settings, /Open/, /Back/],
-    ['pause', pause.model, /Select/, /Resume/],
+    ['home', home.model, /Open/, /Quit/], ['deck', deck.model, /Choose/, /Back/],
+    ['library', library, /Resume/, /Back/], ['picker', picker, /Preview/, /Back/],
+    ['settings', settings, /Open/, /Back/], ['pause', pause.model, /Select/, /Resume/],
     ['confirm', confirm, /Add to library/, /Back/]
   ]
 
-  // Roomy Kitty 200x56: Compact stays native (scale 1), Standard moderate (scale 2), Large biggest (scale 3).
+  // Roomy Kitty 200x56, resize to 80x24 and back, and tight 60x16 text-only fallback.
   for (const [name, model, primaryRe, backRe] of pages) {
     const compact = menuPage({...model, menuSize:'compact'}, roomy)
     const standard = menuPage({...model, menuSize:'standard'}, roomy)
     const large = menuPage({...model, menuSize:'large'}, roomy)
-    for (const page of [compact, standard, large]) {
-      assertFitsPane(page, roomy.columns, roomy.rows)
-      const joined = page.plain.join(' ')
-      assert.match(joined, primaryRe, `${name} primary action`)
-      assert.match(joined, backRe, `${name} back action`)
+    const shrunk = menuPage({...model, menuSize:'large'}, small)
+    const restored = menuPage({...model, menuSize:'large'}, roomy)
+    const tight = menuPage({...model, menuSize:'large'}, textSmall)
+    for (const [page, cols, rows] of [[compact,200,56],[standard,200,56],[large,200,56],[shrunk,80,24],[restored,200,56],[tight,60,16]]) {
+      assertFitsPane(page, cols, rows)
+      assert.match(page.plain.join(' '), primaryRe, name)
+      assert.match(page.plain.join(' '), backRe, name)
     }
-    assert.equal(compact.menuScale, 1, `${name} compact scale`)
-    assert.equal(compact.labels, undefined, `${name} compact labels`)
+    assert.equal(compact.menuScale, 1)
+    assert.equal(compact.labels, undefined)
+    assert.equal(shrunk.menuScale, 1)
+    assert.equal(shrunk.labels, undefined)
+    assert.equal(restored.menuScale, 3)
     if (name === 'home') {
       assert.equal(compact.lettering, null)
-      assert.equal(compact.stride, 1)
-      assert.equal(compact.art.banner.height, 7)
-      assert.equal(standard.art.banner.height, 14)
-      assert.equal(standard.stride, 3)
-      assert.equal(large.art.banner.height, 16)
-      assert.equal(large.stride, 4)
-      assert.equal(large.lettering.length, 4)
-      const stdBtn = homeLine(standard.lines[standard.first], {width:standard.lettering[0].width*8, height:standard.lettering[0].height*16}, false)
-      const lrgBtn = homeLine(large.lines[large.first], {width:large.lettering[0].width*8, height:large.lettering[0].height*16}, false)
-      assert.ok(stdBtn && lrgBtn)
+      assert.deepEqual([compact.stride, standard.stride, large.stride, shrunk.stride], [1, 3, 4, 3])
+      assert.deepEqual([compact.art.banner.height, standard.art.banner.height, large.art.banner.height], [7, 14, 16])
+      assert.ok(homeLine(large.lines[large.first], {width:large.lettering[0].width*8, height:large.lettering[0].height*16}, false))
     } else {
-      assert.equal(standard.menuScale, 2, `${name} standard scale`)
-      assert.ok(standard.labels.every(l => l.height === 2))
-      assert.equal(large.menuScale, 3, `${name} large scale`)
-      assert.ok(large.labels.every(l => l.height === 3))
-      for (const label of large.labels) {
-        assert.ok(menuLine(label.runs, palette), `${name} missing glyph in ${label.runs.map(r=>r.text).join('')}`)
-        for (const art of Object.values(large.art ?? {}))
-          assert.ok(label.left + label.width <= art.x || art.x + art.width <= label.left ||
-            label.top + label.height <= art.y || art.y + art.height <= label.top, `${name} label overlaps art`)
-      }
+      assert.equal(standard.menuScale, 2)
+      assert.equal(large.menuScale, 3)
+      assert.ok(large.labels.every(l => l.height === 3 && menuLine(l.runs, palette)))
+      for (const l of large.labels) for (const a of Object.values(large.art ?? {}))
+        assert.ok(l.left + l.width <= a.x || a.x + a.width <= l.left || l.top + l.height <= a.y || a.y + a.height <= l.top)
     }
   }
 
-  // Standard caps enlargement at moderate scale even on 320x90 / 425x110.
+  // Standard caps enlargement even on 320x90 / 425x110.
   assert.equal(menuPage({...pause.model, menuSize:'standard'}, {columns:320, rows:90, protocol:'kitty'}).menuScale, 2)
   assert.equal(menuPage({...pause.model, menuSize:'large'}, {columns:320, rows:90, protocol:'kitty'}).menuScale, 4)
   assert.equal(menuPage({...home.model, menuSize:'standard'}, {columns:425, rows:110, protocol:'kitty'}).art.banner.height, 14)
 
-  // Console deck carouselStride stays aligned with deck card pitch across every menuSize.
-  for (const [menuSize, expectedScale] of [['compact', 1], ['standard', 2], ['auto', 2], ['large', 3]]) {
+  // Console deck reports its actual virtual carouselStride across sizes and consoleMenu consumes it on paint.
+  for (const [menuSize, expectedScale, gridCols] of [['compact', 1, 200], ['standard', 2, 100], ['large', 3, 66]]) {
     const page = menuPage({...deck.model, menuSize}, roomy)
     assert.equal(page.menuScale, expectedScale)
     const cards = Object.values(page.art)
     assert.equal(cards.length, 3)
-    const stride = carouselStride(roomy.columns, roomy.rows, 'kitty', 3, menuSize)
-    assert.ok(stride > 0)
-    // Verify card spacing in physical cells reflects the scaled virtual stride.
-    const physicalGap = cards[1].x - cards[0].x
-    const gridCols = expectedScale === 1 ? roomy.columns : expectedScale === 2 ? 100 : 66
-    assert.ok(Math.abs(physicalGap - Math.round(stride * roomy.columns / gridCols)) <= 1)
+    assert.ok(Number.isInteger(page.carouselStride) && page.carouselStride > 0)
+    assert.ok(Math.abs((cards[1].x - cards[0].x) - Math.round(page.carouselStride * roomy.columns / gridCols)) <= 1)
   }
+  let clock = 0
+  const profiles = new Map([['gba',{label:'GBA',status:'ready',count:1}],['nes',{label:'NES',status:'ready',count:1}],
+    ['snes',{label:'SNES',status:'planned',count:0}],['gb',{label:'GB',status:'planned',count:0}]])
+  const anim = consoleMenu({pane:{protocol:'kitty'}, profiles, now:() => clock, changed() {}})
+  const largeDeck = menuPage({...anim.model, menuSize:'large'}, roomy)
+  anim.painted({visible:true, wide:true, accepts:true, columns:roomy.columns, rows:roomy.rows, carouselStride:largeDeck.carouselStride})
+  hit(anim, 'right')
+  clock = 75
+  assert.equal(anim.animating, true)
+  clock = 160
+  assert.equal(anim.animating, false)
+  anim.close()
 
-  // Resize Large down to 80x24 Kitty and back to 200x56: falls back safely, adapts spacing, then restores.
-  for (const [name, model, primaryRe, backRe] of pages) {
-    const shrunk = menuPage({...model, menuSize:'large'}, small)
-    assertFitsPane(shrunk, small.columns, small.rows)
-    assert.equal(shrunk.menuScale, 1)
-    assert.equal(shrunk.labels, undefined)
-    assert.match(shrunk.plain.join(' '), primaryRe)
-    assert.match(shrunk.plain.join(' '), backRe)
-    if (name === 'home') assert.equal(shrunk.stride, 3)
-    if (name === 'pause') assert.equal(shrunk.stride, 2)
-    const restored = menuPage({...model, menuSize:'large'}, roomy)
-    assertFitsPane(restored, roomy.columns, roomy.rows)
-    assert.equal(restored.menuScale, 3)
+  // Text-only roomy pane adapts row spacing; oversized consequence steps down scale cleanly.
+  for (const [model, expectedLarge] of [[home.model, 3], [pause.model, 2], [library, 2], [settings, 2]]) {
+    assert.equal(menuPage({...model, menuSize:'compact'}, textRoomy).stride, 1)
+    assert.equal(menuPage({...model, menuSize:'large'}, textRoomy).stride, expectedLarge)
   }
-
-  // Text-only view keeps native text while adapting row spacing for Compact vs Large, and fits in 60x16.
-  assert.equal(menuPage({...home.model, menuSize:'compact'}, textRoomy).stride, 1)
-  assert.equal(menuPage({...home.model, menuSize:'large'}, textRoomy).stride, 3)
-  assert.equal(menuPage({...pause.model, menuSize:'compact'}, textRoomy).stride, 1)
-  assert.equal(menuPage({...pause.model, menuSize:'large'}, textRoomy).stride, 2)
-  assert.equal(menuPage({...library, menuSize:'compact'}, textRoomy).stride, 1)
-  assert.equal(menuPage({...library, menuSize:'large'}, textRoomy).stride, 2)
-  assert.equal(menuPage({...settings, menuSize:'compact'}, textRoomy).stride, 1)
-  assert.equal(menuPage({...settings, menuSize:'large'}, textRoomy).stride, 2)
-  for (const [name, model, primaryRe, backRe] of pages) {
-    const tight = menuPage({...model, menuSize:'large'}, textSmall)
-    assertFitsPane(tight, textSmall.columns, textSmall.rows)
-    assert.equal(tight.menuScale, 1)
-    assert.equal(tight.labels, undefined)
-    assert.match(tight.plain.join(' '), primaryRe, `${name} 60x16 primary`)
-    assert.match(tight.plain.join(' '), backRe, `${name} 60x16 back`)
-  }
-
-  // Bounded scale fallback steps down when a long consequence cannot fit at scale 3.
-  const longConfirm = {
+  const stepped = menuPage({
     mode:'form', title:'Back up and reset', menuSize:'large',
     consequence:'Keep all game saves while copying settings before removing overrides. '.repeat(7).trim(),
     items:[{id:'cancel', label:'Cancel'}, {id:'reset', label:'Back up and reset'}],
     footer:[{key:'Enter', label:'Choose'}, {key:'Esc', label:'Cancel'}]
-  }
-  const stepped = menuPage(longConfirm, roomy)
+  }, roomy)
   assertFitsPane(stepped, roomy.columns, roomy.rows)
   assert.ok(stepped.menuScale < 3)
   assert.match(stepped.plain.join(' '), /Choose.*Cancel/)

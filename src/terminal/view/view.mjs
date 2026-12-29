@@ -189,10 +189,10 @@ export async function createView({width, height, measure}) {
             page = layout(plain,{...dimensions,scale:1,maxScale:1})
           } else break
         }
-        const {tiny,accepts,top,count,selectedRow,wide} = page
+        const {tiny,accepts,top,count,selectedRow,wide,carouselStride} = page
         return {action:type,epoch,paneRevision,sequence,submitted,columns,rows,tiny,accepts,
           actual:{columns,rows,pixels:pane.pixels},top,count,selectedRow,wide,art:!!page.art,
-          menuScale:page.menuScale ?? 1}
+          menuScale:page.menuScale ?? 1,...(carouselStride ? {carouselStride} : undefined)}
       }
       case 'clear':
         leaveMenu()

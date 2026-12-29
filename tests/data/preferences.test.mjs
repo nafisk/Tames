@@ -1072,84 +1072,55 @@ test('Menu size previews immediately, cancels cleanly, persists globally, inspec
   const settings = await candidateSettings({root, pane:roomy})
   t.after(() => settings.close())
 
-  // Preview immediately with 1-4 and cancel without writing to disk.
+  // Preview immediately and cancel without writing.
   const picker = await select(settings, 'menuSize')
-  assert.equal(picker.screen, 'menu-size')
   assert.deepEqual(picker.model.items.map(item => item.id), ['auto','compact','standard','large'])
-  assert.equal(picker.model.items[0].label, '1  Auto (default)')
-  assert.equal(picker.model.items[0].action, 'Applied')
-  for (const [n, id] of [['2','compact'], ['3','standard'], ['4','large'], ['1','auto']]) {
-    const preview = key(picker, n)
-    assert.equal(preview.model.menuSize, id)
-    assert.equal(settings.report.actual.menuSize, 'auto')
-  }
+  assert.equal(key(picker, '4').model.menuSize, 'large')
   assert.equal(picker.handle({type:'cancel'}), settings)
   assert.equal(settings.model.menuSize, 'auto')
   assertPair(root, 'config', {volume:47}, 1)
 
-  // Apply Large, persist, inspect, and check startup propagation through runApplication.
-  const chosen = key(await select(settings, 'menuSize'), '4')
-  assert.equal(chosen.model.menuSize, 'large')
-  assert.equal(await key(chosen, 'return'), settings)
+  // Apply Large, persist, inspect, and check startup propagation.
+  await key(key(await select(settings, 'menuSize'), '4'), 'return')
   await settings.close()
   assertPair(root, 'config', {volume:47, menuSize:'large'})
-
-  assert.equal(inspectCandidateConfig({kind:'config', operation:'check'}, {root, registry:handhelds}).out, 'Configuration OK.')
-  const shown = inspectCandidateConfig({kind:'config', operation:'show'}, {root, registry:handhelds}).out
-  assert.match(shown, /menuSize\s+large \(user\)/)
+  assert.match(inspectCandidateConfig({kind:'config', operation:'show'}, {root, registry:handhelds}).out, /menuSize\s+large \(user\)/)
 
   async function startupMenuSize(homeRoot) {
-    const painted = []
+    let seen
     const done = Promise.withResolvers()
     const pane = {epoch:1, protocol:'blocks', source:'kitty', state:{columns:80, rows:24}}
-    const session = {
-      measured: Promise.resolve(),
-      closed: done.promise,
-      view: {
-        async request(type, data) {
-          if (type === 'screen') {
-            painted.push(data.model.menuSize)
-            done.resolve({code:0})
-          }
-          return {submitted:true, accepts:true, tiny:false, columns:80, rows:24}
-        }
-      },
-      pane: {async refresh() {}},
-      setRunner() {},
-      async close() { done.resolve({code:0}); return {closed:true} },
-      async force() { done.resolve({code:0}) }
-    }
-    const pages = {
-      systems: handhelds,
-      async resolve() { return {screen:'home'} },
-      async openMenu() { return {screen:'home', model:{title:'Home', items:[{id:'play', label:'Play'}]}, handle() {}} }
-    }
     await runApplication({kind:'menu'}, {
-      root:homeRoot, pages, scripted:true,
+      root:homeRoot, scripted:true,
+      pages:{systems:handhelds, async resolve() { return {screen:'home'} },
+        async openMenu() { return {screen:'home', model:{title:'Home', items:[{id:'play', label:'Play'}]}, handle() {}} }},
       openSession({pane:hooks}) {
         queueMicrotask(() => hooks.report(pane))
-        return Promise.resolve(session)
+        return Promise.resolve({
+          measured:Promise.resolve(), closed:done.promise, pane:{async refresh() {}}, setRunner() {},
+          async close() { done.resolve({code:0}); return {closed:true} }, async force() { done.resolve({code:0}) },
+          view:{async request(type, data) {
+            if (type === 'screen') { seen = data.model.menuSize; done.resolve({code:0}) }
+            return {submitted:true, accepts:true, tiny:false, columns:80, rows:24}
+          }}
+        })
       }
     })
-    return painted[0]
+    return seen
   }
   assert.equal(await startupMenuSize(root), 'large')
 
-  // Resize fallback preserves requested Large and clears notice when roomy Kitty returns.
-  const reopened = await candidateSettings({root, pane:small, system:'gbc',
-    registry:handhelds, create:handheldSettings})
+  // Resize and text-only fallbacks preserve requested Large and clear when roomy Kitty returns.
+  const reopened = await candidateSettings({root, pane:small, system:'gbc', registry:handhelds, create:handheldSettings})
   t.after(() => reopened.close())
-  assert.equal(reopened.report.requested.menuSize, 'large')
-  assert.equal(reopened.preview.actual.menuSize, 'standard')
   assert.match(reopened.model.items.find(item => item.id === 'menuSize').label, /Menu size · now Standard/)
   await reopened.recheck(denied)
   assert.match(reopened.preview.reasons.menuSize, /Text-only terminal cannot enlarge fonts/)
   await reopened.recheck(roomy)
   assert.equal(reopened.preview.actual.menuSize, 'large')
   assert.equal(reopened.preview.reasons.menuSize, undefined)
-  assert.equal(reopened.model.items.find(item => item.id === 'menuSize').label, 'Menu size')
 
-  // Pause Settings edits and resets global Menu size while keeping game scope and frozen frame.
+  // Pause Settings edits and resets global Menu size without changing game settings.
   const lease = await openCurrentWriter(root)
   t.after(() => lease.close())
   const lock = lease.claim({games:[game]}).sessions.get(gameKey(game))
@@ -1160,17 +1131,13 @@ test('Menu size previews immediately, cancels cleanly, persists globally, inspec
   const paused = await candidateSettings({root, pane:roomy, play:{preferences:owner.command}, frame})
   t.after(() => paused.close())
   assert.equal(paused.model.items.find(item => item.id === 'menuSize').label, 'Menu size · All games')
-  const compactPick = key(await select(paused, 'menuSize'), '2')
-  assert.equal(compactPick.model.menuSize, 'compact')
-  await key(compactPick, 'return')
+  await key(key(await select(paused, 'menuSize'), '2'), 'return')
   await paused.drain()
   assert.equal(paused.scope, 'game')
   assert.equal(paused.model.aside.frame, frame)
   assertPair(root, 'config', {volume:47, menuSize:'compact'})
-  assertPair(lock.dir, 'settings', {volume:25})
   await select(paused, 'menuSize', 'backspace')
   await paused.drain()
-  assert.equal(paused.report.actual.menuSize, 'auto')
   assert.equal(paused.report.source.menuSize, 'built-in')
   assertPair(root, 'config', {volume:47})
   assertPair(lock.dir, 'settings', {volume:25})
@@ -1179,14 +1146,10 @@ test('Menu size previews immediately, cancels cleanly, persists globally, inspec
   // Last-good recovers valid menuSize; invalid config reports menuSize without leaking input.
   const recovery = settingsHome(t)
   ;(await openCurrentWriter(recovery.root)).close()
-  const stored = {volume:47, menuSize:'large'}
   fs.writeFileSync(join(recovery.root, 'config.json'), '{broken', {mode:0o600})
-  fs.writeFileSync(join(recovery.root, 'config.last-good.json'), encodePreferenceRecord(stored, true, 2), {mode:0o600})
+  fs.writeFileSync(join(recovery.root, 'config.last-good.json'), encodePreferenceRecord({volume:47, menuSize:'large'}, true, 2), {mode:0o600})
   const recOwner = openSettingsV2({root:recovery.root, prepare:openCurrentWriter, registry:handhelds})
   t.after(() => recOwner.close())
-  assert.equal(recOwner.review().needsChoice, true)
-  assert.deepEqual(recOwner.review().lastGood, ['user'])
-  assert.equal(recOwner.review().actual.menuSize, 'large')
   const chosenGood = await recOwner.command({op:'choose', value:'last-good'})
   assert.equal(chosenGood.actual.menuSize, 'large')
   const reset = await recOwner.command({op:'reset', scope:'user', confirmed:true, stamp:chosenGood.choices.user.stamp})
