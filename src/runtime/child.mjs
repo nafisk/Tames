@@ -235,7 +235,7 @@ async function open(data) {
     slotPending=undefined
     return result
   }
-  return data.standby ? {game, identity:data.identity, reserved:true} : activate()
+  return data.standby ? {game, identity:data.identity, reserved:true, switchTag:saves?.switchTag} : activate()
 }
 
 function start(data, adapter, game, resume) {
@@ -436,7 +436,8 @@ async function dispatch(command) {
         if (data.type === 'presented' && saves?.preparation && !rollback) {
           try { activity = await saves.publish(life.status()) }
           catch (error) {
-            if (!saves.status().failed || error.code === 'EIDENTITY' || error.code === 'EIMPORT') throw error
+            // A switched game's accepted picture already owns publication failures.
+            if (!saves.status().failed || !saves.switchTag && ['EIDENTITY','EIMPORT'].includes(error.code)) throw error
             break
           }
         }

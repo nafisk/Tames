@@ -107,7 +107,7 @@ export async function checkpointService(player, {root, game, session, onFailure,
   const native = route ? build : player.describe().build
   const identity = boundaryIdentity(game,native)
   let worker = launch({root, game, identity, session, build:native, route, standby})
-  let preparation, presented = !route, failedMoment, reserved = false
+  let preparation, switchTag, presented = !route, failedMoment, reserved = false
   const claim = standby && Promise.withResolvers()
   const ready = Promise.withResolvers()
   let joined = Promise.withResolvers(), proof, failedKind, replacement
@@ -122,10 +122,14 @@ export async function checkpointService(player, {root, game, session, onFailure,
   }
 
   function status() {
+    let recovery = failed && state ? recoveryFailure(
+      state.uncertain || exited ? 'uncertain' : 'save-failed', {operation:'save',
+        durability:state.revision || state.launchCommitted ? 'verified' : 'none'}) : undefined
+    // A changed file or rejected import consumes the launch ticket. Never retry it.
+    if (switchTag && !presented && ['EIDENTITY','EIMPORT'].includes(failed?.code))
+      recovery = {...recovery,actions:['confirm-exit'],explanation:'Could not verify the game file. Exit and reopen it.'}
     return {...state, sequence, active: active?.kind ?? null, pending: queued?.kind ?? null,
-      failed: !!failed, nextSave, recovery: failed && state ? recoveryFailure(
-        state.uncertain || exited ? 'uncertain' : 'save-failed', {operation:'save',
-          durability:state.revision || state.launchCommitted ? 'verified' : 'none'}) : undefined}
+      failed: !!failed, nextSave, recovery}
   }
   function fail(error) {
     if (active) metrics?.save(0, 'failed')
@@ -319,6 +323,7 @@ export async function checkpointService(player, {root, game, session, onFailure,
       }
       if (standby && message.reserved && message.session === session && !reserved) {
         reserved = true
+        switchTag = message.switchTag
         claim.resolve()
         return
       }
@@ -656,7 +661,7 @@ export async function checkpointService(player, {root, game, session, onFailure,
     change = original = undefined
     player = core
   }
-  return Object.freeze({status, takeResume, save:(kind,timing) => save(kind,timing), automatic, close,
+  return Object.freeze({status, takeResume, switchTag, save:(kind,timing) => save(kind,timing), automatic, close,
     // A reserved game learns its worker's capabilities only on activation.
     get transition() { return transitions ? transition : undefined },
     get retryTransition() { return transitions ? retryTransition : undefined },

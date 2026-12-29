@@ -160,6 +160,7 @@ export function navigation({root = home, flags, context, open, changed, refresh,
   async function destination(result) {
     if (result.handle || result.runner) return result
     switch (result.screen) {
+      case 'pause': return context().play.pause(result.message)
       case 'console': return openConsole()
       case 'library':
         if (guidance && result.error) return route({kind:'library', warning:guidance.missing})

@@ -4,16 +4,20 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import {join} from 'node:path'
-import {openVerified} from '../../src/app/controller.mjs'
+import {resolveLaunchV2} from '../../src/app/launch.mjs'
+import {openVerified,openPlayerRunner} from '../../src/app/controller.mjs'
+import {launchPagesV2} from '../../src/app/library.mjs'
+import {navigation,playSession} from '../../src/app/routes.mjs'
 import {switchGame} from '../../src/app/switch.mjs'
 import {presentFirst} from '../../src/app/startup.mjs'
-import {storageFixture} from '../fixtures/storage.mjs'
+import {createV1} from '../fixtures/v1.mjs'
+import {saveFault,storageFixture} from '../fixtures/storage.mjs'
 import {keypadRom} from '../fixtures/keypad.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
 import {simulated} from '../fixtures/console.mjs'
 import {testRunner} from '../fixtures/runner.mjs'
 import {resolveSettings} from '../../src/data/settings.mjs'
-import {gameKey,peekCatalog} from '../../src/data/library/catalog.mjs'
+import {gameKey,peekCatalog,peekCatalogV2} from '../../src/data/library/catalog.mjs'
 import {readGba} from '../../src/systems/identity.mjs'
 import {lockGame} from '../../src/data/lock.mjs'
 import {initializeIndex} from '../../src/data/storage/index.mjs'
@@ -48,6 +52,163 @@ function fixture(t) {
     target: () => peekCatalog(f.dir).target,
     busy: game => assert.throws(() => lockGame(game,f.dir),{code:'EBUSY'})}
 }
+
+function playerFixture(t) {
+  const f = fixture(t)
+  Object.assign(f.options,{openRunner:openPlayerRunner,resolve:resolveLaunchV2})
+  return f
+}
+
+test('a new demo needs idle preparation and can then switch back to the saved game',async t => {
+  const f = playerFixture(t)
+  const source = await f.open()
+  const request = {kind:'demo',demo:'stripe-v1'}
+  const before = f.snapshot()
+  const kept = await switchGame(source,request,f.options)
+  assert.equal(kept.runner,source.runner)
+  const pages = launchPagesV2({settingsMenu:assert.fail})
+  const play = playSession(source,{pane:f.options.pane,pauseMenu:pages.pauseMenu})
+  const nav = navigation({root:f.dir,pages,context:() => ({play}),open:async () => kept.failure})
+  const page = await nav.route(request)
+  assert.equal(page.screen,'pause')
+  assert.match(page.model.warning,/Save and return Home/)
+  assert.ok(page.model.items.some(item => item.id === 'return-home'))
+  assert.deepEqual(f.snapshot(),before)
+  await source.runner.close({destination:'home'})
+  const demo = await f.open(request)
+  const resumed = f.track(await switchGame(demo,f.a,f.options))
+  assert.equal(resumed.switched,true,resumed.failure?.message)
+  assert.equal(resumed.runner.ready.resumed,true)
+  assert.deepEqual(resumed.game,source.game)
+  await resumed.runner.close()
+})
+
+test('a flat save arriving after preflight blocks reservation until Save and return Home',async t => {
+  const f = playerFixture(t)
+  const old = await createV1(t,0,testRom())
+  assert.equal(old.id,f.b.identity.digest)
+  const source = await f.open()
+  const before = await source.runner.request('advance',{},180)
+  const catalog = peekCatalogV2(f.dir)
+  const path = join(f.dir,old.id+'.json')
+  const bytes = fs.readFileSync(join(old.dir,old.id+'.json'))
+  let attempts = 0, reserved = false
+  const options = {...f.options,async openRunner(config) {
+    attempts++
+    fs.writeFileSync(path,bytes,{flag:'wx',mode:0o600})
+    const runner = await openPlayerRunner(config)
+    reserved = true
+    return runner
+  }}
+  // The first attempt reaches the locked check. The second stops at preflight.
+  for (let i=0; i<2; i++) {
+    const kept = await switchGame(source,f.b,options)
+    assert.equal(kept.switched,false)
+    assert.equal(kept.runner,source.runner)
+    assert.match(kept.failure.message,/Save and return Home/)
+    assert.equal(attempts,1)
+    assert.equal(reserved,false)
+    const status = await source.runner.request('status')
+    assert.deepEqual(status.status.reasons,['menu'])
+    assert.equal(status.saves.revision,before.saves.revision)
+    assert.equal(status.status.frameNumber,before.status.frameNumber)
+    assert.deepEqual(peekCatalogV2(f.dir),catalog)
+    assert.deepEqual(fs.readFileSync(path),bytes)
+    assert.equal(fs.existsSync(path+'.pid'),false)
+    f.busy(source.game)
+    assert.deepEqual(fs.readdirSync(join(f.dir,'games',gameKey(f.b.identity))),['session.lock'])
+    lockGame(f.b.identity,f.dir).close()
+  }
+  await source.runner.request('event',{type:'resume'})
+  assert.ok((await source.runner.request('advance',{},300)).status.frameNumber > before.status.frameNumber)
+  assert.equal((await source.runner.close({destination:'home'})).code,0)
+  const migrated = await f.open(f.b)
+  assert.equal(migrated.runner.ready.resumed,true)
+  assert.equal(migrated.first.status.frameNumber,old.saved.frames)
+  assert.deepEqual(fs.readFileSync(path),bytes)
+  assert.deepEqual(fs.readFileSync(join(f.dir,'games',gameKey(f.b.identity),'v1',old.id+'.json')),bytes)
+  await migrated.runner.close()
+})
+
+test('a failed activation after parking restores the exact source through a new picture',async t => {
+  const f = playerFixture(t)
+  const source = await f.open()
+  const live = await source.runner.request('advance',{},120)
+  const memory = (await source.runner.request('memory')).result
+  const target = peekCatalogV2(f.dir).target
+  let parked, restored
+  f.options.view.request = (_,picture) => {
+    restored = picture
+    return memoryPaint(picture)
+  }
+  const result = await switchGame(source,f.b,{...f.options,async openRunner(config) {
+    const runner = await openPlayerRunner(config)
+    return {...runner,async activate() {
+      parked = await source.runner.request('status')
+      fs.unlinkSync(f.b.path)
+      await runner.activate()
+    }}
+  }})
+  assert.equal(parked.parked,true)
+  assert.equal(parked.status.paused,true)
+  assert.equal(parked.audio.running,false)
+  assert.equal(result.switched,false)
+  assert.equal(result.runner,source.runner)
+  assert.equal(result.first.presented,true)
+  assert.equal(restored.session,source.runner.ready.session)
+  assert.deepEqual(restored.frame.pixels,live.result.frame.pixels)
+  assert.deepEqual((await source.runner.request('memory')).result,memory)
+  assert.deepEqual(result.first.status.reasons,['wake'])
+  assert.deepEqual(peekCatalogV2(f.dir).target,target)
+  f.busy(source.game)
+  lockGame(f.b.identity,f.dir).close()
+  await source.runner.close()
+})
+
+test('a save failure after the accepted first picture stays with the destination',async t => {
+  const f = playerFixture(t)
+  const fail = saveFault(t,f.dir)
+  const source = await f.open()
+  let adopted
+  const result = f.track(await switchGame(source,f.b,{...f.options,setRunner(next) { adopted = next },
+    view:{request(_,picture) {
+      f.busy(source.game)
+      f.busy(f.b.identity)
+      fail('stage')
+      return memoryPaint(picture)
+    }}}))
+  assert.equal(result.switched,true,result.failure?.message)
+  assert.equal(result.runner,adopted)
+  assert.equal(result.first.presented,true)
+  assert.equal(result.screen,'recovery')
+  assert.equal(result.report.reason,'save-failed')
+  assert.deepEqual(result.game,f.b.identity)
+  assert.equal((await source.runner.closed).code,0)
+  lockGame(source.game,f.dir).close()
+  f.busy(result.game)
+  assert.equal((await result.runner.request('recover',{action:'retry'})).activity.status,'target')
+  assert.equal(peekCatalogV2(f.dir).target.key,gameKey(result.game))
+  await result.runner.close()
+})
+
+test('a file replaced during an accepted switch cannot retry publication or revive the source',async t => {
+  const f = playerFixture(t)
+  const source = await f.open()
+  const target = peekCatalogV2(f.dir).target
+  const result = f.track(await switchGame(source,f.b,{...f.options,view:{request(_,picture) {
+    fs.writeFileSync(f.b.path,keypadRom())
+    return memoryPaint(picture)
+  }}}))
+  assert.equal(result.switched,true,result.failure?.message)
+  assert.equal(result.screen,'recovery')
+  assert.deepEqual(result.report.actions,['confirm-exit'])
+  assert.equal((await source.runner.closed).code,0)
+  assert.deepEqual(peekCatalogV2(f.dir).target,target)
+  f.busy(f.b.identity)
+  await assert.rejects(result.runner.request('recover',{action:'retry'}))
+  await result.runner.request('recover',{action:'confirm-exit',confirmed:true})
+  await result.runner.closed
+})
 
 for (const destination of ['home','detach']) test('older exit on ' + destination + ' preserves the newer game', async t => {
   const f = fixture(t)
