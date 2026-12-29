@@ -1,4 +1,4 @@
-import {memoryPaint, presentToMemory} from '../fixtures/presentation.mjs'
+import {memoryPaint, presentToMemory, terminalEnvironment} from '../fixtures/presentation.mjs'
 import {test} from 'node:test'
 import {PassThrough} from 'node:stream'
 import {openMeasuredTerminal} from '../../src/terminal/session.mjs'
@@ -67,7 +67,8 @@ test('a lone Escape resolves once and reset cancels the outstanding key', t => {
 })
 
 for (const mask of [0, 1, 2, 3, 11]) {
-  test('keyboard mask ' + mask + ' uses only event bit 2 and one push per session', () => {
+  test('keyboard mask ' + mask + ' uses only event bit 2 and one push per session', t => {
+    terminalEnvironment(t)
     const probes = terminalProbes()
     const command = probes.begin(10).toString()
     assert.equal(command, '\x1b[>11u\x1b[?u\x1b[?1004$p\x1b[14t')
@@ -92,7 +93,8 @@ for (const mask of [0, 1, 2, 3, 11]) {
   })
 }
 
-test('late or invalid measurements cannot promote unsupported keyboard or geometry', () => {
+test('late or invalid measurements cannot promote unsupported keyboard or geometry', t => {
+  terminalEnvironment(t)
   const probes = terminalProbes({keyboard: 10, focus: 20, pixels: 30})
   probes.begin(0)
   probes.observe('\x1b[?65539u', 2)
@@ -380,7 +382,8 @@ test('normal resize never adds wake and loss of keyboard support expires quarant
   assert.equal(f.status().wake, false)
 })
 
-test('a new measurement expires unanswered probes even if nobody polled the previous result', () => {
+test('a new measurement expires unanswered probes even if nobody polled the previous result', t => {
+  terminalEnvironment(t)
   for (const reply of ['', '\x1b[?3u']) {
     const probes = terminalProbes({keyboard: 10, focus: 20, pixels: 30})
     probes.begin(0)

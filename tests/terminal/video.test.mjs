@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {imageBytes, preflight, rendererLimit, submitPicture} from '../../src/terminal/video.mjs'
 import {createTestRenderer} from '@opentui/core/testing'
 import {illustrations} from '../../src/terminal/view/illustrations.mjs'
+import {terminalEnvironment} from '../fixtures/presentation.mjs'
 import {graphicsProbe} from '../../src/terminal/probes.mjs'
 
 const base = Object.freeze({columns: 209, rows: 56, width: 1320, height: 880,
@@ -31,7 +32,8 @@ test('both limits bind, including header, uncompressed, full repaint and status 
   assert.equal(base.video, 'Sharp')
 })
 
-test('Kitty requires success for this probe, and Sixel requires explicit DA1 evidence', () => {
+test('Kitty requires success for this probe, and Sixel requires explicit DA1 evidence', t => {
+  terminalEnvironment(t)
   const p = graphicsProbe()
   const id = p.query.toString().match(/i=(\d+)/)[1]
   p.observe('\x1b_Gi=31337;OK\x1b\\')

@@ -5,6 +5,7 @@ import {join} from 'node:path'
 import {checksum} from '../contracts/records.mjs'
 import {openSync, writeSync, closeSync, constants, fstatSync, lstatSync, statSync, readFileSync} from 'node:fs'
 import {isatty} from 'node:tty'
+import {directAppleTerminal} from '../terminal/probes.mjs'
 import {claimKeyboard} from './controller.mjs'
 
 export const gamepadImage = '5ddc089c0a3adf0fbdacd134b2164d822084575b2663f8300b1904db048761d9'
@@ -180,8 +181,11 @@ function rescue(bytes) {
   try { return writeSync(fd, bytes) === bytes.length }
   finally { closeSync(fd) }
 }
-const reset = Buffer.from('\x1b[?2026l\x1b_Ga=d,d=A,q=2\x1b\\\x1b[>4;0m\x1b[?2004l\x1b[?1004l' +
-  '\x1b[?2031l\x1b[?2027l\x1b[0m\x1b[?1049l\x1b[?25h')
+function reset() {
+  const images = directAppleTerminal() ? '' : '\x1b_Ga=d,d=A,q=2\x1b\\'
+  return Buffer.from('\x1b[?2026l' + images + '\x1b[>4;0m\x1b[?2004l\x1b[?1004l' +
+    '\x1b[?2031l\x1b[?2027l\x1b[0m\x1b[?1049l\x1b[?25h')
+}
 
 export function supervise({view, runner, probes, input = process.stdin, events = process,
   onBytes, onRunnerFailure, emergency = rescue, graceMs = 2500}) {
@@ -247,7 +251,7 @@ export function supervise({view, runner, probes, input = process.stdin, events =
     // Initializing Node's stdout can stall after a Darwin PTY hangup.
     // Do not attempt any rescue output when there is no pane to repaint.
     if (hungUp) return false
-    try { return emergency(Buffer.concat([pop, reset])) !== false }
+    try { return emergency(Buffer.concat([pop, reset()])) !== false }
     catch { return false }
   }
   async function shutdown(options) {

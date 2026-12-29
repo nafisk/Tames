@@ -18,6 +18,8 @@ import tty
 import zlib
 
 FIXTURES = Path(__file__).resolve().parent
+# This PTY answers Kitty queries regardless of the launching terminal.
+os.environ["TERM_PROGRAM"] = "xterm"
 master, slave = pty.openpty()
 os.setsid()
 fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
@@ -191,6 +193,9 @@ with tempfile.TemporaryDirectory() as root:
             returned = report(child, 1)
             assert returned["epoch"] == continued["epoch"] + (0 if candidate else 1)
             assert returned["audio"]["status"] in ("available", "no-output")
+            # A repeated focus-in can signal reattachment only after user input.
+            if not candidate:
+                os.write(master, b"\x1b[200~test\x1b[201~")
             os.write(master, b"\x1b[I")
             if candidate:
                 assert not select.select([child.stderr], [], [], .45)[0]
