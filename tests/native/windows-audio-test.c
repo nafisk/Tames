@@ -68,6 +68,16 @@ static void boundary(unsigned hz, unsigned output) {
 }
 
 int main(void) {
+    // One 20 ms device buffer spans the entire 18 ms move cue.
+    assert(sound_menu_start(SOUND_OFFLINE) == 0);
+    assert(sound_menu_command(1, 1, 50) == 0);
+    Converter menu_output = {.hz=MENU_HZ, .output=MENU_HZ, .channels=2, .floating=true};
+    convert(&menu_output, result, 20 * MENU_MS);
+    double times[2];
+    assert(sound_menu_trace(1, times, sizeof times) == 2);
+    assert(times[1] - times[0] > 16 && times[1] - times[0] <= 18);
+    sound_close();
+
     boundary(65536, 48000);
     boundary(48000, 44100);
     boundary(48000, 96000);

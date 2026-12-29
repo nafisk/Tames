@@ -22,7 +22,7 @@ export const audioOptions = Object.freeze({
 // The Windows recipe also pins the generated mixer, export list and linker arguments.
 export const windowsAudioBuild = Object.freeze({
   abi: audioOptions.abi,
-  inputs: 'a916258f5c689309579716ff357679fdd0d5cdea6e0a549adad7a892f30ac799'
+  inputs: 'e0c79bcc74c1cd6138956b4136fd79a3ff335d5832e8173dc887fa23ac071a8d'
 })
 
 // Other targets pin the four inputs above and the compact JSON of audioOptions.

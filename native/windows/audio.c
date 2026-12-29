@@ -23,13 +23,20 @@ static void convert(Converter *c, void *buffer, unsigned frames) {
     enum { BLOCK = 128 };
     int16_t pcm[4 + 2 * BLOCK * 24];
     unsigned char *out = buffer;
+    // Chunks in one device buffer share a clock. Timestamp each at its
+    // source frame offset, independent of how quickly the CPU fills it.
+    const bool menu_buffer = menu;
+    const uint64_t start = menu_buffer ? device_ns() : 0;
+    uint64_t pulled = 0;
     while (frames) {
         unsigned n = frames < BLOCK ? frames : BLOCK;
         double end = c->phase + n * c->hz;
         unsigned count = (unsigned)(end / c->output);
         memcpy(pcm, c->history, sizeof c->history);
-        if (menu) menu_pull(pcm + 4, count, device_ns());
-        else pull(pcm + 4, count);
+        if (menu_buffer) {
+            menu_pull(pcm + 4, count, start + pulled * 1000000 / MENU_MS);
+            pulled += count;
+        } else pull(pcm + 4, count);
         for (unsigned i = 1; i <= n; ++i) {
             double at = c->phase + i * c->hz;
             unsigned index = (unsigned)(at / c->output);
