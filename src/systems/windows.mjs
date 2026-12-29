@@ -1,22 +1,32 @@
-// Side-effect only. This module neither accepts a path nor exposes a loader.
+// Each role can bind only its fixed, registered images. No caller supplies a path.
 import {dlopen, getRawPointer} from 'node:ffi'
 import {basename, dirname, join} from 'node:path'
 import {fileURLToPath} from 'node:url'
-import {isMainThread} from 'node:worker_threads'
+import {getEnvironmentData, isMainThread, parentPort, setEnvironmentData, workerData} from 'node:worker_threads'
 import {checksum} from '../contracts/records.mjs'
-import {windowsView} from './registry.mjs'
-import {checkFileImports, checkImageReader, checkViewImports} from './adapter.mjs'
+import {windowsAudio, windowsCores, windowsView} from './registry.mjs'
+import {checkAudioImports, checkFileImports, checkImageReader, checkViewImports} from './adapter.mjs'
 
 function requireImage(ok, step) {
   if (!ok) throw Error('Windows native check failed at ' + step + '.')
 }
 
 const root = join(import.meta.dirname,'../..')
-const view = process.argv[1] === join(root,'src/terminal/view/view.mjs') && process.argv.length === 2 &&
-  process.connected && process.channel && process.send
-const controller = process.argv[1] === join(root,'terminal.mjs') &&
-  !process.send && !process.channel && !process.connected
-requireImage(windowsView && isMainThread && !process.permission && (view || controller) &&
+const entry = process.argv[1], argc = process.argv.length
+const ipc = process.connected && process.channel && process.send
+const standalone = !process.send && !process.channel && !process.connected
+const view = isMainThread && ipc && entry === join(root,'src/terminal/view/view.mjs') && argc === 2
+const controller = isMainThread && standalone && entry === join(root,'terminal.mjs')
+const menu = !isMainThread && standalone && parentPort && workerData?.menuAudio === true &&
+  entry === join(root,'src/app/menu-audio.mjs') && argc === 2
+const probe = isMainThread && standalone && entry === join(root,'src/systems/audio.mjs') &&
+  (argc === 2 || (argc === 3 && process.argv[2] === 'endpoint'))
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+const runner = isMainThread && ipc && entry === join(root,'src/runtime/runner-entry.mjs') &&
+  argc === 5 && process.argv[2] === 'runner' && uuid.test(process.argv[3]) && uuid.test(process.argv[4]) &&
+  process.env.TAMES_CORE_STAMP && Object.values(windowsCores ?? {}).some(core => core.images)
+const audioOwner = windowsAudio && (menu || probe || runner)
+requireImage(windowsView && !process.permission && (view || controller || audioOwner) &&
   process.execPath === join(root,'node.exe') && /^[A-Z]:\\/i.test(root) &&
   process.execArgv.length === 2 && process.execArgv[0] === '--experimental-ffi' &&
   process.execArgv[1] === '--no-global-search-paths' &&
@@ -44,11 +54,11 @@ const {functions:k} = dlopen('kernel32.dll',{
   ReadFile:fn(u32,ptr,buf,u32,buf,ptr)
 })
 const current = k.GetCurrentProcess()
-if (controller) {
+if (controller || audioOwner) {
   // Null selects the immediate job. Require the launcher's kill-on-close limit.
   const limits = Buffer.alloc(144)
   requireImage(k.QueryInformationJobObject(nullHandle,9,limits,limits.length,nullHandle) &&
-    (limits.readUInt32LE(16) & 0x2000), 'controller job')
+    (limits.readUInt32LE(16) & 0x2000), 'launcher job')
 }
 function readPath(read) {
   const out = Buffer.alloc(65536), size = read(out,32768)
@@ -61,27 +71,57 @@ const same = (a,b) => a.toLowerCase() === b.toLowerCase()
 
 // Scan all mappings, including duplicate basenames. A name lookup alone
 // can select just one of several loaded copies.
-const pinned = new Map()
-function checkModules() {
+const reader = join(root,'images/images.dll'), library = join(root,'inputs/opentui.dll')
+const files = join(root,'images/files.dll'), audio = join(root,'images/audio.dll')
+const pinned = new Map(), length = Buffer.alloc(4)
+const menuPins = menu && getEnvironmentData('tames.audio')
+function checkModules(shared) {
   const modules = Buffer.alloc(8192), used = Buffer.alloc(4)
   requireImage(k.K32EnumProcessModules(current,modules,modules.length,used) &&
     used.readUInt32LE() && used.readUInt32LE() <= modules.length,'module inventory')
   for (let i=0; i<used.readUInt32LE(); i+=8) {
     const handle = modules.readBigUInt64LE(i), path = modulePath(handle)
     if (path === process.execPath || pinned.get(path) === handle) continue
-    requireImage(same(dirname(path),system) && !['images.dll','opentui.dll','files.dll'].includes(basename(path).toLowerCase()),
+    if (shared?.has(path)) {
+      // Before binding advapi32, pin the exact existing mapping and backing
+      // file. Repeat the image checks with owner and ACL below before use.
+      const [expected,digest] = shared.get(path)
+      requireImage(handle === expected && checksum(pinFile(path,false,false)) === digest,'shared image')
+      pinModule(path,handle)
+      shared.delete(path)
+      continue
+    }
+    requireImage(same(dirname(path),system) &&
+      !['images.dll','opentui.dll','files.dll','audio.dll'].includes(basename(path).toLowerCase()),
       'loaded module')
   }
 }
 
-function preload(path) {
-  checkModules()
-  const handle = k.LoadLibraryExW(wide(path),nullHandle,systemOnly)
+function pinModule(path,handle) {
   const result = Buffer.alloc(8)
   // GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN
-  requireImage(handle && same(modulePath(handle),path) && k.GetModuleHandleExW(5,handle,result) &&
+  requireImage(handle && (!pinned.has(path) || pinned.get(path) === handle) &&
+    (dirname(path) === system ? same(modulePath(handle),path) : modulePath(handle) === path) &&
+    k.GetModuleHandleExW(5,handle,result) &&
     result.readBigUInt64LE() === handle,'module pin')
   pinned.set(path,handle)
+}
+
+function preload(path) {
+  checkModules()
+  pinModule(path,k.LoadLibraryExW(wide(path),nullHandle,systemOnly))
+}
+
+// The menu runs in a new JS isolate in the already verified controller.
+// A subsequent worker may also encounter the previous pinned audio image.
+if (menu) {
+  requireImage(menuPins instanceof BigUint64Array && menuPins.length === 4,'controller pins')
+  const previous = Atomics.load(menuPins,3)
+  checkModules(new Map([[reader,[menuPins[0],windowsView.verifier.digest]],
+    [library,[menuPins[1],windowsView.opentui]], [files,[menuPins[2],windowsView.files.digest]],
+    [audio,[previous,windowsAudio.digest]]]))
+  requireImage([reader,library,files].every(path => pinned.has(path)) &&
+    (!previous || pinned.get(audio) === previous),'controller images')
 }
 
 const security = join(system,'advapi32.dll')
@@ -91,7 +131,7 @@ const {functions:acl} = dlopen(security,{
   GetTokenInformation:fn(u32,ptr,u32,buf,u32,buf),
   EqualSid:fn(u32,ptr,ptr)
 })
-const token = Buffer.alloc(256), length = Buffer.alloc(4)
+const token = Buffer.alloc(256)
 // GetCurrentProcessToken() is the Windows pseudo-handle (HANDLE)-4.
 requireImage(acl.GetTokenInformation(0xfffffffffffffffcn,1,token,token.length,length),'process owner')
 function privateOwner(handle, stage) {
@@ -142,34 +182,39 @@ function image(path,digest) {
 }
 
 requireImage(checksum(pinFile(process.execPath,false,true)) === windowsView.node,'private Node')
-const reader = join(root,'images/images.dll'), library = join(root,'inputs/opentui.dll')
 checkImageReader(image(reader,windowsView.verifier.digest))
-const bytes = image(library,windowsView.opentui)
+if (menu) {
+  image(library,windowsView.opentui)
+  image(files,windowsView.files.digest)
+  if (pinned.has(audio)) image(audio,windowsAudio.digest)
+}
 preload(reader)
 const {functions:inspect} = dlopen(reader,{
   tames_images_abi:fn('int32'), tames_image_imports:fn('int32',buf,u32,buf,u32)
 })
 requireImage(inspect.tames_images_abi() === windowsView.verifier.abi,'verifier ABI')
 const names = Buffer.alloc(8192)
-checkViewImports(names,inspect.tames_image_imports(bytes,bytes.length,names,names.length))
+if (view || controller) {
+  const bytes = image(library,windowsView.opentui)
+  checkViewImports(names,inspect.tames_image_imports(bytes,bytes.length,names,names.length))
 
-// Preload the concrete system modules, including the CRT API set host.
-// No delayed dependency can fall through to the working directory.
-for (const name of ['bcrypt.dll','kernel32.dll','ntdll.dll','user32.dll','ucrtbase.dll'])
-  preload(join(system,name))
-preload(library)
-requireImage(fileURLToPath(import.meta.resolve('@opentui/core')) ===
-  join(root,'node_modules/@opentui/core/index.node.js'),'OpenTUI package')
-delete process.env.OTUI_ASSET_ROOT
-process.env.OPENTUI_LIB_PATH = library
-try {
-  const {measureEditText} = await import('@opentui/core')
-  requireImage(measureEditText('Tames',{widthMethod:'unicode'}) === 5,'OpenTUI interface')
-  checkModules()
-} finally { delete process.env.OPENTUI_LIB_PATH }
+  // Preload the concrete system modules, including the CRT API set host.
+  // No delayed dependency can fall through to the working directory.
+  for (const name of ['bcrypt.dll','kernel32.dll','ntdll.dll','user32.dll','ucrtbase.dll'])
+    preload(join(system,name))
+  preload(library)
+  requireImage(fileURLToPath(import.meta.resolve('@opentui/core')) ===
+    join(root,'node_modules/@opentui/core/index.node.js'),'OpenTUI package')
+  delete process.env.OTUI_ASSET_ROOT
+  process.env.OPENTUI_LIB_PATH = library
+  try {
+    const {measureEditText} = await import('@opentui/core')
+    requireImage(measureEditText('Tames',{widthMethod:'unicode'}) === 5,'OpenTUI interface')
+    checkModules()
+  } finally { delete process.env.OPENTUI_LIB_PATH }
+}
 
 if (controller) {
-  const files = join(root,'images/files.dll')
   const data = image(files,windowsView.files.digest)
   checkFileImports(names,inspect.tames_image_imports(data,data.length,names,names.length))
   // The three required system dependencies are already pinned above.
@@ -186,4 +231,30 @@ if (controller) {
   checkModules()
   const {installFileService} = await import('./windows-files.mjs')
   installFileService(binding)
+  if (windowsAudio) {
+    // Worker isolates inherit the controller's pinned handles. A replacement
+    // must also see the exact audio module pinned by its predecessor.
+    const handles = new BigUint64Array(new SharedArrayBuffer(32))
+    handles.set([pinned.get(reader),pinned.get(library),pinned.get(files)])
+    setEnvironmentData('tames.audio',handles)
+  }
+}
+
+// Probes and runners never initialize OpenTUI or the controller file service.
+let audioReady = false
+export function checkedAudio() {
+  requireImage(audioOwner,'audio role')
+  if (!audioReady) {
+    const data = image(audio,windowsAudio.digest)
+    checkAudioImports(names,inspect.tames_image_imports(data,data.length,names,names.length),data)
+    for (const name of ['kernel32.dll','ucrtbase.dll','ole32.dll']) preload(join(system,name))
+    preload(audio)
+    checkModules()
+    if (menu) {
+      const previous = Atomics.compareExchange(menuPins,3,0n,pinned.get(audio))
+      requireImage(!previous || previous === pinned.get(audio),'shared audio handle')
+    }
+    audioReady = true
+  } else checkModules()
+  return audio
 }
