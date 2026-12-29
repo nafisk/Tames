@@ -39,12 +39,13 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
   scripted=false,pages=libraryPages,resolve=pages.resolve ?? resolveLaunch,openRunner:createRunner=productionRunner,openFeedback,
   audioProbe=inspectAudio}={}) {
   const {openMenu} = pages
+  const focus=inputFocus({owner:'menu'})
   const openRunner = options => createRunner({...options, presentPosition})
   const explicit=['resume','open','demo'].includes(request.kind)
   const initial=await resolve(request,{root,changed})
   if (explicit && initial.error && ['open','library','home','setup'].includes(initial.screen))
     usage(initial.message ?? 'Run tames doctor and check the game path.')
-  let owner,game,play,pane,page,interrupted,question,closing=false,focused=true,checking=true,returningHome=false
+  let owner,game,play,pane,page,interrupted,question,closing=false,checking=true,returningHome=false
   let searchDraft
   let failed=explicit && !!initial.error,padTimer,fatal,queue=Promise.resolve()
   const timer=frameTimer(frame,problem)
@@ -62,7 +63,6 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
       if (!report.needsChoice) appearance(report.actual)
     } catch { /* Settings owns recovery. Leave the default menu readable. */ }
   }
-  let focus=inputFocus({owner:'menu',resolve:()=>undefined})
   let pictureSequence = 0
   async function presentPosition({session, branch, frame, frameNumber}) {
     if (!usablePane() || closing) throw Error('No active terminal.')
@@ -80,7 +80,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
   const nav=navigation({pages,root,flags:request.flags,context,open,refresh,changed})
   function changed(current,next) {
     if (!current || page!==current) return
-    feedback?.update(next ?? current,play,focused)
+    feedback?.update(next ?? current,play,focus.status().focused)
     if (!next || current===next) return redraw(current.screen === 'console' || !!current.animating)
     enqueue(()=>{ if (page===current) return action(next) })
   }
@@ -127,10 +127,10 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
   function show(next) {
     searchDraft=undefined
     if (next && !feedback) feedback=openFeedback?.({root})
-    feedback?.update(next,play,focused)
+    feedback?.update(next,play,focus.status().focused)
     if (page!==next) {
       motion.stop()
-      if (pages.systems && !reduce() && focused) {
+      if (pages.systems && !reduce() && focus.status().focused) {
         if (next?.screen === 'home') motion.begin('home')
         if (next?.screen === 'pause' && !page) motion.begin('pause')
       }
@@ -171,7 +171,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     }
   }
   function usablePane() {
-    return !checking && focused && pane?.state.columns>=12 && pane.state.rows>=5
+    return !checking && focus.status().focused && pane?.state.columns>=12 && pane.state.rows>=5
   }
   function waitForPane() {
     focus.interrupt()
@@ -185,7 +185,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     waitingForPane=undefined
   }
   function launchOptions(choice) {
-    let observed=lastHold
+    lastHold=undefined
     return {root,pane,choice,view:owner.view,measure,audioSink,scripted,resolve,openRunner,setRunner:owner.setRunner,
       confirmLeave,rollbackPane:waitForPane,onSaveFailure:reply=>enqueue(()=>recover(reply)),
       async beforePresent(runner) {
@@ -194,8 +194,9 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
         // while the new runner was opening. The next key only wakes play.
         for (;;) {
           const current=await waitForPane()
-          if (!current || observed===lastHold) return current
-          observed=lastHold
+          if (!current || !lastHold) return current
+          const observed=lastHold
+          lastHold=undefined
           await runner.request('event',observed)
           const {columns,rows}=current.state
           await runner.request('event',observed.type==='blur' ? {type:'focus'} : {type:'resize',columns,rows})
@@ -208,8 +209,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     const result=await switchGame(game,next,options)
     if (result.left) {
       game=play=undefined
-      focus=inputFocus({owner:'menu',resolve:()=>undefined,source:pane.source})
-      if (!focused) focus.route({type:'focus',focused:false},performance.now())
+      focus.replace({owner:'menu'})
       return nav.route({kind:'library',warning:'Could not open the next game.'},page)
     }
     if (result.runner===game.runner && result.screen==='recovery') {
@@ -218,15 +218,27 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     }
     if (result.switched || !result.runner || result.screen==='recovery') return result
     if (result.first!==game.first) {
-      const {tiny}=focus.status()
-      game=result
-      play=playSession(game,{pane,pauseMenu:pages.pauseMenu})
-      focus=play.focus
-      if (!focused) terminal({type:'focus',focused})
-      if (tiny) terminal({type:'resize',columns:0,rows:0})
+      bindPlay(result)
+      focus.show('pause')
       play.update(await game.runner.request('event',{type:'menu'}))
     }
     return result.failure ?? play.pause()
+  }
+  function bindPlay(next) {
+    game=next
+    play=playSession(next,{pane,focus,pauseMenu:pages.pauseMenu})
+    if (next.first.picture.geometry!==pane.epoch) play.resize(pane)
+    // A hold can arrive after beforePresent, even ending before adoption.
+    // Active holds are already known to the pane, but not the new runner.
+    const {tiny,focused}=focus.status()
+    if (tiny) dispatchTerminal({type:'resize',columns:0,rows:0})
+    if (!focused) dispatchTerminal({type:'blur'})
+    if (lastHold && focused && !tiny && !next.first.status.reasons.includes('wake')) {
+      const blur=lastHold.type==='blur'
+      const {columns,rows}=pane.state
+      terminal(blur ? {type:'focus',focused:false} : lastHold)
+      terminal(blur ? {type:'focus',focused:true} : {type:'resize',columns,rows})
+    }
   }
   async function adopt(next) {
     if (closing) return next.runner.disconnect()
@@ -234,15 +246,10 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     catch (error) { await next.runner.disconnect(); throw error }
     await nav.dispose()
     failed=false
-    game=next
-    play=playSession(next,{pane,pauseMenu:pages.pauseMenu})
-    focus=play.focus
-    if (next.first.picture.geometry!==pane.epoch) play.resize(pane)
-    const {columns,rows}=pane.state
-    if (columns<12 || rows<5) terminal({type:'resize',columns,rows})
-    if (!focused) terminal({type:'focus',focused})
+    bindPlay(next)
     observe?.({owner,game,play})
     if (next.screen==='recovery') return recover()
+    if (focus.status().paused) return show(await play.pause())
     show(undefined)
   }
   async function finishReturnHome(current) {
@@ -250,8 +257,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     const warning = shortcutWarning(current.runner.receipt)
     game = play = undefined
     returningHome = false
-    focus = inputFocus({owner:'menu', resolve:() => undefined, source:pane.source})
-    if (!focused) focus.route({type:'focus', focused:false}, performance.now())
+    focus.replace({owner:'menu'})
     const homePage = await openMenu({kind:'home'}, {root, pane})
     if (warning && homePage.model) {
       const base = homePage
@@ -323,7 +329,9 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
         show(interrupted)
         interrupted=undefined
         return
-      case 'resume': await play.resume(); return show(undefined)
+      case 'resume':
+        if ((await play.resume())?.kind==='play') show(undefined)
+        return
       case 'paint':
         if (focus.status().owner!==(page.owner ?? 'menu')) focus.show(page.owner ?? 'menu')
         return redraw(!!page?.animating)
@@ -338,19 +346,23 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     if (result) return action(result)
   }
   function terminal(event) {
-    motion.stop()
+    const wasFocused=focus.status().focused
+    const command=focus.route(event,performance.now())
     if (event.type==='focus') {
-      focused=event.focused
-      if (focused) feedback?.update(page,play,true)
+      if (event.focused) feedback?.update(page,play,true)
       else feedback?.cancel()
     }
-    if (event.type==='focus' && !focused) lastHold={type:'blur'}
-    if (event.type==='resize' && (event.columns<12 || event.rows<5)) lastHold=event
-    page?.clear?.()
-    const command=focus.route(event,game?.runner.now() ?? performance.now())
-    if (!command || !game) return
+    if (!command) return
+    if (command.data.type!=='focus' || !wasFocused) {
+      motion.stop()
+      page?.clear?.()
+    }
+    if (command.data.type==='blur' || (event.type==='resize' && focus.status().tiny)) lastHold=command.data
+    if (game) dispatchTerminal(command.data)
+  }
+  function dispatchTerminal(data) {
     const current=play
-    current.dispatch(command).then(result=>{
+    current.dispatch({type:'event',data}).then(result=>{
       if (current===play && result?.kind==='recovery') enqueue(()=>recover())
     }).catch(problem)
   }
@@ -361,7 +373,8 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     const active=play,source=page
     const accepted=performance.now()
     const at=game?.runner.now() ?? accepted
-    const command=focus.route(event,at,source?.screen==='console')
+    // Legacy expiry uses one clock across games. Runner timestamps restart on open.
+    const command=focus.route(event,accepted,source?.screen==='console')
     // Home search can take a catalog read. Carry literal edits only, never
     // actions or input from a previous focus or terminal size.
     if (searchDraft && searchDraft.epoch!==focus.status().epoch) searchDraft=undefined
@@ -430,7 +443,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     const retained = pane === reading
     pane=reading
     checking=false
-    focus.keyboard(pane.source,game?.runner.now() ?? performance.now())
+    focus.keyboard(pane.source,performance.now())
     if (!retained) play?.resize(pane)
     if (page?.screen === 'settings') page.recheck?.(pane).catch(problem)
     if (waitingForPane && usablePane()) return finishWait(pane)
@@ -446,7 +459,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
       if (initial.screen==='ready') {
         // A background launch cannot present or claim the game yet.
         if (!usablePane()) {
-          if (!checking) await owner.view.request('text',focused ? 'Enlarge the terminal' : 'Waiting for focus')
+          if (!checking) await owner.view.request('text',focus.status().focused ? 'Enlarge the terminal' : 'Waiting for focus')
           if (!await waitForPane()) return {...await owner.closed,failed}
         }
         result=await launchResolved(openRunner,{...initial,resumePaused:initial.resumePaused || !!lastHold},launchOptions())

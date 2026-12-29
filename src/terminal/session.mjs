@@ -24,7 +24,7 @@ async function measuredSession({onInput, pane: options = {}, ...config}, measure
   // A byte-only session never needs OpenTUI's keyboard parser or its FFI.
   const {terminalInput} = await import('./input.mjs')
   const probes = terminalProbes()
-  let pane, focused = true, canRecheck = true
+  let pane, focused, canRecheck = false
   const input = terminalInput(event => {
     if (event.type === 'reply') return pane?.observe(event.raw)
     // Ghostty reports its current focus each time the renderer enables
@@ -40,15 +40,19 @@ async function measuredSession({onInput, pane: options = {}, ...config}, measure
         }
         return
       }
+      const returning = focused === false
       focused = event.focused
+      canRecheck = false
+      onInput(event)
+      if (returning) pane?.refresh('focus').catch(failure)
+      return
     }
     canRecheck = true
     onInput(event)
-    if (event.type === 'focus' && event.focused) pane?.refresh('focus').catch(failure)
   })
   // Claim raw input before OpenTUI emits any queries. Otherwise early
   // responses can be echoed, missed or mistaken for the next measurement.
-  const output = {...config.output, deferred: true, currentPane: () => focused ? pane?.current : undefined}
+  const output = {...config.output, deferred: true, currentPane: () => focused === false ? undefined : pane?.current}
   const owner = await openTerminal({...config, output, probes, onBytes: input.push})
   function failure() { return owner.force('measurement') }
   owner.closed.then(() => { pane?.stop(); input.reset() })

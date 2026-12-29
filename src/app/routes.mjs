@@ -24,13 +24,13 @@ export function slotsMenu(play, options, page = slots) {
     {...options, pathField:choosePath})
 }
 
-export function playSession(game, {pane, now = () => performance.now(), videoFor = videoOptions, pauseMenu} = {}) {
+export function playSession(game, {pane, focus, now = () => performance.now(), videoFor = videoOptions, pauseMenu} = {}) {
   const {runner, delivery, settings, first, warning} = game
   const {info, resumed, session, branch} = runner.ready
   const title = game.entry?.title || (game.demo ? 'Tames demo' :
     game.path ? basename(game.path, extname(game.path)) : 'Game')
-  return playScreen({title, info, snapshots:capability(info, 'detach').enabled,
-    resumed, first, warning, settings, pane, now, videoFor, pauseMenu,
+  return playScreen({title, info, session, snapshots:capability(info, 'detach').enabled,
+    resumed, first, warning, settings, pane, focus, now, videoFor, pauseMenu,
     changed(next) { game.settings = next },
     controls:{
       now:() => runner.now(),
