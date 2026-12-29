@@ -7,6 +7,34 @@ function describe(data,size) {
     ' bytes · Clock '+(clock==='none'?'none':'included')
 }
 
+export function olderGamesBackup({playing,pathField,copy}) {
+  const title = 'Back up older games'
+  const back = () => ({kind:'settings'})
+  const busy = 'Save and return Home before backing up older games.'
+  function result(warning) {
+    return menu('backup',{title,warning,items:[{id:'settings',label:'Back to Settings'}]},
+      {back:'settings'})
+  }
+  if (playing) return result(busy)
+  return pathField({title,description:'Choose a new folder for GB and GBC. Linked originals stay in place.',
+    cancel:back,submit:destination => decision({title,label:'Save a copy',cancel:back,
+      consequence:'Copy GB and GBC games, settings and saves to ' + destination + ' for Tames v0.1.0?',
+      accept() {
+        try {
+          const saved = copy(destination)
+          if (saved.verified) return result('Backup saved. Open only the new folder in Tames v0.1.0.')
+          const links = saved.missingLinks
+          const reason = links.length ? 'Missing linked original (' + links.length + ') ' + links[0] :
+            saved.missingRoms.length ? 'Missing game files.' : 'Incomplete settings.'
+          return result('Unverified copy. Saves retained. ' + reason)
+        } catch (error) {
+          if (error.code === 'EBUSY' || error.owner) return result(busy)
+          if (error.destination) return result('Unverified copy. Keep the original and check the new folder.')
+          return result('Backup failed. Check the original files and choose a new folder outside Tames storage.')
+        }
+      }})})
+}
+
 export function candidatePortable({action, choice, owner, run, back, pathField}) {
   const cancel = () => back()
   const here = 'automatic save for ' + choice.game.system.toUpperCase() + ' ' + choice.game.digest.slice(0,12)

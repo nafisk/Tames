@@ -5,7 +5,7 @@ import {previewReaderV2} from '../data/preview.mjs'
 import {home} from '../data/root.mjs'
 import {descriptorForExtension, resolveSystem, v2Registry} from '../systems/registry.mjs'
 import {testRom} from '../diagnostics/test-rom.mjs'
-import {gameKey, peekCatalog, peekCatalogV2, previewCatalogV2, readCatalog} from '../data/library/catalog.mjs'
+import {gameKey, peekCatalog, peekCatalogV2, previewCatalogV2, readCatalog, retiredContent} from '../data/library/catalog.mjs'
 import {resolveId, resolveLastPlayableSystem} from '../data/library/query.mjs'
 import {priorEntry} from '../data/upgrade/starters.mjs'
 import {privateDirectory} from '../data/lock.mjs'
@@ -113,7 +113,7 @@ export async function resolveLaunch(request, {root = home, inspect = inspectBuil
 // Resolve a single target. The worker owns reservations and the final
 // checkpoint verification under the game lock.
 export async function resolveLaunchV2(request, {
-  root = home, systems = v2Registry, inspect = inspectCandidateBuild, choice,
+  root = home, systems = v2Registry, inspect = inspectCandidateBuild, choice, discovery = true,
   interactive = !!(process.stdin.isTTY && process.stdout.isTTY), signal, changed:notify
 } = {}) {
   const {kind, flags = {}} = request
@@ -141,6 +141,15 @@ export async function resolveLaunchV2(request, {
   try {
     if (!direct && !demo) {
       catalog = peek()
+      const retained = retiredContent(catalog,{root,registry:systems})
+      const notice = {screen:'home',catalog,retirement:true}
+      const resume = kind === 'auto' || kind === 'resume'
+      if (resume && !request.id && retained.target) return notice
+      if (discovery && retained.systems.length && (kind === 'home' || kind === 'auto')) return notice
+      if ((kind === 'resume' || kind === 'play') && request.id) {
+        const id = /^([^:]+):[a-f0-9]{8,64}$/.exec(request.id)
+        if (id && systems.authorize(id[1],'resume').reason === 'retired') return notice
+      }
       // An offline copy keeps rollback/last.json as evidence. An interruption
       // before registration must never turn that evidence into a launch.
       if (!catalog.target && !catalog.legacyPointer && !catalog.entries.length &&
@@ -156,7 +165,7 @@ export async function resolveLaunchV2(request, {
         return {screen:'library', catalog, system, search:kind === 'search' || request.search === true}
       }
       if (kind === 'play' || (kind === 'resume' && request.id !== undefined)) {
-        try { entry = resolveId(catalog, request.id) }
+        try { entry = resolveId(catalog, request.id, {registry:systems}) }
         catch (error) {
           return {screen:'library', error:true, message:error.code === 'EAMBIGUOUS'
             ? 'Ambiguous ID. Use more digits from tames list.' : 'Use one visible ID from tames list.'}
@@ -176,6 +185,7 @@ export async function resolveLaunchV2(request, {
             !only.hidden && only.legacy?.status === 'registered') entry = only
         if (!entry) return noHistory()
       }
+      if (retained.systems.includes(entry.game.system)) return notice
       descriptor = systems.resolve(entry.game.system)
       if (!entry.path) return recovery({code:'ENOENT'}, entry, request)
     } else if (direct) {
@@ -255,7 +265,10 @@ export function launchSlot(key, slot, expectedRevision, {confirmed,root = home,s
   if (confirmed !== 'load') return {screen:'library'}
   let entry
   try {
-    entry = peekCatalogV2(root,{registry:systems}).entries.find(item => !item.hidden && gameKey(item.game) === key)
+    const catalog = peekCatalogV2(root,{registry:systems})
+    if (retiredContent(catalog,{root,registry:systems}).systems.some(id => key.startsWith(id+'/')))
+      return {screen:'home',catalog,retirement:true}
+    entry = catalog.entries.find(item => !item.hidden && gameKey(item.game) === key)
     if (!entry) return {screen:'library'}
     const {system} = entry.game
     const {profile,defaultBuildId} = systems.resolve(system)

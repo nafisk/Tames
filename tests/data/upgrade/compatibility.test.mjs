@@ -5,8 +5,9 @@ import {basename, join} from 'node:path'
 import {test} from 'node:test'
 import {pathToFileURL} from 'node:url'
 import {Worker} from 'node:worker_threads'
+import {crc32} from 'node:zlib'
 import {boundaryIdentity, checksum, fingerprintId} from '../../../src/contracts/records.mjs'
-import {generationSnapshot, timedCapture, candidateBuild, compatibleSources, expectedBuild}
+import {generationSnapshot, timedCapture, candidateBuild, compatibleSources, expectedBuild, gbBuild}
   from '../../../src/systems/mgba/compat.mjs'
 import {lockGame} from '../../../src/data/lock.mjs'
 import {prepareGenerationV2} from '../../../src/data/storage/generation.mjs'
@@ -17,10 +18,22 @@ import {libraryPreviewV2} from '../../../src/data/library/preview.mjs'
 import {decodeLegacy} from '../../../src/data/upgrade/legacy.mjs'
 import {readGba} from '../../../src/systems/identity.mjs'
 import {createRegistry} from '../../../src/systems/registry.mjs'
-import {gameKey} from '../../../src/data/library/catalog.mjs'
+import {gb, gbc} from '../../../src/systems/gb-profile.mjs'
+import {editCatalogV2, gameKey, peekCatalogV2} from '../../../src/data/library/catalog.mjs'
+import {libraryEntryV2} from '../../../src/data/library/catalog-records.mjs'
+import {verifyManagedOwnership} from '../../../src/data/library/managed.mjs'
+import {hashPrivateFile} from '../../../src/data/files.mjs'
+import {decodePreferenceRecord, preferenceFiles, storePreferencesV2} from '../../../src/data/preferences.mjs'
+import {recordOpenV2} from '../../../src/data/storage/activity.mjs'
+import {copyHome, copyOlderGames} from '../../../src/data/upgrade/copy-home.mjs'
+import {launchPagesV2} from '../../../src/app/library.mjs'
+import {candidateSettings} from '../../../src/app/graphics-settings.mjs'
+import {navigation} from '../../../src/app/routes.mjs'
+import {handheld} from '../../fixtures/handhelds.mjs'
+import {capture} from '../../fixtures/records.mjs'
 import {frameDelivery} from '../../../src/runtime/frames.mjs'
 import {openAdapter, openCandidateAdapter, loadCandidateAdapter} from '../../../src/systems/mgba/load.mjs'
-import {decodeCheckpoint} from '../../../src/systems/mgba/state.mjs'
+import {decodeCheckpoint, validatePosition} from '../../../src/systems/mgba/state.mjs'
 import {storageFixture} from '../../fixtures/storage.mjs'
 import {createV1, inputs} from '../../fixtures/v1.mjs'
 import {archivedPhase0, archivedPlayer} from '../../fixtures/archived-v1.mjs'
@@ -34,7 +47,7 @@ import {beginUpgrade} from '../../../src/data/upgrade/convert.mjs'
 import {guardWriters} from '../../../src/data/upgrade/guards.mjs'
 import {inventoryTree} from '../../../src/data/upgrade/inventory.mjs'
 import {preparationLease} from '../../../src/data/upgrade/lease.mjs'
-import {openWriter} from '../../../src/data/upgrade/replay.mjs'
+import {openWriter, verifyFormat} from '../../../src/data/upgrade/replay.mjs'
 import {sealSnapshot, verifySealedHome} from '../../../src/data/upgrade/snapshot.mjs'
 import {runTrial} from '../../../src/app/controller.mjs'
 
@@ -467,3 +480,147 @@ async function syntheticDestination(lock, index, rom) {
     {code:'EINCOMPATIBLE'})
   assert.deepEqual(ownedIndexesV2(lock).current, current)
 }
+
+const retiredSystems = createRegistry([...systems.descriptors,...[gb,gbc].map(profile =>
+  ({profile,status:'retired',builds:[gbBuild]}))])
+const press = (page,name) => page.handle({type:'ui',key:{name}})
+
+test('older games resume at Home and export from Settings without a retired core', async t => {
+  const f = storageFixture(t)
+  fs.chmodSync(f.dir,0o700)
+  const source = await openWriter(f.dir)
+  const root = source.dir
+  const rom = handheld({model:'dual',sound:'silent'})
+  const games = [gb.identify(rom),gbc.identify(rom)]
+  const active = {system:'gba',digest:'a'.repeat(64)}
+  const original = join(f.root,'absent.gb')
+  const managed = join(root,'roms',gameKey(games[1])+'.gbc')
+  const inherited = {bindings:{mute:'k'},systems:{gb:{bindings:{a:'m'}},gbc:{bindings:{a:'j'}}}}
+  try {
+    const {sessions} = source.claim({games:[active,...games]})
+    fs.mkdirSync(join(root,'roms','gbc'),{mode:0o700})
+    fs.writeFileSync(managed,rom,{mode:0o600})
+    const entries = [libraryEntryV2(active,join(f.root,'active.gba'),1,
+      {ordinal:1,activity:{order:1,playedAt:1}})]
+    const views = {}
+    for (const [i,game] of games.entries()) {
+      const key = gameKey(game)
+      const path = i ? managed : original
+      const activity = {order:i+2,playedAt:i+2}
+      entries.push(libraryEntryV2(game,path,1,{ordinal:i+2,activity,hidden:!i,
+        managedCopy:i ? hashPrivateFile(path,rom.length) : null}))
+      views[game.system] = {sort:'alphabetical',selectedKey:key,scroll:0}
+      const state = Buffer.alloc(0x11800)
+      state.writeUInt32LE(0x00400003)
+      state.writeUInt32LE(crc32(rom),4)
+      state[8] = i ? 0x80 : 0
+      const initial = {...capture(i+1),game,build:gbBuild,width:160,height:144,clock:'none',cartridge:'none',
+        payloads:{state,frame:Buffer.alloc(160*144*4,255)}}
+      const lock = sessions.get(key)
+      recordOpenV2(lock,{key,order:activity.order,visibility:1},{path,playedAt:activity.playedAt,initial},
+        {destination:fingerprintId(gbBuild),check:(_, {manifest,payloads}) => validatePosition(manifest,payloads)})
+      storePreferencesV2(preferenceFiles(lock.dir,'settings'),{volume:40+i})
+    }
+    await editCatalogV2(source,data => {
+      Object.assign(data,{entries,views,nextOrder:4,lastPlayableSystem:'gbc',target:{key:gameKey(games[1]),order:3}})
+    })
+    storePreferencesV2(preferenceFiles(root,'config'),{...inherited,volume:35})
+    fs.writeFileSync(join(root,'config.json'),JSON.stringify({version:2,overrides:{...inherited,volume:40,
+      systems:{...inherited.systems,gba:{volume:50}}}}))
+  } finally { source.close() }
+  const upgraded = await openWriter(root,{version:3})
+  upgraded.close()
+  storePreferencesV2(preferenceFiles(root,'config'),{volume:65})
+  const before = inventoryTree(root)
+  const probes = []
+  const pages = launchPagesV2({systems:retiredSystems,settingsMenu:candidateSettings,
+    inspectCore:({system}) => { probes.push(system); return {status:'missing'} }})
+  const nav = navigation({root,pages,context:() => ({pane:{protocol:'blocks'}}),open:assert.fail})
+  t.after(() => nav.dispose())
+  const notice = await pages.openMenu({kind:'auto'},{root})
+  assert.equal(notice.screen,'home')
+  assert.match(notice.model.warning,/Settings → Back up older games.*v0.1.0/)
+  assert.deepEqual(probes,[])
+  const home = await nav.route(press(notice,'return'),notice)
+  assert.equal(home.model.warning,undefined)
+  for (const request of [{kind:'auto'},{kind:'resume'},{kind:'resume',id:'gb:'+games[0].digest}]) {
+    const again = await pages.openMenu(request,{root})
+    assert.equal(again.screen,'home')
+    assert.equal(again.model.warning,notice.model.warning)
+  }
+  assert.ok(probes.every(id => id === 'gba'))
+  press(home,'down')
+  const settings = await nav.route(press(home,'return'),home)
+  press(settings,'end')
+  assert.equal(settings.model.items[settings.model.selected].label,'Back up older games')
+  const field = await nav.route(press(settings,'return'),settings)
+  const dest = join(fs.realpathSync(f.root),'older')
+  await field.handle({type:'paste',text:dest})
+  const confirm = await press(field,'return')
+  press(confirm,'down')
+  const result = await press(confirm,'return')
+  assert.match(result.model.warning,/Unverified copy.*Missing linked original.*absent.gb/)
+  assert.equal(verifyFormat(dest),true)
+  const copy = peekCatalogV2(dest,{registry:retiredSystems})
+  assert.deepEqual(copy.entries.map(row => row.game),games)
+  assert.equal(copy.entries[0].hidden,true)
+  assert.equal(copy.entries[0].path,original)
+  assert.equal(copy.target.key,gameKey(games[1]))
+  assert.equal(verifyManagedOwnership(dest,copy.entries[1]).verified,true)
+  assert.equal(copy.entries[1].path,join(dest,'roms',gameKey(games[1])+'.gbc'))
+  assert.deepEqual(fs.readdirSync(join(dest,'games/gba')),[])
+  assert.deepEqual(fs.readdirSync(join(dest,'roms/gba')),[])
+  for (const [file,volume] of [['config.json',40],['config.last-good.json',35]])
+    assert.deepEqual(decodePreferenceRecord(readFileSync(join(dest,file)),volume === 35).overrides,
+      {...inherited,volume})
+  assert.deepEqual(inventoryTree(root),before)
+
+  fs.unlinkSync(managed)
+  const absent = inventoryTree(root)
+  const saves = join(f.root,'saves')
+  assert.throws(() => copyHome(root,saves),/Cannot verify/)
+  const saved = copyOlderGames(root,saves)
+  assert.equal(saved.verified,false)
+  assert.equal(peekCatalogV2(saved.destination).entries[1].managedCopy,null)
+  for (const game of games) {
+    const dir = join('games',gameKey(game))
+    const from = inspectIndexesV2(join(root,dir),game).current
+    for (const folder of [dest,saved.destination]) {
+      const copy = inspectIndexesV2(join(folder,dir),game).current
+      assert.deepEqual(copy.automatic,from.automatic)
+      assert.deepEqual(readFileSync(join(folder,dir,'settings.json')),readFileSync(join(root,dir,'settings.json')))
+      const lock = lockGame(game,folder,undefined,true)
+      try { assert.equal(readGeneration(lock,copy.automatic.ref).manifest.frameNumber,games.indexOf(game)+1) }
+      finally { lock.close() }
+    }
+  }
+  assert.deepEqual(inventoryTree(root),absent)
+  const paused = navigation({root,pages,context:() => ({play:{}})})
+  const blocked = await paused.route({kind:'older-games'})
+  assert.match(blocked.model.warning,/return Home/)
+})
+
+test('older games discovery uses settings and unlisted stores independently of launch', async t => {
+  const f = storageFixture(t)
+  fs.chmodSync(f.dir,0o700)
+  const writer = await openWriter(f.dir,{version:3})
+  const root = writer.dir
+  writer.close()
+  const pages = launchPagesV2({systems:retiredSystems,settingsMenu:options => options,inspectCore:assert.fail})
+  const settings = () => pages.settingsMenu({root})
+  assert.equal((await settings()).olderGames,false)
+  storePreferencesV2(preferenceFiles(root,'config'),{systems:{gb:{volume:42}}})
+  assert.equal((await pages.resolve({kind:'auto'},{root})).retirement,true)
+  assert.equal((await settings()).olderGames,true)
+  assert.equal(copyOlderGames(root,join(f.root,'good')).verified,true)
+  storePreferencesV2(preferenceFiles(root,'config'),{systems:{gb:{volume:200}}})
+  assert.equal(copyOlderGames(root,join(f.root,'bad')).verified,false)
+  storePreferencesV2(preferenceFiles(root,'config'),{volume:25})
+  const game = {system:'gbc',digest:'b'.repeat(64)}
+  const owner = await openWriter(root,{version:3})
+  try { owner.claim({games:[game]}) } finally { owner.close() }
+  assert.equal((await settings()).olderGames,true)
+  const saved = copyOlderGames(root,join(f.root,'unlisted'))
+  assert.equal(saved.verified,false)
+  assert.ok(fs.existsSync(join(saved.destination,'games',gameKey(game),'session.lock')))
+})

@@ -187,7 +187,7 @@ function validReleasedCopy(dir, row) {
 
 // A released home already has permanent guards. Discover stores independently
 // of the catalog so unlisted games and dual-mode cartridges keep their locks.
-export function claimReleasedSource(lease, verify) {
+export function claimReleasedSource(lease, verify, missingRetired) {
   assertPreparing(lease)
   const {dir} = lease
   const entries = inventoryTree(dir)
@@ -210,7 +210,18 @@ export function claimReleasedSource(lease, verify) {
   const listed = new Set()
   for (const row of catalog.entries) {
     listed.add(gameKey(row.game))
-    if (!validReleasedCopy(dir,row)) fail('Cannot verify the managed game copy.')
+    if (validReleasedCopy(dir,row)) continue
+    // Only the older-games export may retain a canonical reference without
+    // its file. An existing file with a bad proof still blocks admission.
+    const {system,digest} = row.game
+    if (missingRetired && (system === 'gb' || system === 'gbc')) {
+      const name = join('roms',system,digest+releasedProfiles.profile(system).extension)
+      if (row.path === join(dir,name) && !fs.lstatSync(row.path,{throwIfNoEntry:false})) {
+        missingRetired.add(name)
+        continue
+      }
+    }
+    fail('Cannot verify the managed game copy.')
   }
   const stores = games.map(game => {
     const key = gameKey(game)

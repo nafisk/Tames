@@ -7,6 +7,8 @@ import {checkSetup, settingsMenu} from './preferences.mjs'
 import {playScreen} from '../ui/screens/play.mjs'
 import {systems} from '../systems/registry.mjs'
 import {home} from '../data/root.mjs'
+import {copyOlderGames} from '../data/upgrade/copy-home.mjs'
+import {olderGamesBackup} from '../ui/screens/portable.mjs'
 import {pastedPath} from '../data/library/import.mjs'
 import {libraryPages} from './library.mjs'
 import {selectionMemory} from '../ui/navigation.mjs'
@@ -164,7 +166,7 @@ export function navigation({root = home, flags, context, open, changed, refresh,
         if (guidance) return guidance.launch(result.report, pending?.kind === 'play' ? 'library' : parent())
         return checkSetup({...options(), back: setupBack = parent()})
       case 'locate': return findGame(result.entry, root, changed)
-      case 'home': return openMenu({kind:'home'}, options())
+      case 'home': return openMenu({kind:'home'}, {...options(),initial:result})
       case 'recovery': return recovery(result.entry, result.report)
       default: throw Error('Unknown launch destination.')
     }
@@ -202,6 +204,9 @@ export function navigation({root = home, flags, context, open, changed, refresh,
         if (settings.screen === 'settings-choice') choice = settings
         return settings
       }
+      case 'older-games':
+        return olderGamesBackup({playing:!!play,pathField:choosePath,
+          copy:destination => copyOlderGames(root,destination)})
       case 'controls': return settings.controls(action.selected)
       case 'settings-choice': return choice
       case 'retry-settings': return launch(pending, action.choice)

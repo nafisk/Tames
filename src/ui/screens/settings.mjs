@@ -71,11 +71,12 @@ function resetDialog(report, scope, apply, back) {
   }), {owner:'confirm'})
 }
 
-export function settingsChoice(report, {apply, speeds, back = 'home'} = {}) {
+export function settingsChoice(report, {apply, speeds, olderGames, back = 'home'} = {}) {
   const scope = report.errors[0].scope
   const items = [{id:'cancel', label:'Cancel'}]
   if (report.lastGood.includes(scope)) items.push({id:'last-good', label:'Use last good settings'})
   items.push({id:'defaults', label:'Use safe defaults'}, {id:'reset', label:'Back up and reset ' + scopeLabel(scope)})
+  if (olderGames) items.push({id:'older-games',label:'Back up older games'})
   const message = report.errors.map(error => scopeLabel(error.scope) + ' · ' + error.field + ' ' + error.code).join(' · ')
   const request = apply ?? (choice => ({kind:'retry-settings', choice}))
   return menu('settings-choice', {
@@ -95,13 +96,14 @@ export function settingsChoice(report, {apply, speeds, back = 'home'} = {}) {
     },
     select: item => {
       if (item.id === 'cancel') return {kind:back}
+      if (item.id === 'older-games') return {kind:item.id}
       if (item.id === 'reset') return resetDialog(report, scope, request, 'settings-choice')
       return request(item.id)
     }
   })
 }
 
-export async function settingsMenu({playing, speeds, frame, access, previewFor, legacy, project, redraw, attach,
+export async function settingsMenu({playing, olderGames, speeds, frame, access, previewFor, legacy, project, redraw, attach,
   scope = playing ? 'game' : 'user', selected, back = playing ? 'pause' : 'home', warning}) {
   const fastForward = speeds?.includes(4) ?? true
   let report = await access({op:'read'})
@@ -116,7 +118,7 @@ export async function settingsMenu({playing, speeds, frame, access, previewFor, 
   }
   function build(field, problem) {
     if (!report.choices[scope]) scope = 'user'
-    if (report.needsChoice) return settingsChoice(report, {back, speeds, apply:choice =>
+    if (report.needsChoice) return settingsChoice(report, {back, speeds, olderGames, apply:choice =>
       change(typeof choice === 'string' ? {op:'choose', value:choice} : choice)})
     const preview = previewFor(report)
     const items = report.choices.game ? [{id:'scope', label:'Apply to', action:'< ' + scopeLabel(scope) + ' >'}] : []
@@ -135,6 +137,7 @@ export async function settingsMenu({playing, speeds, frame, access, previewFor, 
     if (project) items.push({id:'appearance', label:scope === 'game' ? 'Appearance · All games' : 'Appearance',
       action:themes[theme].name + ' ↵'})
     items.push({id:'controls', label:'Controls', groupBreak:!project, action:'↵'})
+    if (olderGames) items.push({id:'older-games', label:'Back up older games', action:'↵'})
     if (!project) items.push({id:'setup', label:'Check setup', action:'↵'})
     if (!project) items.push({id:'reload', label:'Reload settings'})
     for (const name of new Set(report.errors.map(error => error.scope)))
@@ -233,7 +236,7 @@ export async function settingsMenu({playing, speeds, frame, access, previewFor, 
     if (field === 'scope') { scope = scope === 'user' ? 'game' : 'user'; return render(field) }
     if (field === 'controls') return showControls()
     if (field === 'appearance') return appearance()
-    if (field === 'setup') return {kind:'setup'}
+    if (field === 'setup' || field === 'older-games') return {kind:field}
     if (field === 'reload') return change({op:'reload'}, field)
     if (field.startsWith('reset-')) return resetDialog(report, field.slice(6), change, 'settings')
     const currentScope = fieldScope(field)
