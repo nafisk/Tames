@@ -59,19 +59,17 @@ export function cancelSelection(token) {
 }
 
 function matchChoice(choices, archive, index, system) {
-  if (system !== undefined && typeof system !== 'string')
-    throw error('EINVAL', 'Choose a game from the list.')
+  if (system !== undefined && typeof system !== 'string') throw error('EINVAL')
   if (!archive) {
-    if (index !== null) throw error('EINVAL', 'Choose a game from the list.')
+    if (index !== null) throw error('EINVAL')
     if (system === undefined) throw error('EAMBIGUOUS')
     const choice = choices.find(row => row.system === system)
-    if (!choice) throw error('EINVAL', 'Choose a game from the list.')
+    if (!choice) throw error('EINVAL')
     return choice
   }
-  if (typeof index !== 'number' || !Number.isSafeInteger(index))
-    throw error('EINVAL', 'Choose a game from the list.')
+  if (typeof index !== 'number' || !Number.isSafeInteger(index)) throw error('EINVAL')
   const matched = choices.filter(row => row.index === index && (system === undefined || row.system === system))
-  if (!matched.length) throw error('EINVAL', 'Choose a game from the list.')
+  if (!matched.length) throw error('EINVAL')
   if (matched.length > 1) throw error('EAMBIGUOUS')
   return matched[0]
 }
@@ -149,7 +147,6 @@ export async function chooseSelection(chooser, index, {signal, system} = {}) {
       inspectMember(source, choice, state.registry, signal, expected), state.stamp, {signal})
   } catch (cause) {
     if (state.plain) cancelSource(state.plain)
-    if (cause?.code === 'EINVAL' && cause.message === 'Choose a game from the list.') throw cause
     throw failure(cause, signal)
   }
 }

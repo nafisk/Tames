@@ -602,6 +602,7 @@ for (const side of ['before', 'after']) test('SIGKILL ' + side + ' retirement le
 
 test('a source replaced after staging cannot be published even with identical bytes', async t => {
   const {dir,root} = storageFixture(t)
+  fs.chmodSync(dir, 0o700)
   const path = join(root,'Late.gba')
   fs.writeFileSync(path,rom)
   const token = await inspectSelection(path)
@@ -628,6 +629,7 @@ test('a source replaced after staging cannot be published even with identical by
 
 test('cancelling a folder after its first commit skips the rest and keeps the actual selection', async t => {
   const {root,dir} = storageFixture(t)
+  fs.chmodSync(dir, 0o700)
   const files = []
   for (const [label,bytes] of [['One.gba',rom],['Two.gba',keypadRom()]]) {
     fs.writeFileSync(join(root,label),bytes)
