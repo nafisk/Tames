@@ -8,6 +8,8 @@ import {cartridges, cartridgeRom, clockRom} from '../../fixtures/cartridges.mjs'
 import {storageFixture} from '../../fixtures/storage.mjs'
 import {convertIndexesV1,ownedIndexesV2} from '../../../src/data/storage/index.mjs'
 import {positionReader} from '../../../src/data/storage/read.mjs'
+import {v2Registry} from '../../../src/systems/registry.mjs'
+import {indexV2Codec} from '../../../src/data/storage/schema.mjs'
 import {recoverSlotV2} from '../../../src/data/storage/slot-service.mjs'
 import {readSlotsV2} from '../../../src/data/storage/slots.mjs'
 import {saveWriterV2} from '../../../src/data/storage/writer.mjs'
@@ -21,7 +23,7 @@ import {readGeneration, stageGeneration} from '../../../src/data/storage/generat
 import {resolveTransition} from '../../../src/data/storage/transition.mjs'
 import {prepareAdoption} from '../../../src/data/storage/portable.mjs'
 import {checkpointIndex, initializeIndex, publishIndex} from '../../../src/data/storage/index.mjs'
-import {backupGame, backupRaw, exportFrozen, exportSave, inspectCartridge, readBackup} from '../../../src/data/storage/portable.mjs'
+import {backupGame, backupRaw, cartridgeExportV2, exportFrozen, exportSave, inspectCartridge, readBackup} from '../../../src/data/storage/portable.mjs'
 
 function sample(t, type = 'sram', publish = true) {
   const rom = type === 'clock' ? clockRom() : cartridgeRom(type)
@@ -44,6 +46,14 @@ function sample(t, type = 'sram', publish = true) {
   } finally { player.close() }
 }
 
+function convertPair({lock,game}) {
+  const path = join(lock.dir,'game.json'), previous = join(lock.dir,'game.previous.json')
+  const converted = convertIndexesV1(game,{current:fs.readFileSync(path),
+    previous:fs.existsSync(previous) ? fs.readFileSync(previous) : null})
+  fs.writeFileSync(path,converted.current)
+  if (converted.previous) fs.writeFileSync(previous,converted.previous)
+}
+
 function brokenSlot(t) {
   const f = sample(t,'clock')
   const {lock,game,moment,dest} = f
@@ -54,10 +64,7 @@ function brokenSlot(t) {
   publishIndex(lock,base,{...base,revision:base.revision+1,
     slots:[{name:'Keep',locked:true,ref:f.ref},slot,null]})
   for (const [id,name] of [[f.ref,'other'],[ref,'match']]) exportSave(lock,id,dest(name),'checkpoint')
-  const path = join(lock.dir,'game.json'), previous = join(lock.dir,'game.previous.json')
-  const converted = convertIndexesV1(game,{current:fs.readFileSync(path),previous:fs.readFileSync(previous)})
-  fs.writeFileSync(path,converted.current)
-  fs.writeFileSync(previous,converted.previous)
+  convertPair(f)
   const dir = join(lock.dir,'generations',ref.id)
   fs.unlinkSync(join(dir,'frame.bin'))
   fs.writeFileSync(join(dir,'state.bin'),'partial')
@@ -66,6 +73,54 @@ function brokenSlot(t) {
   const open = () => recoverSlotV2(lock,positions,{...show(),revision:current().revision})
   return {...f,positions,slot,current,show,open,folder:dir}
 }
+
+test('independent export requires the current build, indexes, battery and permission at confirmation',t => {
+  const positions = positionReader(v2Registry.resolve('gba').defaultBuild)
+  const f = sample(t)
+  removeState(f)
+  assert.throws(() => exportSave(f.lock,f.ref,f.dest('legacy')))
+  convertPair(f)
+  let allowed = true
+  const owner = cartridgeExportV2(f.lock,positions,{authorize(system,operation,evidence) {
+    return allowed ? v2Registry.authorize(system,operation,evidence) : {allowed:false}
+  }})
+  const choice = owner.inspect()
+  assert.equal(choice.exportOnly,true)
+  assert.equal(choice.canTravel,true)
+  assert.deepEqual(choice.ref,f.ref)
+  const destination = f.dest('refused')
+  const attempt = patch => owner.exportSave({choice,destination,kind:'cartridge',confirmed:'export',...patch})
+  for (const patch of [{kind:'checkpoint'},{confirmed:false},{choice:{...choice,size:1}}])
+    assert.throws(() => attempt(patch))
+  allowed = false
+  assert.throws(() => attempt())
+  allowed = true
+  const path = join(f.lock.dir,'game.json')
+  const original = fs.readFileSync(path)
+  const {current} = ownedIndexesV2(f.lock)
+  fs.writeFileSync(path,indexV2Codec.encode({...current,pins:[f.ref]}))
+  assert.throws(() => attempt(),/changed/)
+  current.automatic.fingerprint = current.histories[0].fingerprint = 'f'.repeat(64)
+  fs.writeFileSync(path,indexV2Codec.encode(current))
+  assert.equal(owner.inspect(),null)
+  assert.throws(() => attempt())
+  fs.writeFileSync(path,original)
+  assert.throws(() => attempt())
+  assert.deepEqual(owner.inspect(),choice)
+  const folder = join(f.lock.dir,'generations',f.ref.id)
+  fs.writeFileSync(join(folder,'clock.bin'),Buffer.alloc(20))
+  assert.equal(owner.inspect(),null)
+  fs.unlinkSync(join(folder,'clock.bin'))
+  assert.deepEqual(owner.inspect(),choice)
+  fs.writeFileSync(join(folder,'battery.srm'),Buffer.alloc(choice.size,42))
+  assert.throws(() => attempt())
+  assert.equal(owner.inspect(),null)
+  assert.equal(fs.existsSync(destination),false)
+  const rtc = sample(t,'clock')
+  removeState(rtc)
+  convertPair(rtc)
+  assert.equal(cartridgeExportV2(rtc.lock,positions,v2Registry).inspect(),null)
+})
 
 test('v2 repairs only a matching slot after verifying and rereading the complete replacement',t=>{
   const f = brokenSlot(t)

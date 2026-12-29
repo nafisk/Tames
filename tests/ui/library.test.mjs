@@ -1,15 +1,18 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {existsSync, readFileSync, writeFileSync} from 'node:fs'
+import {existsSync, readFileSync, unlinkSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {crc32} from 'node:zlib'
 import {candidateLibrary,launchPagesV2} from '../../src/app/library.mjs'
 import {navigation,recoveryMenu} from '../../src/app/routes.mjs'
+import {candidateRecovery} from '../../src/app/recovery.mjs'
 import {previewImports} from '../../src/app/reconcile.mjs'
 import {peekCatalogV2} from '../../src/data/library/catalog.mjs'
 import {inspectSelection} from '../../src/data/library/selection.mjs'
 import {previewReaderV2,verifiedProgress} from '../../src/data/preview.mjs'
 import {prepareGenerationV2} from '../../src/data/storage/generation.mjs'
+import {readBackup} from '../../src/data/storage/portable.mjs'
+import {openWriter} from '../../src/data/upgrade/replay.mjs'
 import {checkpointIndex} from '../../src/data/storage/index.mjs'
 import {positionReader} from '../../src/data/storage/read.mjs'
 import {recoveryFailure} from '../../src/data/storage/recovery.mjs'
@@ -560,6 +563,53 @@ test('offline libraries allow confirmed removal only for the verified managed co
     }
     page.close()
     await nav.dispose()
+  }
+})
+
+test('recovery exports the active battery independently of the checkpoint, ROM and core',async t => {
+  const io = storageFixture(t)
+  const {defaultBuild:build,profile} = v2Registry.resolve('gba')
+  const rom = testRom(), game = profile.identify(rom)
+  const writer = await openWriter(io.dir)
+  const path = join(io.root,'Game.gba')
+  writeFileSync(path,rom)
+  const moment = savedMoment(build,7)
+  moment.payloads.frame.fill(255)
+  let statePath
+  try {
+    const [lock] = writer.claim({games:[game]}).sessions.values()
+    const ref = prepareGenerationV2(moment,true,game,positionReader(build))(lock)
+    const index = checkpointIndex(emptyIndexV2(game),build,ref)
+    writeFileSync(join(lock.dir,'game.json'),indexV2Codec.encode(index))
+    statePath = join(lock.dir,'generations',ref.id,'state.bin')
+    unlinkSync(statePath)
+  } finally { writer.close() }
+  for (const scenario of ['missing-core','missing-game','missing-state','damaged-state']) {
+    const canAdopt = scenario === 'missing-state'
+    const entry = {game,path:canAdopt || scenario === 'damaged-state' ? path : join(io.root,'Missing.gba')}
+    if (scenario === 'damaged-state') writeFileSync(statePath,Buffer.of(1),{mode:0o600})
+    const before = io.snapshot()
+    const status = scenario === 'missing-core' ? 'missing' : 'ready'
+    const page = await recoveryMenu({root:io.dir,entry,report:recoveryFailure('setup'),
+      recoverHistory:options => candidateRecovery({...options,systems:v2Registry,
+        run:assert.fail,present:assert.fail,inspect:() => ({status})})})
+    try {
+      const actions = page.model.items.map(item => item.id)
+      assert.deepEqual(actions,['cancel',...(canAdopt ? ['adopt'] : []),'cartridge','inspect','copy'])
+      if (canAdopt) press(page,'down')
+      press(page,'down')
+      const field = press(page,'return')
+      const destination = join(io.root,scenario)
+      await field.handle({type:'paste',text:destination})
+      const prompt = await press(field,'return')
+      assert.match(prompt.model.consequence,/65536 bytes.*Clock none/)
+      assert.equal(existsSync(destination),false)
+      press(prompt,'down')
+      const copied = await press(prompt,'return')
+      assert.match(copied.model.warning,/Copy verified/)
+      assert.deepEqual(readBackup(destination).payloads,{battery:moment.payloads.battery})
+    } finally { await page.close() }
+    assert.deepEqual(io.snapshot(),before)
   }
 })
 

@@ -6,6 +6,7 @@ import {verifySnapshot} from '../../contracts/snapshot.mjs'
 import {acceptsPresentation, isPackedPicture} from '../../contracts/receipt.mjs'
 import {registry} from '../../systems/registry.mjs'
 import {adoptionPrompt, canTravel} from '../../systems/cartridge.mjs'
+import {verifyStateRom} from '../../systems/mgba/state.mjs'
 import {ownedGame} from '../lock.mjs'
 import {classifyIndexes, classifyIndexesV2, ownedIndexesV2} from './index.mjs'
 import {positionReader} from './read.mjs'
@@ -104,6 +105,7 @@ export async function upgradeAutomatic(lock, {systems, rom, run, present, sessio
   const source = positions.read(lock.dir, current)
   if (!source || source.source === source.destination) return {outcome:'unchanged'}
   const input = generationSnapshot(source, source.ref)
+  verifyStateRom(input.payloads.state,rom,game.system)
   const verify = trialService(run, session, () => 0, systems)
   const {snapshot, operation, stamp} = await verify(lock, rom, 'upgrade', input)
   if (fingerprintId(snapshot.build) !== source.destination) stale()

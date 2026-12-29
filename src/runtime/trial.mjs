@@ -281,11 +281,22 @@ async function check(request) {
 
 // Capture the destination's own serialization without running one frame.
 export function restoreTrial(player, ticket, input) {
-  try {
-    const frame = player.restore(input)
+  function restore(source) {
+    const frame = player.restore(source)
     const snapshot = player.capture()
     if (!frame?.pixels || !Buffer.from(frame.pixels.buffer,frame.pixels.byteOffset,frame.pixels.byteLength)
         .equals(snapshot.payloads.frame)) throw Error('Trial frame differs.')
+    return snapshot
+  }
+  try {
+    const snapshot = restore(input)
+    if (ticket.kind === 'upgrade' && fingerprintId(input.build) !== ticket.identity.buildId) {
+      // The GBA adapter reacquires the core on every restore. Prove the
+      // exact destination bytes without another ticket or a live step.
+      checkBoundary(boundaryIdentity(snapshot.game,snapshot.build),ticket.identity)
+      const readback = restore(snapshot)
+      if (!isDeepStrictEqual(readback.payloads,snapshot.payloads)) throw Error('Converted save differs.')
+    }
     return {ticket,result:{verified:true,restored:checksum(input.payloads.state),snapshot}}
   } finally { player.close() }
 }
