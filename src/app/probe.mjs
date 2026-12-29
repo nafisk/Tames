@@ -2,15 +2,18 @@ import {spawn} from 'node:child_process'
 import {lstatSync} from 'node:fs'
 import {fileURLToPath} from 'node:url'
 import {expectedAudioBuild} from '../systems/audio-compat.mjs'
+import {spawnWithBridge} from '../systems/adapter.mjs'
 import {v2Registry} from '../systems/registry.mjs'
 
 const local = path => fileURLToPath(new URL(path, import.meta.url))
 
 // Never inherit a terminal or forward child diagnostics. Even a successful
 // probe is untrusted until the caller validates the entire response.
-export function capture(command, args, timeout = 2000) {
+export function capture(command, args, timeout = 2000, descriptor) {
   return new Promise(resolve => {
-    const child = spawn(command, args, {stdio: ['ignore', 'pipe', 'ignore']})
+    const launch = stage => spawn(command, args, {stdio: ['ignore', 'pipe', 'ignore'],
+      ...(stage && {argv0:'tames-core-probe',env:{...process.env,TAMES_CORE_STAMP:stage.stamp}})})
+    const child = descriptor ? spawnWithBridge(descriptor,launch) : launch()
     let output = '', ended = false
     function finish(status) {
       if (ended) return
@@ -27,7 +30,8 @@ export function capture(command, args, timeout = 2000) {
       if (output.length + chunk.length > 2048) return finish('failed')
       output += chunk
     })
-    child.once('close', code => finish(code === 0 ? 'ok' : code === 2 ? 'missing' : 'failed'))
+    child.once('close', code => finish(code === 0 ? 'ok' : code === 2 ? 'missing' :
+      descriptor && code === 3 ? 'incompatible' : 'failed'))
   })
 }
 
@@ -51,15 +55,17 @@ export async function inspectGbStage(name) {
 }
 
 export async function inspectBuild({run = capture, ...request} = {}) {
-  let system
-  try { system = v2Registry.verifyProbeRequest(Object.keys(request).length ? request : 'gba').system }
-  catch { return {status:'incompatible'} }
-  const result = await run(process.execPath, ['--experimental-ffi', local('./probe.mjs'), system])
-  if (result.status !== 'ok') return {status: ['missing','timeout'].includes(result.status) ? result.status : 'failed'}
   try {
-    const {adapter, revision, abi, serialization} = v2Registry.verifyBuild(system, JSON.parse(result.output)).build
+    const descriptor = v2Registry.verifyProbeRequest(Object.keys(request).length ? request : 'gba')
+    const {system} = descriptor
+    const result = await run(process.execPath, ['--experimental-ffi', local('./probe.mjs'), system],2000,descriptor)
+    if (result.status !== 'ok') return {status:['missing','timeout','incompatible'].includes(result.status)
+      ? result.status : 'failed'}
+    const build = JSON.parse(result.output)
+    if (JSON.stringify(build) !== result.output) return {status:'incompatible'}
+    const {adapter, revision, abi, serialization} = v2Registry.verifyBuild(system,build).build
     return {status: 'ready', adapter, revision: revision.slice(0, 12), abi, serialization}
-  } catch { return {status: 'incompatible'} }
+  } catch (error) { return {status:error.code === 'ENOENT' ? 'missing' : 'incompatible'} }
 }
 
 export const inspectCandidateBuild = inspectBuild
@@ -107,12 +113,12 @@ export async function inspectAudioStage(name) {
 }
 
 if (import.meta.main) {
-  const {existsSync} = await import('node:fs')
   try {
     if (process.argv.length !== 3) throw Error('Expected one system ID.')
     const {system} = v2Registry.verifyProbeRequest(process.argv[2])
-    const {candidateBridgePath, probeCandidateBuild} = await import('../systems/mgba/load.mjs')
-    if (!existsSync(candidateBridgePath(system))) process.exitCode = 2
-    else process.stdout.write(JSON.stringify(probeCandidateBuild(system).build))
-  } catch { process.exitCode = 1 }
+    const {probeCandidateBuild} = await import('../systems/mgba/load.mjs')
+    process.stdout.write(JSON.stringify(probeCandidateBuild(system).build))
+  } catch (error) {
+    process.exitCode = process.argv0 === 'tames-core-probe' ? 3 : error.code === 'ENOENT' ? 2 : 1
+  }
 }

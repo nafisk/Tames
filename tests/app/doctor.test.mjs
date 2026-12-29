@@ -1,7 +1,13 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {join} from 'node:path'
-import {chmodSync, symlinkSync} from 'node:fs'
+import {dirname,join} from 'node:path'
+import {chmodSync, existsSync, readFileSync, symlinkSync, unlinkSync, writeFileSync} from 'node:fs'
+import childProcess, {spawnSync} from 'node:child_process'
+import {syncBuiltinESMExports} from 'node:module'
+import {runPlayerTrial} from '../../src/runtime/trial.mjs'
+import {testRom} from '../../src/diagnostics/test-rom.mjs'
+import {spawnWithBridge, stageBridge} from '../../src/systems/adapter.mjs'
+import {v2Registry} from '../../src/systems/registry.mjs'
 import {doctor} from '../../src/app/doctor.mjs'
 import {capture, inspectBuild} from '../../src/app/probe.mjs'
 import {expectedAudioBuild} from '../../src/systems/audio-compat.mjs'
@@ -111,5 +117,73 @@ test('a build probe only sends a built-in system ID to the subprocess', async ()
       return healthy(system)
     }})
     assert.equal(status.status,'ready')
+  }
+})
+
+test('a probe requires one complete reply and clean exit',async () => {
+  const reply = JSON.stringify(expectedBuild)
+  for (const output of ['',reply+reply,reply+'\n'+reply])
+    assert.equal((await inspectBuild({run:async () => ok(output)})).status,'incompatible')
+  const run = () => capture(process.execPath,['-e','process.stdout.write('+JSON.stringify(reply)+'); process.exitCode=1'])
+  assert.equal((await inspectBuild({run})).status,'failed')
+})
+
+test('the child rejects a swapped inode or mismatched digest before any native open',() => {
+  const hook = `
+    import {syncBuiltinESMExports} from 'node:module'
+    process.getBuiltinModule('node:ffi').dlopen = () => process.exit(90)
+    syncBuiltinESMExports()
+  `
+  const args = ['--experimental-ffi','--import=data:text/javascript,'+encodeURIComponent(hook),
+    join(import.meta.dirname,'../../src/app/probe.mjs'),'gba']
+  const descriptor = v2Registry.resolve('gba')
+  for (const change of ['control','replace','digest','missing']) {
+    const stage = stageBridge(descriptor)
+    try {
+      const env = {TAMES_CORE_STAMP:stage.stamp}
+      if (change === 'replace') {
+        const bytes = readFileSync(stage.path)
+        unlinkSync(stage.path)
+        writeFileSync(stage.path,bytes,{flag:'wx',mode:0o400})
+      }
+      if (change === 'digest') env.TAMES_CORE_STAMP = stage.stamp.slice(0,-64)+'0'.repeat(64)
+      if (change === 'missing') delete env.TAMES_CORE_STAMP
+      const result = spawnSync(process.execPath,args,{argv0:'tames-core-probe',env,timeout:4000})
+      assert.ifError(result.error)
+      assert.equal(result.status,change === 'control' ? 90 : 3,change)
+      assert.equal(result.stdout.length,0)
+    } finally { stage.close() }
+    assert.equal(existsSync(dirname(stage.path)),false)
+  }
+  let dir
+  assert.throws(() => spawnWithBridge(descriptor,stage => {
+    dir = dirname(stage.path)
+    throw Error('failed spawn')
+  }),/failed spawn/)
+  assert.equal(existsSync(dir),false)
+})
+
+test('aborting a trial removes the only native file granted to its child',async t => {
+  const {fork} = childProcess
+  let file
+  const stub = t.mock.method(childProcess,'fork',(entry,args,options) => {
+    const bridges = options.execArgv.filter(arg => arg.endsWith('bridge.dylib'))
+    assert.equal(bridges.length,1)
+    file = bridges[0].slice('--allow-fs-read='.length)
+    assert.ok(existsSync(file))
+    return fork(entry,args,options)
+  })
+  syncBuiltinESMExports()
+  try {
+    const rom = testRom()
+    const {identity} = v2Registry.prepareBoundary({system:'gba',rom})
+    const stop = new AbortController()
+    const pending = runPlayerTrial({ticket:{identity},rom},stop.signal)
+    stop.abort()
+    await assert.rejects(pending,{code:'ETRIAL'})
+    assert.equal(existsSync(dirname(file)),false)
+  } finally {
+    stub.mock.restore()
+    syncBuiltinESMExports()
   }
 })

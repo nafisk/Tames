@@ -3,7 +3,7 @@ import {registry,v2Registry} from '../systems/registry.mjs'
 import {runPlayerTrial} from './trial.mjs'
 
 if (import.meta.main) {
-  if (!process.send) throw Error('Private game channel required.')
+  if (!process.send || !process.env.TAMES_CORE_STAMP) throw Error('Private game channel required.')
   await startRunner(v2Registry)
 }
 
@@ -24,6 +24,6 @@ export async function openDiagnosticGame(rom) {
   const {loadCandidateAdapter} = await import('../systems/mgba/load.mjs')
   const {boundaryIdentity} = await import('../contracts/records.mjs')
   const adapter = loadCandidateAdapter('gba')
-  const boundary = boundaryIdentity(adapter.profile.identify(rom), adapter.probeBuild().build)
+  const boundary = boundaryIdentity(adapter.profile.identify(rom), adapter.descriptor.defaultBuild)
   return adapter.open(rom, {boundary})
 }

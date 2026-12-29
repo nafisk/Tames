@@ -65,7 +65,8 @@ function dependencies(file, code) {
     if (to === audioLoader && (![stagedRunner,'src/runtime/runner-entry.mjs','src/app/probe.mjs','src/app/menu-audio.mjs'].includes(file) || kind !== 'dynamic'))
       fail('Unauthorized sound loader caller')
     if (to === loader && (!callers.has(file) || kind !== 'dynamic')) fail('Unauthorized loader caller')
-    if (to === 'src/runtime/runner-entry.mjs' && !runnerCallers.has(file))
+    if (to === 'src/runtime/runner-entry.mjs' && (!runnerCallers.has(file) ||
+        (file === 'src/app/controller.mjs' && kind !== 'fork')))
       fail('Unauthorized runner entry caller')
     if (to.startsWith('starters/')) fail('Unexpected starter dependency')
     if ((owner(file) || file === 'terminal.mjs') && !owner(to)) {
@@ -97,6 +98,8 @@ function dependencies(file, code) {
       if (roles.has(name)) processTarget(arg,roles.get(name))
       if (name === 'URL' && file === 'terminal.mjs' && literal(arg)?.endsWith('.mjs'))
         processTarget(node,'exec')
+      if (file === loader && name === 'dlopen' && (!ts.isCallExpression(arg) ||
+          arg.expression.getText() !== 'checkedBridge')) fail('Unverified native load')
       // Only the fixed storage bindings are permitted outside the system loaders.
       if (file === 'src/data/files.mjs' && name === 'dlopen' &&
           callee.expression?.getText() === "process.getBuiltinModule('node:ffi')" &&

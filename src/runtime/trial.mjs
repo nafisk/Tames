@@ -1,5 +1,5 @@
 import {fork} from 'node:child_process'
-import {lstatSync,realpathSync} from 'node:fs'
+import {spawnWithBridge} from '../systems/adapter.mjs'
 import {fileURLToPath} from 'node:url'
 import {boundaryIdentity, checkBoundary, checksum, fields, number, text} from '../contracts/records.mjs'
 import {registry, v2Registry} from '../systems/registry.mjs'
@@ -21,27 +21,15 @@ export function runPlayerTrial(request,signal) {
 function startTrial(request,signal,systems) {
   signal?.throwIfAborted()
   const {descriptor} = systems.verifyBoundary(request?.ticket?.identity, {rom:request?.rom})
-  // Check ownership here so only the child imports the native loader. Give
-  // that child read access to the selected file alone and pin its inode.
-  const dirs = ['../../.native']
-  if (systems === registry) dirs.push('../../.native/legacy')
-  for (const name of dirs) {
-    const dir = lstatSync(local(name))
-    if (!dir.isDirectory() || dir.uid !== process.getuid() || (dir.mode & 0o077))
-      throw Error('Invalid trial directory.')
-  }
-  const path = local(dirs.at(-1) + '/' + descriptor.bridge)
-  const file = lstatSync(path,{bigint:true})
-  if (!file.isFile() || file.nlink !== 1n || file.uid !== BigInt(process.getuid()) ||
-      (file.mode & 0o022n) || realpathSync(path) !== path) throw Error('Invalid trial bridge.')
-  const stamp = file.dev + ':' + file.ino
-  const files = [path]
-  if (systems === v2Registry && request.ticket.kind === 'reset') files.push(local('./frame.mjs'))
-  const child = fork(fileURLToPath(import.meta.url), [stamp], {
-    env:{}, cwd:local('../systems/'), serialization:'advanced', stdio:['ignore','ignore','ignore','ipc'],
-    execArgv:['--permission','--experimental-ffi','--allow-ffi',
-      '--allow-fs-read='+local('./trial.mjs'), '--allow-fs-read='+local('../contracts/'),
-      '--allow-fs-read='+local('../systems/'), ...files.map(path=>'--allow-fs-read='+path)]
+  const child = spawnWithBridge(descriptor,({stamp,path}) => {
+    const files = [path]
+    if (systems === v2Registry && request.ticket.kind === 'reset') files.push(local('./frame.mjs'))
+    return fork(fileURLToPath(import.meta.url), [stamp], {
+      env:{}, cwd:local('../systems/'), serialization:'advanced', stdio:['ignore','ignore','ignore','ipc'],
+      execArgv:['--permission','--experimental-ffi','--allow-ffi',
+        '--allow-fs-read='+local('./trial.mjs'), '--allow-fs-read='+local('../contracts/'),
+        '--allow-fs-read='+local('../systems/'), ...files.map(path=>'--allow-fs-read='+path)]
+    })
   })
   return receiveTrial(child, request, signal)
 }
@@ -179,7 +167,7 @@ export function restoreTrial(player, ticket, input) {
 }
 
 export function serveTrial(verify) {
-  const validArgs = verify === check ? process.argv.length === 3 && /^\d+:\d+$/.test(process.argv[2]) : process.argv.length === 2
+  const validArgs = process.argv.length === 3 && /^[a-f0-9]{32}:[a-f0-9]{64}(:\d+){4}:[a-f0-9]{64}$/.test(process.argv[2])
   if (!process.send || !validArgs || !process.permission ||
       ['fs.read','fs.write','child','worker','net'].some(scope => process.permission.has(scope)))
     throw Error('Private read-only trial required.')
