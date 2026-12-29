@@ -1,6 +1,6 @@
 import {extname} from 'node:path'
 import {boundaryIdentity, checkBoundary, checkBuildId, checkSystem, fields,
-  fingerprintId, gbaSave, hash, saveProfile} from '../contracts/records.mjs'
+  fingerprintId, hash} from '../contracts/records.mjs'
 import {candidateBuild, expectedBuild, gbBuild} from './mgba/compat.mjs'
 import {gb, gbc} from './gb-profile.mjs'
 import {checkLabel, gba, isSystemProfile} from './profile.mjs'
@@ -85,9 +85,12 @@ export function systemDescriptor(spec) {
     frozenBuilds.push(build)
     buildIds.push(id)
   }
-  const clockCodec = clockFormat ?? (!profile || profile.clock === 'none' ? 'none' : 'cartridge-v1')
+  const save = profile?.save
+  const clockCodec = clockFormat ?? save?.clockFormat ?? 'none'
   checkSystem(clockCodec)
-  const sizes = freezeMemorySizes(profile?.memory ?? [], memorySizes)
+  const sizes = save && memorySizes === undefined
+    ? Object.freeze(Object.fromEntries(profile.memory.map(kind => [kind, save.memorySizes[kind]])))
+    : freezeMemorySizes(profile?.memory ?? [], memorySizes)
   const frozenIds = Object.freeze(buildIds)
   const descriptor = Object.freeze({
     system,
@@ -168,6 +171,17 @@ export function createRegistry(entries) {
     if (desc?.status !== 'enabled')
       throw Object.assign(Error('Unsupported system: ' + system), {code: 'EUNSUPPORTED', system})
     return desc
+  }
+
+  // Reading a known layout does not grant execution or write permission.
+  function saveProfile(system, build) {
+    const desc = byId.get(system)
+    const rules = desc?.profile?.save
+    if (!rules || desc.status === 'planned')
+      throw Object.assign(Error('Invalid save system'), {code: 'EUNSUPPORTED'})
+    if (!desc.acceptsBuild(build) || !rules.accepts(build))
+      throw Object.assign(Error('Invalid save build'), {code: 'EINCOMPATIBLE'})
+    return rules
   }
 
   function candidates(suffix) {
@@ -256,6 +270,7 @@ export function createRegistry(entries) {
     lineup: () => lineup,
     candidates,
     authorize,
+    saveProfile,
     resolve,
     profile: system => resolve(system).profile,
     forExtension,
@@ -272,21 +287,16 @@ export const gbaDescriptor = systemDescriptor({
   model: 'gba',
   factory: 'mgba-gba',
   bridge: 'bridge.dylib',
-  builds: [expectedBuild],
-  clockFormat: gbaSave.clockFormat,
-  memorySizes: gbaSave.memorySizes
+  builds: [expectedBuild]
 })
 
 // Keep launch identities distinct from the earlier save and regression reader.
 const playerGba = systemDescriptor({profile: gba, factory: 'mgba-gba-candidate',
-  bridge: 'bridge.dylib', builds: [candidateBuild], clockFormat: gbaSave.clockFormat,
-  memorySizes: gbaSave.memorySizes})
+  bridge: 'bridge.dylib', builds: [candidateBuild]})
 
 function playerHandheld(profile) {
-  const {clockFormat, memorySizes} = saveProfile(profile.id, gbBuild)
   return systemDescriptor({profile, factory: 'mgba-gb', bridge: 'gb-bridge.dylib',
-    builds: [gbBuild], clockFormat,
-    memorySizes: Object.fromEntries(profile.memory.map(kind => [kind, memorySizes[kind]]))})
+    builds: [gbBuild]})
 }
 
 export const v2Registry = createRegistry(process.platform === 'darwin'

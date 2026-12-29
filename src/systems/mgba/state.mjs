@@ -1,8 +1,10 @@
 import {crc32, inflateRawSync} from 'node:zlib'
 import {acceptsFlatSource, gbBuild} from './compat.mjs'
 import {checkGbClockState} from './gb-clock.mjs'
-import {gbaSave, limits, saveProfile} from '../../contracts/records.mjs'
+import {limits, saveProfile} from '../../contracts/records.mjs'
+import {gba} from '../profile.mjs'
 
+const gbaSave = gba.save
 const {maxima, memorySizes} = gbaSave
 export const maxStateBytes = maxima.state
 

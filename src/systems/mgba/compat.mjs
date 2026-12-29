@@ -1,4 +1,18 @@
-import {checksum, fingerprintId} from '../../contracts/records.mjs'
+import {bindSaveProfiles, checksum, fingerprintId} from '../../contracts/records.mjs'
+import {gba} from '../profile.mjs'
+import {gb, gbc} from '../gb-profile.mjs'
+export {saveProfile} from '../../contracts/records.mjs'
+export {gbClockBytes, gbClockFormat} from '../gb-profile.mjs'
+
+// The released v1 reader can inspect a foreign GBA history without claiming
+// it is restorable. Restore still requires an exact directed build route.
+const layouts = new Map([gba, gb, gbc].map(profile => [profile.id, profile.save]))
+bindSaveProfiles(gba.save, (system, build) => {
+  const rules = layouts.get(system)
+  if (rules === gba.save && (!build || (build.adapter !== 'mgba' && build.adapter !== 'mgba-gb')))
+    return rules
+  if (build && rules?.accepts(build)) return rules
+})
 
 const linux = process.platform === 'linux'
 export const cmakeOptions = Object.freeze([

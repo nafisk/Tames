@@ -1,5 +1,5 @@
 import {gbaBindings} from '../contracts/bindings.mjs'
-import {checksum, gbaSave} from '../contracts/records.mjs'
+import {checksum, expect, limits} from '../contracts/records.mjs'
 import {gbaMaxBytes, gbaMinBytes, identifyGba, readGba, validateGba} from './identity.mjs'
 
 const maxRomBytes = 64 * 1024 * 1024
@@ -33,6 +33,29 @@ function defaultValidate(minBytes, maxBytes) {
         rom.length < minBytes || rom.length > maxBytes)
       throw RangeError('Invalid ROM byte length')
   }
+}
+
+function saveRules({id, width, height, memory, clock}, rules) {
+  const {stateBase, stateBytes, memorySizes, clockFormat, maxima, layout, accepts, portable} = rules
+  requireValue(typeof layout === 'function' && typeof accepts === 'function' &&
+    typeof portable === 'function' && typeof stateBytes === 'function' &&
+    Number.isSafeInteger(stateBase) && stateBase > 0 && stateBase <= maxima.state, 'serializer')
+  requireValue(typeof clockFormat === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(clockFormat) &&
+    (clock === 'none') === (clockFormat === 'none') && (clock === 'none') === (maxima.clock === 0), 'clock format')
+  for (const part of ['state','battery','clock'])
+    requireValue(Number.isSafeInteger(maxima[part]) && maxima[part] >= 0 && maxima[part] <= limits[part],
+      'save limit')
+  requireValue(memory.every(kind => Object.hasOwn(memorySizes, kind)), 'memory sizes')
+  const sizes = {}
+  for (const [kind, values] of Object.entries(memorySizes)) {
+    requireValue(/^[a-z][a-z0-9-]{0,31}$/.test(kind) && Array.isArray(values) && values.length &&
+      new Set(values).size === values.length && [...values].every(n =>
+        Number.isSafeInteger(n) && n >= 0 && n <= maxima.battery), 'memory sizes')
+    sizes[kind] = Object.freeze([...values])
+  }
+  return Object.freeze({system:id, width, height, stateBase, stateBytes, clockFormat,
+    maxima:Object.freeze({...maxima, frame:width * height * 4}), memorySizes:Object.freeze(sizes),
+    layout, accepts, portable})
 }
 
 export function systemProfile(spec) {
@@ -77,19 +100,38 @@ export function systemProfile(spec) {
   const profile = {id, model, name, extension: extensions[0], minBytes, maxBytes, firmware, probe, validate, identify,
     ...timing(spec), speeds: Object.freeze([...speeds]), clock, memory: Object.freeze([...memory]),
     buttons: Object.freeze(buttons), bindings: Object.freeze({...bindings})}
+  // A spread used to define a different system must opt into its own serializer.
+  if (spec.save !== undefined) Object.defineProperty(profile, 'save', {value: saveRules(profile, spec.save)})
   // Legacy callers spread a single-suffix profile and override just extension.
   Object.defineProperty(profile, 'extensions', {value: Object.freeze([...extensions]), enumerable: extensions.length > 1})
   profiles.add(profile)
   return Object.freeze(profile)
 }
 
+// The v11 extension header is present only with nonempty cartridge RAM.
+const stateBase = 0x61000
+const stateBytes = size => stateBase + (size ? 48 : 32) + size + 16
+const battery = 131072
+
 // No native libraries are loaded to browse a library or inspect a game.
 export const gba = systemProfile({
-  id: gbaSave.system, model: 'gba', name: 'Game Boy Advance', extensions: ['.gba'], speeds: [1, 4],
+  id: 'gba', model: 'gba', name: 'Game Boy Advance', extensions: ['.gba'], speeds: [1, 4],
   minBytes: gbaMinBytes, maxBytes: gbaMaxBytes,
   firmware: 'none', probe: readGba, validate: validateGba,
-  fps: 16777216 / 280896, width: gbaSave.width, height: gbaSave.height, aspect: 3 / 2,
+  fps: 16777216 / 280896, width: 240, height: 160, aspect: 3 / 2,
   sampleRate: 65536, channels: 2, clock: 'optional',
   memory: ['none', 'undetected', 'eeprom', 'sram', 'flash'],
+  save: {
+    stateBase, stateBytes, clockFormat: 'cartridge-v1',
+    memorySizes: {none:[0], undetected:[battery], sram:[32768], flash:[65536, battery], eeprom:[512, 8192]},
+    maxima: {state: stateBytes(battery), battery, clock: 20},
+    accepts: build => build.adapter === 'mgba' && build.serialization === 11,
+    portable: kind => kind !== 'undetected',
+    layout(kind, clock, size) {
+      expect(clock === 'none' || clock === this.clockFormat, 'clock policy')
+      expect(Object.hasOwn(this.memorySizes, kind) && this.memorySizes[kind].includes(size), 'cartridge')
+      return stateBytes(size)
+    }
+  },
   bindings: gbaBindings
 })

@@ -1,4 +1,5 @@
-import {checkGame, checkRef, checksum, manifestCodec, saveProfile} from '../contracts/records.mjs'
+import {checkGame, checkRef, checksum, manifestCodec} from '../contracts/records.mjs'
+import {saveProfile} from './mgba/compat.mjs'
 
 const unavailable = (reason, details = {}) => ({
   verified: false, reason, actions: ['copy', 'cancel'], ...details
@@ -8,9 +9,9 @@ const unavailable = (reason, details = {}) => ({
 // always requires the complete checkpoint. Capacity alone proves nothing.
 export function canTravel({game, build, cartridge, clock, payloads}) {
   const size = payloads.battery?.decoded
-  if (clock !== 'none' || !size || ['none','undetected'].includes(cartridge)) return false
-  const {memorySizes} = saveProfile(game.system,build)
-  return Object.hasOwn(memorySizes,cartridge) && memorySizes[cartridge].includes(size)
+  if (clock !== 'none' || !size) return false
+  const {memorySizes, portable} = saveProfile(game.system,build)
+  return portable(cartridge) && Object.hasOwn(memorySizes,cartridge) && memorySizes[cartridge].includes(size)
 }
 
 export function adoptionPrompt() {
