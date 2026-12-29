@@ -8,6 +8,9 @@ import {gamepadImage, localTerminal, openGamepad, supervise} from '../../src/app
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import {join} from 'node:path'
+import {userInfo} from 'node:os'
+import {pathToFileURL} from 'node:url'
+import {setImmediate as nextTurn} from 'node:timers/promises'
 import {createHash} from 'node:crypto'
 import {keypadRom,keypadLog} from '../fixtures/keypad.mjs'
 import {simulated,testRegistry} from '../fixtures/console.mjs'
@@ -18,7 +21,7 @@ import {gba} from '../../src/systems/profile.mjs'
 import {systems,v2Registry} from '../../src/systems/registry.mjs'
 import {receiveTrial,trialChannel} from '../../src/runtime/trial.mjs'
 import {controllerTrials,runnerFactory,openPlayerRunner,openVerified,openView} from '../../src/app/controller.mjs'
-import {runApplicationV2} from '../../src/app/application.mjs'
+import {runApplication,runApplicationV2} from '../../src/app/application.mjs'
 import {playerServices} from '../../src/app/app.mjs'
 import {switchGame} from '../../src/app/switch.mjs'
 import {capability} from '../../src/systems/adapter.mjs'
@@ -246,6 +249,133 @@ test('gamepad locality follows login shells by running image and excludes detach
   assert.ok(!local('/other/ghostty', {comm:ghostty}))
   assert.ok(!local(server, {comm:'rex'}))
   assert.ok(!local(server, {comm:rex}))
+})
+
+test('Rex admission binds the signed local server, foreground block and sole Mac app', () => {
+  const server = '/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex'
+  const app = '/Applications/Rex.app/Contents/MacOS/Rex'
+  const block = 'block:01a2c2df-d686-7a3d-abac-213171e6020c'
+  const {uid, homedir} = userInfo()
+  const who = {pid:3,endpoint:'unix://'+pathToFileURL(join(homedir,'Library/Application Support/rex/server.sock')).pathname,
+    tailscale:{state:'disabled',allow_tailnet_members:false}}
+  const principal = {kind:'peer',transport:'unix',uid,pid:80777}
+  const mac = {connection_state:'connected',principal,info:{kind:'app',platform:'macos'}}
+  const cli = {...mac,principal:{...principal,pid:82083},info:{kind:'cli',platform:'macos'}}
+  const lost = {...mac,principal:{...principal,pid:80776},connection_state:'lost'}
+  const session = {active_window_id:'a',windows:[{window_id:'a',focused_block_id:block}],clients:[mac,cli]}
+  const asn = 'ASN:0x0-0x1a67a66:'
+  function check({ancestor=server, signature=0, id=block, image=app, identity=who, fg=process.pid,
+    inspect=session, front=asn, pid=80777, malformed=false} = {}) {
+    let verified = false
+    function run(file, args, options) {
+      assert.ok(options.timeout > 0 && options.timeout <= 700 && options.maxBuffer <= 256*1024)
+      if (file === '/bin/ps') return {status:0, stdout:args[1] === String(process.pid) ? '3 S+ ttys004' : '1 S ??'}
+      if (file === '/usr/bin/codesign') {
+        if (args[0] === '-d') return {status:0,stderr:'Executable=' + (args[1] === '3' ? ancestor : image) + '\n'}
+        assert.equal(ancestor,server)
+        assert.equal(id,block)
+        assert.deepEqual(args,['--verify','--strict',
+          '-R=anchor apple generic and certificate leaf[subject.OU] = "AG92C3PT77" and identifier "com.superlogical.rex.server"',server])
+        verified = signature === 0
+        return {status:signature}
+      }
+      if (file === '/usr/bin/lsappinfo') {
+        if (args[0] === 'front') return {status:0,stdout:front+'\n'}
+        assert.deepEqual(args,['info','-only','pid',asn])
+        return {status:0,stdout:'    pid = '+pid+' !cgsConnection !signalled\n'}
+      }
+      assert.equal(file,server)
+      assert.ok(verified)
+      assert.deepEqual(options.env,{HOME:homedir,LC_ALL:'C'})
+      assert.deepEqual(args.slice(0,3),['--autostart=false','--timeout','400ms'])
+      const data = {'whoami --json':identity,['block call -b '+block+' process']:{foreground:{pid:fg}},
+        ['session inspect '+block+' --json']:inspect}
+      const command = args.slice(3).join(' ')
+      assert.ok(Object.hasOwn(data,command))
+      return {status:0,stdout:malformed ? '{' : JSON.stringify(data[command])}
+    }
+    return localTerminal(run, () => fs.fstatSync(0).rdev, id)
+  }
+  const client = check()
+  assert.equal(client.pid,principal.pid)
+  assert.equal(client.front(),true)
+  assert.equal(check({inspect:{...session,clients:[lost,mac,cli]}}).pid,principal.pid)
+  assert.equal(check({pid:807770}).front(),false)
+  assert.equal(check({front:'-all'}).front(),false)
+  for (const denied of [{ancestor:'/tmp/rex'}, {signature:1}, {id:'--server'}, {id:block+'x'}, {image:'/tmp/Rex'},
+    {malformed:true}, {identity:{...who,pid:4}}, {identity:{...who,endpoint:'tcp://localhost'}},
+    {identity:{...who,tailscale:{state:'running'}}}, {fg:process.pid+1},
+    {inspect:{...session,active_window_id:'b'}}, {inspect:{...session,windows:session.windows.concat(session.windows)}},
+    {inspect:{...session,windows:[{window_id:'a',focused_block_id:'other'}]}}])
+    assert.equal(check(denied),false)
+  for (const clients of [[],[cli],[mac,mac],[lost,cli],[{...mac,connection_state:'detached'}],
+    [mac,{...cli,connection_state:'lost'}],[mac,{...lost,principal:{...principal,transport:'tailscale'}}],
+    [mac,{...lost,principal:{...principal,uid:uid+1}}],[mac,{...lost,info:{kind:'app',platform:'ios'}}],
+    [mac,{...cli,principal:{...principal,transport:'tailscale'}}], [mac,{...cli,info:{kind:'unknown',platform:'macos'}}],
+    [{...mac,principal:{...principal,uid:uid+1}}], [{...mac,principal:{...principal,kind:'other'}}],
+    [{...mac,info:{kind:'app',platform:'ios'}}]])
+    assert.equal(check({inspect:{...session,clients}}),false)
+})
+
+test('Rex seeds only unknown supported focus and drops the stream when the client exits', async t => {
+  let alive = true
+  t.mock.method(process,'kill',(pid, signal) => {
+    assert.deepEqual([pid,signal],[80777,0])
+    if (!alive) throw Error('Client exited')
+    return true
+  })
+  for (const [focus,front,initial,allowed] of [['supported',true,undefined,true],['supported',false,undefined,false],
+    ['untested',true,undefined,false],['supported',true,false,false],['supported',false,true,true]]) {
+    const done = Promise.withResolvers(), handled = []
+    const pipe = Object.assign(new EventEmitter(),{setEncoding() { return this },write(){},destroy(){ this.destroyed=true }})
+    const child = Object.assign(new EventEmitter(),{stdio:[null,null,null,pipe]})
+    let send, report, keyboard
+    alive = true
+    const run = runApplication({kind:'home'}, {
+      resolve:() => ({screen:'home'}),
+      pages:{openMenu:() => ({screen:'home',model:{items:[]},handle:command => { handled.push(command.key.name) }})},
+      openSession({onInput,pane}) {
+        keyboard = () => onInput(key('up'))
+        send = focused => onInput({type:'focus',focused})
+        report = () => pane.report({epoch:1,source:'kitty',focus,state:{columns:80,rows:24}})
+        if (initial !== undefined) send(initial)
+        return {measured:Promise.resolve().then(report),closed:done.promise,force:done.resolve,
+          view:{request:(_,message) => memoryPaint(message)}}
+      },
+      openPad:(receive,options) => openGamepad(receive,{...interactive,...options,
+        local:() => ({pid:80777,front:() => front}),launch:() => child})
+    })
+    try {
+      await nextTurn()
+      pipe.emit('data','ready\n1 1 \n1 2 down\n')
+      await nextTurn()
+      assert.deepEqual(handled,allowed ? ['down'] : [])
+      if (!allowed && initial === undefined) {
+        keyboard()
+        await nextTurn()
+        assert.equal(handled.pop(),'up')
+      }
+      send(false)
+      report()
+      pipe.emit('data','1 3 \n1 4 up\n')
+      await nextTurn()
+      assert.equal(handled.length,Number(allowed))
+      send(true)
+      report()
+      await nextTurn()
+      pipe.emit('data','1 5 \n1 6 down\n')
+      await nextTurn()
+      assert.equal(handled.length,Number(allowed)+1)
+      alive = false
+      pipe.emit('data','1 7 \n1 8 up\n')
+      await nextTurn()
+      assert.equal(pipe.destroyed,true)
+      assert.equal(handled.length,Number(allowed)+1)
+    } finally {
+      done.resolve({clean:true})
+      await run
+    }
+  }
 })
 
 test('one private gamepad stream preserves first holds and releases and drops late events', () => {

@@ -503,11 +503,16 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
   }
 
   owner=await openSession({onInput:input,onRunnerFailure:runnerFailed,output:{measure},pane:{audio:audioProbe,invalidate,report}})
-  const stopGamepad = scripted ? undefined : openPad(gamepad)
+  let stopGamepad
   owner.closed.then(()=>{closing=true;stopGamepad?.();finishWait();question?.answer.resolve(false)})
   try {
     await owner.measured
     if (!closing && pane) {
+      // Rex may omit the first focus report. Never replace a real report.
+      if (!scripted) stopGamepad = openPad(gamepad, {
+        initialFocus: pane.focus==='supported' && focus.status().paneFocus===undefined
+          ? () => terminal({type:'focus',focused:true}) : undefined
+      })
       let result=initial
       if (initial.screen==='ready') {
         // A background launch cannot present or claim the game yet.
