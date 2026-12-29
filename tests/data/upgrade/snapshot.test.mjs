@@ -10,11 +10,12 @@ import {gbBuild} from '../../../src/systems/mgba/compat.mjs'
 import {capture, game} from '../../fixtures/records.mjs'
 import {snapshot, storageFixture} from '../../fixtures/storage.mjs'
 import {libraryEntryV2} from '../../../src/data/library/catalog-records.mjs'
-import {captureManagedProof, managedRomPath} from '../../../src/data/library/managed.mjs'
+import {fingerprintId} from '../../../src/contracts/records.mjs'
+import {hashPrivateFile} from '../../../src/data/files.mjs'
 import {guardedCatalogV2, libraryEntry, peekCatalog, peekCatalogV2, updateCatalog} from '../../../src/data/library/catalog.mjs'
 import {lockGame} from '../../../src/data/lock.mjs'
 import {preferenceFiles, storePreferencesV2} from '../../../src/data/preferences.mjs'
-import {positionReader} from '../../../src/data/storage/read.mjs'
+import {validatePosition} from '../../../src/systems/mgba/state.mjs'
 import {checkpointIndex, initializeIndex, initializeIndexV2, publishIndex, publishIndexV2} from '../../../src/data/storage/index.mjs'
 import {prepareGenerationV2, stageGeneration} from '../../../src/data/storage/generation.mjs'
 import {beginUpgrade, publishConversion} from '../../../src/data/upgrade/convert.mjs'
@@ -163,15 +164,20 @@ async function mixedHome(t) {
     const gb = gbProfile.identify(rom)
     const gbc = gbcProfile.identify(rom)
     const {sessions,guards} = writer.claim({games:[gbc,gb],locks:['settings','catalog']})
-    const managed = managedRomPath(writer.dir,gb)
+    const managed = join(writer.dir,'roms/gb',gb.digest+'.gb')
     fs.mkdirSync(join(writer.dir,'roms/gb'),{mode:0o700})
     fs.writeFileSync(managed,rom,{mode:0o600})
-    const proof = captureManagedProof(writer.dir,gb,managed)
+    const proof = hashPrivateFile(managed,gbProfile.maxBytes)
+    const legacyRom = handheld({model:'cgb',sound:'silent'})
+    const legacy = gbcProfile.identify(legacyRom)
+    const unproven = join(writer.dir,'roms/gbc',legacy.digest+'.gbc')
+    fs.mkdirSync(join(writer.dir,'roms/gbc'),{mode:0o700})
+    fs.writeFileSync(unproven,legacyRom,{mode:0o600})
     const linked = join(f.root,'external.gbc')
     fs.writeFileSync(linked,rom)
     guardedCatalogV2(guards.catalog, catalog => {
       catalog.entries.push(libraryEntryV2(gb,managed,2,{ordinal:1,managedCopy:proof,hidden:true}),
-        libraryEntryV2(gbc,linked,2,{ordinal:2}))
+        libraryEntryV2(gbc,linked,2,{ordinal:2}),libraryEntryV2(legacy,unproven,2,{ordinal:3}))
     })
     storePreferencesV2(preferenceFiles(writer.dir,'config'),{systems:{gb:{volume:37}}})
     const lock = sessions.get('gb/'+gb.digest)
@@ -181,10 +187,16 @@ async function mixedHome(t) {
     state.writeUInt32LE(crc32(rom),4)
     const shot = {...capture(),build:gbBuild,width:160,height:144,clock:'none',cartridge:'none',
       payloads:{state,frame:Buffer.alloc(160*144*4,255)}}
-    const ref = prepareGenerationV2(shot,false,gb,positionReader(gbBuild))(lock)
+    const ref = prepareGenerationV2(shot,false,gb,{
+      destination:fingerprintId(gbBuild),
+      check(_, {manifest,payloads}, destination) {
+        assert.equal(fingerprintId(manifest.build),destination)
+        validatePosition(manifest,payloads)
+      }
+    })(lock)
     publishIndexV2(lock,base,checkpointIndex(base,gbBuild,ref))
     storePreferencesV2(preferenceFiles(lock.dir,'settings'),{smooth:true})
-    return {...f,gb,managed,linked,proof,frame:join(lock.dir,'generations',ref.id,'frame.bin')}
+    return {...f,gb,managed,linked,unproven,proof,frame:join(lock.dir,'generations',ref.id,'frame.bin')}
   } finally { writer.close() }
 }
 
@@ -204,10 +216,11 @@ test('pre-M2 seals a released mixed home without changing its v1 rollback, marke
     assert.equal(verifySnapshot(lease.dir,intent),digest)
     const target = join(lease.dir,intent.seal.final)
     assert.deepEqual(snapshot(target),files)
-    const [owned,link] = peekCatalogV2(target).entries
+    const [owned,link,legacy] = peekCatalogV2(target).entries
     assert.deepEqual(owned.managedCopy,f.proof)
     assert.equal(link.path,f.linked)
-    assert.notEqual(fs.statSync(managedRomPath(target,f.gb)).ino,fs.statSync(f.managed).ino)
+    assert.equal(legacy.managedCopy,null)
+    assert.notEqual(fs.statSync(join(target,'roms/gb',f.gb.digest+'.gb')).ino,fs.statSync(f.managed).ino)
     assert.throws(() => publishConversion(context),/Conversion evidence/)
     assert.throws(() => prepareStorage(lease),/upgrade intent/)
     lease.close()
@@ -216,6 +229,26 @@ test('pre-M2 seals a released mixed home without changing its v1 rollback, marke
     fs.unlinkSync(join(target,'config.last-good.json'))
     assert.throws(() => verifySnapshot(lease.dir,intent),/evidence changed/)
   })
+
+test('pre-M2 can still seal a mixed home after GB and GBC retire', mixedRelease, t => {
+  const {env} = storageFixture(t)
+  // Run the same fixture and assertions with no playable handheld profiles.
+  const hook = `
+    import {registerHooks} from 'node:module'
+    registerHooks({load(url,context,next) {
+      if (!url.endsWith('/src/systems/registry.mjs')) return next(url,context)
+      return {shortCircuit:true,format:'module',source:
+        'export * from "./registry.mjs?actual";' +
+        'import {createRegistry} from "./registry.mjs?actual";' +
+        'export const v2Registry = createRegistry(["gb","gbc"].map(system => ({system,label:system,status:"retired"})))'}
+    }})
+  `
+  const child = spawnSync(process.execPath,['--experimental-ffi','--import=data:text/javascript,'+encodeURIComponent(hook),
+    '--test','--test-name-pattern=^pre-M2 seals a released mixed home',import.meta.filename],
+    {env,timeout:15000,encoding:'utf8'})
+  assert.equal(child.status,0,child.stdout+child.stderr)
+  assert.match(child.stdout,/pre-M2 seals a released mixed home/)
+})
 
 test('pre-M2 refuses busy and incomplete stores before publishing any intent',
   mixedRelease, async t => {
@@ -240,6 +273,9 @@ test('pre-M2 refuses busy and incomplete stores before publishing any intent',
       fs.renameSync(file,aside)
       try { refuse(error) } finally { fs.renameSync(aside,file) }
     }
+    const original = fs.readFileSync(f.unproven)
+    fs.writeFileSync(f.unproven,fs.readFileSync(f.linked))
+    try { refuse(/managed game copy/) } finally { fs.writeFileSync(f.unproven,original) }
     fs.renameSync(f.managed,join(f.root,'original'))
     fs.writeFileSync(f.managed,fs.readFileSync(f.linked),{mode:0o600})
     refuse(/managed game copy/)

@@ -1,9 +1,11 @@
 import fs from 'node:fs'
 import {join} from 'node:path'
 import {isDeepStrictEqual} from 'node:util'
+import {gba} from '../../systems/profile.mjs'
+import {gb, gbc} from '../../systems/gb-profile.mjs'
 import {checkPrivateDirectory, hashPrivate, readPrivate} from '../files.mjs'
 import {gameKey, peekCatalog, peekCatalogV2} from '../library/catalog.mjs'
-import {managedRomPath, verifyManagedCopy, verifyManagedOwnership} from '../library/managed.mjs'
+import {verifyManagedOwnership} from '../library/managed.mjs'
 import {inspectIndexes, ownedIndexesV2, verifyReferences} from '../storage/index.mjs'
 import {verifyBarrier} from './legacy.mjs'
 
@@ -162,6 +164,27 @@ export function claimInventory(lease, original) {
   return {...held,entries}
 }
 
+// These are the v0.1.0 file formats, independent of which systems can play.
+const profiles = Object.freeze({gba,gb,gbc})
+const releasedProfiles = Object.freeze({
+  has: system => Object.hasOwn(profiles,system),
+  profile: system => profiles[system]
+})
+
+function validReleasedCopy(dir, row) {
+  if (row.managedCopy) return verifyManagedOwnership(dir,row,{registry:releasedProfiles}).verified
+  // A legacy canonical path establishes content identity only. Never follow
+  // external links or manufacture an ownership proof for a path.
+  if (!row.path?.startsWith(join(dir,'roms')+'/')) return true
+  const {system,digest} = row.game
+  if (!releasedProfiles.has(system)) return false
+  const profile = releasedProfiles.profile(system)
+  const path = join(dir,'roms',system,digest+profile.extension)
+  if (row.path !== path) return true
+  try { return isDeepStrictEqual(profile.identify(readPrivate(path,profile.maxBytes)),row.game) }
+  catch { return false }
+}
+
 // A released home already has permanent guards. Discover stores independently
 // of the catalog so unlisted games and dual-mode cartridges keep their locks.
 export function claimReleased(lease, verify) {
@@ -177,20 +200,17 @@ export function claimReleased(lease, verify) {
       fail('Finish the pending operation before upgrading.')
     if (parts[0] !== 'games' || parts.length > 3) continue
     const [,system,digest] = parts
-    if (!isDir || system && !['gba','gb','gbc'].includes(system) || digest && !/^[a-f0-9]{64}$/.test(digest))
+    if (!isDir || system && !releasedProfiles.has(system) || digest && !/^[a-f0-9]{64}$/.test(digest))
       fail('Unrecognized game folder.')
     if (digest) games.push({system,digest})
   }
   const {sessions,guards} = lease.claim({games,existing:true})
   if (verify(dir) !== true) fail('Invalid storage marker.')
-  const catalog = peekCatalogV2(dir)
+  const catalog = peekCatalogV2(dir,{registry:releasedProfiles})
   const listed = new Set()
   for (const row of catalog.entries) {
     listed.add(gameKey(row.game))
-    if (row.managedCopy ? !verifyManagedOwnership(dir,row).verified :
-        row.path?.startsWith(join(dir,'roms')+'/') && row.path === managedRomPath(dir,row.game) &&
-        !verifyManagedCopy(dir,row.game,row.path))
-      fail('Cannot verify the managed game copy.')
+    if (!validReleasedCopy(dir,row)) fail('Cannot verify the managed game copy.')
   }
   const stores = games.map(game => {
     const key = gameKey(game)
