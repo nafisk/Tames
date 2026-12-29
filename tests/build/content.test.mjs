@@ -265,18 +265,20 @@ test('retired GB artifacts have no place in a native build or release archive', 
       assert.throws(() => inspectFile(scope, file, prefix), /Retired GB/)
 })
 
-test('only the Windows preflight enters the source layout at step 250', () => {
-  const file = 'scripts/windows/preflight.ps1'
-  const bytes = source(file)
-  assert.deepEqual(layoutAt(250).added, [...layoutAt(240).added, file])
-  assert.ok(sourcePath(file))
-  assert.ok(!sourcePath('scripts/windows/other.ps1'))
-  for (const scope of ['source','archive']) {
-    inspectFile(scope, file, bytes)
-    assert.throws(() => inspectFile(scope, 'other/' + file, bytes), /PowerShell/)
-  }
-  assert.throws(() => inspectFile('native', file, bytes), /PowerShell/)
-})
+for (const [name, step, prior] of [['preflight',250,240], ['build',251,250]]) {
+  test('only the Windows ' + name + ' enters the source layout at step ' + step, () => {
+    const file = 'scripts/windows/' + name + '.ps1'
+    const bytes = source(file)
+    assert.deepEqual(layoutAt(step).added, [...layoutAt(prior).added, file])
+    assert.ok(sourcePath(file))
+    assert.ok(!sourcePath('scripts/windows/other.ps1'))
+    for (const scope of ['source','archive']) {
+      inspectFile(scope, file, bytes)
+      assert.throws(() => inspectFile(scope, 'other/' + file, bytes), /PowerShell/)
+    }
+    assert.throws(() => inspectFile('native', file, bytes), /PowerShell/)
+  })
+}
 
 test('the private NES profile first enters the source layout at step 240', () => {
   const file = 'src/systems/nes.mjs'

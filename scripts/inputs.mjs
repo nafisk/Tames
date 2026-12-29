@@ -1,7 +1,10 @@
 import {audioFiles, audioOptions, expectedAudioBuild} from '../src/systems/audio-compat.mjs'
 import {createHash} from 'node:crypto'
-import {lstatSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs'
-import {join} from 'node:path'
+import {lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync} from 'node:fs'
+import {basename, dirname, join} from 'node:path'
+import {checksum} from '../src/contracts/records.mjs'
+import {checkWindowsRegistration, windowsBuild, windowsImages} from '../src/systems/registry.mjs'
+import {layoutAt, recordedStep} from './verify-layout.mjs'
 import {fileURLToPath} from 'node:url'
 import {abi3Inputs, abi4Inputs, bridgeFlags, bridgeFrameworks, candidateBuild, candidateFlags, candidateFrameworks,
   coreSettings, expectedBuild, patchBattery, patchCandidateRestore, patchRestore} from '../src/systems/mgba/compat.mjs'
@@ -129,6 +132,122 @@ export function verifyStagedCandidateInputs(stage) {
   const files = {}
   for (const id of [...Object.keys(abi4Files), 'build-info.h']) files[id] = readSource(join(stage, id))
   checked(files, true)
+}
+
+function writeNew(path, bytes) {
+  mkdirSync(dirname(path), {recursive:true})
+  writeFileSync(path, bytes, {flag:'wx'})
+}
+
+const registryFile = 'src/systems/registry.mjs'
+
+function boundRegistry(pin) {
+  const code = readSource(join(root,registryFile)).toString()
+  const marker = 'const windowsPin = null'
+  if (code.split(marker).length !== 2) throw Error('Expected the unbound source registry.')
+  return code.replace(marker,'const windowsPin = ' + JSON.stringify(pin))
+}
+
+// Compare the complete private tree against what the builder wrote. Neither
+// the registry nor its digest can be included in its own input inventory.
+export function verifyWindowsStage(stage, pin) {
+  const bytes = readSource(join(stage,'registration.json'))
+  if (readSource(join(stage,registryFile)).toString() !== boundRegistry(pin))
+    throw Error('Changed Windows registration.')
+  checkWindowsRegistration(bytes,pin,'win32-x64')
+  const files = Object.create(null)
+  function visit(dir, prefix) {
+    if (!lstatSync(dir).isDirectory()) throw Error('Expected a Windows stage directory.')
+    for (const entry of readdirSync(dir,{withFileTypes:true})) {
+      const name = prefix + entry.name
+      const path = join(dir,entry.name)
+      if (entry.isDirectory()) visit(path,name + '/')
+      else if (!entry.isFile() || lstatSync(path).nlink !== 1) throw Error('Expected a private Windows file.')
+      else if (name !== registryFile && name !== 'registration.json') files[name] = checksum(readSource(path))
+    }
+  }
+  visit(stage,'')
+  if (inputDigest(files) !== JSON.parse(bytes).inventory) throw Error('Changed or incomplete Windows stage.')
+  return pin
+}
+
+// Only fixed output names are eligible. An unlinked plan has no artifact digests.
+// Component recipes opt in after linking, never by discovering a DLL on disk.
+export function registerWindowsStage(stage, {common,plans,files}, linked = []) {
+  const cores = {}
+  const pending = new Set(readdirSync(join(stage,'images')))
+  for (const [system, {source,build}] of Object.entries(plans)) {
+    const images = linked.includes(system) ? {} : null
+    if (images) for (const name of windowsImages[system]) {
+      const path = join(stage,'images',name)
+      if (!pending.delete(name) || lstatSync(path).nlink !== 1) throw Error('Incomplete Windows images.')
+      const bytes = readSource(path)
+      if (!bytes.length) throw Error('Empty Windows image.')
+      images[name] = checksum(bytes)
+      files['images/' + name] = images[name]
+    }
+    cores[system] = {source,build,images}
+  }
+  if (pending.size || linked.some(system => !Object.hasOwn(cores,system))) throw Error('Unexpected Windows images.')
+  const bytes = JSON.stringify({common,cores,inventory:inputDigest(files)})
+  const pin = checksum(bytes)
+  checkWindowsRegistration(bytes,pin,'win32-x64')
+  writeNew(join(stage,'registration.json'),bytes)
+  writeNew(join(stage,registryFile),boundRegistry(pin))
+  return verifyWindowsStage(stage,pin)
+}
+
+// WIN02 emits one JSON line per successful check, common first. Bind the bytes
+// we actually copy to those receipts before any component can use the stage.
+export function stageWindows(stage, {Reports,Core,Recipe,Packages,MgbaTar,FceummTar}, node) {
+  if (!lstatSync(stage).isDirectory() || readdirSync(stage).length) throw Error('Expected an empty Windows stage.')
+  const [common,...sources] = Reports.split(/\r?\n/).map(line => JSON.parse(line))
+  const systems = Core === 'all' ? ['gba','nes'] : Core === 'common' ? [] : [Core]
+  if (common.common !== 'verified' || common.target !== 'win32-x64' || systems.length !== sources.length)
+    throw Error('Incomplete Windows preflight or wrong target.')
+  const plans = {}, files = {}
+  function put(name, bytes) {
+    files[name] = checksum(bytes)
+    writeNew(join(stage,name),bytes)
+  }
+  function copy(name, path, digest) {
+    const bytes = readSource(path)
+    if (checksum(bytes) !== digest) throw Error('Changed Windows input: ' + name)
+    put(name,bytes)
+    return bytes
+  }
+  copy('node.exe',node,common.tools.node.sha256)
+  copy('inputs/recipe.json',Recipe,common.recipe)
+  copy('inputs/opentui.dll',join(root,'node_modules/@opentui/core-win32-x64/opentui.dll'),common.dll)
+  const lock = copy('inputs/package-lock.json',join(root,'package-lock.json'),common.lock)
+  for (const [key, pkg] of Object.entries(JSON.parse(lock).packages)) {
+    if (!key || (pkg.os && !pkg.os.includes('win32')) || (pkg.cpu && !pkg.cpu.includes('x64'))) continue
+    const file = basename(pkg.resolved)
+    const bytes = readSource(join(Packages,file))
+    if ('sha512-' + createHash('sha512').update(bytes).digest('base64') !== pkg.integrity)
+      throw Error('Changed Windows package: ' + key)
+    put('inputs/packages/' + file,bytes)
+  }
+  for (const [index,system] of systems.entries()) {
+    const source = sources[index]
+    const build = windowsBuild(common,system,source)
+    plans[system] = {source,build}
+    const dir = 'inputs/' + system + '/'
+    copy(dir + 'source.tar',system === 'gba' ? MgbaTar : FceummTar,source.sha256)
+    if (system === 'gba') {
+      copy(dir + 'bridge-v4.c',join(root,abi4Files['bridge-v4.c']),source.bridge)
+      copy(dir + 'frame.h',join(root,abi4Files['frame.h']),source.frame)
+      put(dir + 'build-info.h',buildInfoHeader(build))
+    } else copy(dir + 'host.c',join(root,'native/libretro/host.c'),source.host)
+  }
+  const {retained,added} = layoutAt(recordedStep)
+  for (const file of [...retained,...added]) {
+    if (file === 'terminal.mjs' || (file.startsWith('src/') && file !== registryFile))
+      put(file,readSource(join(root,file)))
+  }
+  mkdirSync(join(stage,'images'))
+  // Later component recipes consume the staged inputs and pre-link plans here.
+  return registerWindowsStage(stage,{common,plans,files})
 }
 
 export function verifyInputs(root) {
