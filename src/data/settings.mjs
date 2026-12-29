@@ -1,4 +1,6 @@
 import {gba} from '../systems/profile.mjs'
+import {gb, gbc} from '../systems/gb-profile.mjs'
+import {v2Registry} from '../systems/registry.mjs'
 import {themes} from '../contracts/themes.mjs'
 import {bindingKey, invalidSetting as invalid} from '../contracts/bindings.mjs'
 export {bindingKey, menuKeys, fixedExitKeys} from '../contracts/bindings.mjs'
@@ -112,16 +114,14 @@ export function resolveSettings(layers = {}, capabilities = {}, profile = gba) {
   return {requested, actual, source, reasons}
 }
 
-// These are control layouts only. Validating an inactive block cannot
-// enable a console, select an adapter or add a system to the registry.
-const handhelds = ['gba', 'gb', 'gbc']
-const eightButtons = gba.buttons.filter(action => action !== 'l' && action !== 'r')
-const eight = {buttons: eightButtons,
-  bindings: Object.fromEntries(eightButtons.map(action => [action, gba.bindings[action]]))}
-
-function controlLayout(system) {
-  if (!handhelds.includes(system)) invalid('systems.' + system, 'user')
-  return system === 'gba' ? gba : eight
+// Keep the released layouts readable even on hosts that never registered
+// those cores. Only the local registry can grant access to a writer.
+function controlLayouts(registry) {
+  const layouts = new Map([[gb.id, gb], [gbc.id, gbc]])
+  for (const {system, profile, status} of registry.descriptors) {
+    if (profile && status !== 'planned') layouts.set(system, profile)
+  }
+  return layouts
 }
 
 const globalDefaults = Object.freeze({menuAudio: true, menuMusic: true, reducedMotion: false, theme: 'amber'})
@@ -147,15 +147,17 @@ function userParts(user) {
 // In config the top level is shared. A console may replace a host key and
 // a button together, so check collisions only after merging that user map.
 // Only the selected system receives the game, flags and temporary layers.
-export function resolveSettingsV2(layers = {}, capabilities = {}, system = 'gba') {
-  controlLayout(system)
+export function resolveSettingsV2(layers = {}, capabilities = {}, system = 'gba', registry = v2Registry) {
+  const layouts = controlLayouts(registry)
+  if (!layouts.has(system)) invalid('systems.' + system, 'user')
   const user = Object.hasOwn(layers, 'user') ? layers.user : {}
   const {shared, systems, globals} = userParts(user)
   const inactiveErrors = []
   let report
-  for (const id of new Set([...handhelds, ...Object.keys(systems)])) {
+  for (const id of new Set([...layouts.keys(), ...Object.keys(systems)])) {
     try {
-      const profile = controlLayout(id)
+      const profile = layouts.get(id)
+      if (!profile) invalid('systems.' + id, 'user')
       const block = Object.hasOwn(systems, id) ? validateSettings(systems[id], profile, 'user') : {}
       const merged = {...shared, ...block, bindings: {...shared.bindings, ...block.bindings}}
       // Attribute a collision with a shared shortcut to the console override.
@@ -199,7 +201,7 @@ export function convertUserSettingsV1(values) {
   }
   // Moving one host back to GBA restores its default elsewhere. Follow
   // that dependency too, without stranding unrelated shortcuts on GBA.
-  const occupied = new Set(Object.values(eight.bindings))
+  const occupied = new Set(Object.values(gb.bindings))
   // An eight-button map has no shoulders. Preserve an entire swap cycle
   // through one of them, but let an independent host assignment travel.
   const moves = new Map(Object.entries(bindings).map(([action, key]) =>
@@ -236,19 +238,20 @@ export function decodeSettingsV2(bytes, scope, backup = false) {
 }
 
 // Return just the changed file's sparse overrides. User controls target
-// the selected console. A shared change must work on every handheld.
+// the selected console. A shared change must work on every layout.
 // An undefined value resets one field. Validate a swap only as a unit.
-export function editSettingsV2(layers, {system = 'gba', scope, changes}) {
+export function editSettingsV2(layers, {system = 'gba', scope, changes, registry = v2Registry}) {
   if (!['user', 'game', 'shared'].includes(scope) || !plain(changes)) invalid('settings', scope)
   // An invalid active file belongs in recovery, even if the edit would
   // happen to hide the damage. Inactive diagnostics do not block local edits.
-  resolveSettingsV2(layers, {}, system)
-  const profile = controlLayout(system)
+  resolveSettingsV2(layers, {}, system, registry)
+  const layouts = controlLayouts(registry)
+  const profile = layouts.get(system)
   const file = scope === 'game' ? 'game' : 'user'
   const {user = {}} = layers
   const {shared} = userParts(user)
   const next = structuredClone(layers[file] ?? {})
-  const inherited = scope === 'game' ? resolveSettingsV2({user}, {}, system).requested :
+  const inherited = scope === 'game' ? resolveSettingsV2({user}, {}, system, registry).requested :
     {...defaults, ...globalDefaults, bindings: {...hostKeys, ...profile.bindings,
       ...(scope === 'user' ? shared.bindings : {})}}
   function put(target, field, value, base) {
@@ -281,13 +284,29 @@ export function editSettingsV2(layers, {system = 'gba', scope, changes}) {
       put(next, field, value, inherited[field])
     }
   }
-  const {inactiveErrors} = resolveSettingsV2({...layers, [file]: next}, {}, system)
+  const {inactiveErrors} = resolveSettingsV2({...layers, [file]: next}, {}, system, registry)
   if (scope === 'shared' && inactiveErrors.length) {
     const {system: id, field} = inactiveErrors[0]
     const path = 'systems.' + id
     const block = next.systems?.[id]
-    if (!handhelds.includes(id) || (block !== undefined && !plain(block))) invalid(path, 'user')
+    if (!layouts.has(id) || (block !== undefined && !plain(block))) invalid(path, 'user')
     invalid(path + '.' + field, 'user')
+  }
+  return next
+}
+
+// Recovery clears the selected controls and ordinary user preferences.
+// Keep other maps with their inherited shortcuts and the global menu choices.
+export function resetUserSettingsV2(user, system) {
+  const next = {}
+  for (const field of Object.keys(globalDefaults)) {
+    if (Object.hasOwn(user, field)) next[field] = user[field]
+  }
+  const systems = {...user.systems}
+  delete systems[system]
+  if (Object.keys(systems).length) {
+    next.systems = systems
+    if (user.bindings) next.bindings = user.bindings
   }
   return next
 }

@@ -13,9 +13,11 @@ import {inspectCandidateConfig} from '../../src/app/inspection.mjs'
 import {gameKey} from '../../src/data/library/catalog.mjs'
 import {checkExclusion, lockGuard, lockSettings} from '../../src/data/lock.mjs'
 import {decodePreferenceRecord} from '../../src/data/preferences.mjs'
-import {openSettings, resolveSettings} from '../../src/data/settings.mjs'
+import {editSettingsV2, openSettings, resolveSettings, resolveSettingsV2} from '../../src/data/settings.mjs'
 import {openSettingsV2} from '../../src/data/settings-writer.mjs'
 import {openWriter, verifyFormat} from '../../src/data/upgrade/replay.mjs'
+import {registry} from '../../src/systems/registry.mjs'
+import {testRegistry} from '../fixtures/console.mjs'
 import {game} from '../fixtures/records.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
 
@@ -163,6 +165,97 @@ async function prepared(t) {
   t.after(() => owner.close())
   return {root, owner}
 }
+
+test('registered controls inherit shortcuts and reject shared conflicts even without a local core', async t => {
+  const {root, snapshot} = settingsHome(t)
+  const system = 'simulated'
+  const user = {bindings:{mute:'v'}, systems:{simulated:{bindings:{jump:'q'}}, gb:{bindings:{a:'j'}}}}
+  const layers = {user, game:{bindings:{jump:'w'}}, temporary:{bindings:{jump:'e'}}}
+  const view = resolveSettingsV2(layers, {}, system, testRegistry)
+  assert.deepEqual(view.inactiveErrors, [])
+  assert.equal(view.actual.bindings.jump, 'e')
+  assert.equal(view.actual.bindings.duck, 'k')
+  assert.equal(view.actual.bindings.a, undefined)
+  assert.equal(view.actual.bindings.mute, 'v')
+  assert.equal(view.source.bindings.jump, 'temporary')
+  for (const [key, field] of [['j','systems.gb.bindings.a'], ['k','systems.simulated.bindings.mute']]) {
+    assert.throws(() => editSettingsV2({user}, {registry:testRegistry, scope:'shared',
+      changes:{bindings:{mute:key}}}), {code:'ESETTING', field})
+  }
+  external(root, user)
+  const before = snapshot()
+  const retired = openSettingsV2({root, system:'gb', registry:testRegistry, prepare:openWriter})
+  try {
+    assert.equal(retired.review().actual.bindings.a, 'j')
+    await assert.rejects(retired.command(edit('bindings.a','w')), {code:'EUNSUPPORTED'})
+    assert.deepEqual(snapshot(), before)
+  } finally { await retired.close() }
+})
+
+test('a recovery reset cannot give a registered button the key used by a game override', async t => {
+  const {root, snapshot} = settingsHome(t)
+  const lease = await openWriter(root)
+  t.after(() => lease.close())
+  const identity = {...game, system:'simulated'}
+  const lock = lease.claim({games:[identity]}).sessions.get(gameKey(identity))
+  const owner = openSettingsV2({root, lease, lock, registry:testRegistry})
+  t.after(() => owner.close())
+  await owner.command(edit('bindings.jump','q'))
+  await owner.command({...edit('bindings.duck','j'), scope:'game'})
+  assertPair(lock.dir,'settings',{bindings:{duck:'j'}})
+  fs.writeFileSync(join(root,'config.json'), 'broken')
+  const review = await owner.command({op:'reload'})
+  const before = snapshot()
+  await assert.rejects(owner.command({op:'reset', scope:'user', confirmed:true, stamp:review.choices.user.stamp}),
+    {code:'ESETTING', scope:'game', field:'bindings.duck'})
+  assert.deepEqual(snapshot(), before)
+})
+
+test('v3 seals both released files before remapping GBA and preserves other scopes through recovery', async t => {
+  const {root, owner} = await prepared(t)
+  const retained = {menuAudio:false, menuMusic:false, theme:'pocket', reducedMotion:true,
+    bindings:{mute:'k'}, systems:{gb:{bindings:{a:'m'}}, gbc:{bindings:{a:'j'}}}}
+  external(root, retained)
+  try { await owner.command(edit('volume', 35)) }
+  finally { await owner.close() }
+  const user = {...retained, volume:40}
+  external(root, user)
+  const pair = dir => ['config.json','config.last-good.json'].map(name => fs.readFileSync(join(dir,name)))
+  const original = pair(root)
+  const options = {root, registry, prepare:dir => openWriter(dir,{version:3})}
+  const writer = openSettingsV2(options)
+  try {
+    await assert.rejects(writer.command(edit('bindings.a','K')), {code:'ESETTING'})
+    assert.equal(verifyFormat(root), true)
+    assert.deepEqual(pair(root), original)
+    const saved = await writer.command(edit('bindings.a','Q'))
+    assert.equal(saved.source.bindings.a, 'user.systems.gba')
+    assert.equal(verifyFormat(root,3), true)
+    assertPair(root,'config',{...user, systems:{...retained.systems, gba:{bindings:{a:'q'}}}})
+    const before = pair(root)
+    await assert.rejects(writer.command(edit('bindings.a','x')), {code:'ESETTING'})
+    assert.deepEqual(pair(root), before)
+    await writer.command(edit('bindings.a',undefined))
+  } finally { await writer.close() }
+
+  const reopened = openSettingsV2(options)
+  try {
+    assert.equal(reopened.review().actual.bindings.a, 'z')
+    assertPair(root,'config',user)
+    await reopened.command(edit('bindings.a','q'))
+    fs.writeFileSync(join(root,'config.json'), 'broken')
+    const report = await reopened.command({op:'reload'})
+    assert.equal(report.actual.bindings.a, 'q')
+    assert.deepEqual(report.lastGood, ['user'])
+    await reopened.command({op:'choose',value:'defaults'})
+    const reset = await reopened.command({op:'reset', scope:'user', confirmed:true, stamp:report.choices.user.stamp})
+    assert.equal(reset.needsChoice, false)
+    assert.deepEqual(reset.inactiveErrors, [])
+    assertPair(root,'config',retained)
+  } finally { await reopened.close() }
+  const {operation} = JSON.parse(fs.readFileSync(join(root,'format.json')))
+  assert.deepEqual(pair(join(root,'rollback','pre-m2-'+operation)), original)
+})
 
 test('watch parent through replacement, ignore own pair, merge unrelated fields and reread on focus', async t => {
   const {root, owner} = await prepared(t)
@@ -508,6 +601,8 @@ test('Screen size suggests Integer only when it works in the current pane', asyn
   await key(page,'left')
   assert.match(page.model.description,/Active: Fit .*whole-pixel grid/)
   assert.doesNotMatch(page.model.description,/crisp/)
+  await page.drain()
+  assertPair(root,'config',{layout:'integer'})
 })
 
 test('Settings shows active fallback beside the saved choice and clears it when graphics return', async t => {
