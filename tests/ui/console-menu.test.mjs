@@ -1,4 +1,3 @@
-import {openRunner} from '../fixtures/legacy-runner.mjs'
 import {memoryPaint} from '../fixtures/presentation.mjs'
 import {test} from 'node:test'
 import {candidatePages, launchPagesV2, libraryActions, libraryPages} from '../../src/app/library.mjs'
@@ -25,12 +24,12 @@ import {checkpointIndex, initializeIndex, publishIndex} from '../../src/data/sto
 import {consoleDrawings} from '../../src/ui/console-art.mjs'
 import {emptyCatalogV2, libraryEntryV2} from '../../src/data/library/catalog-records.mjs'
 import {simulated,testRegistry} from '../fixtures/console.mjs'
-import {gameKey, libraryEntry, peekCatalog, updateCatalog} from '../../src/data/library/catalog.mjs'
+import {gameKey, libraryEntry, peekCatalog, peekCatalogV2, updateCatalog} from '../../src/data/library/catalog.mjs'
 import {isManagedCopy, managedRomPath, removeManagedRom, verifyManagedCopy} from '../../src/data/library/managed.mjs'
 import {removeGame} from '../../src/data/library/activity.mjs'
 import {pastedPath} from '../../src/data/library/import.mjs'
 import {previewAdd} from '../../src/data/preview.mjs'
-import {resolveLaunch} from '../../src/app/launch.mjs'
+import {resolveLaunchV2} from '../../src/app/launch.mjs'
 import {openVerified} from '../../src/app/controller.mjs'
 import {parseCommand} from '../../src/app/cli.mjs'
 import {navigation} from '../../src/app/routes.mjs'
@@ -750,20 +749,20 @@ test('Per-game sessions stay independent and Save & return home vs Save & detach
     assert.equal(type, 'frame')
     return memoryPaint(req)
   }}
-  const opts = {openRunner,root: f.dir, pane: {epoch: 1}, view, audioSink: 'silent', scripted: true}
+  const opts = {resolve: resolveLaunchV2, root: f.dir, pane: {epoch: 1}, view, audioSink: 'silent', scripted: true}
 
   // Save and return home before the game owner releases its lock.
   const firstRun = await openVerified({kind: 'play', id: 'gba:' + first.digest, flags: {}}, opts)
   assert.equal(firstRun.screen, 'game')
   const firstStep = await firstRun.runner.request('advance', {}, 120)
-  const firstOrder = peekCatalog(f.dir).target.order
+  const firstOrder = peekCatalogV2(f.dir).target.order
   assert.equal((await firstRun.runner.close({destination:'home'})).code, 0)
-  assert.equal(peekCatalog(f.dir).cleared, firstOrder)
-  assert.equal(peekCatalog(f.dir).target, null)
+  assert.equal(peekCatalogV2(f.dir).cleared, firstOrder)
+  assert.equal(peekCatalogV2(f.dir).target, null)
 
   // Explicit resume can still find the first game after returning Home.
-  assert.equal((await resolveLaunch(parseCommand([]), {root: f.dir})).screen, 'home')
-  const explicitResume = await resolveLaunch(parseCommand(['--resume']), {root: f.dir})
+  assert.equal((await resolveLaunchV2(parseCommand([]), {root: f.dir})).screen, 'home')
+  const explicitResume = await resolveLaunchV2(parseCommand(['--resume']), {root: f.dir})
   assert.equal(explicitResume.screen, 'ready')
   assert.equal(explicitResume.entry.game.digest, first.digest)
 
@@ -771,10 +770,10 @@ test('Per-game sessions stay independent and Save & return home vs Save & detach
   const secondRun = await openVerified({kind: 'play', id: 'gba:' + second.digest, flags: {}}, opts)
   assert.equal(secondRun.screen, 'game')
   const secondStep = await secondRun.runner.request('advance', {}, 240)
-  const order = peekCatalog(f.dir).nextOrder
+  const order = peekCatalogV2(f.dir).nextOrder
   assert.equal((await secondRun.runner.close()).code, 0)
-  assert.equal(peekCatalog(f.dir).nextOrder,order)
-  assert.equal(peekCatalog(f.dir).target.key, gameKey(second))
+  assert.equal(peekCatalogV2(f.dir).nextOrder,order)
+  assert.equal(peekCatalogV2(f.dir).target.key, gameKey(second))
 
   // Auto-launch reattaches to the second game at its exact frame.
   const reattached = await openVerified(parseCommand([]), opts)
@@ -784,7 +783,7 @@ test('Per-game sessions stay independent and Save & return home vs Save & detach
   assert.equal((await reattached.runner.close()).code, 0)
 
   // The first game still has its own checkpoint.
-  const reopened = await openVerified({kind: 'play', id: 'gba:' + first.digest, flags: {}}, opts)
+  const reopened = await openVerified(parseCommand(['resume', 'gba:' + first.digest]), opts)
   assert.equal(reopened.screen, 'game')
   assert.equal(reopened.first.status.frameNumber, firstStep.status.frameNumber)
   assert.equal((await reopened.runner.close()).code, 0)
