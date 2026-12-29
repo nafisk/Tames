@@ -11,7 +11,7 @@ export function renderFooter(put, width, x, y, usable, model, overrideFooter, ce
     const {full, short} = shortcuts
     exit = short.find(pair => pair.key === exitKey) ?? full.find(pair => pair.key === exitKey)
     const primary = full.find(pair => pair.key === (model.xbox ? 'A' : 'Enter'))
-    // The live deck layout knows which direction its cards move.
+    // The picker switches to horizontal navigation when its cards fit side by side.
     const wide = overrideFooter?.[0]?.key === '← →'
     const pairs = wide ? full.map(pair => pair.key === '↑ ↓' ? {...pair, key:'← →'} : pair) : full
     specs = [pairs, model.libraryPreview && !model.xbox && pairs.map(pair => pair.name === 'add' ? {...pair,label:'Add'} : pair),
