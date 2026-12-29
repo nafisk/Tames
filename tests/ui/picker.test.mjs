@@ -304,6 +304,7 @@ test('Add starts with just a path, keeps invalid input editable and reviews one 
   const f = folder(t)
   const file = f.write('Game One.gba')
   f.write('Bad.gba',Buffer.from('bad'))
+  f.write("Pat's Game.gba")
   const page = candidatePages({settingsMenu:assert.fail}).addGameScreen(f.options)
   t.after(page.close)
   assert.equal(page.owner,'field')
@@ -316,6 +317,7 @@ test('Add starts with just a path, keeps invalid input editable and reviews one 
   }
   assert.equal(paint(page,13,6).accepts,false)
   for (const [input,problem] of [['"unfinished',/quotes/],['https://example.invalid',/local file/],
+    ['"Game One.gba" "Bad.gba" ',/one file path/],
     [f.cwd,/one regular game file/],['cd .',/File not found/],['Missing.gba',/File not found/],
     ['Bad.gba',/valid header/]]) {
     paste(page,input)
@@ -325,11 +327,15 @@ test('Add starts with just a path, keeps invalid input editable and reviews one 
     assert.equal(page.model.editable,true)
     assert.deepEqual(page.model.items,[])
   }
+  paste(page,"'Pat'\\''s Game.gba' \r")
+  const quoted = await hit(page,'return')
+  assert.equal(quoted.model.title,"Pat's Game.gba")
+  esc(quoted)
   paste(page,file)
   paste(page,'Game One.gba\nBad.gba')
   assert.equal(page.value,'')
   assert.equal(hit(page,'return').kind,'paint')
-  for (const input of ['"'+file+'"', 'Game\\ One.gba ',pathToFileURL(file).href]) {
+  for (const input of ['"'+file+'"', 'Game\\ One.gba ',pathToFileURL(file).href+' ']) {
     paste(page,input+'\r\n')
     assert.equal(page.handle({type:'ui',key:{name:'return'},repeated:true}),undefined)
     const checking = hit(page,'return')

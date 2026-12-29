@@ -151,7 +151,7 @@ test('Home enlarges the glyphs, focus and shortcuts together while keeping the k
     const pane = {columns,rows,protocol:'kitty'}
     hit(menu, 'home')
     for (const focus of ['Select console','Repair library','Settings','Quit']) {
-      const page = layout(menu.model, pane)
+      const page = layout({...menu.model, menuSize:'auto'}, pane)
       assertFitsPane(page, columns, rows)
       assert.ok(page.plain[page.selectedRow].includes('▸ ' + focus))
       assert.equal(page.lettering.length, 5)
@@ -163,7 +163,7 @@ test('Home enlarges the glyphs, focus and shortcuts together while keeping the k
         const size = {width:box.width * 8, height:box.height * cellH}
         const {pixels, width} = homeLine(page.lines[box.row], size, box.footer)
         if (box.footer) {
-          const model = menu.model
+          const model = {...menu.model, menuSize:'auto'}
           xboxMenu(menu, model)
           const xbox = layout(model, pane)
           assert.match(xbox.plain[box.row], /↑ ↓ Move .*B Highlight Quit/)
@@ -323,7 +323,17 @@ for (const protocol of ['kitty', 'sixel']) {
       assert.equal(art.failed, false)
 
       const deck = makeCatalogDeck(protocol)
-      for (const [theme, menuSize] of [['riptide', 'auto'], ['sakura', 'compact']]) {
+      let background
+      Object.defineProperty(renderer, 'paletteDetectionStatus', {get: () => background ? 'cached' : 'idle'})
+      renderer.getPalette = async () => ({defaultBackground:background})
+      for (const [theme, menuSize, terminal, corner] of [
+        ['riptide', 'auto', undefined, [0,28,52,255]],
+        ['riptide', 'auto', '#001c34', [0,0,0,0]],
+        ['riptide', 'auto', '#1a1a1a', [0,28,52,255]],
+        ['sakura', 'auto', '#1a1a1a', [255,241,246,255]],
+        ['sakura', 'compact', '#fff1f6', [0,0,0,0]]
+      ]) {
+        background = terminal
         if (menuSize === 'compact') {
           hit(deck, 'right')
           hit(deck, 'right')
@@ -342,8 +352,8 @@ for (const protocol of ['kitty', 'sixel']) {
           }
           const {data, width, height} = surface.image.raw()
           const center = Math.floor(height / 2) * width + Math.floor(width / 2)
-          assert.equal(data[3], 0)
-          assert.equal(data.at(-1), 0)
+          assert.deepEqual([...data.subarray(0, 4)], corner)
+          assert.deepEqual([...data.subarray(-4)], corner)
           assert.equal(data[center * 4 + 3], 255)
         }
         assert.equal(art.failed, false)
@@ -423,7 +433,7 @@ test('the same zoom reaches menus, paths, previews and Pause without hiding acti
   ]
   for (const model of models) {
     for (const [columns,rows,scale] of [[160,44,2],[209,56,2],[320,90,4]]) {
-      const page = menuPage(model,{columns,rows,protocol:'kitty'})
+      const page = menuPage({...model, menuSize:'auto'},{columns,rows,protocol:'kitty'})
       assert.ok(page.accepts && page.labels.length,model.title)
       for (const label of page.labels) {
         const {left,top,width,height,runs} = label
@@ -569,7 +579,13 @@ test('global Menu size scales Compact, Standard and Large across screens, resize
     }
   }
 
-  // Standard caps enlargement even on 320x90 / 425x110.
+  // Absent menuSize defaults to Standard and caps enlargement on 320x90 / 425x110; explicit Auto still scales up.
+  const defaultPause = menuPage(pause.model, {columns:320, rows:90, protocol:'kitty'})
+  assert.equal(defaultPause.menuSize, 'standard')
+  assert.equal(defaultPause.menuScale, 2)
+  assert.equal(menuPage(home.model, {columns:425, rows:110, protocol:'kitty'}).art.banner.height, 14)
+  assert.equal(menuPage({...pause.model, menuSize:'auto'}, {columns:320, rows:90, protocol:'kitty'}).menuScale, 4)
+  assert.equal(menuPage({...home.model, menuSize:'auto'}, {columns:425, rows:110, protocol:'kitty'}).art.banner.height, 21)
   assert.equal(menuPage({...pause.model, menuSize:'standard'}, {columns:320, rows:90, protocol:'kitty'}).menuScale, 2)
   assert.equal(menuPage({...pause.model, menuSize:'large'}, {columns:320, rows:90, protocol:'kitty'}).menuScale, 4)
   assert.equal(menuPage({...home.model, menuSize:'standard'}, {columns:425, rows:110, protocol:'kitty'}).art.banner.height, 14)

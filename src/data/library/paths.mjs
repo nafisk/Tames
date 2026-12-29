@@ -80,8 +80,15 @@ function localPath(name, directory, home) {
 // Add accepts a literal filename only. Inspection checks the final component
 // without following links or turning a directory into a listing.
 export function parseFilePath(input, directory, home) {
-  const name = safeText(input) && decode(trimPrompt(input))
-  if (!name) return {kind:'error',message:'Enter one file path with matching quotes.'}
+  const invalid = {kind:'error',message:'Enter one file path with matching quotes.'}
+  if (!safeText(input)) return invalid
+  let text = trimPrompt(input)
+  // A shell-quoted drop can close a single quote, escape an apostrophe
+  // and reopen the quote. Decode only this literal form, never a command.
+  if (text.startsWith("'")) text = text.replaceAll("'\\''","\\'")
+  if (/^(['"]).*\1 +['"]/.test(text)) return invalid
+  const name = decode(text)
+  if (!name) return invalid
   return localPath(name, directory, home)
 }
 
