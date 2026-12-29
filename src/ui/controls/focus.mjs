@@ -172,7 +172,8 @@ export function inputFocus(router = {}) {
       return [edge('menu', true)]
     }
     const supported = router.profile?.buttons ?? defaultButtons
-    const actions = names => names.map(name => padBindings[name]).filter(action => supported.includes(action))
+    const actions = names => names.map(name => padBindings[name]).filter(action =>
+      action === 'fastForward' ? router.profile?.speeds?.includes(4) : supported.includes(action))
     const down = actions(pressed)
     if (wake) {
       if (!down.length) return []

@@ -5,7 +5,7 @@ import {openSync, writeSync, closeSync, constants, fstatSync, lstatSync, statSyn
 import {isatty} from 'node:tty'
 import {claimKeyboard} from './controller.mjs'
 
-export const gamepadImage = '0b9b2e115322874593c96c3c5dc19876857e1df9f475a3d5c307a033dd56dd8a'
+export const gamepadImage = '5ddc089c0a3adf0fbdacd134b2164d822084575b2663f8300b1904db048761d9'
 
 // ps provides the controlling TTY and parent, but comm can be a login
 // shell name or a forged argv[0]. Query the running image by PID instead.
@@ -44,7 +44,7 @@ function spawnGamepad() {
 }
 
 const buttons = new Set(['up','down','left','right','south','east','west','north',
-  'leftShoulder','rightShoulder','menu','options','leftStick'])
+  'leftShoulder','rightShoulder','menu','options','leftStick','rightTrigger'])
 
 export function openGamepad(snapshot, {platform = process.platform, env = process.env,
   input = process.stdin, output = process.stdout, local = localTerminal, launch = spawnGamepad} = {}) {

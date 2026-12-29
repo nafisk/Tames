@@ -29,15 +29,28 @@ func connect(_ controller: GCController) {
     device += 1
     let id = device
     let buttons = [
-        ("up", pad.dpad.up), ("down", pad.dpad.down), ("left", pad.dpad.left), ("right", pad.dpad.right),
         ("south", pad.buttonA), ("east", pad.buttonB), ("west", pad.buttonX), ("north", pad.buttonY),
         ("leftShoulder", pad.leftShoulder), ("rightShoulder", pad.rightShoulder),
         ("menu", pad.buttonMenu), ("options", options), ("leftStick", click)
     ]
+    // Track analog holds separately so the D-pad cannot latch a drifting stick.
+    var analog = Set<String>()
+    func pressed(_ name: String, _ value: Float) -> Bool {
+        let down = analog.contains(name) ? value > 0.35 : value >= 0.55
+        if down { analog.insert(name) } else { analog.remove(name) }
+        return down
+    }
     var previous: [String]?
     func sample() {
         guard active === controller, device == id else { return }
-        let held = buttons.compactMap { $0.1.isPressed ? $0.0 : nil }
+        let x = pad.leftThumbstick.xAxis.value, y = pad.leftThumbstick.yAxis.value
+        var held = [String]()
+        if pressed("up", y) || pad.dpad.up.isPressed { held.append("up") }
+        if pressed("down", -y) || pad.dpad.down.isPressed { held.append("down") }
+        if pressed("left", -x) || pad.dpad.left.isPressed { held.append("left") }
+        if pressed("right", x) || pad.dpad.right.isPressed { held.append("right") }
+        held += buttons.compactMap { $0.1.isPressed ? $0.0 : nil }
+        if pressed("rightTrigger", pad.rightTrigger.value) { held.append("rightTrigger") }
         if previous != held {
             previous = held
             report(held)

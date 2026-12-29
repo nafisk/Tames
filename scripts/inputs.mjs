@@ -78,7 +78,7 @@ export function gamepadInput(stage) {
 
 export function checkGamepadInput(bytes) {
   if (inputDigest({'main.swift':bytes, 'gamepad.options':JSON.stringify(gamepadFlags)}) !==
-      'badd70460236b1c29ae36fb6fd60c9f9ebcb26b9c3fe4cc0538b008f2f95ce2b')
+      'fa4da5ebf0547e2a66b2166cdeef4b365d5cf1f1d8088dac52c4fc2a775ddc90')
     throw Error('Unexpected gamepad source or flags.')
   return bytes
 }

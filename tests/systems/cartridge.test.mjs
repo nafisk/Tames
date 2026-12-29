@@ -32,7 +32,7 @@ test('NES requires the private registration and pins the pair, controls and exac
   assert.deepEqual(libretro.options, {fceumm_region:'NTSC'})
   assert.deepEqual(profile.bindings, {up:'up', down:'down', left:'left', right:'right',
     a:'z', b:'x', start:'return', select:'backspace'})
-  assert.deepEqual(profile.speeds, [1])
+  assert.deepEqual(profile.speeds, [1, 4])
   assert.deepEqual(profile.modes, [{width:256, height:240, aspect:128 / 105,
     fps:1008307711 / 16777215, sampleRate:48000, channels:2}])
   const save = trial.saveProfile('nes', defaultBuild)

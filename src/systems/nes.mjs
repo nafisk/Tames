@@ -19,7 +19,7 @@ const mode = {width:256, height:240, aspect:128 / 105, fps:1008307711 / 16777215
 const chrRomState = 25272, chrRamState = 33472
 
 export const nes = systemProfile({
-  id:'nes', name:'Nintendo Entertainment System', extension:'.nes', firmware:'none', bindings,
+  id:'nes', name:'Nintendo Entertainment System', extension:'.nes', firmware:'none', bindings, speeds:[1, 4],
   ...mode, modes:[mode], minBytes:16 + 16384, maxBytes:16 + 32768 + 8192,
   probe: (path, options) => readCartridge(path, nes, '16400 through 40976 bytes', options),
   validate(rom) {
