@@ -6,6 +6,26 @@ import {palette as defaultPalette} from '../../ui/layouts/layout.mjs'
 import {rasterPlan} from '../raster.mjs'
 import {imageBudget, imageBytes} from '../video.mjs'
 
+// On macOS Ghostty interprets Kitty pixels as Display P3 and cell colors as
+// sRGB. Convert only the menu canvas, once per paint, in linear light.
+// Both spaces use the sRGB transfer curve and D65 white point.
+function imagePalette(theme, capabilities) {
+  if (process.platform !== 'darwin' || capabilities?.multiplexer !== 'none' ||
+      capabilities.terminal?.name?.toLowerCase() !== 'ghostty') return theme
+  const [r,g,b] = Array.from(Buffer.from(theme.base.slice(1), 'hex'), byte => {
+    const c = byte / 255
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+  })
+  const p3 = [
+    0.822462 * r + 0.177538 * g,
+    0.033194 * r + 0.966806 * g,
+    0.017083 * r + 0.072397 * g + 0.910520 * b
+  ]
+  const base = '#' + Buffer.from(p3.map(c => Math.round(255 *
+    (c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055)))).toString('hex')
+  return {...theme, base, inputBg:base}
+}
+
 // Preserve the bitmap's physical aspect, including at fractional zoom.
 // Supports optional horizontal/vertical alignment so brand lockups stay flush.
 export function imageBox(image,area,pane,limit = Infinity) {
@@ -123,7 +143,7 @@ export function illustrations(renderer) {
     if (current.some(({surface}) => surface instanceof FrameBufferRenderable)) clear()
   }
   async function place(page, pane, frame) {
-    const palette = page.palette ?? defaultPalette
+    const theme = page.palette ?? defaultPalette
     const art = Object.entries(page.art ?? {})
     const blocks = pane.protocol === 'blocks'
     if (blocks && page.labels) return false
@@ -137,6 +157,7 @@ export function illustrations(renderer) {
       ? await renderer.getPalette({size:1}).catch(() => null) : null
     if (pending) throw Error('Finish the previous image submission first.')
     const {protocol} = pane
+    const palette = needsArt && protocol === 'kitty' ? imagePalette(theme, renderer.capabilities) : theme
     const entries = []
     let bytes = 0
     // Reserve text first. Retina artwork can otherwise consume the entire
@@ -158,7 +179,7 @@ export function illustrations(renderer) {
       ? [...art].sort((a,b) => Number(!!a[1].frame) - Number(!!b[1].frame))
       : art
     for (const [id, slot] of ordered) {
-      const area = slot.transparent && terminal?.defaultBackground !== palette.base.toLowerCase()
+      const area = slot.transparent && terminal?.defaultBackground !== theme.base.toLowerCase()
         ? {...slot, transparent:false} : slot
       const key = area.image ?? id
       const blockConsole = blocks && id.startsWith('console-')
