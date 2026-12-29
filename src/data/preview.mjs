@@ -13,17 +13,19 @@ const readers = Object.freeze({inspectIndexes, verifyGeneration})
 export const previewTag = (root, row, build) => tag(readers, root, row, build)
 export const readPreview = request => read(readers, request)
 
-export function previewReaderV2(root,row,build = v2Registry.resolve(row.game.system).defaultBuild) {
+export function previewReaderV2(root,row,build,registry = v2Registry) {
+  build ??= registry.resolve(row.game.system).defaultBuild
   const inspect = (dir,game) => inspectPassiveIndexes(dir,game,() =>
     previewCatalogV1(root).entries.some(entry => !entry.hidden && entry.path === row.path &&
       gameKey(entry.game) === gameKey(game)))
-  return libraryPreviewV2(inspect,positionReader(build),{inspectCartridge:inspectOrphanV2})
+  return libraryPreviewV2(inspect,positionReader(build),{registry,inspectCartridge:inspectOrphanV2})
 }
 
 // Import still owns the game. Use the same full reads as the library,
 // without starting a preview worker that would see our own session as busy.
-export function verifiedProgress(root,row,build = v2Registry.resolve(row.game.system).defaultBuild) {
-  const result = libraryPreviewV2(inspectIndexesV2,positionReader(build)).read({root,row})
+export function verifiedProgress(root,row,build,registry = v2Registry) {
+  build ??= registry.resolve(row.game.system).defaultBuild
+  const result = libraryPreviewV2(inspectIndexesV2,positionReader(build),{registry}).read({root,row})
   return (result.action === 'Resume' || result.action === 'Saves') && !!result.frame &&
     [...result.slots,result.undo,result.preReset].every(slot => !slot?.damaged && !slot?.incompatible)
 }
@@ -36,11 +38,11 @@ export function previewServiceV2(root,{build,available = true,registry = v2Regis
       try { file = row.path && statSync(row.path,{bigint:true}) } catch {}
       let busy
       try { busy = sessionBusy(row.game,root) } catch { busy = 'unreadable' }
-      return [previewReaderV2(root,row,build).tagFor(root,row),busy,file?.dev,file?.ino,file?.ctimeNs,file?.size].join(':')
+      return [previewReaderV2(root,row,build,registry).tagFor(root,row),busy,file?.dev,file?.ino,file?.ctimeNs,file?.size].join(':')
     },
     read(row,tag,signal) {
       if (!available || !registry.has(row.game.system)) return {action:'Unavailable'}
-      return loadPreview({root,row,build,available,version:2},signal)
+      return loadPreview({root,row,build,available,version:2},signal,registry)
     }
   }
 }
@@ -55,9 +57,11 @@ export function previewSelection(path, input, root, options) {
 
 // Delay full cartridge and checkpoint reads while arrows are moving.
 // The page cancels the previous request when the selection changes.
-export async function loadPreview(request,signal) {
+export async function loadPreview(request,signal,registry = v2Registry) {
   await delay(45,undefined,{signal})
   signal.throwIfAborted()
+  // Injected profiles stay in this process. Production workers resolve their own registry.
+  if (request.version === 2 && registry !== v2Registry) return readPassivePreview(request,registry)
   return new Promise((resolve,reject)=>{
     const worker = new Worker(new URL(import.meta.url),{workerData:{preview:request},execArgv:[]})
     const stop = () => { void worker.terminate() }
@@ -71,14 +75,14 @@ export async function loadPreview(request,signal) {
   })
 }
 
+function readPassivePreview(request,registry) {
+  const {root,row,build} = request
+  if (!registry.has(row.game.system)) return {action:'Unavailable'}
+  const busy = sessionBusy(row.game,root)
+  return previewReaderV2(root,row,build,registry).read({...request,busy})
+}
+
 if (parentPort && workerData?.preview && import.meta.main) {
   const request = workerData.preview
-  if (request.version === 2) {
-    const {root,row,build} = request
-    if (!v2Registry.has(row.game.system)) parentPort.postMessage({action:'Unavailable'})
-    else {
-      const busy = sessionBusy(row.game,root)
-      parentPort.postMessage(previewReaderV2(root,row,build).read({...request,busy}))
-    }
-  } else parentPort.postMessage(readPreview(request))
+  parentPort.postMessage(request.version === 2 ? readPassivePreview(request,v2Registry) : readPreview(request))
 }

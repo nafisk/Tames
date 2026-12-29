@@ -14,6 +14,14 @@ import {lockGame, lockGuard} from '../../src/data/lock.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
 import {gba} from '../../src/systems/profile.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
+import {handheld} from '../fixtures/handhelds.mjs'
+import {gb} from '../../src/systems/gb-profile.mjs'
+import {gbBuild} from '../../src/systems/mgba/compat.mjs'
+import {createRegistry, gbaDescriptor} from '../../src/systems/registry.mjs'
+import {withCatalogWriter} from '../../src/app/reconcile.mjs'
+import {saveConsoleView} from '../../src/data/library/query.mjs'
+
+const enabled = createRegistry([gbaDescriptor,{profile:gb,factory:'gb',bridge:null,builds:[gbBuild]}])
 
 // Kill only the child. An injected exception would run the importer's cleanup.
 // Include named fs imports (the catalog marker) and Darwin's exclusive renames.
@@ -25,11 +33,16 @@ const writer = String.raw`
   import {stageManagedImport} from './src/data/library/managed.mjs'
   import {openWriter} from './src/data/upgrade/replay.mjs'
   import {gba} from './src/systems/profile.mjs'
+  import {gb} from './src/systems/gb-profile.mjs'
+  import {gbBuild} from './src/systems/mgba/compat.mjs'
+  import {createRegistry} from './src/systems/registry.mjs'
 
   const [source, cut, action] = process.argv.slice(1)
   const rom = fs.readFileSync(source)
-  const game = gba.identify(rom)
-  const lease = await openWriter(process.env.TAMES_HOME)
+  const profile = source.endsWith('.gb') ? gb : gba
+  const game = profile.identify(rom)
+  const registry = profile === gb ? createRegistry([{profile:gb,factory:'gb',bridge:null,builds:[gbBuild]}]) : undefined
+  const lease = await openWriter(process.env.TAMES_HOME,{registry})
   const [lock] = lease.claim({games:[game]}).sessions.values()
   const trace = []
   let operation
@@ -51,7 +64,7 @@ const writer = String.raw`
     const create = flags & fs.constants.O_CREAT
     if (create && basename(path) === '.import-next') edge('before journal')
     const fd = openSync(path, flags, ...args)
-    if (create && path.endsWith('.gba')) edge('created stage')
+    if (create && path.endsWith(profile.extension)) edge('created stage')
     return fd
   }
   fs.writeFileSync = (fd, bytes, ...args) => {
@@ -63,7 +76,7 @@ const writer = String.raw`
   }
   fs.fsyncSync = fd => around(fs.fstatSync(fd).isDirectory() ? 'sync dir' : 'sync file', () => fsyncSync(fd))
   fs.renameSync = (from, to) => around('rename ' + basename(to), () => renameSync(from, to))
-  fs.unlinkSync = path => around('unlink ' + (path.endsWith('.gba') ? 'stage' : basename(path)), () => unlinkSync(path))
+  fs.unlinkSync = path => around('unlink ' + (path.endsWith(profile.extension) ? 'stage' : basename(path)), () => unlinkSync(path))
   syncBuiltinESMExports()
   const get = process.getBuiltinModule
   process.getBuiltinModule = name => {
@@ -73,7 +86,7 @@ const writer = String.raw`
       const lib = mod.dlopen(...args)
       return {functions:{renamex_np(from, to, flags) {
         const target = basename(to.toString('utf8', 0, to.length - 1))
-        return around('install ' + (target.endsWith('.gba') ? 'ROM' : target),
+        return around('install ' + (target.endsWith(profile.extension) ? 'ROM' : target),
           () => lib.functions.renamex_np(from, to, flags))
       }}}
     }}
@@ -100,18 +113,18 @@ async function home(t) {
       cwd:join(import.meta.dirname, '../..'), env:f.env, encoding:'utf8', timeout:15000, killSignal:'SIGKILL'
     })
   let serial = 0
-  return (cut, {reuse = false, action = 'publish'} = {}) => {
-    const rom = testRom()
+  return (cut, {reuse = false, action = 'publish', profile = gba} = {}) => {
+    const rom = profile === gb ? handheld() : testRom()
     rom.writeUInt32LE(++serial, rom.length - 4)
-    const game = gba.identify(rom)
+    const game = profile.identify(rom)
     const key = gameKey(game)
-    const copy = managedRomPath(root, game)
-    const source = join(f.root, serial + '.gba')
+    const copy = managedRomPath(root, game, {registry:enabled})
+    const source = join(f.root, serial + profile.extension)
     fs.writeFileSync(source, rom)
     if (reuse) fs.writeFileSync(copy, rom, {mode:0o600})
     const original = reuse ? inode(copy) : null
     const before = peekCatalogV2(root)
-    const files = fs.readdirSync(dirname(copy))
+    const files = fs.existsSync(dirname(copy)) ? fs.readdirSync(dirname(copy)) : []
     const journal = join(root, 'games', key, 'import.json')
     const pending = join(root, 'catalog.pending.json')
     const result = child(writer, source, String(cut), action)
@@ -331,6 +344,40 @@ for (const action of ['repair', 'sort']) test(action + ' verifies the pending im
     const after = inventoryTree(f.root)
     assert.deepEqual(call(), expected)
     assert.deepEqual(inventoryTree(f.root), after)
+  }
+})
+
+test('a disabled import survives a GBA edit, repair and direct claim without cleanup', async t => {
+  const registry = createRegistry([gbaDescriptor,{profile:gb,status:'disabled'}])
+  const sort = lease => saveConsoleView(lease,'gba',{sort:'alphabetical',selectedKey:null,scroll:0},{registry})
+  for (const cut of [decision,'before install ROM',retirement]) {
+    const run = await home(t)
+    const f = run(cut,{profile:gb})
+    const before = inventoryTree(f.root)
+    if (cut === decision) {
+      for (const edit of [sort,undefined]) {
+        await assert.rejects(withCatalogWriter(f.root,edit,{registry}),{code:'ECATALOG'})
+        assert.deepEqual(inventoryTree(f.root),before)
+      }
+    }
+    const owner = await openWriter(f.root,{registry})
+    try { assert.throws(() => owner.claim({games:[f.game]}),{code:'EUNSUPPORTED'}) }
+    finally { owner.close() }
+    assert.deepEqual(inventoryTree(f.root),before)
+    assert.deepEqual(fs.readFileSync(f.source),f.rom)
+    // Prove these were recoverable decisions, including a journal awaiting only unlink.
+    const allowed = await openWriter(f.root,{registry:enabled})
+    try { allowed.claim({games:[f.game]}) }
+    finally { allowed.close() }
+    assert.equal(fs.existsSync(f.journal),false)
+    assert.equal(fs.existsSync(f.pending),false)
+    assert.equal(fs.existsSync(f.copy),cut !== 'before install ROM')
+    const updated = await withCatalogWriter(f.root,sort,{registry})
+    assert.equal(updated.views.gba.sort,'alphabetical')
+    if (cut !== 'before install ROM') {
+      assert.equal(updated.entries[0].importId,f.operation)
+      assert.deepEqual(fs.readFileSync(f.copy),f.rom)
+    }
   }
 })
 

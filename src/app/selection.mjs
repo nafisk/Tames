@@ -83,7 +83,7 @@ export async function previewFiles({root = home, path, directory, system, input,
       throw error
     }
     let preview
-    try { preview = createPreview(root, rows) }
+    try { preview = createPreview(root, rows, {registry}) }
     catch (error) { return back(previewProblem(error)) }
     const source = folder ? path : dirname(path)
     return reviewSelections({preview,folder,directory:display(source),system,back,changed,
@@ -100,7 +100,7 @@ export async function directSelection(path, {root, registry, interactive, signal
   }})
   async function openArchive(source) {
     const {game,rom} = await readArchive(source,{registry,signal})
-    return {identity:game,rom,archive:source,location:managedRomPath(root,game)}
+    return {identity:game,rom,archive:source,location:managedRomPath(root,game,{registry})}
   }
   try {
     if (archive) {

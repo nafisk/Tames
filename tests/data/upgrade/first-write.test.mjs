@@ -82,7 +82,7 @@ const actions = {
   },
   removal: async ({root}) => {
     const [selected] = previewCatalogV2(root).entries
-    const result = await withCatalogWriter(root,lease => removeGameV2(lease,selected))
+    const result = await withCatalogWriter(root,lease => removeGameV2(lease,selected,{confirmed:true}))
     assert.equal(result.removed,true)
   },
   cleanup: ({root}) => withCatalogWriter(root,lease => {

@@ -16,7 +16,7 @@ import {sourcePath} from './verify-layout.mjs'
 const generators = new Map([
   ['tests/fixtures/handhelds.mjs', '4b996cef203c4a3bb720ad6c0b013fcefcfe967542410bf6b066df080f7b321b'],
   ['tests/fixtures/gb-clock.mjs', 'bd7bd6fef5751546c7de01731bae4c2498e0a1b0957e63f602bd4bf1d9fdca1b'],
-  ['tests/data/import-replay.test.mjs', '14b013377b32d60b26441b09e4bc25131d910b203a15d1dbcc305a70fd8307a6'],
+  ['tests/data/import-replay.test.mjs', '2ffe44c79daa68d749819a87cdd89a8b83e6862bed9940a0ef733ec7a85bbceb'],
   ['src/diagnostics/test-rom.mjs', '54d2ec09761010e6636624c37e97ed182221f50b73b51a9023d3c8b5a7ec16eb'],
   ['tools/checks/audio-fixture.mjs', '1cd97903d93a44a63d36b2002e4b3d45689c328246fbfde2f2048537525107d0'],
   ['tests/fixtures/arm.mjs', '21280f0da4ecb7b6809e0dd78db7044db2f33543df364f3a46ee5d43940d0ac2'],

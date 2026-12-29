@@ -2,6 +2,15 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import {dirname, join} from 'node:path'
 import {test} from 'node:test'
+import {crc32} from 'node:zlib'
+import {previewImports, withCatalogWriter} from '../../src/app/reconcile.mjs'
+import {locateGameV2, removeGameV2} from '../../src/data/library/activity.mjs'
+import {inspectSelection} from '../../src/data/library/selection.mjs'
+import {previewServiceV2} from '../../src/data/preview.mjs'
+import {gba, systemProfile} from '../../src/systems/profile.mjs'
+import {createRegistry} from '../../src/systems/registry.mjs'
+import {archive} from '../fixtures/archive.mjs'
+import {simulated, testRegistry} from '../fixtures/console.mjs'
 import {checksum} from '../../src/contracts/records.mjs'
 import {lockGame, lockGuard} from '../../src/data/lock.mjs'
 import {openWriter} from '../../src/data/upgrade/replay.mjs'
@@ -10,10 +19,10 @@ import {editCatalogV2, guardedCatalogV2, peekCatalogV2, repairGuardedCatalogV2,
   updateCatalog} from '../../src/data/library/catalog.mjs'
 import {managedRomPath, stageManagedImport, verifyManagedOwnership} from '../../src/data/library/managed.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
-import {storageFixture} from '../fixtures/storage.mjs'
+import {snapshot, storageFixture} from '../fixtures/storage.mjs'
 import {readImportIntent} from '../../src/data/library/import-intent.mjs'
 import {savedMoment} from '../fixtures/records.mjs'
-import {expectedBuild} from '../../src/systems/mgba/compat.mjs'
+import {candidateBuild, expectedBuild} from '../../src/systems/mgba/compat.mjs'
 import {recordOpenV2} from '../../src/data/storage/activity.mjs'
 import {ownedIndexesV2} from '../../src/data/storage/index.mjs'
 import {positionReader} from '../../src/data/storage/read.mjs'
@@ -208,6 +217,84 @@ test('reuse preserves prior ownership only for the exact verified file', async t
       assert.notEqual(info(f.path).ino, inode)
     }
   }
+})
+
+test('raw and ZIP imports reconnect one save per system and recheck linked and managed files', async t => {
+  const f = await fixture(t)
+  const {root, path, lock} = f
+  const initial = {...savedMoment(candidateBuild,7),game}
+  initial.payloads.state.writeUInt32LE(crc32(rom),8)
+  initial.payloads.frame.fill(255)
+  recordOpenV2(lock,{key,order:1,visibility:0},{path,playedAt:10,initial},positionReader(candidateBuild))
+  const saved = snapshot(lock.dir)
+  f.lease.close()
+
+  const registry = createRegistry([
+    {profile:systemProfile({...gba,extensions:['.gba','.alt']}),factory:'gba',bridge:null,builds:[candidateBuild]},
+    {profile:systemProfile({...simulated,extensions:['.sim','.alt']}),factory:simulated.id,bridge:null,
+      builds:testRegistry.resolve(simulated.id).builds}
+  ])
+  const raw = join(dirname(root),'Source.AlT'), zip = join(dirname(root),'Source.zip')
+  const packed = archive([{name:'Game.ALT',data:rom,method:8}]).bytes
+  fs.writeFileSync(raw,rom)
+  fs.writeFileSync(zip,packed)
+  const preview = async (source,system = game.system) => {
+    const token = await inspectSelection(source,{registry,system})
+    return previewImports(root,[{token,label:token.name}],{registry})
+  }
+  const edit = action => withCatalogWriter(root,action,{registry})
+  const catalog = () => peekCatalogV2(root,{registry})
+  const row = () => catalog().entries[0]
+  const restart = async () => {
+    const service = previewServiceV2(root,{registry})
+    return (await service.read(row(),undefined,AbortSignal.timeout(5000))).action
+  }
+  const concurrent = await preview(zip)
+  assert.equal((await (await preview(raw)).confirm()).selected,key)
+  assert.equal(row().path,path)
+  const before = f.snapshot()
+  assert.equal((await concurrent.confirm()).status,'duplicate')
+  assert.deepEqual(await edit(lease => removeGameV2(lease,row())),{removed:false,deletedCopy:false})
+  assert.deepEqual(f.snapshot(),before)
+  assert.equal(await restart(),'Resume')
+  const remove = () => edit(lease => removeGameV2(lease,row(),{confirmed:true}))
+  for (const source of [zip,raw]) {
+    assert.equal((await remove()).deletedCopy,true)
+    const result = await (await preview(source)).confirm()
+    assert.equal(result.selected,key)
+    assert.equal(result.restored,true)
+    assert.equal(catalog().entries.length,1)
+    assert.deepEqual(bytes(path),rom)
+  }
+  const second = await (await preview(raw,simulated.id)).confirm()
+  assert.equal(second.selected,simulated.id + '/' + game.digest)
+  assert.equal(catalog().entries[1].path,join(root,'roms',simulated.id,game.digest + '.sim'))
+
+  replace(path)
+  const swapped = info(path).ino
+  assert.equal(await restart(),'Locate')
+  assert.equal((await (await preview(zip)).confirm()).status,'failed')
+  assert.equal((await remove()).retainedCopy,true)
+  assert.equal(info(path).ino,swapped)
+  assert.deepEqual(bytes(path),rom)
+  assert.equal((await (await preview(zip)).confirm()).restored,true)
+  fs.renameSync(path,path + '.moved')
+  assert.equal((await edit(lease => locateGameV2(lease,row(),raw))).status,'located')
+  assert.equal(row().path,raw)
+  assert.equal(await restart(),'Resume')
+  const other = Buffer.from(rom)
+  other[other.length - 1] ^= 1
+  const alternate = join(dirname(root),'Other.alt')
+  fs.writeFileSync(alternate,other)
+  assert.equal((await edit(lease => locateGameV2(lease,row(),alternate))).status,'mismatch')
+  fs.renameSync(raw,raw + '.original')
+  fs.renameSync(alternate,raw)
+  assert.equal(await restart(),'Locate')
+  assert.equal((await remove()).deletedCopy,false)
+  assert.deepEqual(bytes(raw),other)
+  assert.deepEqual(bytes(raw + '.original'),rom)
+  assert.deepEqual(bytes(zip),packed)
+  assert.deepEqual(snapshot(lock.dir),saved)
 })
 
 test('a changed destination is neither overwritten nor adopted, even with identical bytes', async t => {

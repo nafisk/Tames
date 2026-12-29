@@ -6,7 +6,7 @@ import {gameKey, isManagedProofShape} from './catalog-records.mjs'
 import {peekCatalogV2, publishImportV2} from './catalog.mjs'
 import {beginImportIntent, importOwner} from './import-intent.mjs'
 import {v2Registry as defaultRegistry} from '../../systems/registry.mjs'
-import {openPrivate, checkPrivateDirectory, createPrivate, hashPrivateFile, renameExclusive,
+import {openPrivate, checkPrivateDirectory, createPrivate, hashPrivateFile, readPrivate, renameExclusive,
   syncDirectory, writeNew} from '../files.mjs'
 import {lockGuard, ownedGame, privateDirectory} from '../lock.mjs'
 import {checkGame} from '../../contracts/records.mjs'
@@ -23,15 +23,15 @@ function resolvedRoot(root) {
 }
 
 // Compute the canonical path for a Tames-owned managed ROM copy.
-export function managedRomPath(root, game) {
+export function managedRomPath(root, game, {registry = defaultRegistry} = {}) {
   checkGame(game)
-  const profile = defaultRegistry.profile(game.system)
+  const profile = registry.profile(game.system)
   return join(resolvedRoot(root), 'roms', game.system, game.digest + profile.extension)
 }
 
 // Never trust a JSON flag alone before deleting a file. Prove the path
 // lives strictly inside <root>/roms/<system>/<digest><ext> as a private file.
-export function isManagedCopy(root, game, candidatePath) {
+export function isManagedCopy(root, game, candidatePath, {registry = defaultRegistry} = {}) {
   if (!candidatePath || typeof candidatePath !== 'string') return false
   try {
     checkGame(game)
@@ -39,7 +39,7 @@ export function isManagedCopy(root, game, candidatePath) {
     const dir = join(realRoot, 'roms', game.system)
     checkPrivateDirectory(join(realRoot, 'roms'))
     checkPrivateDirectory(dir)
-    const expected = join(dir, game.digest + defaultRegistry.profile(game.system).extension)
+    const expected = join(dir, game.digest + registry.profile(game.system).extension)
     if (resolve(candidatePath) !== expected) return false
     const stat = fs.lstatSync(expected)
     return stat.isFile() && !stat.isSymbolicLink() && stat.nlink === 1 && stat.uid === process.getuid()
@@ -132,7 +132,7 @@ function legacyPath(path, expected) {
 
 // Read and identify one private descriptor. Never combine the digest of one
 // file with the device and inode of a later replacement at the same path.
-function inspectManaged(root, game, path, registry, proof, beforeUnlink) {
+function inspectManaged(root, game, path, registry, proof, {beforeUnlink, includeRom} = {}) {
   checkGame(game)
   if (path === null) return mismatch('missing-path','missing')
   if (typeof path !== 'string' || !isAbsolute(path)) return mismatch('path')
@@ -190,7 +190,7 @@ function inspectManaged(root, game, path, registry, proof, beforeUnlink) {
       fs.unlinkSync(expected)
       syncDirectory(dirname(expected))
     }
-    return {kind:'managed', verified:true, reason:'verified',
+    return {kind:'managed', verified:true, reason:'verified', ...(includeRom && {rom:bytes}),
       proof:Object.freeze({path:expected, owner:uid, device, inode, digest:game.digest})}
   } catch (error) {
     return mismatch(error.code === 'ENOENT' ? 'missing' : 'unsafe')
@@ -209,19 +209,27 @@ export function verifyManagedOwnership(root,entry,{registry = defaultRegistry} =
   return inspectManaged(root,entry.game,entry.path,registry,entry.managedCopy ?? null)
 }
 
-export function removeOwnedCopy(guard,lock,entry,revision) {
+// An unproven canonical copy can supply bytes, never deletion rights.
+export function readManagedCopy(root,entry,registry) {
+  const result = inspectManaged(root,entry.game,entry.path,registry,entry.managedCopy ?? undefined,{includeRom:true})
+  if (!result.verified) changed()
+  return result.rom
+}
+
+export function removeOwnedCopy(guard,lock,entry,revision,{registry = defaultRegistry,confirmed} = {}) {
   const root = guard.dir
   const check = () => {
     checkGame(ownedGame(lock),entry.game)
     guard.assertHeld()
-    const catalog = peekCatalogV2(root)
+    const catalog = peekCatalogV2(root,{registry})
     const key = gameKey(entry.game)
     const hidden = catalog.entries.find(row => gameKey(row.game) === key)
-    if (catalog.revision !== revision || !hidden?.hidden || hidden.visibility !== revision ||
+    if (!registry.authorize(entry.game.system,'remove-copy',{managed:true,confirmed}).allowed ||
+        catalog.revision !== revision || !hidden?.hidden || hidden.visibility !== revision ||
         hidden.path !== entry.path || catalog.entries.some(row => row !== hidden && row.path === entry.path))
       changed()
   }
-  const result = inspectManaged(root,entry.game,entry.path,defaultRegistry,entry.managedCopy ?? null,check)
+  const result = inspectManaged(root,entry.game,entry.path,registry,entry.managedCopy ?? null,{beforeUnlink:check})
   return {deletedCopy:result.verified, retainedCopy:!result.verified &&
     result.kind !== 'external' && result.kind !== 'missing'}
 }
@@ -240,15 +248,16 @@ export function stageManagedImport(lease, lock, {game, rom}, {expectedRevision, 
   signal?.throwIfAborted()
   const owner = importOwner(lease, lock)
   checkGame(game, owner)
-  const profile = defaultRegistry.profile(owner.system)
+  const {registry} = lease
+  const profile = registry.profile(owner.system)
   checkGame(profile.identify(rom), owner)
   const key = gameKey(owner)
   const root = lease.dir
-  const path = managedRomPath(root, owner)
+  const path = managedRomPath(root, owner, {registry})
   // The v1 upgrade only creates the GBA parent. A new profile first
   // needs its private ROM directory when a managed import is committed.
   lease.assertHeld()
-  const catalog = peekCatalogV2(root)
+  const catalog = peekCatalogV2(root,{registry})
   const {revision} = catalog
   if (!revision || expectedRevision !== undefined && revision !== expectedRevision) changed()
   const creating = !lookup(dirname(path))
@@ -340,9 +349,10 @@ export function stageManagedImport(lease, lock, {game, rom}, {expectedRevision, 
       // A reused file has not gone through this writer's synced stage.
       if (reused && !sameFile(lookup(path), identity)) changed()
       uncertain = reused
-      const proof = hashPrivateFile(identity.path, profile.maxBytes, {sync:reused})
+      const bytes = readPrivate(identity.path, profile.maxBytes, {sync:reused})
       uncertain = false
-      if (!isDeepStrictEqual(proof, identity)) changed()
+      if (!bytes.equals(rom) || !sameFile(lookup(identity.path), identity)) changed()
+      checkGame(profile.identify(bytes),owner)
       signal?.throwIfAborted()
       held()
       checkSource?.()

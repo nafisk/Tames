@@ -8,13 +8,13 @@ import {verifiedProgress} from '../data/preview.mjs'
 import {staleSession} from '../data/storage/offline.mjs'
 
 // Only confirmed repair and deliberate menu edits enter the writer path.
-export async function withCatalogWriter(root, edit = repairGuardedCatalogV2) {
-  const lease = await openWriter(root)
-  try { return await edit(lease) }
+export async function withCatalogWriter(root, edit = repairGuardedCatalogV2, {registry} = {}) {
+  const lease = await openWriter(root,{registry})
+  try { return await edit(lease,{registry}) }
   finally { lease.close() }
 }
 
-export const previewImports = (root, rows) => inspectImports(root, rows, withCatalogWriter, verifiedProgress)
+export const previewImports = (root, rows, options) => inspectImports(root, rows, withCatalogWriter, verifiedProgress, options)
 
 // The candidate controller offers a copy only after a positive stale-PID
 // check. The action rechecks the source and never removes a session marker.

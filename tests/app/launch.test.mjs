@@ -1686,7 +1686,7 @@ test('installed menu repair preserves hidden games, resume by ID and the next la
   const options = {root:f.root,resolve:pages.resolve,openRunner,audioSink:'silent'}
   await finish(await f.run([f.other],options))
   const [other] = f.catalog().entries
-  await withCatalogWriter(f.root,lease => removeGameV2(lease,other))
+  await withCatalogWriter(f.root,lease => removeGameV2(lease,other,{confirmed:true}))
   const before = await f.edit(catalog => {
     catalog.entries.push(libraryEntryV2(f.game,f.path,catalog.revision + 1,{ordinal:2}))
   })

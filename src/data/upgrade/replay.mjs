@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import {randomUUID} from 'node:crypto'
 import {dirname, join} from 'node:path'
 import {isDeepStrictEqual} from 'node:util'
+import {v2Registry} from '../../systems/registry.mjs'
 import {checksum} from '../../contracts/records.mjs'
 import {openPrivate, finishStaged, readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
 import {freshRoot} from '../root.mjs'
@@ -321,7 +322,7 @@ export function prepareStorage(lease, {version = 2} = {}) {
   if (version === 3 && context.intent.version === 1) complete(continueUpgrade(context))
 }
 
-export async function openWriter(root, {version = 2} = {}) {
+export async function openWriter(root, {version = 2, registry = v2Registry} = {}) {
   if (version !== 2 && version !== 3) stop()
   const verify = version === 3 ? dir => formatVersion(dir) === 3 : verifyFormat
   const lease = await writerLease(root,{verify,prepare:owner => prepareStorage(owner,{version})})
@@ -330,7 +331,7 @@ export async function openWriter(root, {version = 2} = {}) {
   function reconcile(game,lock,catalog,expected) {
     if (inspectIndexes(lock.dir,game).usable)
       throw Object.assign(Error('Older save found. Inspect or export this game separately.'),{code:'ELATEV1'})
-    reconcileImport(lease,lock,path => {
+    reconcileImport(writer,lock,path => {
       const names = fs.readdirSync(lock.dir)
       if (names.every(name => ['session.lock','import.json','.import-next'].includes(name))) return false
       const {current,previous} = ownedIndexesV2(lock)
@@ -346,6 +347,7 @@ export async function openWriter(root, {version = 2} = {}) {
     if (claimed) throw Object.assign(Error('Retry the library change after play.'),{code:'EBUSY'})
     let lock, catalog
     try {
+      registry.resolve(expected.game.system)
       lock = lockGame(expected.game,lease.dir,lease,true)
       catalog = lockGuard(lease,'catalog',true)
       reconcile(expected.game,lock,catalog,expected)
@@ -360,7 +362,7 @@ export async function openWriter(root, {version = 2} = {}) {
     }
   }
 
-  return Object.freeze({...lease,recoverPendingImport,claim(options) {
+  const writer = Object.freeze({...lease,registry,recoverPendingImport,claim(options) {
     const held = lease.claim(options)
     claimed = true
     try {
@@ -371,4 +373,5 @@ export async function openWriter(root, {version = 2} = {}) {
       return held
     } catch (error) { lease.close(); throw error }
   }})
+  return writer
 }

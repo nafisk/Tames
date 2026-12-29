@@ -1,7 +1,6 @@
 import fs from 'node:fs'
 import {dirname, join} from 'node:path'
 import {isDeepStrictEqual as equal} from 'node:util'
-import {v2Registry} from '../../systems/registry.mjs'
 import {emptyCatalogV2, isManagedProofShape, validateCatalogV2} from './catalog-records.mjs'
 import {checkGame, checksum, fields, number} from '../../contracts/records.mjs'
 import {ownedGame} from '../lock.mjs'
@@ -117,7 +116,11 @@ export function beginImportIntent(lease, lock, initial) {
 export function readImportIntent(lease,lock) {
   if (!exists(join(lock.dir,'import.json')) && !exists(join(lock.dir,'.import-next'))) return null
   const {game,key,file,next,dir,assertOwner,remove} = journalFiles(lease,lock)
-  const ext = v2Registry.profile(game.system).extension
+  // The journal owner can differ from the game requesting a catalog edit.
+  // Resolve it again here, including for a claim with no pending catalog.
+  const {registry} = lease
+  const profile = registry.profile(game.system)
+  const ext = profile.extension
   function read(path) {
     const before = fs.lstatSync(path,{bigint:true,throwIfNoEntry:false})
     if (!before) return null
@@ -142,7 +145,7 @@ export function readImportIntent(lease,lock) {
       if (prior.importId === operation) conflict()
       // Reuse the catalog's entry checks without treating the journal as a catalog.
       validateCatalogV2({...emptyCatalogV2(),entries:[prior],revision:record.revision,
-        parent:record.revision === 1 ? null : '0'.repeat(64),nextOrder:(prior.activity?.order ?? 0) + 1})
+        parent:record.revision === 1 ? null : '0'.repeat(64),nextOrder:(prior.activity?.order ?? 0) + 1},{registry})
     }
     if (phase === 'preparing') {
       if (identity !== null) conflict()
@@ -182,6 +185,6 @@ export function readImportIntent(lease,lock) {
       if (exists(file) || exists(next)) conflict()
     }
     current()
-    return {record:second ?? first,current,retire}
+    return {record:second ?? first,profile,current,retire}
   } catch { conflict() }
 }
