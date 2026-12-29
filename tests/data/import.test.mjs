@@ -783,9 +783,10 @@ test('retired members are skipped, out-of-range neighbors do not hide one valid 
   }
   const stamped = takeArchive(await inspectSelection(dualZip, {registry: dualRegistry, system: 'dual'}))
   const injected = await directSelection(dualZip, {root: dir, registry: dualRegistry,
-    archive: {...stamped, system: 'dual'}})
+    archive: {...stamped, system: 'gba'}})
   assert.equal(injected.screen, 'open')
   assert.equal(injected.error, true)
+  assert.match(injected.message, /multiple.*choose/i)
   assert.equal(injected.identity, undefined)
 
   // Tampered bytes under the same stamp reject with EIDENTITY; file replacement rejects with ESTALE.
