@@ -1,5 +1,5 @@
 import {fixedExitKeys, gbaBindings} from '../../contracts/bindings.mjs'
-import {chord} from './bindings.mjs'
+import {chord, padBindings, padNavigation} from './bindings.mjs'
 
 const defaultButtons = Object.freeze(Object.keys(gbaBindings))
 
@@ -12,7 +12,8 @@ const modifier = /^(?:(?:left|right)?(?:shift|ctrl|control|alt|meta|super|hyper)
 export function inputFocus(router = {}) {
   const stack = [router.owner ?? 'play'], held = new Map()
   let source = router.source ?? 'legacy', wake = router.wake ?? false, paneFocus
-  let epoch = 1, painted = 0, tiny = false, failed = false, accepts = true
+  let epoch = 1, inputEpoch = 1, painted = 0, tiny = false, failed = false, accepts = true
+  let device = 0, sequence = 0, buttons, armed = false
   let interruptedDepth, acknowledged, exiting = false
   const current = () => failed && stack.length===interruptedDepth ? 'recovery' : stack.at(-1)
   const playing = () => stack[0] === 'play'
@@ -22,10 +23,11 @@ export function inputFocus(router = {}) {
     playing() && !failed && !exiting &&
     (current() === 'play' || (tiny && current() === 'pause'))
   const visible = () => paneFocus !== false && !tiny && painted === epoch
-  const status = () => ({epoch, owner: current(), visible: visible(), paused: paused(), wake,
+  const status = () => ({epoch, inputEpoch, owner: current(), visible: visible(), paused: paused(), wake,
     paneFocus, focused: paneFocus !== false, tiny, failed})
   function interrupt() {
-    ++epoch
+    inputEpoch = ++epoch
+    if (buttons?.size) armed = false
     for (const entry of held.values()) entry.blocked = true
     return epoch
   }
@@ -47,6 +49,7 @@ export function inputFocus(router = {}) {
     const live = (keep || current()==='pad') && visible() && accepts
     ++epoch
     if (live) painted=epoch
+    else inputEpoch=epoch
     return epoch
   }
   function presented(token, allow = true) {
@@ -113,6 +116,72 @@ export function inputFocus(router = {}) {
     interrupt()
     return {type: 'event', data: {type: 'resize', columns, rows}}
   }
+  function cancel(owner, fromPad = false) {
+    if (failed && stack.length===interruptedDepth) return {type:'cancel', owner}
+    // A queued pad cancel can expire before the page handles it. Keep its
+    // owner until show() commits the destination. Pause itself sends Back directly.
+    if (stack.length > 1 && fromPad && owner !== 'pause') interrupt()
+    else if (stack.length > 1) back()
+    else if (owner === 'pad') interrupt()
+    if (owner === 'pause' && current() === 'play') return {type:'event', data:{type:'back'}}
+    return {type:'cancel', owner}
+  }
+
+  // The helper sends changes only. Remember the full snapshot even while
+  // unfocused so a held button cannot become a fresh press on focus-in.
+  function gamepad(snapshot) {
+    const {device:id, sequence:next, held:sample} = snapshot
+    if (next <= sequence) return []
+    if (buttons ? id !== device : id <= device || !sample) return []
+    const previous = buttons
+    device = id
+    sequence = next
+    if (!sample) {
+      buttons = undefined
+      armed = false
+      if (current() === 'play' && !exiting) {
+        push('pause')
+        return [{type:'event', data:{type:'menu'}}]
+      }
+      interrupt()
+      return [{type:'disconnect'}]
+    }
+    buttons = new Set(sample)
+    const ready = armed && paneFocus === true && visible() && accepts && !exiting
+    if (!buttons.size) armed = true
+    else if (!ready) armed = false
+    if (!ready) return []
+
+    const owner = current()
+    const pressed = [...buttons].filter(name => !previous.has(name))
+    const released = [...previous].filter(name => !buttons.has(name))
+    if (owner === 'pad') {
+      if (pressed.includes('east')) return [cancel(owner, true)]
+      const test = name => ({type:'pad', owner, button:name, action:padBindings[name], down:buttons.has(name)})
+      return [...released, ...pressed].map(test)
+    }
+    if (owner !== 'play') {
+      const name = pressed.map(button => padNavigation[button]).find(Boolean)
+      if (name === 'escape') return [cancel(owner, true)]
+      if (!name || owner === 'capture') return []
+      return [{type:'ui', owner, key:{name}, repeated:false}]
+    }
+    const edge = (action, down) => ({type:'key', data:{action, down, repeated:false, source:'pad'}})
+    if (pressed.includes('leftStick')) {
+      push('pause')
+      return [edge('menu', true)]
+    }
+    const supported = router.profile?.buttons ?? defaultButtons
+    const actions = names => names.map(name => padBindings[name]).filter(action => supported.includes(action))
+    const down = actions(pressed)
+    if (wake) {
+      if (!down.length) return []
+      wake = armed = false
+      return [edge('wake', true)]
+    }
+    return [...actions(released).map(action => edge(action, false)), ...down.map(action => edge(action, true))]
+  }
+
   function route(event, at, carousel = false) {
     if (event.type === 'focus' || event.type === 'resize') return terminal(event)
     const owner = current()
@@ -160,14 +229,7 @@ export function inputFocus(router = {}) {
         !['return','enter','escape','tab'].includes(id)
       const navigate = scroll.has(id) || (carousel && (id==='left' || id==='right'))
       if (!down || (repeated && !edit && (!navigate || !['pause', 'menu', 'recovery'].includes(owner)))) return
-      if (id === 'escape' && !key.ctrl && !key.shift && !key.meta) {
-        if (failed && stack.length===interruptedDepth) return {type: 'cancel', owner}
-        const nested = stack.length > 1
-        if (nested) back()
-        else if (owner === 'pad') interrupt()
-        if (owner === 'pause' && current() === 'play') return {type: 'event', data: {type: 'back'}}
-        return {type: 'cancel', owner}
-      }
+      if (id === 'escape' && !key.ctrl && !key.shift && !key.meta) return cancel(owner)
       return {type: 'ui', owner, key, repeated}
     }
     if (action === 'menu' || action === 'detach') {
@@ -200,6 +262,6 @@ export function inputFocus(router = {}) {
     back()
     return {type: 'event', data: {type: 'resume'}}
   }
-  return Object.freeze({status, presented, beginPaint, interrupt, replace, push, show, back, failure, keyboard, route, resume, canDetach,
+  return Object.freeze({status, presented, beginPaint, interrupt, replace, push, show, back, failure, keyboard, route, gamepad, resume, canDetach,
     cancelExit() { exiting = false }})
 }

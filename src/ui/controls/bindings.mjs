@@ -1,5 +1,15 @@
 import {bindingKey, menuKeys, fixedExitKeys} from '../../contracts/bindings.mjs'
 
+// Physical controls name actions directly, independent of keyboard remaps.
+export const padBindings = Object.freeze({
+  up:'up', down:'down', left:'left', right:'right', south:'a', east:'b', west:'x', north:'y',
+  leftShoulder:'l', rightShoulder:'r', menu:'start', options:'select', leftStick:'menu'
+})
+
+export const padNavigation = Object.freeze({
+  up:'up', down:'down', left:'left', right:'right', south:'return', east:'escape'
+})
+
 // Kitty reports Alt as option plus meta, and Meta without option.
 // A legacy ESC-prefixed Alt stroke only sets meta.
 export function chord(key) {

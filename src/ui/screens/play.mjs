@@ -111,9 +111,9 @@ export function playScreen({title, info, session, snapshots, resumed, first, war
     if (leaving && reply.result !== 'detach') focus.cancelExit()
     update(reply)
     if (reply.saves?.failed) return {kind:'recovery',report:reply.saves.recovery}
-    if (reply.result==='menu') {
+    if (reply.result==='menu' || data.type==='menu') {
       frames.invalidate()
-      return pause()
+      return pause(data.type==='menu' ? 'Controller disconnected. Choose Resume to continue.' : undefined)
     }
     if (reply.result==='detach') return {kind:'detach'}
     if (reply.result==='consumed' || ['back','resume'].includes(data.type)) {

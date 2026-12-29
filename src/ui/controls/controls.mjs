@@ -1,7 +1,7 @@
 import {bindings,chord,proposeBinding} from './bindings.mjs'
 import {menu} from '../menu.mjs'
 
-const labels={a:'A',b:'B',l:'L',r:'R',select:'Select',start:'Start',up:'Up',down:'Down',
+const labels={a:'A',b:'B',x:'X',y:'Y',l:'L',r:'R',select:'Select',start:'Start',up:'Up',down:'Down',
   left:'Left',right:'Right',fastForward:'4× speed',layout:'Size',video:'Video',statusRow:'Status row',
   smooth:'Smooth',quieter:'Quieter',louder:'Louder',mute:'Mute',detach:'Detach'}
 
@@ -25,11 +25,12 @@ export function padTest(report,{legacy=false,now=()=>performance.now()}={}) {
   function handle(command) {
     if (command?.type==='cancel') return {kind:'controls'}
     if (command?.type!=='pad') return
-    const {key,down}=command
-    const action=keys.resolve(key)
-    const label=labels[action] ?? (action==='menu'?'Menu':'Unassigned')
-    if (down) held.set(key.name,{label:label+' ('+chord(key)+')',until:legacy?now()+150:Infinity})
-    else held.delete(key.name)
+    const {key,down,button}=command
+    const action=button ? command.action : keys.resolve(key)
+    const id=button ? 'pad:'+button : key.name
+    const label=action==='menu' ? 'Pause' : (keys.keys(action).length && labels[action]) || 'Unassigned'
+    if (down) held.set(id,{label:label+' ('+(button ?? chord(key))+')',until:legacy && !button?now()+150:Infinity})
+    else held.delete(id)
     return {kind:'paint'}
   }
   return {screen:'pad',owner:'pad',handle,clear:()=>held.clear(),
@@ -81,7 +82,13 @@ export function controls(report,{scope,speeds,change,legacy,selected,warning}) {
   const origin=choice.bindingSource ?? report.source.bindings
   const subtitle=scope==='game'?'This game':report.system?'All games on '+report.system.toUpperCase():'All games'
   function description({id}) {
-    if (id==='pad') return 'Test buttons without sending them to the game.'
+    if (id==='pad') {
+      const game=map.actual.bindings
+      const buttons=['South A', 'east B', game.l && 'shoulders L/R', game.x && 'west X, north Y']
+      return 'Use the keyboard if the terminal cannot confirm focus. Release all buttons to enable the controller. '+
+        'D-pad moves. South confirms, east goes back. Click the left stick to Pause. '+
+        'Menu for Start, Options for Select. '+buttons.filter(Boolean).join(', ')+'.'
+    }
     if (!report.system) return 'Menu '+keys.name('menu')+' · '+origin[id]+' · '+choice.values.bindings[id]
     const system=report.system.toUpperCase()
     const source={game:'This game',user:'All games',console:system+' default','built-in':'Default',

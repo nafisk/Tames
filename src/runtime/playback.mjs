@@ -53,7 +53,7 @@ export function inputTimeline(profile, {controllerOrigin = 0, runnerOrigin = 0,
   const offset = controllerOrigin - runnerOrigin
   if (!Number.isFinite(offset) || !['hold', 'toggle'].includes(speedMode))
     throw RangeError('Invalid input clock or speed mode.')
-  const buttons = new Map(profile.buttons.map(name => [name, {held: false, queue: []}]))
+  const buttons = new Map(profile.buttons.map(name => [name, {held: false, keyboard: false, pad: false, queue: []}]))
   const expires = new Map()
   const speeds = []
   let spaceDown = false, fast = false
@@ -61,7 +61,7 @@ export function inputTimeline(profile, {controllerOrigin = 0, runnerOrigin = 0,
 
   function clear(at, controllerAt) {
     for (const key of buttons.values()) {
-      key.held = false
+      key.held = key.keyboard = key.pad = false
       key.queue.length = 0
     }
     pending = 0
@@ -74,13 +74,22 @@ export function inputTimeline(profile, {controllerOrigin = 0, runnerOrigin = 0,
     sampled = -Infinity
   }
 
-  function transition(action, time, down, repeated, legacy) {
+  function transition(action, time, down, repeated, source) {
     const key = buttons.get(action)
-    const wasDown = key ? key.queue.at(-1)?.down ?? key.held : spaceDown
+    const pad = source === 'pad'
+    const owner = pad ? 'pad' : 'keyboard'
+    const wasDown = key ? key[owner] : spaceDown
     if (repeated && (!wasDown || !down)) return false
-    if (legacy && down) expires.set(action, time + 150)
-    else expires.delete(action)
+    if (!pad) {
+      if (source !== 'kitty' && down) expires.set(action, time + 150)
+      else expires.delete(action)
+    }
     if (wasDown === down) return false
+    // Queue only changes to the combined button seen by the game.
+    if (key) {
+      key[owner] = down
+      if (key[pad ? 'keyboard' : 'pad']) return false
+    }
     if (pending + speeds.length >= 4096) {
       clear(time)
       throw Error('Too many pending button edges. Controls released.')
@@ -101,19 +110,19 @@ export function inputTimeline(profile, {controllerOrigin = 0, runnerOrigin = 0,
 
   function expire(time) {
     for (const [action, end] of expires)
-      if (end <= time) transition(action, end, false, false, false)
+      if (end <= time) transition(action, end, false, false, 'legacy')
   }
 
   function post({action, at, down, repeated = false, source = 'kitty'}) {
     const time = at + offset
     if ((!buttons.has(action) && action !== 'fastForward') || !Number.isFinite(time) ||
         typeof down !== 'boolean' || typeof repeated !== 'boolean') throw TypeError('Invalid button event.')
-    if (action === 'fastForward' && !profile.speeds.includes(4)) return false
+    if (action === 'fastForward' && (source === 'pad' || !profile.speeds.includes(4))) return false
     if (time < cutoff) return false
     if (time < last) throw RangeError('Input arrived out of order.')
     last = time
     expire(time)
-    return transition(action, time, down, repeated, source !== 'kitty')
+    return transition(action, time, down, repeated, source)
   }
 
   // Button edges wait for hardware samples. Speed edges are wall-time
