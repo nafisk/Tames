@@ -1,5 +1,6 @@
 import {randomUUID} from 'node:crypto'
-import {checkBoundary, checkGame, checksum, fields, fingerprintId, limits, modeFields} from '../../contracts/records.mjs'
+import {checkBoundary, checkGame, checksum, fields, fingerprintId, limits, modeFields,
+  withinTolerance} from '../../contracts/records.mjs'
 import {generationSnapshot, timedCapture} from '../../systems/mgba/compat.mjs'
 import {verifySnapshot} from '../../contracts/snapshot.mjs'
 import {acceptsPresentation, isPackedPicture} from '../../contracts/receipt.mjs'
@@ -53,7 +54,10 @@ export function trialService(run, session = randomUUID(), branch = () => 0, syst
       clock:expected.clock !== 'none',maxStateBytes:limits.state},systems.saveProfile)
     if (snapshot.cartridge !== expected.cartridge || snapshot.clock !== expected.clock) stale()
     if (kind === 'reset') {
-      fields(result,['verified','source','seeded','frames','picture','snapshot'])
+      const {modes} = profile.save
+      fields(result,['verified','source','seeded','frames','picture','snapshot',...(modes ? ['bootFps'] : [])])
+      const fps = modes ? result.bootFps : profile.fps
+      if (modes && !modes.some(mode => withinTolerance(fps,mode.fps))) stale()
       fields(snapshot.hashes,Object.keys(snapshot.payloads))
       const parts = ['battery','clock'].filter(part => input.payloads[part])
       fields(result.seeded,parts)
@@ -61,7 +65,7 @@ export function trialService(run, session = randomUUID(), branch = () => 0, syst
           parts.some(part => result.seeded[part] !== input.hashes[part] ||
             result.seeded[part] !== checksum(input.payloads[part]) ||
             snapshot.payloads[part]?.length !== input.payloads[part].length) ||
-          !Number.isSafeInteger(result.frames) || result.frames < 1 || result.frames > Math.floor(2 * profile.fps) ||
+          !Number.isSafeInteger(result.frames) || result.frames < 1 || result.frames > Math.floor(2 * fps) ||
           result.picture !== snapshot.hashes.frame) stale()
       return {snapshot,frames:result.frames}
     }

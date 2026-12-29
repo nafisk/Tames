@@ -2,6 +2,7 @@ import {isDeepStrictEqual} from 'node:util'
 import {boundaryIdentity, checkBoundary, checkGame, checkRef, checksum, fields, fingerprintId, hash,
   limits, manifestCodecFor, modeFields, number, text} from '../contracts/records.mjs'
 import {verifySnapshot} from '../contracts/snapshot.mjs'
+import {sameMode} from '../systems/adapter.mjs'
 import {registry, v2Registry} from '../systems/registry.mjs'
 import {decodeGbClock, gbClockFormat} from '../systems/mgba/gb-clock.mjs'
 import {inspectCartridge} from '../systems/cartridge.mjs'
@@ -88,7 +89,9 @@ function checkedResult(reply, ticket, systems) {
     return {ticket,result:{verified:true,game,cartridge,capturedAt,clock,size,frames,seeded,snapshot}}
   }
   if (ticket.kind === 'reset') {
-    fields(result,['verified','source','seeded','frames','picture','snapshot'])
+    const variable = Object.hasOwn(result.snapshot,'fps')
+    fields(result,['verified','source','seeded','frames','picture','snapshot',...(variable ? ['bootFps'] : [])])
+    if (variable && !Number.isFinite(result.bootFps)) throw failure()
     fields(result.seeded,['battery','clock'].filter(key => result.snapshot.payloads[key]))
     for (const value of Object.values(result.seeded)) hash(value)
     hash(result.source)
@@ -235,13 +238,17 @@ export async function resetTrial(open, {ticket, rom, input}, options) {
     const seeded = {}
     for (const part of ['battery','clock'])
       if (readback[part]) seeded[part] = checksum(readback[part])
+    // The first picture can switch modes after the cold boot budget is set.
+    const variable = Object.hasOwn(input,'fps')
+    const boot = variable ? {bootFps:player.describe().fps} : {}
     const {frame, steps} = await coldPicture(player)
     const picture = checksum(frame.pixels)
     const snapshot = player.capture()
-    if (frame.width !== snapshot.width || frame.height !== snapshot.height ||
-        frame.aspect !== player.describe().aspect || picture !== checksum(snapshot.payloads.frame))
+    const matches = variable ? sameMode(frame,snapshot) :
+      frame.width === snapshot.width && frame.height === snapshot.height && frame.aspect === player.describe().aspect
+    if (!matches || picture !== checksum(snapshot.payloads.frame))
       throw Error('Boot picture differs from the captured frame.')
-    return {ticket, result:{verified:true, source:input.hashes.state, seeded, frames:steps, picture, snapshot}}
+    return {ticket, result:{verified:true, source:input.hashes.state, seeded, ...boot, frames:steps, picture, snapshot}}
   } finally { player.close() }
 }
 

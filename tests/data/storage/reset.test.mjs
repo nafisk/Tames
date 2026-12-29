@@ -4,23 +4,26 @@ import {basename,join} from 'node:path'
 import {test} from 'node:test'
 import {MessageChannel} from 'node:worker_threads'
 import {cartridgeRom,clockRom} from '../../fixtures/cartridges.mjs'
+import {simulated,testRegistry} from '../../fixtures/console.mjs'
 import {mgba} from '../../fixtures/mgba.mjs'
 import {storageFixture} from '../../fixtures/storage.mjs'
 import {memoryPaint} from '../../fixtures/presentation.mjs'
 import {candidateTrial} from '../../fixtures/candidate-trial.mjs'
-import {timedCapture} from '../../../src/contracts/snapshot.mjs'
+import {sealSnapshot,timedCapture} from '../../../src/contracts/snapshot.mjs'
 import {changeFromLibraryV2,resetFromLibraryV2} from '../../../src/data/launch.mjs'
 import {lockGame} from '../../../src/data/lock.mjs'
 import {classifyIndexesV2,ownedIndexesV2,publishIndexV2} from '../../../src/data/storage/index.mjs'
 import {positionReader,readGeneration} from '../../../src/data/storage/read.mjs'
 import {slotServiceV2} from '../../../src/data/storage/slot-service.mjs'
 import {readSlotsV2} from '../../../src/data/storage/slots.mjs'
+import {trialService} from '../../../src/data/storage/trial.mjs'
 import {runStorageWorkerV2} from '../../../src/data/storage/worker.mjs'
 import {saveWriterV2} from '../../../src/data/storage/writer.mjs'
 import {checkpointService,slotCommandsV2} from '../../../src/runtime/checkpoints.mjs'
-import {resetTrial,restoreTrial} from '../../../src/runtime/trial.mjs'
+import {resetTrial,restoreTrial,trialChannel} from '../../../src/runtime/trial.mjs'
 import {candidateBuild,expectedBuild} from '../../../src/systems/mgba/compat.mjs'
 import {loadCandidateAdapter,openCandidateAdapter} from '../../../src/systems/mgba/load.mjs'
+import {systemProfile,timing} from '../../../src/systems/profile.mjs'
 import {createRegistry} from '../../../src/systems/registry.mjs'
 
 const systems = createRegistry([loadCandidateAdapter().descriptor])
@@ -181,6 +184,49 @@ test('Pause freezes between saves, verifies both flash banks and RTC, then commi
   const after = f.advance(14).payloads.battery
   assert.equal(after[0],0xfc)
   assert.deepEqual(after.subarray(1),battery.subarray(1))
+})
+
+test('reset bounds boot at the opening rate and checks the captured mode against the first picture',async t => {
+  const {rom,identity:game} = simulated.probe('fixture.sim')
+  const {defaultBuild:build} = testRegistry.resolve(game.system)
+  const boot = {...timing(simulated),fps:59.73}
+  const mode = {...timing(simulated),aspect:16/9}
+  const profile = systemProfile({...simulated,memory:['none'],modes:[boot,mode],save:{
+    stateBase:1,stateBytes:() => 1,clockFormat:'none',maxima:{state:1,battery:0,clock:0},
+    memorySizes:{none:[0]},portable:() => false,accepts:b => b.adapter === build.adapter,layout:() => 1
+  }})
+  const local = createRegistry([{profile,builds:[build],factory:profile.id,bridge:null}])
+  const lock = lockGame(game,storageFixture(t).dir)
+  t.after(() => lock.close())
+  const pixels = new Uint32Array(mode.width * mode.height).fill(0xff000000)
+  const input = sealSnapshot({game,build,...mode,format:'xrgb8888-le',cartridge:'none',clock:'none',
+    payloads:{state:Buffer.of(1),frame:Buffer.from(pixels.buffer)}},local.saveProfile)
+  let steps, good = 119, capture = input, override
+  function open() {
+    steps = 0
+    return {describe:() => boot,seedCartridge:() => ({}),close() {},resetAudio() {},
+      step:() => ({...mode,pixels:++steps === good ? pixels : null}),capture:() => capture}
+  }
+  const verify = trialService(async request => {
+    const reply = await resetTrial(open,request)
+    Object.assign(reply.result,override)
+    const channel = trialChannel(request.ticket.session,'runner',() => 1,{connected:true,send() {}},undefined,local)
+    const pending = channel.run(request)
+    channel.receive({type:'trial-result',session:request.ticket.session,branch:'runner',sequence:1,...reply})
+    return pending
+  },'reset',() => 0,local)
+  const reset = () => verify(lock,rom,'reset',input)
+  assert.equal((await reset()).frames,119)
+  good = 120
+  await assert.rejects(reset(),{code:'EPICTURE'})
+  assert.equal(steps,119)
+  good = 1
+  for (override of [{frames:120},{bootFps:100}]) await assert.rejects(reset(),{code:'ESTALE'})
+  override = undefined
+  for (const change of [{aspect:boot.aspect},{fps:boot.fps},{sampleRate:48000},{channels:1}]) {
+    capture = {...input,...change}
+    await assert.rejects(reset(),/Boot picture differs/)
+  }
 })
 
 async function protectedGame(t) {
