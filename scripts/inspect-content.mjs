@@ -59,8 +59,11 @@ export function verifyReplacement(revision, digest) {
     throw Error('Unreviewed mGBA BIOS replacement')
 }
 
-// Reject even a renamed copy of the retired image.
-const retiredBridge = '524cdb8b6acfdae08786676587fe3c6e9791343efa18c48fc39860c71908b48c'
+// Reject renamed copies of the retired bridge and archive.
+const retiredImages = new Set([
+  '524cdb8b6acfdae08786676587fe3c6e9791343efa18c48fc39860c71908b48c',
+  'f156baac59c8c6dab68a160df930f43cb1043f20ec3a280a8b6be0a4af98160f'
+])
 const retiredCache = '.native/core-' + fingerprintId(gbBuild) + '/'
 const cores = new Map()
 for (const [dir, build] of [['.native', candidateBuild], ['.native/legacy', expectedBuild]]) {
@@ -156,7 +159,7 @@ function checkBytes(bytes, core, archive = false) {
   checkImageSize(bytes)
   const digest = checksum(bytes)
   const text = bytes.toString('latin1')
-  if (digest === retiredBridge) throw Error('Retired GB native artifact')
+  if (retiredImages.has(digest)) throw Error('Retired GB native artifact')
   if (starterCode.has(digest) ||
       /#define\s+REG_DISPCNT\b|function\s+(?:buildStarters|starterForGame)\s*\(/.test(text))
     throw Error('Bundled starter code')

@@ -111,6 +111,15 @@ else
   cp -cRpP .native "$release/next"
   set -- gamepad
 fi
+# Retire only the old GB outputs in the staged copy. Never descend through
+# a cache link or discard unexpected files alongside the old archive.
+retired="$release/next/core-0c1234063968ea6acc36d00088602a2e52b086e83a7040b9fb4b43421a13df48"
+rm -f "$release/next/gb-bridge.dylib"
+test ! -L "$retired" || exit 1
+if [ -e "$retired" ]; then
+  rm -f "$retired/mgba_libretro.a" "$retired/receipt.json"
+  rmdir "$retired"
+fi
 if [ ! -d "$release/next/bin" ]; then
   mkdir "$release/next/bin"
   ln -s ../../terminal.mjs "$release/next/bin/tames"

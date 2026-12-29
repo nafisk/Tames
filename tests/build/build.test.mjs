@@ -7,7 +7,7 @@ import {inflateRawSync} from 'node:zlib'
 import {test} from 'node:test'
 import {storageFixture} from '../fixtures/storage.mjs'
 import {nativeBuild, openGame, restoreCheckpoint} from '../fixtures/mgba.mjs'
-import {expectedBuild, patchBattery, patchRestore, verifyBuild} from '../../src/systems/mgba/compat.mjs'
+import {expectedBuild, gbBuild, patchBattery, patchRestore, verifyBuild} from '../../src/systems/mgba/compat.mjs'
 import {verifyCache} from '../../scripts/build.mjs'
 import {boundaryIdentity, checksum, fingerprintId} from '../../src/contracts/records.mjs'
 import {cartridgeRom, cartridges, clockRom} from '../fixtures/cartridges.mjs'
@@ -503,6 +503,21 @@ test('failed updates preserve the installed pair, device probe and ABI 3 fixture
     return result
   }
 
+  const oldBridge = join(native, 'gb-bridge.dylib'), oldCache = join(native, 'core-' + fingerprintId(gbBuild))
+  const tool = join(native, 'local-tool')
+  fs.writeFileSync(tool, 'keep')
+  fs.writeFileSync(oldBridge, 'old bridge')
+  fs.mkdirSync(oldCache)
+  fs.writeFileSync(join(oldCache, 'mgba_libretro.a'), 'old archive')
+  fs.writeFileSync(join(oldCache, 'receipt.json'), '{}')
+  const extra = join(oldCache, 'unexpected')
+  fs.writeFileSync(extra, 'keep')
+  rejected()
+  assert.equal(fs.readFileSync(oldBridge, 'utf8'), 'old bridge')
+  assert.equal(fs.readFileSync(join(oldCache, 'mgba_libretro.a'), 'utf8'), 'old archive')
+  assert.equal(fs.readFileSync(extra, 'utf8'), 'keep')
+  fs.unlinkSync(extra)
+
   // A cache hit must still validate the complete sound API before promotion.
   const checkAudio = () => spawnSync(process.execPath,
     ['--experimental-ffi','src/systems/audio.mjs'], {cwd,env,encoding:'utf8'})
@@ -522,6 +537,9 @@ esac
   assert.match(build(0).stdout,/Verified cached mGBA archive/)
   assert.deepEqual(JSON.parse(checkAudio().stdout),expectedAudioBuild)
   assert.equal(checksum(fs.readFileSync(legacy)),originalLegacy)
+  assert.equal(fs.existsSync(oldBridge), false)
+  assert.equal(fs.existsSync(oldCache), false)
+  assert.equal(fs.readFileSync(tool, 'utf8'), 'keep')
 
   // Keep the genuine build report but omit one runtime entry point.
   fs.writeFileSync(join(cwd, 'cc'), `#!/bin/sh
