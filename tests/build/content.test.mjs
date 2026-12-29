@@ -265,6 +265,13 @@ test('retired GB artifacts have no place in a native build or release archive', 
       assert.throws(() => inspectFile(scope, file, prefix), /Retired GB/)
 })
 
+test('the local callback fixture first enters the source layout at step 238', () => {
+  const file = 'tests/native/libretro-test.c'
+  assert.ok(!layoutAt(237).added.includes(file))
+  assert.ok(layoutAt(238).added.includes(file))
+  inspectFile('source', file, source(file))
+})
+
 test('the writable home helper enters the source layout after step 229', () => {
   const file = 'src/data/upgrade/copy-home.mjs'
   assert.ok(!layoutAt(229).added.includes(file))

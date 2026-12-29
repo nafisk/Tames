@@ -2,6 +2,7 @@
 // declarations for the function pointers, without linking any core at build time.
 #include "libretro.h"
 #include <dlfcn.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -13,8 +14,21 @@
     X(serialize_size) X(serialize) X(unserialize) X(get_memory_data) X(get_memory_size) \
     X(cheat_reset) X(cheat_set)
 
+// These buffers belong to the caller only for the duration of retro_run.
+struct output {
+    unsigned buttons, capacity, room, frames;
+    uint32_t *pixels;
+    int16_t *samples;
+    bool video, duplicate, use_burst;
+    double *mode;
+    const double *modes;
+    unsigned count;
+};
+
 static struct {
     void *library;
+    struct retro_system_av_info av;
+    struct output *out;
 #define DECLARE(name) __typeof__(&retro_##name) name;
     FUNCTIONS(DECLARE)
 #undef DECLARE
@@ -74,6 +88,43 @@ static bool override_content(const struct retro_system_content_info_override *ru
     return false;
 }
 
+static void describe(const struct retro_system_av_info *av, double *mode) {
+    mode[0] = av->geometry.base_width;
+    mode[1] = av->geometry.base_height;
+    mode[2] = av->geometry.aspect_ratio;
+    mode[3] = av->timing.fps;
+    mode[4] = av->timing.sample_rate;
+}
+
+// Check a change against the declared modes before touching either input buffer.
+// SET_GEOMETRY leaves the negotiated maxima and both clocks alone.
+static bool change_mode(unsigned command, const void *data) {
+    if (!core.out || !data) return false;
+    struct retro_system_av_info av = core.av;
+    if (command == RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO) {
+        av = *(const struct retro_system_av_info *)data;
+    } else {
+        const struct retro_game_geometry *g = data;
+        av.geometry.base_width = g->base_width;
+        av.geometry.base_height = g->base_height;
+        av.geometry.aspect_ratio = g->aspect_ratio;
+    }
+    const struct retro_game_geometry *g = &av.geometry;
+    if (g->base_width > g->max_width || g->base_height > g->max_height ||
+        !(g->aspect_ratio > 0 && g->aspect_ratio <= 64 && av.timing.fps > 0 && av.timing.fps <= 1000))
+        return false;
+    const double *mode = core.out->modes;
+    for (unsigned i = 0; i < core.out->count; ++i, mode += 5) {
+        if (g->base_width == mode[0] && g->base_height == mode[1] &&
+            fabs(g->aspect_ratio - mode[2]) <= mode[2] * 0.0001 &&
+            fabs(av.timing.fps - mode[3]) <= mode[3] * 0.0001 && av.timing.sample_rate == mode[4]) {
+            core.av = av;
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool environment(unsigned command, void *data) {
     switch (command) {
     case RETRO_ENVIRONMENT_SET_CONTENT_INFO_OVERRIDE:
@@ -102,14 +153,26 @@ static bool environment(unsigned command, void *data) {
         if (!data) return false;
         *(bool *)data = false;
         return true;
+    case RETRO_ENVIRONMENT_GET_INPUT_BITMASKS:
+        return true;
+    case RETRO_ENVIRONMENT_GET_CAN_DUPE:
+        if (!data) break;
+        *(bool *)data = true;
+        return true;
+    case RETRO_ENVIRONMENT_SET_GEOMETRY:
+    case RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO:
+        if (change_mode(command, data)) return true;
+        break;
     case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT:
-        if (data && (*(enum retro_pixel_format *)data == RETRO_PIXEL_FORMAT_XRGB8888 ||
-                     *(enum retro_pixel_format *)data == RETRO_PIXEL_FORMAT_RGB565)) {
-            core.format = *(enum retro_pixel_format *)data;
+        if (!core.loaded && data) {
+            enum retro_pixel_format format = *(enum retro_pixel_format *)data;
+            if (format != RETRO_PIXEL_FORMAT_XRGB8888 && format != RETRO_PIXEL_FORMAT_RGB565) break;
+            core.format = format;
             return true;
         }
         break;
     case RETRO_ENVIRONMENT_SHUTDOWN:
+    case RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE:
     case RETRO_ENVIRONMENT_SET_HW_RENDER:
     case RETRO_ENVIRONMENT_SET_HW_RENDER | RETRO_ENVIRONMENT_EXPERIMENTAL:
         break;
@@ -121,24 +184,80 @@ static bool environment(unsigned command, void *data) {
     return false;
 }
 
-// No output is legal during setup. Input is neutral until a step owns it.
+// The first output callback fixes this step's mode. A later announcement
+// only affects subsequent callbacks, which may be in the next retro_run.
+static bool same_output(void) {
+    struct output *out = core.out;
+    if (!out || core.rejected) return false;
+    if (!out->video && !out->frames) {
+        describe(&core.av, out->mode);
+        // The caller reserves across modes. Only the current burst is valid
+        // unless the profile supplies an explicit stereo batch limit.
+        if (out->use_burst) {
+            double burst = ceil(core.av.timing.sample_rate / core.av.timing.fps) + 32;
+            if (burst > out->room) return false;
+            out->room = (unsigned)burst;
+        }
+        return true;
+    }
+    double mode[5];
+    describe(&core.av, mode);
+    return !memcmp(mode, out->mode, sizeof(mode));
+}
+
 static void video(const void *pixels, unsigned width, unsigned height, size_t pitch) {
-    (void)pixels; (void)width; (void)height; (void)pitch;
-    core.rejected = true;
+    struct output *out = core.out;
+    const size_t bytes = core.format == RETRO_PIXEL_FORMAT_XRGB8888 ? 4 : 2;
+    if (!same_output() || out->video || pixels == RETRO_HW_FRAME_BUFFER_VALID ||
+        !width || !height || width > 4096 || height > 4096 || width * height > 4194304 ||
+        width != core.av.geometry.base_width || height != core.av.geometry.base_height ||
+        width * height > out->capacity || pitch % bytes || pitch / bytes < width ||
+        pitch / bytes > 262144 || (uintptr_t)pixels > UINTPTR_MAX - (height - 1) * pitch - width * bytes) {
+        core.rejected = true;
+        return;
+    }
+    out->video = true;
+    out->duplicate = !pixels;
+    if (!pixels) return; // adapterFor owns the last picture, including after restore.
+    for (unsigned y = 0; y < height; ++y) {
+        const uint8_t *row = (const uint8_t *)pixels + y * pitch;
+        uint32_t *dest = out->pixels + y * width;
+        if (bytes == 4) {
+            memcpy(dest, row, width * bytes);
+        } else {
+            for (unsigned x = 0; x < width; ++x) {
+                uint16_t p;
+                memcpy(&p, row + x * bytes, sizeof(p));
+                unsigned r = p >> 11, g = (p >> 5) & 63, b = p & 31;
+                dest[x] = ((r << 3 | r >> 2) << 16) | ((g << 2 | g >> 4) << 8) | (b << 3 | b >> 2);
+            }
+        }
+    }
 }
-static void audio(int16_t left, int16_t right) {
-    (void)left; (void)right;
-    core.rejected = true;
-}
+
 static size_t batch(const int16_t *samples, size_t frames) {
-    (void)samples; (void)frames;
-    core.rejected = true;
-    return 0;
+    struct output *out = core.out;
+    if (!frames && out) return 0;
+    if (!same_output() || !samples || frames > out->room - out->frames ||
+        (uintptr_t)samples > UINTPTR_MAX - frames * 2 * sizeof(*samples)) {
+        core.rejected = true;
+        return 0;
+    }
+    memcpy(out->samples + 2 * out->frames, samples, frames * 2 * sizeof(*samples));
+    out->frames += frames;
+    return frames;
 }
+
+static void audio(int16_t left, int16_t right) {
+    const int16_t pair[] = {left, right};
+    batch(pair, 1);
+}
+
 static void poll(void) {}
 static int16_t input(unsigned port, unsigned device, unsigned index, unsigned id) {
-    (void)port; (void)device; (void)index; (void)id;
-    return 0;
+    if (!core.out || port || index || device != RETRO_DEVICE_JOYPAD) return 0;
+    if (id == RETRO_DEVICE_ID_JOYPAD_MASK) return (int16_t)core.out->buttons;
+    return id < 16 ? (int16_t)((core.out->buttons >> id) & 1) : 0;
 }
 
 unsigned host_abi(void) { return 1; }
@@ -212,10 +331,28 @@ int host_load(const void *bytes, unsigned size, double *mode) {
     if (core.rejected || !core.format ||
         av.geometry.base_width > av.geometry.max_width ||
         av.geometry.base_height > av.geometry.max_height) return 0;
-    mode[0] = av.geometry.base_width;
-    mode[1] = av.geometry.base_height;
-    mode[2] = av.geometry.aspect_ratio;
-    mode[3] = av.timing.fps;
-    mode[4] = av.timing.sample_rate;
+    core.av = av;
+    describe(&av, mode);
     return 1;
+}
+
+int host_step(unsigned buttons, uint32_t *pixels, unsigned capacity, int16_t *samples,
+              unsigned room, unsigned use_burst, double *mode, const double *modes, unsigned count) {
+    if (!core.loaded || core.rejected || core.out || !pixels || !samples || !mode ||
+        !modes || !count || !room || room > 16384) return -1;
+    struct output out = {.buttons = buttons, .pixels = pixels, .capacity = capacity,
+        .samples = samples, .room = room, .use_burst = use_burst,
+        .mode = mode, .modes = modes, .count = count};
+    core.out = &out;
+    core.run();
+    core.out = NULL;
+    if (core.rejected || !out.video) return -1;
+    mode[5] = out.duplicate;
+    return (int)out.frames;
+}
+
+int host_reset(void) {
+    if (!core.loaded || core.rejected || core.out) return 0;
+    core.reset();
+    return !core.rejected;
 }
