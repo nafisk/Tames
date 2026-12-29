@@ -263,11 +263,13 @@ export function clockRom() {
 // Original NTSC NROM-128 probe. On the uncropped 256 x 240 picture, sample
 // x = 40 + 24*i for i = 0..7. Blue = 0, white = 1, low bit on the left.
 // y = 80: A B Select Start Up Down Left Right. y = 120/160: frame low/high.
-export function nesRom() {
-  const rom = Buffer.alloc(16 + 0x4000 + 0x2000)
-  rom.set([0x4e, 0x45, 0x53, 0x1a, 1, 1])
-  const prg = rom.subarray(16, 16 + 0x4000)
-  const chr = rom.subarray(16 + prg.length)
+export function nesRom({mmc3 = false} = {}) {
+  const banks = mmc3 ? 16 : 1
+  const end = 16 + banks * 0x4000
+  const rom = Buffer.alloc(end + banks * 0x2000)
+  rom.set([0x4e, 0x45, 0x53, 0x1a, banks, banks, mmc3 ? 0x40 : 0])
+  const prg = rom.subarray(end - 0x4000, end) // fixed $c000-$ffff
+  const chr = rom.subarray(end + (mmc3 ? 2048 : 0))
   chr.fill(255, 16, 24) // tile 1, low plane
   chr.fill(255, 40, 48) // tile 2, high plane
 
@@ -281,6 +283,12 @@ export function nesRom() {
 
   emit(0x78, 0xd8, 0xa2,255, 0x9a, 0xe8) // SEI, CLD, stack at $01ff, X = 0
   emit(0x8e,0,0x20, 0x8e,1,0x20, 0x8e,0x15,0x40) // rendering, NMI and APU off
+  if (mmc3) {
+    store(0x8000, 0)
+    store(0x8001, 2) // switch in the 2 KiB bank containing the tiles
+    store(0xa001, 0x80)
+    store(0x6000, 0x5a) // marker in volatile WRAM
+  }
   emit(0x86,0, 0x86,1, 0x2c,2,0x20) // clear count and stale vblank
   for (let i = 0; i < 2; i++) emit(0x2c,2,0x20, 0x10,-5) // warm up PPU
   ppu(0x3f00)
