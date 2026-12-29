@@ -1,6 +1,6 @@
 import {clean} from './width.mjs'
 
-export function renderFooter(put, width, x, y, usable, model, overrideFooter) {
+export function renderFooter(put, width, x, y, usable, model, overrideFooter, centered = !!model.shortcuts && model.mode === 'home') {
   const {shortcuts} = model
   const separator = ' · '
   const gap = shortcuts ? width(separator) : 3
@@ -26,7 +26,7 @@ export function renderFooter(put, width, x, y, usable, model, overrideFooter) {
       total += width(clean(entries[i].key)) + 1 + width(clean(entries[i].label))
     }
     if (total <= usable) {
-      let cx = x + (shortcuts && model.mode === 'home' ? Math.floor((usable - total) / 2) : 0)
+      let cx = x + (centered ? Math.floor((usable - total) / 2) : 0)
       for (let i = 0; i < entries.length; i++) {
         if (i) {
           if (shortcuts) put(cx, y, separator, 'muted', gap)

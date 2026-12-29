@@ -48,11 +48,10 @@ export function consoleLayout(model, surface) {
   const blockCards = blocks && model.catalog && !compact
   const lettering = blockCards && !model.warning && surface.maxScale !== 1 &&
     columns >= 160 && rows >= 44 && items.every(({id}) => /^[a-z]{2,4}$/.test(id)) ? [] : undefined
-  const footerGap = compact || rows < 22 ? 2 : roomy && !lettering ? 4 : 3
+  const footerGap = compact || rows < 22 ? 2 : roomy ? 4 : 3
   // Home's seven-pixel type takes five rows including padding.
   const headingH = lettering ? 5 : 0
-  const footerH = lettering ? 5 : 1
-  const chrome = headerGap + labelGap + headingH + 2 + noticeH + footerGap + footerH
+  const chrome = headerGap + labelGap + headingH + 2 + noticeH + footerGap + 1
   const blockAspect = 1.45 * 2 // Two vertical pixels per half-block cell.
   const minArtH = rows < 22 ? 6 : 8
   const maxArtH = blockCards
@@ -189,7 +188,7 @@ export function consoleLayout(model, surface) {
   const markX = clamp(markCenterX - Math.floor(markW / 2), left, stageRight - markW)
   put(markX, markRow, '━'.repeat(markW), 'selected', markW)
 
-  const bottom = Math.min(rows - footerH - (rows < 22 ? 0 : 1), subRow + noticeH + footerGap)
+  const bottom = Math.min(rows - (rows < 22 ? 1 : 2), subRow + noticeH + footerGap)
   if (model.notice || model.warning) {
     const noticeY = roomy && markRow + 3 < bottom ? markRow + 2 : markRow + 1
     const message = wrap(clean(model.warning || model.notice), stageW)
@@ -205,8 +204,8 @@ export function consoleLayout(model, surface) {
     {key:'Enter', label:'Choose'},
     {key:'Esc', label:'Back'}
   ]
-  renderFooter(put, width, left, bottom, stageW, model, count > 1 ? deckFooter : deckFooter.slice(1))
-  lettering?.push({row:bottom, footer:true, gap:2, left:0, top:bottom, width:columns, height:footerH})
+  renderFooter(put, width, lettering ? 0 : left, bottom, lettering ? columns : stageW, model,
+    count > 1 ? deckFooter : deckFooter.slice(1), Boolean(lettering))
   return finish({
     wide: !blocks, accepts: true, top, count, selected, displaySelected,
     offset, slot, selectedRow, markRow, left, first: nameRow, stride: 1,
