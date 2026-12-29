@@ -689,6 +689,23 @@ test('candidate Library rechecks Play and the exact verified automatic reference
   assert.equal((await f.resolve(verified)).error,true)
 })
 
+test('Windows CLI accepts local Explorer paths and rejects unsafe inputs for both aliases', () => {
+  for (const launcher of ['tames','termgba']) {
+    const windows = (...args) => parseCommand(args, 'C:\\bin\\' + launcher, 'win32')
+    const path = 'C:\\Games\\Forest Quest\\森.gba'
+    const url = 'file:///C:/Games/Forest%20Quest/%E6%A3%AE.gba'
+    for (const input of [path, '"' + path + '"', url])
+      assert.deepEqual(windows(input), {kind:'open', path, flags:{}})
+    assert.equal(windows('--', 'D:\\Games\\森.ZIP').path, 'D:\\Games\\森.ZIP')
+    assert.deepEqual(windows('recover', url, 'file:///D:/My%20saves'),
+      {kind:'recover', path, destination:'D:\\My saves'})
+    for (const input of ['\\\\server\\share\\a.gba', 'file:///C:/a%3Astream.gba', 'C:NUL.gba']) {
+      for (const args of [[input], ['--', input], ['recover', input, 'D:\\copy'], ['recover', path, input]])
+        assert.throws(() => windows(...args), {code:'EUSAGE', message:/local drive path/})
+    }
+  }
+})
+
 test('both aliases accept only enabled game suffixes and ZIP', () => {
   for (const launcher of ['tames','termgba']) {
     const parse = (...args) => parseCandidateCommand(args, launcher, registry)

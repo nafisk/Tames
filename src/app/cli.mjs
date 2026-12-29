@@ -1,25 +1,33 @@
-import {basename, extname} from 'node:path'
+import {posix, win32} from 'node:path'
+import {parseWindowsPath} from '../data/library/paths.mjs'
 import {v2Registry} from '../systems/registry.mjs'
 
 function usage(message) {
   throw Object.assign(Error(message + ' Run tames --help for usage.'), {code: 'EUSAGE'})
 }
 
-function gamePath(value, extensions) {
-  let path = value
-  if (path.startsWith('"') || path.startsWith("'")) {
+function commandPath(value, paths) {
+  if (paths !== win32) return value
+  const parsed = parseWindowsPath(value)
+  if (parsed.kind === 'error') usage(parsed.message)
+  return parsed.path
+}
+
+function gamePath(value, extensions, paths) {
+  let path = commandPath(value, paths)
+  if (paths !== win32 && (path.startsWith('"') || path.startsWith("'"))) {
     if (path.length < 2 || path.at(-1) !== path[0]) usage('Finish quoting the path.')
     path = path.slice(1, -1)
   }
-  const suffix = extname(path).toLowerCase()
+  const suffix = paths.extname(path).toLowerCase()
   if (!extensions.includes(suffix)) usage('Choose one game file (' + extensions.join(', ') + ').')
   return path
 }
 
 // Parse argv before importing the emulator, reading a file or using the TTY.
 // The shell already split arguments. Never join, expand or evaluate them.
-export function parseCommand(args, launcher = 'tames') {
-  return parseCandidateCommand(args, launcher, v2Registry)
+export function parseCommand(args, launcher = 'tames', platform = process.platform) {
+  return parseCandidateCommand(args, launcher, v2Registry, platform)
 }
 
 function formats(registry) {
@@ -30,9 +38,10 @@ function formats(registry) {
   return {extensions,recovery}
 }
 
-export function parseCandidateCommand(args, launcher, registry) {
+export function parseCandidateCommand(args, launcher, registry, platform = process.platform) {
+  const paths = platform === 'win32' ? win32 : posix
   const {extensions,recovery} = formats(registry)
-  if (!['tames', 'termgba', 'terminal.mjs'].includes(basename(launcher)))
+  if (!['tames', 'termgba', 'terminal.mjs'].includes(paths.basename(launcher)))
     usage('Use tames or termgba.')
   if (!Array.isArray(args) || args.some(a => typeof a !== 'string' || !a ||
       !a.isWellFormed() || a.includes('\0'))) usage('Invalid command argument.')
@@ -69,7 +78,7 @@ export function parseCandidateCommand(args, launcher, registry) {
   if (!literal && first === 'recover') {
     if (!recovery.length) usage('Recovery is unavailable.')
     if (video || words.length !== 3) usage('Use recover with one game and a separate save folder.')
-    return {kind:'recover', path:gamePath(second,recovery), destination:words[2]}
+    return {kind:'recover', path:gamePath(second,recovery,paths), destination:commandPath(words[2],paths)}
   }
   if (!literal && first === 'resume') {
     if (words.length !== 2 || !/^[a-z][a-z0-9-]{0,31}:[a-f0-9]{8,64}$/.test(second))
@@ -77,7 +86,7 @@ export function parseCandidateCommand(args, launcher, registry) {
     return {kind: 'resume', id: second, paused: false, flags}
   }
   if (words.length > 1) usage('Choose one command or game path. Quote paths with spaces.')
-  if (literal) return {kind: 'open', path: gamePath(first, extensions), flags}
+  if (literal) return {kind: 'open', path: gamePath(first, extensions, paths), flags}
   switch (first) {
     case undefined: return {kind: 'auto', flags}
     case '-h': case '--help':
@@ -93,7 +102,7 @@ export function parseCandidateCommand(args, launcher, registry) {
     case '--preview': return {kind: 'demo', demo: 'preview', flags}
     default:
       if (first.startsWith('-')) usage('Unknown option. Put -- before a path beginning with a dash.')
-      return {kind: 'open', path: gamePath(first, extensions), flags}
+      return {kind: 'open', path: gamePath(first, extensions, paths), flags}
   }
 }
 
