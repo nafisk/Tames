@@ -1202,12 +1202,12 @@ test('Settings orders common options first, keeps preview fixed and prioritizes 
   assert.deepEqual(home.model.items.slice(0, 3).map(item => item.label), ['Appearance', 'Menu size', 'Volume'])
   assert.doesNotMatch(home.preview.caption, /\d+×\d+/)
 
-  // Moving across every row keeps the 120x36 preview fixed and gives plain help without pixel counts.
+  // A group separator scrolls out of view in this shorter pane.
   let baseline
   for (let i = 0; i < home.model.items.length; i++) {
     if (i) key(home, 'down')
     assert.ok(home.model.description && !/\d+×\d+/.test(home.model.description), home.model.items[i].id)
-    const wide = layout(home.model, {columns:120, rows:36, protocol:'kitty'})
+    const wide = layout(home.model, {columns:120, rows:26, protocol:'kitty'})
     assert.equal(wide.accepts, true)
     assert.equal(layout(home.model, {columns:80, rows:24, protocol:'kitty'}).accepts, true)
     baseline ??= [wide.preview, wide.art.frame]

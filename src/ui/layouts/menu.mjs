@@ -148,7 +148,9 @@ export function menuLayout(model, surface, footer) {
   const maxContentRows = rows - 2 - footerGap - 1 - 1 - headerGap - details.length - fieldRows - fixedNoteRows - noticeRows
   if (maxContentRows < 1 || (model.consequence && maxContentRows < items.length)) return enlarge()
 
-  const {top, count, stride, itemsSpan, relOffsets} = listWindow(model, surface, maxContentRows)
+  const {top, count, stride, itemsSpan:visibleSpan, relOffsets} = listWindow(model, surface, maxContentRows)
+  // Keep help and preview in place as group separators scroll out of view.
+  const itemsSpan = model.fixedNote && count < total ? maxContentRows : visibleSpan
   const leftBlockH = 1 + headerGap + details.length + (details.length && hasField ? 1 : 0) + fieldRows +
     (hasField ? 1 : (details.length ? 1 : 0)) + itemsSpan + fixedNoteRows + noticeRows
 

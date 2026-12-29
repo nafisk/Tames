@@ -386,9 +386,11 @@ class Player(Terminal):
             selected = '▸ ' + label
             if lines[current] == selected or lines[current].startswith(selected + ' '):
                 return
-            assert lines[current] not in seen and label in lines, (label, lines)
+            target = next((i for i, line in enumerate(lines)
+                           if line == label or line.startswith(label + ' ')), None)
+            assert lines[current] not in seen and target is not None, (label, lines)
             seen.add(lines[current])
-            direction = 'down' if label in lines[current + 1:] else 'up'
+            direction = 'down' if target > current else 'up'
             lines = self.step(direction, '▸ ', gone=lines[current])
 
     def choose(self, label, *next_labels):

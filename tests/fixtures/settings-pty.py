@@ -774,10 +774,10 @@ def installed(home, graphics):
         assert backup["version"] == 2 and backup["overrides"] == saved["overrides"]
     with Player(env, ["--menu"], graphics=graphics, size=(90, 36)) as p:
         for system in expected_systems():
-            label = "▸ " + CONSOLES[system]
-            p.choose("Select console", "1 / 1", label, "Ready · 0 games")
+            console = ("1 / 1", CONSOLES[system], "━" if graphics else "▸ " + CONSOLES[system], "Ready · 0 games")
+            p.choose("Select console", *console)
             p.step("enter", "▸ + Add game", f"Choose a .{system} file.")
-            p.step("esc", "1 / 1", label, "Ready · 0 games")
+            p.step("esc", *console)
             p.step("esc", "▸ Select console", "Settings")
             p.choose("Settings", "Controls")
             p.focus("Controls")
