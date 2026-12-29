@@ -2,7 +2,7 @@
 // offline OpenTUI lockfile. This checker runs after npm ci, never in the app.
 import ts from 'typescript'
 import {readFileSync, readdirSync} from 'node:fs'
-import {dirname, join, resolve} from 'node:path'
+import {join, posix, resolve} from 'node:path'
 import {isBuiltin} from 'node:module'
 
 const root = resolve(import.meta.dirname,'..')
@@ -62,8 +62,9 @@ function dependencies(file, code) {
       return
     }
     if (['@opentui/core','@opentui/core/testing'].includes(spec)) return
+    spec = spec.replaceAll('\\','/')
     if (!/^\.{1,2}\//.test(spec) || !/\.m?js$/.test(spec)) fail('Unresolved module ' + spec)
-    const to = join(dirname(file),spec)
+    const to = posix.join(posix.dirname(file),spec)
     if (to.startsWith('../')) fail('Module outside source')
     if (to === audioLoader && (![stagedRunner,'src/runtime/runner-entry.mjs','src/app/probe.mjs','src/app/menu-audio.mjs'].includes(file) || kind !== 'dynamic'))
       fail('Unauthorized sound loader caller')
@@ -143,7 +144,11 @@ function reentry(from,{to,kind}) {
 
 export function verifyBoundaries(files) {
   const graph = new Map()
-  for (const [file, code] of files) graph.set(file,dependencies(file,code))
+  for (const [path, code] of files) {
+    const file = path.replaceAll('\\','/')
+    if (graph.has(file)) throw Error('Duplicate module ' + file)
+    graph.set(file,dependencies(file,code))
+  }
   const done = new Set(), stack = new Set()
   function visit(file) {
     if (stack.has(file)) throw Error('Dependency cycle through ' + file)
@@ -174,7 +179,7 @@ export function checkProject() {
     'tests/fixtures/candidate-runner.mjs',stagedRunner,'tests/fixtures/candidate-trial.mjs',stagedTrial]
   for (const dir of ['src','scripts','tools']) {
     for (const file of readdirSync(join(root,dir),{recursive:true}))
-      if (/\.m?js$/.test(file) && join(dir,file) !== 'scripts/verify-boundaries.mjs') paths.push(join(dir,file))
+      if (/\.m?js$/.test(file) && posix.join(dir,file) !== 'scripts/verify-boundaries.mjs') paths.push(join(dir,file))
   }
   const graph = verifyBoundaries(new Map(paths.map(file => [file,readFileSync(join(root,file),'utf8')])))
   const shell = readFileSync(join(root,'build-core.sh'),'utf8')
