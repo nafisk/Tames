@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto'
 import {lstatSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync} from 'node:fs'
 import {basename, dirname, join} from 'node:path'
 import {checksum} from '../src/contracts/records.mjs'
-import {checkWindowsRegistration, imageReaderInputs, windowsBuild, windowsImages} from '../src/systems/registry.mjs'
+import {checkWindowsRegistration, fileServiceInputs, imageReaderInputs, windowsBuild, windowsImages} from '../src/systems/registry.mjs'
 import {layoutAt, recordedStep} from './verify-layout.mjs'
 import {fileURLToPath} from 'node:url'
 import {abi3Inputs, abi4Inputs, bridgeFlags, bridgeFrameworks, candidateBuild, candidateFlags, candidateFrameworks,
@@ -177,13 +177,15 @@ export function verifyWindowsStage(stage, pin, launcher) {
 
 // Only fixed output names are eligible. An unlinked plan has no artifact digests.
 // Component recipes opt in after linking, never by discovering a DLL on disk.
-export function registerWindowsStage(stage, {common,plans,files,verifier = null}, linked = []) {
+export function registerWindowsStage(stage, {common,plans,files,verifier = null,fileService = null}, linked = []) {
   const cores = {}
   const pending = new Set(readdirSync(join(stage,'images')))
-  if (verifier) {
-    if (!pending.delete('images.dll') || checksum(readSource(join(stage,'images/images.dll'))) !== verifier.digest)
-      throw Error('Incomplete Windows image verifier.')
-    files['images/images.dll'] = verifier.digest
+  if (!!verifier !== !!fileService) throw Error('Incomplete Windows helpers.')
+  if (verifier) for (const [name,record] of [['images.dll',verifier],['files.dll',fileService]]) {
+    const path = 'images/' + name
+    if (!pending.delete(name) || checksum(readSource(join(stage,path))) !== record.digest)
+      throw Error('Incomplete Windows helper: ' + name)
+    files[path] = record.digest
   }
   for (const [system, {source,build}] of Object.entries(plans)) {
     const images = linked.includes(system) ? {} : null
@@ -198,7 +200,7 @@ export function registerWindowsStage(stage, {common,plans,files,verifier = null}
     cores[system] = {source,build,images}
   }
   if (pending.size || linked.some(system => !Object.hasOwn(cores,system))) throw Error('Unexpected Windows images.')
-  const bytes = JSON.stringify({common,cores,verifier,inventory:inputDigest(files)})
+  const bytes = JSON.stringify({common,cores,verifier,...(fileService && {files:fileService}),inventory:inputDigest(files)})
   const pin = checksum(bytes)
   checkWindowsRegistration(bytes,pin,'win32-x64')
   writeNew(join(stage,'registration.json'),bytes)
@@ -216,21 +218,26 @@ function compileWindows(stage, bin, flags) {
   })
 }
 
-function buildReader(stage, bin, common, put) {
-  const source = readSource(join(root,'native/windows/images.c'))
-  const inputs = inputDigest({'images.c':source,'images.options':JSON.stringify(imageFlags)})
-  if (inputs !== imageReaderInputs) throw Error('Unexpected Windows image reader source or flags.')
+function buildHelpers(stage, bin, common, put) {
   if (process.platform !== 'win32' || process.arch !== 'x64' || !/^[a-z]:\\/i.test(bin) || bin.includes(';'))
     throw Error('Expected the verified Windows x64 compiler directory.')
   for (const name of ['gcc','ld','ar']) {
     if (checksum(readSource(join(bin,name+'.exe'))) !== common.tools[name].sha256)
       throw Error('Changed Windows build tool: ' + name)
   }
-  put('inputs/images.c',source)
-  compileWindows(stage,bin,[...imageFlags,'images.c','-o','../images/images.dll'])
-  const bytes = readSource(join(stage,'images/images.dll'))
-  if (!bytes.length) throw Error('Empty Windows image reader.')
-  return {abi:1,inputs,digest:checksum(bytes)}
+  function build(name, expected, libraries = []) {
+    const file = name+'.c', output = 'images/'+name+'.dll'
+    const source = readSource(join(root,'native/windows',file))
+    const inputs = inputDigest({[file]:source,[name+'.options']:JSON.stringify([...imageFlags,...libraries])})
+    if (inputs !== expected) throw Error('Unexpected Windows helper source or flags: '+name)
+    put('inputs/'+file,source)
+    compileWindows(stage,bin,[...imageFlags,file,'-o','../'+output,...libraries])
+    const bytes = readSource(join(stage,output))
+    if (!bytes.length) throw Error('Empty Windows helper: '+name)
+    return {abi:1,inputs,digest:checksum(bytes)}
+  }
+  return {verifier:build('images',imageReaderInputs),
+    fileService:build('files',fileServiceInputs,['-lkernel32','-ladvapi32','-lntdll'])}
 }
 
 export const launcherFlags = Object.freeze(['-std=c11','-m64','-O2','-Wall','-Wextra','-Werror',
@@ -356,11 +363,11 @@ export function stageWindows(stage, {Reports,Core,Recipe,Packages,MgbaTar,Fceumm
     put('inputs/launcher.c',launcherSource())
     stageViewPackages(put)
   }
-  const verifier = UcrtBin === undefined ? null : buildReader(stage,UcrtBin,common,put)
-  const pin = registerWindowsStage(stage,{common,plans,files,verifier})
+  const helpers = UcrtBin === undefined ? null : buildHelpers(stage,UcrtBin,common,put)
+  const pin = registerWindowsStage(stage,{common,plans,files,...helpers})
   // The executable embeds registration and registry pins. Check its own
   // post-link digest outside that inventory to avoid a self-reference.
-  if (verifier) verifyWindowsStage(stage,pin,buildLauncher(stage,UcrtBin,files,pin))
+  if (helpers) verifyWindowsStage(stage,pin,buildLauncher(stage,UcrtBin,files,pin))
   return pin
 }
 

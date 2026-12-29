@@ -1,5 +1,5 @@
 import fs from 'node:fs'
-import {extname, resolve} from 'node:path'
+import {extname, join, resolve} from 'node:path'
 import {checksum} from '../contracts/records.mjs'
 
 export const gbaMinBytes = 192
@@ -37,10 +37,95 @@ export function readGba(path, options) {
     '192 bytes through 32 MiB', options)
 }
 
+// Restricted trials and non-Windows profiles never import the binding.
+let fileService
+if (process.platform === 'win32' && !process.permission &&
+    process.execPath === join(import.meta.dirname,'../../node.exe') &&
+    process.argv[1] === join(import.meta.dirname,'../../terminal.mjs')) {
+  const {verifiedWindowsFiles} = await import('./windows-files.mjs')
+  fileService = verifiedWindowsFiles
+}
+
+const operations = ['source','read','sync','create','resume','directory','mkdir']
+const codes = {2:'ENOENT',3:'ENOENT',5:'EACCES',32:'EBUSY',50:'ENOTSUP',53:'ENOTSUP',
+  80:'EEXIST',87:'EINVAL',123:'EINVAL',183:'EEXIST',206:'ENAMETOOLONG',267:'ENOTDIR',
+  1006:'ESTALE',1920:'ELOOP',4395:'ELOOP'}
+
+function checkFile(status) {
+  if (status === 0) return
+  const code = codes[status] ?? 'EIO'
+  throw Object.assign(Error('Windows file check failed (' + code + ').'), {code})
+}
+
+// Keep native pointers inside this closure. A closed source cannot be reused
+// by a retained visitor, including after a failed verification.
+export function openWindowsFile(path, operation) {
+  const mode = operations.indexOf(operation)
+  if (mode < 0 || typeof path !== 'string' || path.length > 32000 || !path.isWellFormed() ||
+      !/^[a-z]:\\/i.test(path) || /[\p{Cc}\p{Bidi_Control}\u2028\u2029]/u.test(path)) checkFile(123)
+  path = path[0].toUpperCase() + path.slice(1)
+  const api = fileService?.()
+  if (!api) throw Error('Verified Windows file service unavailable.')
+  const out = Buffer.alloc(440), name = Buffer.from(path+'\0','utf16le')
+  checkFile(api.tames_file_open(name, path.length, mode, out))
+  let handle = out.readBigUInt64LE()
+  function current() {
+    if (!handle) throw Object.assign(Error('Source is closed.'), {code:'EBADF'})
+    return handle
+  }
+  function close() {
+    if (handle) api.tames_file_close(handle)
+    handle = 0n
+  }
+  try {
+    current()
+    // The source handle supplies the verified spelling of each component.
+    if (operation === 'source') path = name.toString('utf16le',0,name.length-2)
+    const info = Object.freeze({path, dev:out.readBigUInt64LE(8), ino:out.toString('hex',16,32),
+      size:out.readBigInt64LE(32), mtimeNs:out.readBigInt64LE(40)*100n, ctimeNs:out.readBigInt64LE(48)*100n,
+      owner:mode ? out.toString('utf16le',56).split('\0',1)[0] : undefined})
+    if (info.size < 0n || info.size > Number.MAX_SAFE_INTEGER)
+      throw Object.assign(Error('The file is too large.'), {code:'EFBIG'})
+    function check(flush = false) {
+      checkFile(api.tames_file_check(current(), Number(flush)))
+    }
+    function read(bytes, offset = 0) {
+      if (!Buffer.isBuffer(bytes) || !Number.isSafeInteger(offset) || offset < 0) checkFile(87)
+      const size = bytes.length
+      if (size > 0xffffffff || offset + size > info.size) checkFile(87)
+      const pointer = current()
+      if (size) checkFile(api.tames_file_read(pointer, BigInt(offset), bytes, size))
+      return bytes
+    }
+    function append(bytes) {
+      if (!(bytes instanceof Uint8Array) || bytes.buffer instanceof SharedArrayBuffer) checkFile(87)
+      const size = bytes.length
+      if (size > 0xffffffff) checkFile(87)
+      const pointer = current()
+      if (size) checkFile(api.tames_file_append(pointer, bytes, size))
+    }
+    return Object.freeze({info, read, check, close, append})
+  } catch (error) {
+    close()
+    throw error
+  }
+}
+
 export function readCartridge(path, {extension, minBytes, maxBytes, identify}, range, {noFollow = false} = {}) {
   if (typeof path !== 'string' || !path || path.includes('\0') || !path.isWellFormed() ||
       extname(path).toLowerCase() !== extension)
     throw Error('Select an uncompressed ' + extension + ' file.')
+  if (process.platform === 'win32') {
+    const file = openWindowsFile(path, 'source')
+    try {
+      const {size, path:location} = file.info
+      if (size < minBytes || size > maxBytes)
+        throw Error('Expected a regular ' + extension + ' file from ' + range + '.')
+      const rom = file.read(Buffer.alloc(Number(size)))
+      file.check()
+      return {location, rom, identity:identify(rom)}
+    } finally { file.close() }
+  }
   const location = resolve(path)
   // O_NONBLOCK lets us inspect a named pipe without waiting for a writer.
   const fd = fs.openSync(location, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK |
