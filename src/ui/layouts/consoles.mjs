@@ -74,7 +74,7 @@ export function consoleLayout(model, surface) {
       const cx = left + i * (colW + gutter)
       const current = top + i === selected
       if (item.art) {
-        art['console-' + i] = {image:item.art, x:cx, y:artTop, width:colW, height:artH, align:'center',
+        art['console-' + i] = {image:item.art, x:cx, y:artTop, width:colW, height:artH, align:'center', transparent:true,
           ...(scaled && {card:true})}
       }
       const rawName = clean(item.label)
@@ -150,6 +150,7 @@ export function consoleLayout(model, surface) {
         height: artH,
         align: 'center',
         card: true,
+        transparent: true,
         ...(clipped && {frame: {x: cx, width: colW}})
       }
     }

@@ -323,17 +323,31 @@ for (const protocol of ['kitty', 'sixel']) {
       assert.equal(art.failed, false)
 
       const deck = makeCatalogDeck(protocol)
-      const deckPage = layout(deck.model, pane)
-      assert.equal(await art.place(deckPage, pane), true)
-      await view.renderOnce()
-      art.finish(true)
-      const deckSurfaces = renderer.root.getChildren()
-      assert.equal(deckSurfaces.length, 3)
-      assert.ok(deckSurfaces.every(s => s.visible && s.image && s.effectiveProtocol === protocol))
-      if (protocol === 'kitty') {
-        assert.ok(deckSurfaces.every(s => s.width === 52 && s.height === 19))
+      for (const [theme, menuSize] of [['riptide', 'auto'], ['sakura', 'compact']]) {
+        if (menuSize === 'compact') {
+          hit(deck, 'right')
+          hit(deck, 'right')
+        }
+        const deckPage = layout({...deck.model, theme, menuSize}, pane)
+        assert.equal(await art.place(deckPage, pane), true)
+        await view.renderOnce()
+        art.finish(true)
+        const deckSurfaces = renderer.root.getChildren()
+        assert.equal(deckSurfaces.length, 3)
+        for (const surface of deckSurfaces) {
+          assert.ok(surface.visible && surface.image && surface.effectiveProtocol === protocol)
+          if (protocol === 'kitty' && menuSize === 'auto') {
+            assert.equal(surface.width, 52)
+            assert.equal(surface.height, 19)
+          }
+          const {data, width, height} = surface.image.raw()
+          const center = Math.floor(height / 2) * width + Math.floor(width / 2)
+          assert.equal(data[3], 0)
+          assert.equal(data.at(-1), 0)
+          assert.equal(data[center * 4 + 3], 255)
+        }
+        assert.equal(art.failed, false)
       }
-      assert.equal(art.failed, false)
     } finally {
       art.clear()
       await view.dispose()
@@ -463,6 +477,17 @@ test('Unicode stays intact and text images reuse placements on repeated paints',
     art.clear()
     await view.dispose()
   }
+})
+
+test('Kitty budgets four bytes per console pixel without shrinking the card', () => {
+  const pane = largePane()
+  const card = layout(makeCatalogDeck().model, pane).art['console-0']
+  const {size, ...bounds} = imageBox(homeArt.gba, card, pane)
+  const rgbLimit = imageBytes('kitty', size.width, size.height)
+  const {size: upload, ...placed} = imageBox(homeArt.gba, card, pane, rgbLimit)
+  assert.ok(upload.width < size.width)
+  assert.ok(imageBytes('kitty', upload.width, upload.height, true) <= rgbLimit)
+  assert.deepEqual(placed, bounds)
 })
 
 test('a larger highlighted label cannot shrink or move the Kitty settings preview', () => {
