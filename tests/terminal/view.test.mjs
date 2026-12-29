@@ -190,6 +190,9 @@ test('Blocks draws both consoles with native labels, then drops the art when spa
   assert.equal((await paint()).art,false)
   await view.request('resize',{width:160,height:44})
   assert.equal((await paint()).art,true)
+  await paintScreen(view,focus,{title:'Settings',color:false,items:[{label:'Controls'}],
+    aside:{pairs:[['Fast-forward','Space']]}})
+  assert.ok(readFileSync(path,'utf8').includes('Fast-forward'), 'keep the text-only controls reference')
   assert.equal((await view.close()).code,0)
 })
 

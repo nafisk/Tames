@@ -158,7 +158,7 @@ export async function createView({width, height, measure}) {
           body.content = ''
           showingMenu = true
         }
-        const plain = model.aside?.art || !color ? {...model,aside:undefined,color} : model
+        const plain = {...model,color,aside:model.aside?.art ? undefined : model.aside}
         const graphics = color && pane.pixels && ['kitty','sixel'].includes(pane.protocol)
         const blockArt = color && pane.protocol === 'blocks' &&
           (model.mode === 'deck' && model.catalog || model.mode === 'home' && model.shortcuts)
