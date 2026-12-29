@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import {spawnSync} from 'node:child_process'
 import fs from 'node:fs'
-import {join,resolve} from 'node:path'
+import {join,posix,resolve,win32} from 'node:path'
 import {test} from 'node:test'
+import report, {countResults,suiteInventory} from '../../scripts/suites.mjs'
 import {checkProject,verifyBoundaries} from '../../scripts/verify-boundaries.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
 
@@ -46,6 +47,56 @@ test('the product has exactly three core entry points and an independent sound l
 })
 
 const check = files => verifyBoundaries(new Map(Object.entries(files)))
+
+test('both separators produce the same graph and enforce layer and loader rules', () => {
+  for (const {sep} of [posix,win32]) {
+    const path = file => file.replaceAll('/',sep)
+    const ui = 'src/ui/panel.mjs', contract = 'src/contracts/record.mjs'
+    const load = file => 'import('+JSON.stringify(path(file))+')'
+    const graph = check({[path(ui)]:load('../contracts/record.mjs'),[path(contract)]:''})
+    assert.deepEqual(graph,new Map([[ui,[{to:contract,kind:'dynamic'}]],[contract,[]]]))
+    assert.throws(() => check({[path(ui)]:load('../app/app.mjs'),[path('src/app/app.mjs')]:''}),
+      /Forbidden dependency from src\/ui\/panel\.mjs .* to src\/app\/app\.mjs/)
+    assert.throws(() => check({[path(ui)]:load('../systems/mgba/load.mjs'),[path(loader)]:''}),
+      /Unauthorized loader caller/)
+  }
+  assert.throws(() => check({[loader]:'',[win32.normalize(loader)]:''}),/Duplicate module/)
+})
+
+test('both separators require exact suite membership and keep the native trace serial', t => {
+  const {root:source} = storageFixture(t)
+  const expected = suiteInventory()
+  assert.ok(expected.serial.includes('tests/build/boundaries.test.mjs'))
+  for (const file of Object.values(expected).flat()) {
+    fs.mkdirSync(join(source,posix.dirname(file)),{recursive:true})
+    fs.writeFileSync(join(source,file),'')
+  }
+  for (const style of [posix,win32]) {
+    assert.deepEqual(suiteInventory(source,style),expected)
+    const file = join(source,expected.smoke)
+    fs.unlinkSync(file)
+    assert.throws(() => suiteInventory(source,style),/Missing test/)
+    const extra = join(source,'test.mjs')
+    fs.writeFileSync(extra,'')
+    assert.throws(() => suiteInventory(source,style),/Unexpected test/)
+    fs.renameSync(extra,file)
+  }
+})
+
+test('suite reports match file results and failure lines across separators', async () => {
+  const file = 'tests/build/boundaries.test.mjs'
+  const absolute = join(root,file)
+  const windows = absolute.replaceAll('/','\\')
+  const counts = {tests:1,passed:1,skipped:0,cancelled:0,failed:0,todo:0}
+  const summary = file => ({type:'test:summary',data:{file,success:true,counts}})
+  const output = (await Array.fromAsync(report([summary(windows),summary()]))).join('')
+  assert.equal(JSON.parse(output.split('\n')[0]).file,file)
+  assert.equal(countResults([win32.normalize(file)],output),1)
+  assert.throws(() => countResults([file,win32.normalize(file)],output),/Incomplete/)
+  const failure = {type:'test:fail',data:{file:absolute.replaceAll('\\','/'),line:7}}
+  const [row] = await Array.fromAsync(report([failure,summary(windows)]))
+  assert.deepEqual(JSON.parse(row).lines,[7])
+})
 
 test('only the controller can fork a trial, including aliases and self forks', () => {
   const trial = 'src/runtime/trial.mjs'
