@@ -637,7 +637,8 @@ test('smoothing needs enlargement on both axes and unmeasured output uses cells'
   assert.equal(unknown.size, '40×11 cells')
 })
 
-test('Menu size validates globally, omits Auto, preserves game picture and explains fallbacks', () => {
+test('Menu size validates globally, omits Auto, preserves game picture and explains fallbacks', t => {
+  t.mock.property(process, 'env', {...process.env, NO_COLOR:''})
   const base = resolveSettingsV2()
   assert.equal(base.actual.menuSize, 'auto')
   assert.equal(base.source.menuSize, 'built-in')

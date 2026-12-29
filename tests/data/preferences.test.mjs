@@ -1065,6 +1065,7 @@ test('GBA shoulder swap survives a GB shortcut on the same key in either reopen 
 })
 
 test('Menu size previews immediately, cancels cleanly, persists globally, inspects and recovers via last-good', async t => {
+  t.mock.property(process, 'env', {...process.env, NO_COLOR:''})
   const {root} = settingsHome(t)
   openSettings({root}).edit('user','volume',47)
   const roomy = {protocol:'kitty', state:{columns:200, rows:56, capacity:8323072, pixels:{width:1600, height:896}}}
