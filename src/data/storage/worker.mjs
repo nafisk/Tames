@@ -5,14 +5,17 @@ import {MessageChannel} from 'node:worker_threads'
 import {join} from 'node:path'
 import {home} from '../root.mjs'
 import {lockGame, publicationPending} from '../lock.mjs'
-import {classifyIndexes, classifyIndexesV2, ownedIndexesV2, verifyPositionsV2, verifyReferences} from './index.mjs'
+import {bindSaveOwner, confirmPublication, classifyIndexes, classifyIndexesV2, ownedIndexesV2,
+  verifyPositionsV2, verifyReferences} from './index.mjs'
 import {exportFrozen} from './portable.mjs'
 import {inspectRecovery, inspectRecoveryV2, readRecoveryChoice, readResumeV2, recoveryFailure} from './recovery.mjs'
 import {positionReader} from './read.mjs'
 import {saveWriter, saveWriterV2} from './writer.mjs'
-import {generationSnapshot} from '../../systems/mgba/compat.mjs'
+import {generationSnapshot} from '../../contracts/snapshot.mjs'
+import {saveProfile} from '../../systems/mgba/compat.mjs'
+import {sessionParts} from '../session.mjs'
 import {slotService} from './slot-service.mjs'
-import {boundaryIdentity, checkBoundary, checkGame, checkWorkerFields} from '../../contracts/records.mjs'
+import {boundaryIdentity, checkBoundary, checkGame, checkWorkerFields, checksum, fingerprintId, number} from '../../contracts/records.mjs'
 import {registry} from '../../systems/registry.mjs'
 import {trialService} from './trial.mjs'
 import {resolveTransitionV2, transitionServiceV2} from './transition.mjs'
@@ -30,8 +33,7 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner, 
   const {game, build, identity, root = home, session, route} = workerData
   let lease, lock, writer, launch, published, preferences, slots, positions
   let finish, destination, changes, aspect, barrierPending
-  const createWriter = () => v2 ? saveWriterV2(lock, {session, compress:true, positions})
-    : saveWriter(lock, {session, compress:true})
+  let publishing
   async function release(abandon) {
     if (v2) await preferences?.close()
     const owner = lease ?? lock
@@ -66,7 +68,18 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner, 
   async function open() {
     checkBoundary(identity,boundaryIdentity(game,build))
     checkWorkerFields(workerData,v2)
-    const {profile} = systems.verifyBoundary(identity,{build})
+    const {profile, identity:verified} = systems.verifyBoundary(identity,{build})
+    const evidence = Object.freeze({status:'ready', system:verified.system, buildId:verified.buildId})
+    function authorize() {
+      if (!systems.authorize(verified.system, 'save', evidence).allowed)
+        throw Object.assign(Error('Saving is unavailable.'), {code:'EUNSUPPORTED'})
+    }
+    authorize()
+    // Historical generations can use an earlier serializer. Restrict the
+    // active destination to its own registered profile, even during retry.
+    const lookup = (system, source) => system === verified.system &&
+      fingerprintId(source) === verified.buildId
+      ? systems.saveProfile(system, source) : saveProfile(system, source)
     aspect = profile.aspect
     // Refuse a different destination before asking the source to park.
     // Launch rechecks the file under the lock after activation.
@@ -78,7 +91,16 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner, 
       if (workerData.standby) checkGame((await launchOwner.readArchive(route.archive)).game,game)
     } else if (route) checkGame(profile.probe(route.path).identity,game)
     const expected = v2 && route?.expectedPosition
-    if (v2 && (route || launchOwner)) {
+    const inspection = v2 && !route && workerData.standby
+    if (inspection) {
+      if (launchOwner) {
+        lease = await launchOwner.reopen(root)
+        lock = lease.claim({games:[game],existing:true}).sessions.get(game.system + '/' + game.digest)
+      } else {
+        lstatSync(join(root,...sessionParts(game),'session.lock'))
+        lock = lockGame(game, root, undefined, true)
+      }
+    } else if (v2 && (route || launchOwner)) {
       if (!launchOwner) throw Error('Unsupported launch route.')
       lease = await launchOwner.openWriter(root)
       if (!route?.demo) {
@@ -92,7 +114,8 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner, 
       const existing = !!(route?.launchSlot || expected)
       lock = lease.claim({games:[game],existing}).sessions.get(game.system + '/' + game.digest)
     } else lock = lockGame(game, root)
-    positions = v2 && positionReader(build)
+    bindSaveOwner(lock, {authorize, lookup, publishing:(next, prior) => publishing?.(next, prior)})
+    positions = v2 && positionReader(build, undefined, lookup)
     let report
     if (expected) {
       // Check before standby or journal replay. Activation rechecks this same report in readResumeV2.
@@ -107,6 +130,24 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner, 
       // Claim the destination without opening even a temporary migration core.
       port.postMessage({reserved:true, session, identity})
       const start = await new Promise(resolve => port.once('message', resolve))
+      if (inspection && start?.op === 'confirm' && start.session === session) {
+        const {proof} = start
+        if (proof.session !== session || !['autosave','manual','detach','switch'].includes(proof.kind))
+          throw Error('Unexpected publication.')
+        number(proof.sequence,1)
+        number(proof.branch)
+        number(proof.revision,1)
+        const index = confirmPublication(lock, positions, proof)
+        const closed = ['detach','switch'].includes(proof.kind)
+        if (!closed && launchOwner) {
+          preferences = launchOwner.openSettingsV2({root:lease.dir,lease,lock,flags:start.flags})
+          preferences.review()
+        }
+        if (proof.shortcut) finish = () => ({status:'unconfirmed'})
+        startWriter({index, sequence:proof.sequence, branch:proof.branch, closed})
+        port.postMessage({confirmed:proof, status:status(), identity})
+        return
+      }
       if (start?.op !== 'activate' || start.session !== session) throw Error('Reservation cancelled.')
       lock.assertHeld()
     }
@@ -139,7 +180,8 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner, 
     if (report.reason === 'ready') {
       const current = v2 ? readResumeV2(lock, positions, report) : readRecoveryChoice(lock, build, report, 'resume')
       const {frameNumber, activeMs} = current.manifest
-      resume = {frameNumber, activeMs, snapshot: generationSnapshot(current, report.checkpoint.ref)}
+      const snapshot = generationSnapshot(current, report.checkpoint.ref, positions?.saveProfile ?? saveProfile)
+      resume = {frameNumber, activeMs, snapshot}
     }
     if (v2 && route) {
       launch = await launchOwner.prepareLaunchV2(lease, lock, positions, route, report)
@@ -153,8 +195,9 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner, 
     port.postMessage({ready: true, identity, status: status(), resume, launch: launch?.details, v2,
       ...((changes || fromSlot && (prepareTransition || createSlots)) && {transitions:true})})
   }
-  function startWriter() {
-    writer = createWriter()
+  function startWriter(confirmed) {
+    writer = v2 ? saveWriterV2(lock, {session, compress:true, positions, confirmed})
+      : saveWriter(lock, {session, compress:true})
     if (v2 && createSlots) slots = createSlots({lock, writer, positions, verify})
     if (v2 && (prepareTransition || slots)) changes = transitionServiceV2(lock, writer, positions, {
       aspect,
@@ -178,6 +221,13 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner, 
       if (closed) return
       try {
         let result
+        if (v2 && command.observe === true && (op === 'submit' || op === 'retry')) {
+          publishing = (next, prior) => {
+            const {branch, sequence, revision, active:kind} = writer.status()
+            port.postMessage({op:'publishing', id, proof:{session, branch, sequence, kind,
+              revision:revision + 1, current:checksum(next), previous:prior && checksum(prior), shortcut:!!finish}})
+          }
+        }
         const snapshot = op === 'present' ? request : request?.snapshot
         if (snapshot) checkBoundary(boundaryIdentity(snapshot.game,snapshot.build),identity)
         if (op === 'slots' && request?.rom !== undefined)
@@ -265,7 +315,7 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner, 
         port.postMessage({id, result, status: status()})
       } catch (error) {
         port.postMessage({id, error: error.code ?? 'ESAVE', status: status()})
-      }
+      } finally { publishing = undefined }
     }
   } catch (error) {
     await release(true)

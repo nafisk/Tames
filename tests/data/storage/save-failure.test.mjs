@@ -6,6 +6,12 @@ import fs from 'node:fs'
 import {join} from 'node:path'
 import {EventEmitter} from 'node:events'
 import {PassThrough} from 'node:stream'
+import {Worker} from 'node:worker_threads'
+import {checkpointService} from '../../../src/runtime/checkpoints.mjs'
+import {candidateBuild} from '../../../src/systems/mgba/compat.mjs'
+import {gba} from '../../../src/systems/profile.mjs'
+import {indexV2Codec} from '../../../src/data/storage/schema.mjs'
+import {savedMoment} from '../../fixtures/records.mjs'
 import {shortcutWarning, supervise} from '../../../src/app/supervisor.mjs'
 import {saveFault, storageFixture} from '../../fixtures/storage.mjs'
 import {playerServices} from '../../../src/app/app.mjs'
@@ -68,6 +74,94 @@ for (const mode of ['stage','sync']) test('installed player retries a failed det
     assert.deepEqual((await resumed.runner.request('memory')).result,memory)
     assert.equal((await resumed.runner.close()).code,0)
     assert.deepEqual(fs.readFileSync(path),rom)
+  })
+
+for (const kind of ['detach','autosave']) test('v2 confirms a lost ' + kind + ' receipt only from its exact index pair',
+  {timeout:15000}, async t => {
+    const f = storageFixture(t)
+    const root = fs.realpathSync(f.dir), path = join(f.root,'Input.gba')
+    const rom = keypadRom(), game = gba.identify(rom)
+    fs.writeFileSync(path,rom)
+    const dir = join(root,'games',game.system,game.digest)
+    const file = join(dir,'game.json')
+    const index = () => inspectIndexesV2(dir,game)
+    let frame = 1, lost
+    const player = {describe:() => ({snapshots:true,build:candidateBuild}),
+      capture:() => ({...savedMoment(candidateBuild,frame),game})}
+    const service = await checkpointService(null, {root,game,session:'lost',build:candidateBuild,
+      route:{direct:true,path,flags:{muted:true}}, launch(workerData) {
+        const worker = new Worker(new URL('../../../src/data/player-worker.mjs',import.meta.url),{workerData})
+        // Suppress exactly one final receipt and let the real worker exit.
+        const emit = worker.emit.bind(worker)
+        worker.emit = (event, message, ...rest) => {
+          if (!lost && event === 'message' && message?.result?.outcome === 'committed') {
+            lost = message.result
+            void worker.terminate()
+            return true
+          }
+          return emit(event, message, ...rest)
+        }
+        return worker
+      }})
+    t.after(() => service.close({abandon:true}))
+    service.attach(player)
+    await service.publish({frameNumber:1,activeMs:0})
+    const base = index().current
+    const timing = {frameNumber:++frame,activeMs:5000,paused:true}
+    const save = kind === 'detach' ? service.detach(timing,'home') : service.automatic(timing,true)
+    const frozen = kind === 'detach' ? timing : {...timing,frameNumber:++frame,activeMs:5100}
+    const waiting = kind === 'autosave' && service.detach(frozen,'home')
+    await Promise.all([save,waiting].filter(Boolean).map(p => assert.rejects(p,{code:'EWORKER'})))
+    assert.equal(service.status().recovery.reason,'uncertain')
+    assert.equal(service.status().closed,false)
+    const {current,previous} = index()
+    assert.deepEqual(previous,base)
+    assert.equal(current.revision,lost.revision)
+    const retry = () => service.recover('retry',frozen)
+    if (kind === 'detach') {
+      const owner = lockGame(game,root)
+      try { await assert.rejects(retry()) } finally { owner.close() }
+      const journal = join(dir,'transition.json')
+      fs.writeFileSync(journal,'unrelated',{mode:0o600})
+      await assert.rejects(retry())
+      assert.equal(fs.readFileSync(journal,'utf8'),'unrelated')
+      fs.unlinkSync(journal)
+      const fallback = join(dir,'game.previous.json')
+      fs.writeFileSync(fallback,indexV2Codec.encode(current))
+      await assert.rejects(retry())
+      assert.deepEqual(index().previous,current)
+      fs.writeFileSync(fallback,indexV2Codec.encode(previous))
+      const other = structuredClone(current)
+      other.slots[0] = {name:'Other',locked:true,ref:previous.automatic.ref}
+      fs.writeFileSync(file,indexV2Codec.encode(other))
+      await assert.rejects(retry())
+      assert.deepEqual(index().current,other)
+      assert.equal(service.status().recovery.reason,'uncertain')
+      fs.writeFileSync(file,indexV2Codec.encode(current))
+    }
+    const receipt = await retry()
+    assert.equal(receipt.outcome,'committed')
+    assert.throws(() => lockGame(game,root),{code:'EBUSY'})
+    if (kind === 'detach') {
+      assert.equal(service.status().closed,true)
+      assert.equal(receipt.sequence,lost.sequence)
+      assert.equal(receipt.revision,lost.revision)
+      assert.deepEqual(index(),{current,previous})
+      assert.match(shortcutWarning(receipt),/Game saved.*unconfirmed.*library/)
+    } else {
+      assert.equal(service.status().closed,false)
+      assert.equal(receipt.revision,lost.revision + 1)
+      assert.equal((await service.preference({op:'read'})).requested.muted,true)
+      assert.deepEqual(index().previous,current)
+      await service.detach(frozen,'home')
+    }
+    await service.close()
+    const owner = lockGame(game,root)
+    try {
+      const saved = readGeneration(owner,index().current.automatic.ref)
+      assert.equal(saved.manifest.frameNumber,frozen.frameNumber)
+      assert.deepEqual(saved.payloads,player.capture().payloads)
+    } finally { owner.close() }
   })
 
 // Historical runner coverage.

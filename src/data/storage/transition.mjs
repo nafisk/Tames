@@ -1,7 +1,8 @@
 import fs from 'node:fs'
 import {isDeepStrictEqual} from 'node:util'
 import {acceptsPresentation, isPackedPicture} from '../../contracts/receipt.mjs'
-import {generationSnapshot} from '../../systems/mgba/compat.mjs'
+import {generationSnapshot} from '../../contracts/snapshot.mjs'
+import {saveProfile} from '../../systems/mgba/compat.mjs'
 import {decodePart, readGeneration, retirementName} from './read.mjs'
 import {randomBytes, randomUUID} from 'node:crypto'
 import {join} from 'node:path'
@@ -11,7 +12,7 @@ import {canTravel} from '../../systems/cartridge.mjs'
 import {v2Registry} from '../../systems/registry.mjs'
 import {checkId, checkRef, checksum, fields, fingerprintId, hash, limits, number} from '../../contracts/records.mjs'
 import {decodeRecord, encodeRecord, indexV2Codec, readGenerationPart} from './schema.mjs'
-import {checkpointIndex, classifyIndexes, classifyIndexesV2, decodeIndexesV2, replaceIndex, verifyPositionsV2,
+import {checkSaveOwner, checkpointIndex, classifyIndexes, classifyIndexesV2, decodeIndexesV2, replaceIndex, verifyPositionsV2,
   mirrorAdoptionV2, verifyPortablePositionsV2, verifyReferences} from './index.mjs'
 
 const journal = 'transition.json'
@@ -344,6 +345,7 @@ function publishBranch(lock, positions, job, bytes, change) {
       verifyImages(lock, inputs, change, damaged, positions)
       const replace = !!entry.confirmed[field]
       changePair(entry,{[field]:field === 'journal' ? true : contents},() => {
+        checkSaveOwner(lock)
         if (replace) fs.renameSync(temp, path)
         else renameExclusive(temp, path)
       })
@@ -487,7 +489,7 @@ export function transitionServiceV2(lock, writer, positions, {aspect, prepare, p
         !isDeepStrictEqual(reopened.previous.bytes,now.previous.bytes)) throw Error('Changed during reopen.')
     const data = positions.read(lock.dir, index)
     const {frameNumber, activeMs} = data.manifest
-    const position = {frameNumber, activeMs, snapshot:generationSnapshot(data, data.ref)}
+    const position = {frameNumber, activeMs, snapshot:generationSnapshot(data, data.ref, positions.saveProfile ?? saveProfile)}
     const status = writer.status()
     if (status.branch !== ticket.branch + 1 || status.sequence !== ticket.sequence ||
         status.revision !== index.revision || status.paused) throw Error('Stale branch reopen.')

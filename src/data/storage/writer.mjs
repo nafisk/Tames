@@ -5,7 +5,7 @@ import {join} from 'node:path'
 import {prepareGeneration, prepareGenerationV2, readGeneration} from './generation.mjs'
 import {ownedGame} from '../lock.mjs'
 import {syncDirectory} from '../files.mjs'
-import {checkpointIndex, classifyIndexes, classifyIndexesV2, initializeIndex, initializeIndexV2,
+import {checkSaveOwner, checkpointIndex, classifyIndexes, classifyIndexesV2, initializeIndex, initializeIndexV2,
   publishIndex, publishIndexV2, retryPublication} from './index.mjs'
 import {fingerprintId} from '../../contracts/records.mjs'
 import {saveProfile} from '../../systems/mgba/compat.mjs'
@@ -24,9 +24,10 @@ export function saveWriterV2(lock, options) {
   return queueWriter(lock, options, options.positions)
 }
 
-function queueWriter(lock, {schedule = yieldTurn, session = randomUUID(), compress = false}, positions) {
+function queueWriter(lock, {schedule = yieldTurn, session = randomUUID(), compress = false, confirmed}, positions) {
   const game = ownedGame(lock)
-  saveProfile(game.system,positions?.build)
+  const lookup = positions?.saveProfile ?? saveProfile
+  lookup(game.system,positions?.build)
   const classify = positions ? classifyIndexesV2 : classifyIndexes
   const initialize = positions ? initializeIndexV2 : initializeIndex
   const prepare = positions ? prepareGenerationV2 : prepareGeneration
@@ -38,11 +39,13 @@ function queueWriter(lock, {schedule = yieldTurn, session = randomUUID(), compre
     if (!current) throw Error('Select an existing position before saving.')
     return current.manifest.activeMs
   }
-  let head = initialize(lock)
+  // A recovered receipt already verified and synced this exact pair.
+  // Opening a replacement must never bootstrap a missing index.
+  let head = confirmed?.index ?? initialize(lock)
   validate(head)
   let revision = head.revision
-  let branch = 0, sequence = 0
-  let active, queued, failed, paused, closed = false, cleanupDue = true
+  let branch = confirmed?.branch ?? 0, sequence = confirmed?.sequence ?? 0
+  let active, queued, failed, paused, closed = confirmed?.closed ?? false, cleanupDue = true
 
   function status() {
     return {session, branch, revision, sequence, active: active?.kind ?? null,
@@ -59,9 +62,12 @@ function queueWriter(lock, {schedule = yieldTurn, session = randomUUID(), compre
     try {
       await schedule(job.sequence)
       confirm(job)
+      checkSaveOwner(lock)
       let outcome, cleanup
       if (job.kind === 'barrier') {
-        if (initialize(lock).revision !== job.expected) throw Error('Save revision changed')
+        const base = initialize(lock)
+        if (base.revision !== job.expected || (positions && !isDeepStrictEqual(base, head)))
+          throw Error('Save revision changed')
         paused = job.sequence
         outcome = 'drained'
       } else {
@@ -76,14 +82,14 @@ function queueWriter(lock, {schedule = yieldTurn, session = randomUUID(), compre
           if (cleanupDue && !job.staged) {
             // Reclaim a prior abandoned stage before retrying a full disk.
             // Cleanup failure cannot cancel a save that can still succeed.
-            try { prune(lock) } catch {}
+            try { prune(lock, lookup) } catch {}
           }
           const current = positions ? base.automatic.ref : base.histories.find(h => h.fingerprint === job.key)?.current
           if (job.staged) {
             // Repeat the failed durability barrier without needing a
             // second generation's worth of free disk space.
             syncDirectory(join(lock.dir, 'generations'))
-            const {manifest} = readGeneration(lock, job.staged)
+            const {manifest} = readGeneration(lock, job.staged, lookup)
             if (manifest.parent !== (current?.id ?? null)) throw Error('Staged save parent changed.')
           } else job.stage(lock, current?.id, ref => {
             job.staged = ref
@@ -94,7 +100,7 @@ function queueWriter(lock, {schedule = yieldTurn, session = randomUUID(), compre
           const next = checkpointIndex(base, job.build, job.staged, timing)
           validate(next)
           job.candidate = next
-          index = publish(lock, base, next)
+          index = publish(lock, base, next, lookup)
         }
         confirm(job)
         job.release?.()
@@ -102,7 +108,7 @@ function queueWriter(lock, {schedule = yieldTurn, session = randomUUID(), compre
         revision = index.revision
         if (job.kind === 'detach' || job.kind === 'switch') closed = true
         outcome = 'committed'
-        try { cleanup = prune(lock).status }
+        try { cleanup = prune(lock, lookup).status }
         catch { cleanup = 'paused' }
         cleanupDue = cleanup !== 'complete'
       }
