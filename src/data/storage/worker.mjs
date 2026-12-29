@@ -99,7 +99,21 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner, 
     } else if (route) checkGame(profile.probe(route.path,{noFollow:true}).identity,game)
     const expected = v2 && route?.expectedPosition
     const inspection = v2 && !route && workerData.standby
-    if (inspection) {
+    // The installed owner supplies a shared-only reopen for both forms of standby.
+    const reservation = v2 && workerData.standby && route && launchOwner?.reopen
+    let switchTag
+    if (reservation) {
+      try {
+        lease = await launchOwner.reopen(root,{registry:systems})
+        const existing = !!(route.launchSlot || expected)
+        lock = lease.claim({games:[game],existing}).sessions.get(game.system + '/' + game.digest)
+        switchTag = launchOwner.switchPosition(lease.dir,game,systems,route,lock)
+        if (!switchTag) throw Error('Destination needs preparation.')
+      } catch (cause) {
+        if (cause.code === 'EBUSY') throw cause
+        throw Object.assign(Error('Check saved progress from Home.'),{code:'EHOME',cause})
+      }
+    } else if (inspection) {
       if (launchOwner) {
         lease = await launchOwner.reopen(root,{registry:systems})
         lock = lease.claim({games:[game],existing:true}).sessions.get(game.system + '/' + game.digest)
@@ -138,7 +152,7 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner, 
     }
     if (workerData.standby) {
       // Claim the destination without opening even a temporary migration core.
-      port.postMessage({reserved:true, session, identity})
+      port.postMessage({reserved:true, session, identity, ...(switchTag && {switchTag})})
       const start = await new Promise(resolve => port.once('message', resolve))
       authorizeLaunch()
       if (inspection && start?.op === 'confirm' && start.session === session) {
@@ -161,6 +175,8 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner, 
       }
       if (start?.op !== 'activate' || start.session !== session) throw Error('Reservation cancelled.')
       lock.assertHeld()
+      if (reservation && launchOwner.switchPosition(lease.dir,game,systems,route,lock) !== switchTag)
+        throw Object.assign(Error('Destination changed.'),{code:'EHOME'})
     }
     if (route && !v2) {
       launch = await prepareLaunch(lock, build, route, verify)

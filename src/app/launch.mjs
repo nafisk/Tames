@@ -3,6 +3,7 @@ import {extname, join} from 'node:path'
 import {isDeepStrictEqual} from 'node:util'
 import {previewReaderV2} from '../data/preview.mjs'
 import {freshRoot, home} from '../data/root.mjs'
+import {switchPosition} from '../data/launch.mjs'
 import {openWriter} from '../data/upgrade/replay.mjs'
 import {descriptorForExtension, resolveSystem, v2Registry} from '../systems/registry.mjs'
 import {testRom} from '../diagnostics/test-rom.mjs'
@@ -23,6 +24,10 @@ function unavailable(request, report) {
     message:'Emulator unavailable. Run npm run core from the Tames checkout.'}
 }
 function recovery(error, entry, request = {kind:'play'}) {
+  if (error.code === 'EHOME') {
+    const message = 'Save and return Home, then open this game again to check its saves.'
+    return {screen:'library',notice:message,message}
+  }
   if (['EINCOMPATIBLE','EUNSUPPORTED'].includes(error.code))
     return unavailable(request,{status:'incompatible',system:entry?.game.system ?? error.system})
   if (error.code === 'ESETTINGS') return {screen:'settings-choice', settings:error.settings, entry}
@@ -114,7 +119,7 @@ export async function resolveLaunch(request, {root = home, inspect = inspectBuil
 // Resolve a single target. The worker owns reservations and the final
 // checkpoint verification under the game lock.
 export async function resolveLaunchV2(request, {
-  root = home, systems = v2Registry, inspect = inspectCandidateBuild, choice, discovery = true,
+  root = home, systems = v2Registry, inspect = inspectCandidateBuild, choice, discovery = true, switching = false,
   interactive = !!(process.stdin.isTTY && process.stdout.isTTY), signal, changed:notify
 } = {}) {
   const {kind, flags = {}} = request
@@ -124,11 +129,17 @@ export async function resolveLaunchV2(request, {
     if (additional && !systems.authorize(system,additional,report).allowed)
       return unavailable(request,{status:'unavailable',system})
   }
+  function checkSwitch(target) {
+    if (!switching) return target
+    const {system,digest} = target.identity
+    const tag = switchPosition(target.root,{system,digest},systems,target.route)
+    return tag ? {...target,switchTag:tag} : recovery({code:'EHOME'})
+  }
   if (kind === 'slot') {
     const target = launchSlot(request.key,request.slot,request.expectedRevision,
       {root,systems,confirmed:request.confirmed,flags,choice})
     if (target.screen !== 'ready') return target
-    return await preflight(target.system,'load') ?? target
+    return await preflight(target.system,'load') ?? checkSwitch(target)
   }
   const direct = kind === 'open', demo = kind === 'demo'
   if (demo && request.demo === 'preview') return {screen:'preview', flags}
@@ -231,6 +242,18 @@ export async function resolveLaunchV2(request, {
     }
     if (catalog && peek().revision !== catalog.revision) return changed()
     const build = descriptor.defaultBuild
+    const rom = demo ? testRom() : file.rom
+    const {identity} = systems.prepareBoundary({system,rom,digest:file?.identity.digest,build})
+    // Protect a new parent before the nested demo store makes it nonempty.
+    if (demo && switching && !existsSync(join(root,'demos','stripe-v2'))) return recovery({code:'EHOME'})
+    if (demo && !switching && freshRoot(root)) (await openWriter(root,{registry:systems})).close()
+    const target = checkSwitch({screen:'ready', entry, system, identity, rom, resumePaused:!!request.paused,
+      root:demo ? privateDirectory(root, 'demos', 'stripe-v2') : root,
+      route:{direct:direct || !!flat, demo, resume,
+        ...(file?.archive && {archive:file.archive}),
+        ...(kind === 'play' && request.ref && {expectedPosition:{revision:request.revision,ref:request.ref}}),
+        path:file?.location, choice, flags}})
+    if (target.screen !== 'ready') return target
     if (kind === 'play' || (kind === 'resume' && !flat && !entry.activity)) {
       const reader = previewReaderV2(root,entry,build,systems)
       const current = reader.read({root, row:entry})
@@ -242,16 +265,7 @@ export async function resolveLaunchV2(request, {
       } else if (current.action !== 'Resume' || current.revision !== request.revision ||
           !isDeepStrictEqual(current.ref, request.ref)) return changed()
     }
-    const rom = demo ? testRom() : file.rom
-    const {identity} = systems.prepareBoundary({system,rom,digest:file?.identity.digest,build})
-    // Protect a new parent before the nested demo store makes it nonempty.
-    if (demo && freshRoot(root)) (await openWriter(root,{registry:systems})).close()
-    return {screen:'ready', entry, system, identity, rom, resumePaused:!!request.paused,
-      root:demo ? privateDirectory(root, 'demos', 'stripe-v2') : root,
-      route:{direct:direct || !!flat, demo, resume,
-        ...(file?.archive && {archive:file.archive}),
-        ...(kind === 'play' && request.ref && {expectedPosition:{revision:request.revision,ref:request.ref}}),
-        path:file?.location, choice, flags}}
+    return target
   } catch (error) {
     if (kind === 'home' && error.code === 'ECATALOG') return {screen:'home', damaged:true}
     return recovery(error, entry, request)

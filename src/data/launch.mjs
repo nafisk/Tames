@@ -13,7 +13,7 @@ import {sourceGuard} from './library/source.mjs'
 import {readArchive} from './library/selection.mjs'
 import {repairLibrary as repair, rebuildRecents as rebuild, repairPlayedGame} from './library/repair.mjs'
 import {readActivity, recordOpen, recordOpenV2} from './storage/activity.mjs'
-import {activityForVisibility, classifyIndexes, ownedIndexesV2, retryPublication} from './storage/index.mjs'
+import {activityForVisibility, classifyIndexes, inspectIndexesV2, ownedIndexesV2, retryPublication} from './storage/index.mjs'
 import {resetSlotsV2, resolveTransition, transitionServiceV2} from './storage/transition.mjs'
 import {preparePositionV2, prepareSlotOpenV2, slotPositionV2, slotServiceV2} from './storage/slot-service.mjs'
 import {saveWriterV2} from './storage/writer.mjs'
@@ -21,6 +21,10 @@ import {positionReader} from './storage/read.mjs'
 import {trialService} from './storage/trial.mjs'
 import {inspectRecovery, recoveryFailure} from './storage/recovery.mjs'
 import {profileFor, v2Registry} from '../systems/registry.mjs'
+import {preparedRoot} from './root.mjs'
+import {verifyFormat} from './upgrade/replay.mjs'
+import {sessionParts} from './session.mjs'
+import {checkPrivateDirectory} from './files.mjs'
 import {lockGuard, ownedGame, publicationPending} from './lock.mjs'
 import {checkGame, checksum} from '../contracts/records.mjs'
 import {saveProfile} from '../systems/mgba/compat.mjs'
@@ -44,6 +48,44 @@ export async function repairActivityV2(lease, lock, positions, {registry = v2Reg
     if (!isDeepStrictEqual(current, index)) throw Error('Saved game changed during repair.')
     return activityForVisibility(current, visibility)
   }, {registry})
+}
+
+// Read the same evidence before spawning and under the destination lock.
+// Only Home can prepare a root, replay imports or convert a new flat save.
+export function switchPosition(root, game, registry, route, lock) {
+  const exists = path => !!fs.lstatSync(path,{throwIfNoEntry:false})
+  try {
+    let dir = lock?.dir
+    if (!lock) {
+      root = fs.realpathSync(root)
+      if (!preparedRoot(root,verifyFormat)) return
+      dir = root
+      for (const part of sessionParts(game)) {
+        dir = join(dir,part)
+        if (exists(dir)) checkPrivateDirectory(dir)
+      }
+    }
+    if (exists(join(root,'catalog.pending.json')) || exists(join(dir,'import.json')) ||
+        exists(join(dir,'.import-next'))) return
+    const index = lock ? ownedIndexesV2(lock)?.current : exists(dir) && inspectIndexesV2(dir,game)?.current
+    if (game.system === 'gba') {
+      if (index?.migration) checkLegacyInputs(legacyInputs(root,game),index.migration)
+      else if (['.json','.srm'].some(ext => exists(join(root,game.digest+ext)))) return
+    }
+    if (!index?.revision) return !route.resume && !route.launchSlot ? 'new' : undefined
+    const {expectedPosition,launchSlot} = route
+    if (expectedPosition && (index.revision !== expectedPosition.revision ||
+        !isDeepStrictEqual(index.automatic.ref,expectedPosition.ref))) return
+    if (launchSlot && (index.revision !== launchSlot.expectedRevision || index.automatic !== 'empty')) return
+    const {defaultBuild} = registry.resolve(game.system)
+    const positions = positionReader(defaultBuild,undefined,registry.saveProfile)
+    const active = positions.read(dir,index,launchSlot?.slot)
+    if (!active || active.source !== positions.destination) return
+    return launchSlot ? [index.revision,active.ref.id,active.ref.hash].join(':') : positions.tag(index)
+  } catch {
+    // Unreadable or interrupted storage needs the normal idle recovery path.
+    return
+  } finally { lock?.assertHeld() }
 }
 
 // Candidate launch and offline restore use the same identity and lock order.

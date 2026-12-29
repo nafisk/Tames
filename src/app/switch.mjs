@@ -44,6 +44,8 @@ export async function switchGame(source, request, options) {
       // Both the game lock and the storage worker survive activation.
       // No migration or native instance starts during reservation.
       candidate = await openRunner({...config,standby:true})
+      if (destination.switchTag && candidate.ready.switchTag !== destination.switchTag)
+        throw Object.assign(Error('Destination changed.'),{code:'EHOME'})
       if (snapshots) {
         await runner.request('park')
         parked = true
