@@ -1,5 +1,5 @@
 import {textField} from '../field.mjs'
-import {formatPlayTime, menu, menuShortcuts} from '../menu.mjs'
+import {formatPlayTime, listSelection, menu, menuShortcuts} from '../menu.mjs'
 import {decision, libraryDecision} from '../decision.mjs'
 import {cartridgeArt} from './import.mjs'
 import {libraryPositionMenu} from './slots.mjs'
@@ -155,10 +155,8 @@ export function library(options) {
       return paint
     }
     if (command.type !== 'ui' || key.ctrl || key.meta) return
-    const last = totalRows() - 1
-    const move = {up:index - 1, down:index + 1, pageup:index - count, pagedown:index + count, home:0, end:last}
-    if (last >= 0 && Object.hasOwn(move, name)) {
-      const next = Math.min(last, Math.max(0, move[name]))
+    const next = listSelection(index, totalRows(), count, name, command.repeated)
+    if (next !== undefined) {
       if (index !== next) {
         index = next
         notice = undefined
@@ -592,13 +590,13 @@ export function libraryV2({system, consoleName, extensions, available = true, bl
         branch.offset = offset
         return paint
       }
-      if ((name === 'down' && index === rows.length-1) || (name === 'up' && index === 0)) return
     }
-    const move = {up:index-1, down:index+1, pageup:index-count, pagedown:index+count, home:0, end:rows.length-1}
-    if (rows.length && Object.hasOwn(move, name)) {
+    const next = listSelection(index, rows.length, count, name, command.repeated)
+    if (next !== undefined) {
+      if (next === index && command.repeated) return
       warning = undefined
       collapse()
-      index = Math.max(0, Math.min(rows.length - 1, move[name]))
+      index = next
       if (unlinkedOpen && rows[index].path) {
         unlinkedOpen = false
         return refresh()

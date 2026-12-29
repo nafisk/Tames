@@ -1,6 +1,6 @@
 import {bindings} from '../controls/bindings.mjs'
 import {controls, controlMap, xboxActions} from '../controls/controls.mjs'
-import {menu} from '../menu.mjs'
+import {menu, stepSelection} from '../menu.mjs'
 import {defaultTheme, themes} from '../../contracts/themes.mjs'
 
 const activeTheme = report => Object.hasOwn(themes, report.actual.theme) ? report.actual.theme : defaultTheme
@@ -255,7 +255,7 @@ export async function settingsMenu({playing, olderGames, speeds, frame, access, 
     const currentScope = fieldScope(field)
     const before = report.choices[currentScope].values[field]
     const range = options[field]
-    const value = range ? range[(range.indexOf(before) + direction + range.length) % range.length]
+    const value = range ? range[stepSelection(range.indexOf(before), direction, range.length)]
       : field === 'volume' ? Math.max(0, Math.min(100, before + 10 * direction)) : !before
     if (before !== value) return change({op:'edit', scope:currentScope, field, value}, field)
   }

@@ -1,4 +1,4 @@
-import {menu} from '../menu.mjs'
+import {listSelection, menu} from '../menu.mjs'
 import {textField} from '../field.mjs'
 
 // The typed path takes precedence. Only deliberately entering a folder
@@ -207,7 +207,7 @@ export function directoryPicker({browser,extensions,resolve,display,review,chang
     if (listing) {
       const list = places?.items ?? entries
       const item = list[selected]
-      if (name === 'tab' || name === '/' || (name === 'up' && selected === 0)) {
+      if (name === 'tab' || name === '/') {
         cancel()
         toPrompt()
       } else if (pending) return
@@ -218,9 +218,9 @@ export function directoryPicker({browser,extensions,resolve,display,review,chang
         const path = resolve(directory,item.name)
         return begin(item.directory ? browser.open(path) : Promise.resolve({kind:'path',path}))
       } else {
-        const step = {up:-1,down:1,pageup:-count,pagedown:count,home:-list.length,end:list.length}[name]
-        if (!Number.isInteger(step)) return
-        selected = Math.max(0,Math.min(list.length-1,selected+step))
+        const next = listSelection(selected, list.length, count, name, command.repeated)
+        if (next === undefined) return
+        selected = next
       }
       warning = undefined
       return paint

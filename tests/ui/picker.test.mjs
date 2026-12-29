@@ -351,11 +351,11 @@ test('paste, nested Tab and Enter resolve an exact file. Rejected input stays ed
   unchanged()
 })
 
-test('Up, Tab, slash and Esc preserve the draft before Esc clears or exits',async t => {
+test('Tab, slash and Esc preserve the draft before Esc clears or exits',async t => {
   const {page,unchanged} = await candidate(t)
   hit(page,'home')
   paste(page,'draft')
-  for (const key of ['up','tab','/','escape']) {
+  for (const key of ['tab','/','escape']) {
     hit(page,'down')
     assert.equal(page.model.listing,true)
     assert.ok(paint(page).plain.some(line => line.includes('▸')))
@@ -640,6 +640,18 @@ test('10,000 rows send a small window and retain the selected row on paging and 
   t.after(page.close)
   await page.ready
   const initial = paint(page)
+  const repeat = name => page.handle({type:'ui',key:{name},repeated:true})
+  repeat('up')
+  hit(page,'pageup')
+  assert.equal(page.model.selected,0)
+  hit(page,'up')
+  assert.equal(page.model.listing,true)
+  assert.equal(paint(page).selected,9999)
+  repeat('down')
+  hit(page,'pagedown')
+  assert.equal(page.model.selected,9999)
+  hit(page,'down')
+  assert.equal(paint(page).selected,0)
   hit(page,'pagedown')
   assert.equal(page.model.selected,initial.count)
   hit(page,'end')

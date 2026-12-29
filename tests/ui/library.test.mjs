@@ -231,6 +231,51 @@ test('inline Resume and four manual positions stay separate from rolling autosav
   assert.equal(page.model.selected,1)
 })
 
+test('scrolled games wrap past inline saves with the matching preview and scroll', async () => {
+  const titles = Array.from({length:24},(_,i) => 'Map '+String(i).padStart(2,'0'))
+  const page = library({read:row => ({...resume,frame:{...frame,id:row.key}})},titles)
+  const repeat = name => page.handle({type:'ui',key:{name},repeated:true})
+  await page.ready
+  draw(page)
+  const first = page.selected
+  await press(page,'right')
+  await repeat('up')
+  assert.equal(page.model.total,26)
+  await press(page,'up')
+  await page.ready
+  assert.equal(page.model.total,24)
+  assert.equal(page.model.selected,23)
+  assert.match(draw(page),/▸ Map 23/)
+  assert.ok(page.model.top > 0)
+  assert.equal(page.model.aside.frame.id,page.selected)
+  const last = page.selected
+  await press(page,'right')
+  await press(page,'down')
+  assert.equal(page.model.items[page.model.selected].target,'automatic')
+  await press(page,'down')
+  await repeat('down')
+  assert.equal(page.model.items[page.model.selected].target,'reset')
+  await press(page,'down')
+  await page.ready
+  assert.equal(page.selected,first)
+  assert.equal(page.model.aside.frame.id,first)
+  assert.equal(page.model.top,0)
+  assert.equal(page.model.total,24)
+  await press(page,'right')
+  for (let i=0;i<3;i++) await press(page,'down')
+  assert.equal(page.model.selected,1)
+  await press(page,'/')
+  await page.handle({type:'paste',text:'Map 0'})
+  await press(page,'up')
+  await press(page,'up')
+  assert.equal(page.model.total,10)
+  assert.equal(page.model.selected,9)
+  assert.notEqual(page.selected,last)
+  await press(page,'down')
+  assert.equal(page.selected,first)
+  page.close()
+})
+
 test('manual-only games open occupied slots, never Start fresh, and stale confirmation rechecks', async () => {
   let revision = 1
   const page = library({read:() => ({action:'Saves',revision,slots:[null,slot(2),null,null]}),
@@ -363,6 +408,9 @@ test('Remove submits the displayed managed row once and reports retained copies'
   await page.ready
   await press(page,'r')
   assert.match(page.model.consequence,/verified Tames copy/)
+  await press(page,'up')
+  assert.equal(page.model.selected,0)
+  await press(page,'down')
   await press(page,'down')
   assert.match(draw(page),/Enter Remove copy · Esc Cancel/)
   await page.handle({type:'ui',key:{name:'return'},repeated:true})
