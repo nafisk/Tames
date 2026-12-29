@@ -2,7 +2,7 @@ import {spawn} from 'node:child_process'
 import {lstatSync} from 'node:fs'
 import {fileURLToPath} from 'node:url'
 import {expectedAudioBuild} from '../systems/audio-compat.mjs'
-import {spawnWithBridge} from '../systems/adapter.mjs'
+import {checkedProbe, spawnWithBridge} from '../systems/adapter.mjs'
 import {v2Registry} from '../systems/registry.mjs'
 
 const now = () => Number(process.hrtime.bigint()) / 1e6
@@ -65,21 +65,37 @@ export async function inspectGbStage(name) {
   return probeStagedGbBuild(name)
 }
 
-export async function inspectBuild({run = capture, ...request} = {}) {
+export async function inspectBuild({run = capture, ...request} = {}, registry = v2Registry) {
   try {
     const descriptor = v2Registry.verifyProbeRequest(Object.keys(request).length ? request : 'gba')
     const {system} = descriptor
+    if (!registry.authorize(system,'probe').allowed) return {status:'unavailable'}
+    if (registry.resolve(system).defaultBuildId !== descriptor.defaultBuildId) return {status:'incompatible'}
     const result = await run(process.execPath, ['--experimental-ffi', local('./probe.mjs'), system],10000,descriptor)
     if (result.status !== 'ok') return {status:['missing','timeout','incompatible'].includes(result.status)
       ? result.status : 'failed'}
-    const build = JSON.parse(result.output)
-    if (JSON.stringify(build) !== result.output) return {status:'incompatible'}
-    const {adapter, revision, abi, serialization} = v2Registry.verifyBuild(system,build).build
-    return {status: 'ready', adapter, revision: revision.slice(0, 12), abi, serialization}
+    const {build} = checkedProbe(system,result.output)
+    const {adapter, revision, abi, serialization} = build
+    return {status:'ready', adapter, revision:revision.slice(0,12), abi, serialization}
   } catch (error) { return {status:error.code === 'ENOENT' ? 'missing' : 'incompatible'} }
 }
 
 export const inspectCandidateBuild = inspectBuild
+
+// A menu hint cannot authorize an operation. Ask the local inspector for
+// the selected system again and reject evidence from any other build.
+export async function operationBuild(registry, system, operation, inspect = inspectBuild) {
+  if (!registry.authorize(system,'probe').allowed) return {status:'unavailable',system}
+  try {
+    const report = await inspect({system},registry)
+    if (report.status !== 'ready') return {...report,system}
+    const {defaultBuildId} = registry.resolve(system)
+    // The local inspector verifies the selected build before returning its public summary.
+    const evidence = {system,buildId:defaultBuildId,...report}
+    if (registry.authorize(system,operation,evidence).allowed) return evidence
+    return {status:'incompatible',system}
+  } catch { return {status:'failed',system} }
+}
 
 function menuRevision(system) {
   const {bridge} = v2Registry.verifyProbeRequest(system)
@@ -107,6 +123,7 @@ export function menuBuildStatus(inspect = inspectBuild, revision = menuRevision)
 }
 
 export async function inspectAudio({audio = local('../../.native/audio-probe'), run = capture} = {}) {
+  if (audio !== local('../../.native/audio-probe')) return {status:'missing'}
   const deadline = now()+10000
   const library = await run(process.execPath, ['--experimental-ffi', local('../systems/audio.mjs')],10000,undefined,deadline)
   if (library.status !== 'ok') return {status: library.status}
@@ -129,6 +146,7 @@ if (import.meta.main) {
   try {
     if (process.argv.length !== 3) throw Error('Expected one system ID.')
     const {system} = v2Registry.verifyProbeRequest(process.argv[2])
+    if (!v2Registry.authorize(system,'probe').allowed) throw Error('Probe unavailable.')
     const {probeCandidateBuild} = await import('../systems/mgba/load.mjs')
     process.stdout.write(JSON.stringify(probeCandidateBuild(system).build))
   } catch (error) {

@@ -12,7 +12,12 @@ import {playerServices} from '../../src/app/app.mjs'
 import {openVerified, runnerFactory} from '../../src/app/controller.mjs'
 import {launchResolved,launchSlot} from '../../src/app/launch.mjs'
 import {fork} from 'node:child_process'
-import {createRegistry} from '../../src/systems/registry.mjs'
+import {createRegistry,v2Registry} from '../../src/systems/registry.mjs'
+import {gba, systemProfile} from '../../src/systems/profile.mjs'
+import {candidateRecovery} from '../../src/app/recovery.mjs'
+import {readArchive} from '../../src/data/library/selection.mjs'
+import {stageManagedImport} from '../../src/data/library/managed.mjs'
+import {addImportedGame} from '../../src/data/library/import.mjs'
 import {loadCandidateAdapter,openAdapter} from '../../src/systems/mgba/load.mjs'
 import {reconcileLibrary,withCatalogWriter} from '../../src/app/reconcile.mjs'
 import {hideGame,removeGameV2} from '../../src/data/library/activity.mjs'
@@ -1118,6 +1123,154 @@ function launchHome(t) {
 
 import {archive} from '../fixtures/archive.mjs'
 import {managedRomPath, verifyManagedOwnership} from '../../src/data/library/managed.mjs'
+
+// Both profiles accept the very same cartridge. The worker has only
+// its local registration and the serialized launch record.
+const dual = systemProfile({...gba,id:'dual',name:'Dual',save:gba.save,
+  probe(path,options) {
+    const file = readGba(path,options)
+    return {...file,identity:dual.identify(file.rom)}
+  }})
+const base = v2Registry.resolve('gba')
+const paired = createRegistry([base,{profile:dual,bridge:null,factory:'dual',builds:base.builds}])
+
+async function workerLaunch(t,root,route,game,{systems = paired,standby = false,inspectImport} = {}) {
+  const {port1,port2} = new MessageChannel()
+  const receive = () => once(port1,'message').then(([message]) => message)
+  const build = base.defaultBuild
+  const data = {game,identity:boundaryIdentity(game,build),root,session:'selected',build,route,standby}
+  const first = receive()
+  const running = runStorageWorkerV2(port2,structuredClone(data),systems,{
+    readArchive,prepareLaunchV2,
+    openWriter:(dir,options) => openWriter(dir,{...options,inspectImport})
+  })
+  let info = await first
+  if (info.reserved) {
+    const active = receive()
+    port1.postMessage({op:'activate',session:data.session})
+    info = await active
+  }
+  await running
+  if (!info.ready) { port1.close(); return info }
+  let closed = false
+  async function close() {
+    if (closed) return
+    closed = true
+    const done = once(port1,'close')
+    port1.postMessage({op:'release',request:{abandon:true}})
+    await done
+  }
+  t.after(close)
+  return {...info,close,async present() {
+    const response = receive()
+    port1.postMessage({id:1,op:'present',request:{...savedMoment(build,1),game}})
+    return response
+  }}
+}
+
+test('direct second system survives ZIP standby, publication and raw reopen with no relabeling', async t => {
+  const {resolveLaunchV2} = await import('../../src/app/launch.mjs')
+  const f = fixture(t)
+  const root = join(f.dir,'new'), path = f.path+'.zip'
+  const rom = fs.readFileSync(f.path)
+  fs.writeFileSync(path,archive([{name:'note.txt'},{name:'one.gba',data:rom}]).bytes)
+  const resolve = request => resolveLaunchV2(request,{systems:paired,root,interactive:true,
+    inspect:({system}) => ({status:'ready',system,buildId:base.defaultBuildId})})
+  const prompt = await resolve({kind:'open',path})
+  prompt.handle({type:'ui',key:{name:'down'}})
+  const picked = await prompt.handle({type:'ui',key:{name:'return'}})
+  const selected = await resolve({kind:'open',path,archive:picked.archive})
+  const game = dual.identify(rom)
+  assert.deepEqual(selected.identity,boundaryIdentity(game,base.defaultBuild))
+  const {route} = selected
+  assert.deepEqual(route.archive,{path,index:1,stamp:picked.archive.stamp,...game})
+  const disabled = createRegistry([base,{profile:dual,status:'disabled'}])
+  for (const standby of [false,true]) {
+    for (const change of [{system:'gba'},{digest:'0'.repeat(64)},{index:0}]) {
+      const other = {...game,...change}
+      const altered = {system:other.system,digest:other.digest}
+      const input = {...route,path:managedRomPath(root,altered,{registry:paired}),archive:{...route.archive,...change}}
+      const result = await workerLaunch(t,root,input,altered,{standby})
+      assert.equal(result.error,'ESTALE')
+      assert.equal(fs.existsSync(root),false)
+    }
+    const rejected = await workerLaunch(t,root,route,game,{systems:disabled,standby})
+    assert.equal(rejected.error,'EUNSUPPORTED')
+    assert.equal(fs.existsSync(root),false)
+  }
+  const opened = await workerLaunch(t,root,route,game,{standby:true})
+  assert.deepEqual(opened.identity,selected.identity)
+  assert.equal(opened.launch.settings.system,'dual')
+  const reply = await opened.present()
+  assert.equal(reply.result?.status,'target',reply.error)
+  await opened.close()
+  assert.deepEqual(peekCatalogV2(root,{registry:paired}).entries[0].game,game)
+  const reopened = await workerLaunch(t,root,{path:route.path,resume:true},game)
+  assert.deepEqual(reopened.resume.snapshot.game,game)
+  await reopened.close()
+})
+
+test('ready GBA cannot replay another pending system without its own import evidence', async t => {
+  const f = fixture(t)
+  const root = fs.realpathSync(f.dir), rom = testRom(), game = dual.identify(rom)
+  const lease = await openWriter(root,{registry:paired})
+  const pending = join(root,'catalog.pending.json')
+  const journal = join(root,'games',gameKey(game),'import.json')
+  try {
+    const lock = lease.claim({games:[game]}).sessions.get(gameKey(game))
+    const staged = stageManagedImport(lease,lock,{game,rom})
+    const rename = fs.renameSync
+    const cut = t.mock.method(fs,'renameSync',(from,to) => {
+      if (to === join(root,'library.json')) throw Error('Test interruption')
+      return rename(from,to)
+    })
+    try {
+      assert.throws(() => staged.publish((data,fields) => { addImportedGame(data,fields,'Other',false) }),/Test interruption/)
+    } finally { cut.mock.restore() }
+  } finally { lease.close() }
+  const before = [pending,journal].map(file => fs.readFileSync(file))
+  const probes = []
+  const other = await workerLaunch(t,root,{direct:true,path:f.path},f.game,{inspectImport(system) {
+    probes.push(system)
+    return {status:'ready',system:'gba',buildId:base.defaultBuildId}
+  }})
+  assert.equal(other.ready,true)
+  await other.close()
+  assert.deepEqual(probes,['dual'])
+  for (const status of ['missing','incompatible']) {
+    const writer = await openWriter(root,{registry:paired,inspectImport:system => ({status,system})})
+    try { assert.throws(() => writer.claim({games:[game]}),{code:'EUNSUPPORTED'}) }
+    finally { writer.close() }
+    assert.deepEqual([pending,journal].map(file => fs.readFileSync(file)),before)
+  }
+  const allowed = await openWriter(root,{registry:paired,
+    inspectImport:system => ({status:'ready',system,buildId:base.defaultBuildId})})
+  try { allowed.recoverPendingImport() } finally { allowed.close() }
+  assert.equal(fs.existsSync(journal),false)
+  assert.equal(fs.existsSync(pending),false)
+})
+
+test('disabled recovery keeps inspection and verified backup without a core or new writer', async t => {
+  const f = fixture(t)
+  const lease = await openWriter(f.dir)
+  const lock = lease.claim({games:[f.game]}).sessions.get(gameKey(f.game))
+  fs.writeFileSync(join(lock.dir,'settings.json'),'saved bytes')
+  lease.close()
+  const before = f.snapshot()
+  const systems = createRegistry([{profile:gba,status:'disabled'}])
+  const unexpected = t.mock.fn(() => assert.fail('Unexpected core or trial'))
+  const page = await candidateRecovery({root:f.dir,entry:{game:f.game},systems,
+    inspect:unexpected,run:unexpected,present:unexpected})
+  try {
+    assert.deepEqual(page.model.items.map(item => item.id),['cancel','inspect','copy'])
+    const destination = join(f.root,'copy')
+    const copied = await enterPath(await chooseItem(page,'copy'),destination)
+    assert.match(copied.model.warning,/copied and checked/)
+    assert.equal(fs.readFileSync(join(destination,'game','settings.json'),'utf8'),'saved bytes')
+    assert.equal(unexpected.mock.callCount(),0)
+  } finally { await page.close() }
+  assert.deepEqual(f.snapshot(),before)
+})
 
 async function zipLaunchHome(t) {
   const {resolveLaunchV2} = await import('../../src/app/launch.mjs')

@@ -126,7 +126,12 @@ export function navigation({root = home, flags, context, open, changed, refresh,
   async function launch(request, selection) {
     pending = request
     const result = await open(request, selection)
-    if (result.screen === 'open' && request.archive) return route({kind:'library', notice:result.message})
+    if (request.selection) {
+      // The picker token was consumed. A settings retry must read the same game again.
+      const {game} = request.selection
+      pending = {kind:'open',path:request.path,flags,system:game.system,expectedGame:game}
+    }
+    if (result.screen === 'open' && (request.archive || request.selection || request.expectedGame)) return route({kind:'library', notice:result.message})
     if (result.screen === 'open') return result
     return destination(result)
   }
@@ -260,6 +265,8 @@ export function navigation({root = home, flags, context, open, changed, refresh,
           return route({kind:'library',system:action.entry.game.system,selected:action.entry.key,notice:'Could not verify the position. Check the saves again.'})
         }
       }
+      case 'selected-file':
+        return launch({kind:'open',path:action.selection.path,selection:action.selection,flags})
       case 'archive':
         return launch({kind:'open',path:action.archive.path,archive:action.archive,flags})
       case 'slot':

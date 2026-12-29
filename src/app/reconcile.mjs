@@ -1,4 +1,6 @@
 import {fork} from 'node:child_process'
+import {v2Registry} from '../systems/registry.mjs'
+import {operationBuild} from './probe.mjs'
 import {trialService} from '../data/storage/trial.mjs'
 import {trialOwner} from '../runtime/trial.mjs'
 import {openWriter} from '../data/upgrade/replay.mjs'
@@ -14,12 +16,19 @@ export async function withCatalogWriter(root, edit = repairGuardedCatalogV2, {re
   finally { lease.close() }
 }
 
-export const previewImports = (root, rows, options) => inspectImports(root, rows, withCatalogWriter, verifiedProgress, options)
+export function previewImports(root, rows, {registry = v2Registry, inspect} = {}) {
+  async function write(root, edit, {system}) {
+    const evidence = await operationBuild(registry,system,'import',inspect)
+    if (evidence.status !== 'ready') throw Error('Import unavailable.')
+    return withCatalogWriter(root,edit,{registry})
+  }
+  return inspectImports(root,rows,write,verifiedProgress,{registry})
+}
 
 // The candidate controller offers a copy only after a positive stale-PID
 // check. The action rechecks the source and never removes a session marker.
-export function offlineChoice({game, root, path}, verify, build) {
-  if (!staleSession(root,game)) return null
+export function offlineChoice({game, root, path, registry = v2Registry, inspect}, verify, build) {
+  if (!registry.authorize(game.system,'probe').allowed || !staleSession(root,game)) return null
   return {
     screen:'offline',
     message:'Close older players first. Choose Quit at Home, Ctrl+D in Tames or D in TermGBA. ' +
@@ -29,6 +38,8 @@ export function offlineChoice({game, root, path}, verify, build) {
       if (action === 'cancel') return {status:'cancelled'}
       if (action !== 'copy' || typeof destination !== 'string' || !destination.trim())
         throw Error('Choose a separate destination.')
+      const evidence = await operationBuild(registry,game.system,'recover',inspect)
+      if (!registry.authorize(game.system,'migrate',evidence).allowed) throw Error('Recovery unavailable.')
       const {migrateOffline} = await import('../data/upgrade/migrate.mjs')
       const result = await migrateOffline(game,root,destination,path,verify,build)
       return {status:'copied',...result}
@@ -59,6 +70,8 @@ export function startReconciliation(runTrial) {
   process.once('disconnect',trials.close)
   process.once('message', async ({root, paths}) => {
     try {
+      const evidence = await operationBuild(v2Registry,'gba','migrate')
+      if (evidence.status !== 'ready') throw Error('Migration unavailable.')
       const {migrateLibrary} = await import('../data/upgrade/migrate.mjs')
       const results = await migrateLibrary(root, paths, trialService(trials.run))
       if (process.connected) process.send(results)

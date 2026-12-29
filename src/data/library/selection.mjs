@@ -1,5 +1,5 @@
 import {basename, extname} from 'node:path'
-import {checkGame, checksum} from '../../contracts/records.mjs'
+import {checkArchive, checkGame, checksum} from '../../contracts/records.mjs'
 import {v2Registry as defaultRegistry} from '../../systems/registry.mjs'
 import {cancelSource, chooseSource, confirmSource, inspectSource, withSource} from './source.mjs'
 import {zipCandidates} from './zip-names.mjs'
@@ -165,21 +165,27 @@ export async function confirmSelection(ready, {signal} = {}) {
 
 // A direct launch crosses process boundaries. Send the checked member index
 // and file stamp, never an offset, trusted size, or extraction destination.
-function archiveStamp({dev,ino,size,mtimeNs,ctimeNs}) {
-  return checksum([dev,ino,size,mtimeNs,ctimeNs].join('/'))
+function archiveStamp({path,dev,ino,size,mtimeNs,ctimeNs}, index, {system,digest}) {
+  return checksum(JSON.stringify([path,String(dev),String(ino),String(size),String(mtimeNs),String(ctimeNs),
+    index,system,digest]))
 }
 
 export function takeArchive(ready) {
   const {stamp,index} = consume(ready,'ready')
   if (!stamp || !ready.archive) throw error('ESTALE')
-  return Object.freeze({path:ready.path,index,stamp:archiveStamp(stamp)})
+  return Object.freeze({path:ready.path,index,...ready.game,stamp:archiveStamp(stamp,index,ready.game)})
 }
 
-export async function readArchive({path,index,stamp}, {registry = defaultRegistry,signal} = {}) {
+export async function readArchive(archive, {registry = defaultRegistry,signal} = {}) {
   try {
-    return await withSource(path, source => {
-      if (archiveStamp(source.stamp) !== stamp) throw error('ESTALE')
-      return readZipGame(source,index,{registry,signal})
+    checkArchive(archive)
+    const {path,index,stamp,system,digest} = archive
+    registry.resolve(system)
+    return await withSource(path, async source => {
+      if (archiveStamp(source.stamp,index,{system,digest}) !== stamp) throw error('ESTALE')
+      const file = await readZipGame(source,index,{system,registry,signal})
+      checkGame(file.game,{system,digest})
+      return file
     },undefined,{signal})
   } catch (cause) { throw failure(cause,signal) }
 }

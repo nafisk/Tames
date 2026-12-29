@@ -67,17 +67,27 @@ export function checkWorkerFields(input, v2 = false) {
   if (!input || Object.getPrototypeOf(input) !== Object.prototype ||
       Object.keys(input).some(key => !workerFields.has(key)))
     throw TypeError('Unexpected storage option.')
-  checkLaunchRoute(input.route,v2)
+  checkLaunchRoute(input.route,v2,input.identity)
 }
 
 export function checkRunnerFields(input, v2 = false) {
   if (!input || Object.getPrototypeOf(input) !== Object.prototype ||
       Object.keys(input).some(key => !runnerFields.has(key)))
     throw TypeError('Unexpected runner option.')
-  checkLaunchRoute(input.route,v2)
+  checkLaunchRoute(input.route,v2,input.identity)
 }
 
-function checkLaunchRoute(route, v2) {
+export function checkArchive(source, identity) {
+  fields(source,['path','index','stamp','system','digest'])
+  number(source.index,0,255)
+  hash(source.stamp)
+  checkGame({system:source.system,digest:source.digest},identity)
+  if (typeof source.path !== 'string' || !source.path.startsWith('/') ||
+      !source.path.isWellFormed() || source.path.includes('\0') || !/\.zip$/i.test(source.path))
+    throw TypeError('Invalid archive launch.')
+}
+
+function checkLaunchRoute(route, v2, identity) {
   const allowed = v2 ? v2RouteFields : routeFields
   if (route !== undefined && (!route || Object.getPrototypeOf(route) !== Object.prototype ||
       Object.keys(route).some(key => !allowed.has(key)) ||
@@ -85,13 +95,8 @@ function checkLaunchRoute(route, v2) {
       (route.demo ? route.path !== undefined : typeof route.path !== 'string')))
     throw TypeError('Unexpected launch option.')
   if (route && Object.hasOwn(route,'archive')) {
-    const source = route.archive
-    fields(source,['path','index','stamp'])
-    number(source.index,0,255)
-    hash(source.stamp)
-    if (!route.direct || route.demo || route.resume || typeof source.path !== 'string' ||
-        !source.path.startsWith('/') || !source.path.isWellFormed() || source.path.includes('\0') ||
-        !/\.zip$/i.test(source.path)) throw TypeError('Invalid archive launch.')
+    checkArchive(route.archive,identity)
+    if (!route.direct || route.demo || route.resume) throw TypeError('Invalid archive launch.')
   }
   if (route && Object.hasOwn(route,'expectedPosition')) {
     const selection = route.expectedPosition

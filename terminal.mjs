@@ -1,6 +1,7 @@
 #!/usr/bin/env -S node --experimental-ffi
 import {fstatSync} from 'node:fs'
-import {parseCommand, help} from './src/app/cli.mjs'
+import {v2Registry} from './src/systems/registry.mjs'
+import {parseCandidateCommand, commandHelp} from './src/app/cli.mjs'
 
 // Node 26 gives FFI no warning code. Filter only its default printer,
 // keeping user warning listeners and all other diagnostics intact.
@@ -17,13 +18,13 @@ if (import.meta.url.endsWith('?screen')) {
 }
 
 async function main() {
-  const request = parseCommand(process.argv.slice(2), process.argv[1])
-  if (request.kind === 'help') return console.log(help)
+  const request = parseCandidateCommand(process.argv.slice(2), process.argv[1], v2Registry)
+  if (request.kind === 'help') return console.log(commandHelp(v2Registry))
   if (['list', 'doctor', 'config'].includes(request.kind)) {
     const {inspectCommand} = await import('./src/app/inspection.mjs')
     const terminal = request.kind === 'doctor' && !request.json
       ? (await import('./src/terminal/inspection.mjs')).probeForeground() : undefined
-    const {out, error} = await inspectCommand(request, {terminal, candidate:true})
+    const {out, error} = await inspectCommand(request, {terminal, candidate:true, registry:v2Registry})
     if (out) console.log(out)
     if (error) {
       console.error('tames: ' + error)

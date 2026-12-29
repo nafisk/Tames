@@ -2,16 +2,19 @@ import {resolve} from 'node:path'
 import {parseCommand} from './cli.mjs'
 import {v2Registry as systems} from '../systems/registry.mjs'
 
-async function recover({path,destination}) {
-  const {readGba} = await import('../systems/identity.mjs')
+export async function recover({path,destination}, {registry = systems, root, inspect} = {}) {
+  const descriptor = registry.resolve('gba')
+  const {operationBuild} = await import('./probe.mjs')
+  const source = resolve(path)
+  const {identity:game} = descriptor.profile.probe(source,{noFollow:true})
+  const evidence = await operationBuild(registry,descriptor.system,'recover',inspect)
+  if (evidence.status !== 'ready') throw Error('Recovery unavailable.')
   const {home} = await import('../data/root.mjs')
   const {trialService} = await import('../data/storage/trial.mjs')
   const {runPlayerTrial} = await import('./controller.mjs')
   const {offlineChoice} = await import('./reconcile.mjs')
-  const source = resolve(path)
-  const {identity:game} = readGba(source,{noFollow:true})
-  const verify = trialService(runPlayerTrial,undefined,undefined,systems)
-  const menu = offlineChoice({root:home,game,path:source},verify,systems.resolve(game.system).defaultBuild)
+  const verify = trialService(runPlayerTrial,undefined,undefined,registry)
+  const menu = offlineChoice({root:root ?? home,game,path:source,registry,inspect},verify,descriptor.defaultBuild)
   if (!menu) throw Error('No stale session.')
   console.log(menu.message)
   const copy = await menu.choose('copy',resolve(destination))

@@ -23,7 +23,8 @@ import {inspectRecovery, recoveryFailure} from './storage/recovery.mjs'
 import {profileFor, v2Registry} from '../systems/registry.mjs'
 import {lockGuard, ownedGame, publicationPending} from './lock.mjs'
 import {checkGame, checksum} from '../contracts/records.mjs'
-import {generationSnapshot} from '../systems/mgba/compat.mjs'
+import {saveProfile} from '../systems/mgba/compat.mjs'
+import {generationSnapshot} from '../contracts/snapshot.mjs'
 
 export const rebuildRecents = root => rebuild(readActivity, root)
 export const repairLibrary = root => repair(readActivity, root)
@@ -49,7 +50,7 @@ export async function repairActivityV2(lease, lock, positions, {registry = v2Reg
 // The caller retains the writer lease until the game has been closed.
 export async function reconcileGame(writer, game, path, verify, build, held) {
   if (game.system !== 'gba') throw Object.assign(Error('Expected a GBA legacy save.'), {code:'EIDENTITY'})
-  const file = v2Registry.profile(game.system).probe(path)
+  const file = writer.registry.profile(game.system).probe(path,{noFollow:true})
   checkGame(file.identity,game)
   const key = gameKey(game)
   const lock = held ?? writer.claim({games:[game]}).sessions.get(key)
@@ -57,7 +58,7 @@ export async function reconcileGame(writer, game, path, verify, build, held) {
   const guards = {}
   try {
     for (const name of ['migration','settings','catalog']) guards[name] = lockGuard(writer,name,true)
-    const catalog = peekCatalogV2(writer.dir)
+    const catalog = peekCatalogV2(writer.dir,{registry:writer.registry})
     const row = catalog.entries.find(item => gameKey(item.game) === key)
     const {reconcileLegacy} = await import('./upgrade/migrate.mjs')
     const migration = await reconcileLegacy(lock,guards,file.rom,row?.legacy,verify,build)
@@ -282,7 +283,7 @@ export async function changeFromLibraryV2(lock, positions, {shown, command, syst
       const {ref,manifest} = original
       const {frameNumber,activeMs} = manifest
       return {...ticket,outcome:committed ? 'completed' : 'rolled-back',ref,manifest,
-        position:{frameNumber,activeMs,snapshot:generationSnapshot(original,ref)}}
+        position:{frameNumber,activeMs,snapshot:generationSnapshot(original,ref,positions.saveProfile ?? saveProfile)}}
     }
     return {result:result(),async retry() {
       if (reply.status === 'uncertain') reply = await slots.run({action:'retry'})
@@ -294,7 +295,7 @@ export async function changeFromLibraryV2(lock, positions, {shown, command, syst
     aspect:profile.aspect, present,
     async prepare({base}) {
       if (!isDeepStrictEqual(ownedIndexesV2(lock),pair)) throw Error('Saved positions changed.')
-      return preparePositionV2(lock,positions,verify,base,generationSnapshot(original,original.ref),
+      return preparePositionV2(lock,positions,verify,base,generationSnapshot(original,original.ref,positions.saveProfile ?? saveProfile),
         {...request,target:number ?? pin},'restore')
     }
   })
@@ -313,12 +314,12 @@ export async function changeFromLibraryV2(lock, positions, {shown, command, syst
 async function prepareArchive(lease,lock,route,fresh) {
   const game = ownedGame(lock)
   const key = gameKey(game)
-  const path = managedRomPath(lease.dir,game)
+  const path = managedRomPath(lease.dir,game,{registry:lease.registry})
   if (!route.direct || route.path !== path) throw Object.assign(Error('Invalid destination.'),{code:'EIDENTITY'})
   const checkSource = sourceGuard(route.archive.path)
-  const file = await readArchive(route.archive)
+  const file = await readArchive(route.archive,{registry:lease.registry})
   checkGame(file.game,game)
-  const catalog = peekCatalogV2(lease.dir)
+  const catalog = peekCatalogV2(lease.dir,{registry:lease.registry})
   const prior = catalog.entries.find(row => gameKey(row.game) === key)
   if (prior?.hidden) throw Object.assign(Error('Add the game again.'),{code:'EHIDDEN'})
   if (fresh && (prior?.activity || prior?.legacy)) throw Object.assign(Error('Missing checkpoint.'),{code:'EMISSINGCHECKPOINT'})
@@ -337,8 +338,10 @@ async function prepareArchive(lease,lock,route,fresh) {
 
 export async function prepareLaunchV2(lease, lock, positions, route, report) {
   const game = ownedGame(lock)
+  const {registry} = lease
+  const profile = registry.profile(game.system)
   let archive = route.archive && await prepareArchive(lease,lock,route,report.reason === 'new')
-  const file = route.demo || archive ? null : v2Registry.profile(game.system).probe(route.path,{noFollow:true})
+  const file = route.demo || archive ? null : profile.probe(route.path,{noFollow:true})
   if (file) checkGame(file.identity, game)
   if (route.resume && report.reason !== 'ready') refuse(recoveryFailure('missing-checkpoint'))
   let slot
@@ -347,7 +350,7 @@ export async function prepareLaunchV2(lease, lock, positions, route, report) {
     try { slot = prepareSlotOpenV2(lock,positions,route.launchSlot) }
     catch { refuse(report) }
   }
-  const preferences = openSettingsV2({root:lease.dir, lease, lock, flags:route.flags})
+  const preferences = openSettingsV2({root:lease.dir, lease, lock, registry, flags:route.flags})
   let settings = preferences.review()
   if (settings.needsChoice && route.choice) {
     try {
@@ -362,7 +365,7 @@ export async function prepareLaunchV2(lease, lock, positions, route, report) {
   let ticket
   if (file) {
     try {
-      ticket = await reserveOrderV2(lease, lock, {path:file.location,
+      ticket = await reserveOrderV2(lease, lock, {registry, path:file.location,
         direct:!!route.direct, fresh:report.reason === 'new'})
     } catch (error) {
       lock.assertHeld()
@@ -400,8 +403,7 @@ export async function prepareLaunchV2(lease, lock, positions, route, report) {
         throw Error('Launch changed during publication.')
     } else {
       try {
-        const profile = v2Registry.profile(game.system)
-        if (file) checkGame(profile.probe(file.location).identity,game)
+        if (file) checkGame(profile.probe(file.location,{noFollow:true}).identity,game)
         if (!file || (!ticket.unlisted && ticket.path !== file.location))
           checkGame(profile.probe(ticket.path,{noFollow:true}).identity,game)
       }
@@ -426,7 +428,7 @@ export async function prepareLaunchV2(lease, lock, positions, route, report) {
       }
     }
     consumed = true
-    try { return await recordActivityV2(lease, lock, ticket, playedAt) }
+    try { return await recordActivityV2(lease, lock, ticket, playedAt, {registry}) }
     catch {
       lock.assertHeld()
       return {status:'library-failed',durable:true,
@@ -435,5 +437,5 @@ export async function prepareLaunchV2(lease, lock, positions, route, report) {
   }
   return {details, preferences, publish, resume:slot?.resume,
     canReturn:() => !slot && playedAt !== undefined && !pending && !consumed,
-    finish:destination => finishTargetV2(lease, lock, ticket, destination)}
+    finish:destination => finishTargetV2(lease, lock, ticket, destination, {registry})}
 }

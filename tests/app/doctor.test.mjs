@@ -6,8 +6,8 @@ import childProcess, {spawnSync} from 'node:child_process'
 import {syncBuiltinESMExports} from 'node:module'
 import {runPlayerTrial} from '../../src/app/controller.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
-import {spawnWithBridge, stageBridge} from '../../src/systems/adapter.mjs'
-import {v2Registry} from '../../src/systems/registry.mjs'
+import {checkedProbe, spawnWithBridge, stageBridge} from '../../src/systems/adapter.mjs'
+import {createRegistry,v2Registry} from '../../src/systems/registry.mjs'
 import {doctor} from '../../src/app/doctor.mjs'
 import {capture, inspectBuild} from '../../src/app/probe.mjs'
 import {expectedAudioBuild} from '../../src/systems/audio-compat.mjs'
@@ -99,6 +99,19 @@ test('save location is a label, and unsafe or unused storage stays untouched', a
   assert.ok(unsafe.fix)
   assert.equal(unsafe.status, 'unavailable')
   assert.deepEqual(f.snapshot(), [])
+})
+
+test('doctor reports disabled systems without probing and rejects bare build IDs', async t => {
+  const f = storageFixture(t)
+  const registry = createRegistry([{profile:v2Registry.profile('gba'),status:'disabled'},
+    {system:'old',label:'Old',status:'retired'}])
+  const calls = []
+  const report = await doctor({registry,root:f.dir,liveAudio:{status:'available'},
+    probes:fake(system => { calls.push(system); return healthy(system) })})
+  assert.deepEqual(report.builds,{gba:{status:'unavailable'}})
+  assert.deepEqual(calls,[])
+  assert.throws(() => checkedProbe('gba',JSON.stringify(v2Registry.resolve('gba').defaultBuildId)))
+  assert.deepEqual(f.snapshot(),[])
 })
 
 test('a build probe only sends a built-in system ID to the subprocess', async () => {
