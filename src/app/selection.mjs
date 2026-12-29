@@ -8,7 +8,7 @@ import {home} from '../data/root.mjs'
 import {chooseMember, reviewSelections} from '../ui/screens/import.mjs'
 
 function guidance(error) {
-  if (['EAMBIGUOUS','EUNSUPPORTED','EZIP','ESTALE'].includes(error.code)) return error.message
+  if (['EAMBIGUOUS','EUNSUPPORTED','EZIP','ESTALE','EIDENTITY'].includes(error.code)) return error.message
   if (error.code === 'ENOENT') return 'Path not found.'
   if (error.code === 'ELOOP') return 'Choose the original file instead of a link.'
   return 'Choose a readable game with a valid header and size.'
@@ -20,12 +20,21 @@ function previewProblem(error) {
   return 'Could not prepare this import. Check your library folder and try again.'
 }
 
+function hasAmbiguousSystem(choices) {
+  const seen = new Set()
+  for (const {index} of choices) {
+    if (seen.has(index)) return true
+    seen.add(index)
+  }
+  return false
+}
+
 function pick(token, {accept, reject, back, skip, changed, signal}) {
   return chooseMember({
     file:basename(token.path), choices:token.choices, changed, signal,
-    async choose(index, active) {
+    async choose(index, active, system) {
       let choice
-      try { choice = await chooseSelection(token, index, {signal:active}) }
+      try { choice = await chooseSelection(token, index, {signal:active, system}) }
       catch (error) { return reject(guidance(error), active) }
       return accept(choice, active)
     },
@@ -102,9 +111,17 @@ export async function directSelection(path, {root, registry, interactive, signal
     // the stored path. Leave the final component for the no-follow open.
     if (path.split('/').includes('..')) path = join(realpathSync.native(dirname(path)), basename(path))
     const token = await inspectSelection(path, {registry, interactive, signal})
-    if (token.kind === 'choose') return pick(token, {back, signal, changed,
-      accept:selected => ({kind:'archive',archive:takeArchive(selected)}),
-      reject:reason => review({label:basename(path), reason})})
+    if (token.kind === 'choose') {
+      // Ambiguous direct launches require T214's system-carrying launch record.
+      if (!token.archive || hasAmbiguousSystem(token.choices)) {
+        cancelSelection(token)
+        return {screen:'open', error:true,
+          message:'Multiple consoles match this game. Add it from a console library instead.'}
+      }
+      return pick(token, {back, signal, changed,
+        accept:selected => ({kind:'archive',archive:takeArchive(selected)}),
+        reject:reason => review({label:basename(path), reason})})
+    }
     if (token.archive) return await openArchive(takeArchive(token))
     const {game, rom} = await confirmSelection(token, {signal})
     return {identity:game, rom, location:token.path}

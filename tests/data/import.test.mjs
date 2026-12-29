@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import {crc32} from 'node:zlib'
 import {basename, dirname, join} from 'node:path'
 import test from 'node:test'
-import {previewFiles} from '../../src/app/selection.mjs'
+import {directSelection, previewFiles} from '../../src/app/selection.mjs'
 import {launchPagesV2} from '../../src/app/library.mjs'
 import {recordOpenV2} from '../../src/data/storage/activity.mjs'
 import {filenames} from '../../src/contracts/records.mjs'
@@ -15,7 +15,7 @@ import {editCatalogV2, peekCatalogV2} from '../../src/data/library/catalog.mjs'
 import {previewImports,withCatalogWriter} from '../../src/app/reconcile.mjs'
 import {managedRomPath, verifyManagedOwnership} from '../../src/data/library/managed.mjs'
 import {cancelSelection, chooseSelection, confirmSelection,
-  inspectSelection} from '../../src/data/library/selection.mjs'
+  inspectSelection, takeArchive} from '../../src/data/library/selection.mjs'
 import {prepareGenerationV2} from '../../src/data/storage/generation.mjs'
 import {initializeIndexV2, publishIndexV2} from '../../src/data/storage/index.mjs'
 import {positionReader} from '../../src/data/storage/read.mjs'
@@ -23,7 +23,9 @@ import {inventoryTree} from '../../src/data/upgrade/inventory.mjs'
 import {openWriter} from '../../src/data/upgrade/replay.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
 import {candidateBuild} from '../../src/systems/mgba/compat.mjs'
-import {gba} from '../../src/systems/profile.mjs'
+import {gb} from '../../src/systems/gb-profile.mjs'
+import {gba, systemProfile} from '../../src/systems/profile.mjs'
+import {createRegistry, gbaDescriptor} from '../../src/systems/registry.mjs'
 import {expectedSystems} from '../../scripts/verify-release.mjs'
 import {archive} from '../fixtures/archive.mjs'
 import {simulated, testRegistry} from '../fixtures/console.mjs'
@@ -130,8 +132,9 @@ test('the picker uses the original central index and validates only the selected
   const before = snapshot()
   await assert.rejects(inspectSelection(path), {code: 'EAMBIGUOUS', message: /interactive.*choose/i})
   const chooser = await inspectSelection(path, interactive)
-  assert.deepEqual(chooser, {kind: 'choose', path, choices: [
-    {name: 'bad.gba', index: 1, system: gba.id}, {name: game.name, index: 3, system: gba.id}
+  assert.deepEqual(chooser, {kind: 'choose', path, archive: true, choices: [
+    {name: 'bad.gba', index: 1, system: gba.id, consoleName: gba.name},
+    {name: game.name, index: 3, system: gba.id, consoleName: gba.name}
   ]})
   assert.ok(Object.isFrozen(chooser) && Object.isFrozen(chooser.choices) && chooser.choices.every(Object.isFrozen))
   await assert.rejects(chooseSelection({...chooser}, 3), stale)
@@ -599,6 +602,7 @@ for (const side of ['before', 'after']) test('SIGKILL ' + side + ' retirement le
 
 test('a source replaced after staging cannot be published even with identical bytes', async t => {
   const {dir,root} = storageFixture(t)
+  fs.chmodSync(dir, 0o700)
   const path = join(root,'Late.gba')
   fs.writeFileSync(path,rom)
   const token = await inspectSelection(path)
@@ -625,6 +629,7 @@ test('a source replaced after staging cannot be published even with identical by
 
 test('cancelling a folder after its first commit skips the rest and keeps the actual selection', async t => {
   const {root,dir} = storageFixture(t)
+  fs.chmodSync(dir, 0o700)
   const files = []
   for (const [label,bytes] of [['One.gba',rom],['Two.gba',keypadRom()]]) {
     fs.writeFileSync(join(root,label),bytes)
@@ -665,4 +670,142 @@ test('a newer hide wins over an earlier import preview without stranding a copy'
   assert.deepEqual(peekCatalogV2(dir),before)
   assert.deepEqual(fs.readdirSync(join(dir,'roms','gba')),[])
   assert.deepEqual(fs.readFileSync(path),rom)
+})
+
+test('retired members are skipped, out-of-range neighbors do not hide one valid member, and shared suffixes narrow or prompt with systems', async t => {
+  const {dir, put, zip, snapshot} = fixture(t)
+  const simDesc = testRegistry.resolve(simulated.id)
+  const altBoard = systemProfile({...simulated, id: 'alt-board', name: 'Alt Board',
+    extensions: ['.gba', '.alt'], minBytes: 2, maxBytes: rom.length,
+    validate(bytes) { if (bytes[0] !== 7) throw Error('Wrong board.') }})
+  const dual = systemProfile({...simulated, id: 'dual', name: 'Dual Console',
+    extensions: ['.gba', '.alt'], minBytes: gba.minBytes, maxBytes: gba.maxBytes, validate() {}})
+  const boardRegistry = createRegistry([
+    gbaDescriptor,
+    {profile: altBoard, factory: 'alt-board', bridge: null, builds: simDesc.builds, order: 1},
+    {status: 'retired', profile: gb, order: 2}
+  ])
+  const dualRegistry = createRegistry([
+    gbaDescriptor,
+    {profile: dual, factory: 'dual', bridge: null, builds: simDesc.builds, order: 1},
+    {status: 'retired', profile: gb, order: 2}
+  ])
+
+  const rawGba = put('shared.gba', rom)
+  const rawAlt = put('board.alt', Buffer.from([7, 8]))
+  const rawRetired = put('retired.gb', rom)
+  const besideRetired = put('beside.zip', archive([
+    {name: 'old.gb', data: rom, crc: 0},
+    {name: 'tiny.gba', data: Buffer.from([1])},
+    game
+  ]).bytes)
+  const allTooSmall = put('small.zip', archive([
+    {name: 'a.gba', data: Buffer.from([1, 2])},
+    {name: 'b.gba', data: Buffer.from([3, 4])}
+  ]).bytes)
+  const dualZip = zip([
+    {name: 'old.gb', data: rom, crc: 0},
+    {name: 'shared.gba', data: rom}
+  ])
+  const before = snapshot()
+
+  // Retired files and explicit retired system are refused; a valid member beside retired and tiny ones resolves cleanly.
+  await assert.rejects(inspectSelection(rawRetired, {registry: boardRegistry}), {code: 'EUNSUPPORTED'})
+  await assert.rejects(inspectSelection(besideRetired, {registry: boardRegistry, system: 'gb'}), {code: 'EUNSUPPORTED'})
+  await assert.rejects(inspectSelection(allTooSmall, {registry: dualRegistry, interactive: true}), {code: 'EZIP'})
+  const validOnly = await inspectSelection(besideRetired, {registry: boardRegistry})
+  assert.deepEqual(validOnly.game, gba.identify(rom))
+  assert.equal(validOnly.name, game.name)
+  assert.deepEqual((await confirmSelection(validOnly)).rom, rom)
+
+  // Board validation narrows shared suffixes for both raw files and single-member ZIPs.
+  const narrowedRaw = await inspectSelection(rawGba, {registry: boardRegistry})
+  assert.deepEqual(narrowedRaw.game, gba.identify(rom))
+  assert.equal(cancelSelection(narrowedRaw), true)
+  const altReady = await inspectSelection(rawAlt, {registry: boardRegistry})
+  assert.deepEqual(altReady.game, altBoard.identify(Buffer.from([7, 8])))
+  assert.equal(cancelSelection(altReady), true)
+
+  // Two eligible systems for one member or raw file fail unattended and resolve by explicit system.
+  await assert.rejects(inspectSelection(dualZip, {registry: dualRegistry}), {code: 'EAMBIGUOUS'})
+  await assert.rejects(inspectSelection(rawGba, {registry: dualRegistry}), {code: 'EAMBIGUOUS'})
+  for (const file of [dualZip, rawGba]) {
+    const explicit = await inspectSelection(file, {registry: dualRegistry, system: 'dual'})
+    assert.deepEqual(explicit.game, dual.identify(rom))
+    assert.deepEqual((await confirmSelection(explicit)).rom, rom)
+  }
+
+  // Interactive ZIP ambiguity displays systems, refuses bare index, and carries index plus system.
+  const zipChooser = await inspectSelection(dualZip, {registry: dualRegistry, interactive: true})
+  assert.deepEqual(zipChooser, {kind: 'choose', path: dualZip, archive: true, choices: [
+    {name: 'shared.gba', index: 1, system: 'gba', consoleName: gba.name},
+    {name: 'shared.gba', index: 1, system: 'dual', consoleName: dual.name}
+  ]})
+  await assert.rejects(chooseSelection(zipChooser, 1), {code: 'EAMBIGUOUS'})
+  await assert.rejects(chooseSelection(zipChooser, 1, {system: 'dual'}), stale)
+  const zipChosen = await chooseSelection(
+    await inspectSelection(dualZip, {registry: dualRegistry, interactive: true}), 1, {system: 'dual'})
+  assert.deepEqual(zipChosen.game, dual.identify(rom))
+  assert.deepEqual((await confirmSelection(zipChosen)).rom, rom)
+
+  // Interactive raw ambiguity uses index null plus system, and rejects stale replacement or content tampering.
+  const rawChooser = await inspectSelection(rawGba, {registry: dualRegistry, interactive: true})
+  assert.deepEqual(rawChooser, {kind: 'choose', path: rawGba, archive: false, choices: [
+    {name: 'shared.gba', index: null, system: 'gba', consoleName: gba.name},
+    {name: 'shared.gba', index: null, system: 'dual', consoleName: dual.name}
+  ]})
+  await assert.rejects(chooseSelection(rawChooser, null), {code: 'EAMBIGUOUS'})
+  const rawChosen = await chooseSelection(
+    await inspectSelection(rawGba, {registry: dualRegistry, interactive: true}), null, {system: 'dual'})
+  assert.deepEqual(rawChosen.game, dual.identify(rom))
+  assert.deepEqual((await confirmSelection(rawChosen)).rom, rom)
+
+  // Picker UI shows the console names, passes index and system, and cancels without writes.
+  const page = await previewFiles({
+    root: dir, path: dualZip, directory: dirname(dualZip), input: basename(dualZip),
+    folder: false, registry: dualRegistry
+  })
+  assert.deepEqual(page.model.items.map(item => [item.label, item.action]), [
+    ['shared.gba', gba.name], ['shared.gba', dual.name]
+  ])
+  assert.match(page.model.description, /File 2 · Game Boy Advance · shared\.gba$/)
+  page.handle({type: 'ui', key: {name: 'down'}})
+  assert.match(page.model.description, /File 2 · Dual Console · shared\.gba$/)
+  const review = await page.handle({type: 'ui', key: {name: 'return'}})
+  assert.match(review.model.subtitle, /^Dual Console/)
+  assert.equal(review.handle({type: 'cancel'}).kind, 'edit')
+
+  // Direct launches stay closed for ambiguous raw and ZIP system choices ahead of T214.
+  for (const file of [dualZip, rawGba]) {
+    const blocked = await directSelection(file, {root: dir, registry: dualRegistry, interactive: true})
+    assert.equal(blocked.screen, 'open')
+    assert.equal(blocked.error, true)
+  }
+  const stamped = takeArchive(await inspectSelection(dualZip, {registry: dualRegistry, system: 'dual'}))
+  const injected = await directSelection(dualZip, {root: dir, registry: dualRegistry,
+    archive: {...stamped, system: 'gba'}})
+  assert.equal(injected.screen, 'open')
+  assert.equal(injected.error, true)
+  assert.match(injected.message, /multiple.*choose/i)
+  assert.equal(injected.identity, undefined)
+
+  // Tampered bytes under the same stamp reject with EIDENTITY; file replacement rejects with ESTALE.
+  const tamperedZipChooser = await inspectSelection(dualZip, {registry: dualRegistry, interactive: true})
+  const altered = Buffer.from(rom)
+  altered[altered.length - 1] ^= 1
+  const fakeZip = archive([{name: 'old.gb', data: rom, crc: 0}, {name: 'shared.gba', data: altered}]).bytes
+  const mockZipRead = t.mock.method(fs, 'readSync',
+    (_, buf, at, count, offset) => fakeZip.copy(buf, at, offset, offset + count))
+  await assert.rejects(chooseSelection(tamperedZipChooser, 1, {system: 'dual'}), {code: 'EIDENTITY'})
+  mockZipRead.mock.restore()
+
+  const staleRawChooser = await inspectSelection(rawGba, {registry: dualRegistry, interactive: true})
+  const staleZipChooser = await inspectSelection(dualZip, {registry: dualRegistry, interactive: true})
+  fs.renameSync(put('replace.gba', rom), rawGba)
+  fs.renameSync(put('replace.zip', fs.readFileSync(dualZip)), dualZip)
+  const afterReplace = snapshot()
+  await assert.rejects(chooseSelection(staleRawChooser, null, {system: 'dual'}), stale)
+  await assert.rejects(chooseSelection(staleZipChooser, 1, {system: 'dual'}), stale)
+  assert.deepEqual(snapshot(), afterReplace)
+  assert.deepEqual(afterReplace, before)
 })
