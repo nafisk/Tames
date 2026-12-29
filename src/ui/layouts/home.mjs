@@ -8,8 +8,10 @@ export function compactHome(model, surface) {
   const center = cells => Math.floor((columns - cells) / 2)
   const notes = (wrap(clean(model.warning), Math.min(columns - 2, 54)) ?? []).slice(0, rows - 2)
   const room = rows - notes.length - 1
-  const roomy = !notes.length && columns >= 94 && rows >= 22
-  const graphics = roomy && model.aside?.art === 'home' && model.color !== false
+  const hasArt = model.aside?.art === 'home' && model.color !== false
+  const minColumns = hasArt && ['kitty','sixel'].includes(surface.protocol) ? 80 : 94
+  const roomy = !notes.length && columns >= minColumns && rows >= 22
+  const graphics = roomy && hasArt
   // Extend the lockup past its usual 72 × 14 only when both axes have room.
   const limit = surface.protocol === 'kitty'
     ? Math.max(14, Math.min(21, Math.floor(columns / 14), Math.floor(rows / 4))) : 14
@@ -52,10 +54,11 @@ export function compactHome(model, surface) {
   const left = center(size)
   // Reserve extra space for the controls at larger zooms. The original
   // rows remain available when a terminal cannot fit the graphics.
-  const lettering = graphics && surface.protocol === 'kitty' && bannerH >= 12 && stride >= 3 ? [] : null
+  const lettering = graphics && surface.protocol === 'kitty' && bannerH >= 11 && stride >= 3 ? [] : null
   function largeText(row, footer = false) {
     if (!lettering) return
-    const width = footer ? Math.max(64, bannerW) : Math.ceil(bannerW * 0.62)
+    // A 104-pixel button at 3x needs 39 eight-pixel cells.
+    const width = footer ? Math.max(64, bannerW) : Math.max(39, Math.ceil(bannerW * 0.62))
     lettering.push({row, footer, left:center(width), top:row - Math.floor(stride / 2), width, height:stride})
   }
   for (let i = top; i < top + count; i++) {

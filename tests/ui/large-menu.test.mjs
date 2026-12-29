@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {createTestRenderer} from '@opentui/core/testing'
+import {xboxMenu} from '../../src/ui/menu.mjs'
 import {homeMenu, homeShortcuts} from '../../src/ui/screens/home.mjs'
 import {consoleDrawings} from '../../src/ui/console-art.mjs'
 import {consoleMenu} from '../../src/ui/screens/console.mjs'
@@ -88,6 +89,8 @@ test('Home banner scales responsively up to 72x14 at 200x56 and gives choices pi
 test('Home scales smoothly across intermediate sizes and stays compact in small panes', () => {
   const home = homeMenu({art: true}, homeShortcuts)
   const sizes = [
+    [80, 22, 36, 7],
+    [80, 24, 36, 7],
     [94, 22, 36, 7],
     [120, 36, 51, 10],
     [160, 44, 62, 12],
@@ -118,8 +121,20 @@ test('Home scales smoothly across intermediate sizes and stays compact in small 
   assert.ok(plainPage.lines[plainPage.selectedRow].every(run => run.tone !== 'pill'))
   assert.doesNotMatch(screenText(plainPage, false), /\x1b/)
 
+  const pane = {columns:80, rows:24, protocol:'sixel'}
+  const regular = menuPage(home.model, pane)
+  assert.ok(regular.art.banner.y + regular.art.banner.height < regular.first)
+  assert.ok(regular.lines[regular.selectedRow].some(run => run.tone === 'pill'))
+  assert.match(regular.plain.join(' '), /↑ ↓ Move .*Enter Open .*Esc Quit/)
+  for (const page of [layout(home.model, {...pane, protocol:'blocks'}), layout(blocksHome.model, pane),
+    layout({...home.model, color:false}, pane), layout({...home.model, warning:'Check library'}, pane)]) {
+    assert.equal(page.art, undefined)
+    assert.match(page.plain.join(' '), /Tames/)
+    assert.ok(page.lines[page.selectedRow].every(run => run.tone !== 'pill'))
+  }
+
   // Compact panes stay compact without art or pill bloat.
-  for (const [columns, rows] of [[80, 24], [64, 20], [40, 14], [12, 5]]) {
+  for (const [columns, rows] of [[79, 24], [80, 21], [64, 20], [40, 14], [12, 5]]) {
     const compact = layout(home.model, {columns, rows, protocol: 'kitty'})
     assertFitsPane(compact, columns, rows)
     assert.equal(compact.art, undefined)
@@ -130,7 +145,9 @@ test('Home scales smoothly across intermediate sizes and stays compact in small 
 
 test('Home enlarges the glyphs, focus and shortcuts together while keeping the keyboard layout', () => {
   const menu = homeMenu({art:true, damaged:true}, homeShortcuts)
-  for (const [columns, rows, button, hint] of [[160,44,21,14],[200,56,21,14],[425,110,35,21]]) {
+  for (const [columns, rows, button, hint, cellH = 16] of [
+    [120,45,21,14,18],[160,44,21,14],[200,56,21,14],[425,110,35,21]
+  ]) {
     const pane = {columns,rows,protocol:'kitty'}
     hit(menu, 'home')
     for (const focus of ['Select console','Repair library','Settings','Quit']) {
@@ -143,8 +160,15 @@ test('Home enlarges the glyphs, focus and shortcuts together while keeping the k
         assert.ok(box.top >= last && box.top + box.height <= rows)
         assert.ok(box.left >= 0 && box.left + box.width <= columns)
         last = box.top + box.height
-        const {pixels, width} = homeLine(page.lines[box.row],
-          {width:box.width * 8, height:box.height * 16}, box.footer)
+        const size = {width:box.width * 8, height:box.height * cellH}
+        const {pixels, width} = homeLine(page.lines[box.row], size, box.footer)
+        if (box.footer) {
+          const model = menu.model
+          xboxMenu(menu, model)
+          const xbox = layout(model, pane)
+          assert.match(xbox.plain[box.row], /D-pad\/LS Move .*B Quit/)
+          assert.ok(homeLine(xbox.lines[box.row], size, true))
+        }
         const active = box.row === page.selectedRow
         assert.equal(pixels.includes(0xffffbf6b), active)
         // Count actual letter rows, independently of the surrounding button.
@@ -164,7 +188,7 @@ test('Home enlarges the glyphs, focus and shortcuts together while keeping the k
     assert.ok(!page.lettering)
     assert.match(page.plain.join(' '),/Select console/)
   }
-  assert.equal(homeLine([{text:'!',tone:'text'}],{width:360,height:48}),undefined)
+  assert.equal(homeLine([{text:'π',tone:'text'}],{width:360,height:48}),undefined)
 })
 
 test('Console deck scales cards up at 200x56, preserves all 17 proportions, labels and notices', () => {
@@ -215,7 +239,7 @@ test('Console deck scales monotonically with pane size and falls back cleanly in
   hit(deck, 'right')
   hit(deck, 'right')
   let prevW = 0, prevH = 0
-  for (const [columns, rows] of [[94, 22], [108, 28], [120, 34], [120, 36], [160, 44], [200, 56]]) {
+  for (const [columns, rows] of [[80, 22], [94, 22], [108, 28], [120, 34], [120, 36], [160, 44], [200, 56]]) {
     const page = layout(deck.model, {columns, rows, protocol: 'kitty'})
     assertFitsPane(page, columns, rows)
     const card = page.art['console-0']
@@ -227,7 +251,7 @@ test('Console deck scales monotonically with pane size and falls back cleanly in
     assert.ok(text.includes('‹') && text.includes('›'))
   }
 
-  for (const [columns, rows] of [[80, 24], [64, 20], [40, 18]]) {
+  for (const [columns, rows] of [[79, 24], [80, 21], [64, 20], [40, 18]]) {
     const compact = layout(deck.model, {columns, rows, protocol: 'kitty'})
     assertFitsPane(compact, columns, rows)
     assert.equal(compact.art, undefined)

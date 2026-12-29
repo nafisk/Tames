@@ -36,6 +36,7 @@ import {parseCommand} from '../../src/app/cli.mjs'
 import {navigation} from '../../src/app/routes.mjs'
 import {layout, menuPage, palette} from '../../src/ui/layouts/layout.mjs'
 import {inputFocus} from '../../src/ui/controls/focus.mjs'
+import {menuShortcuts} from '../../src/ui/menu.mjs'
 import {menuLine} from '../../src/ui/home-art.mjs'
 import {libraryV2} from '../../src/ui/screens/library.mjs'
 
@@ -234,6 +235,31 @@ test('the live picker follows the registry and one card has no arrows or edge mo
   assert.deepEqual(hit(page,'return'),{kind:'library',system:'gba'})
 })
 
+test('regular graphics panes keep the GBA and GBA plus NES catalogs navigable', async () => {
+  const gba = v2Registry.resolve('gba')
+  for (const registry of [createRegistry([gba]), createRegistry([gba, nesTrial])]) {
+    const page = await candidatePicker(undefined, {}, registry)
+    hit(page,'right')
+    const model = page.model
+    const item = model.items.at(-1)
+    model.shortcuts = menuShortcuts('console', model)
+    for (const protocol of ['kitty','sixel']) for (const rows of [22,24]) {
+      const pane = {columns:80,rows,protocol}
+      const view = menuPage(model,pane)
+      assert.deepEqual(Object.values(view.art).map(card => card.image),registry.ids)
+      assert.ok(view.lines[view.selectedRow].some(run => run.tone === 'selected' && run.text.trim() === item.label))
+      assert.ok(view.plain[view.selectedRow+1].includes(item.action))
+      assert.match(view.plain[view.markRow],/━/)
+      const footer = view.plain.slice(view.markRow+1).join(' ')
+      assert.match(footer,/Enter Open .*Esc Back/)
+      assert.equal(footer.includes('← → Move'),registry.ids.length > 1)
+      assert.equal(menuPage({...model,color:false},pane).art,undefined)
+      assert.equal(menuPage({...model,warning:'Check library'},pane).art,undefined)
+    }
+    assert.deepEqual(hit(page,'return'),{kind:'library',system:registry.ids.at(-1)})
+  }
+})
+
 test('reordered consoles drive the carousel, search, counts, labels and file suggestions', async t => {
   const {dir:root} = storageFixture(t)
   const registry = createRegistry([
@@ -370,12 +396,12 @@ test('only three console images are placed, proportional and centered over their
     hit(page,'right')
   }
   assert.equal(images.size,17)
-  assert.equal(layout(page.model,{columns:80,rows:24}).art,undefined)
+  assert.equal(layout(page.model,{columns:79,rows:24}).art,undefined)
 })
 
 test('the console window clamps, slides once and keeps count and focus across resize',async () => {
   const page = await candidatePicker(undefined,{pane:{protocol:'blocks'}})
-  const wide = {columns:94,rows:22,protocol:'kitty'}
+  const wide = {columns:80,rows:22,protocol:'kitty'}
   function check(i) {
     assert.equal(page.model.selected,i)
     const start = Math.max(0,Math.min(14,i-1))
@@ -390,7 +416,7 @@ test('the console window clamps, slides once and keeps count and focus across re
     assert.deepEqual(Object.values(window.art).map(card => card.image),
       page.model.items.slice(start,start+3).map(item => item.id))
     assert.ok(layout(page.model,{...wide,protocol:'sixel'}).art)
-    for (const [columns,rows,protocol='kitty'] of [[93,22],[94,21],[120,36,'blocks'],[80,24],[64,20]]) {
+    for (const [columns,rows,protocol='kitty'] of [[79,22],[94,21],[120,36,'blocks'],[80,24,'blocks'],[64,20]]) {
       const list = layout(page.model,{columns,rows,protocol})
       assert.equal(list.art,undefined)
       assert.ok(list.plain[list.selectedRow].includes('▸ '+catalogLabels[i]))

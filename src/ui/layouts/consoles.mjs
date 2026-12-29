@@ -34,7 +34,8 @@ export function consoleLayout(model, surface) {
   const {items} = model
   const graphics = !model.catalog || (model.color !== false &&
     ['kitty','sixel'].includes(surface.protocol ?? model.aside?.protocol))
-  const hasArt = graphics && model.aside?.art === 'deck' && columns >= 94 && rows >= 22
+  const minColumns = model.catalog && !model.warning ? 80 : 94
+  const hasArt = graphics && model.aside?.art === 'deck' && columns >= minColumns && rows >= 22
   if (!hasArt || !items.length) {
     const footer = [{key:'↑ ↓', label:'Move'}, {key:'Enter', label:'Choose'}, {key:'Esc', label:'Back'}]
     return menuLayout({...model,aside:undefined}, surface, items.length > 1 ? footer : footer.slice(1))
