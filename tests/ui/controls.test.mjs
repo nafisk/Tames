@@ -1,5 +1,13 @@
 import {test} from 'node:test'
-import {deepEqual, equal, throws} from 'node:assert/strict'
+import {deepEqual, equal, match, throws} from 'node:assert/strict'
+import {setImmediate as nextTurn} from 'node:timers/promises'
+import {EventEmitter} from 'node:events'
+import {runApplication} from '../../src/app/application.mjs'
+import {openGamepad} from '../../src/app/supervisor.mjs'
+import {resolveSettings} from '../../src/data/settings.mjs'
+import {lifecycle} from '../../src/runtime/lifecycle.mjs'
+import {controls} from '../../src/ui/controls/controls.mjs'
+import {memoryPaint} from '../fixtures/presentation.mjs'
 import {parseKeypress} from '@opentui/core'
 import {mgba, openGame} from '../fixtures/mgba.mjs'
 import {inputTimeline, playback} from '../../src/runtime/playback.mjs'
@@ -264,5 +272,247 @@ test('toggle accepts only distinct presses and clears on interruption and sleep'
     space(503, true, false, source)
     equal((await runner.advance(504)).speed, 4)
     equal((await runner.advance(2000)).speed, 1)
+  }
+})
+
+function padFixture(options) {
+  const focus = inputFocus(options)
+  let sequence = 0
+  const sample = (held, device = 1) => focus.gamepad({device, sequence:++sequence, held})
+  const paint = () => focus.presented(focus.status().epoch)
+  const pane = focused => focus.route({type:'focus', focused}, 0)
+  paint()
+  return {focus, sample, paint, pane}
+}
+
+test('only the focused pane accepts one neutral pad, and held buttons cannot follow the owner', () => {
+  const {focus, sample, paint, pane} = padFixture({owner:'menu'})
+  deepEqual(sample([]), [])
+  deepEqual(sample(['south']), [])
+  equal(focus.route({type:'key', key:{name:'return'}}, 0).owner, 'menu')
+  pane(true)
+  deepEqual(sample(['south','down']), [])
+  deepEqual(sample([]), [])
+  deepEqual(sample(['south'], 2), [])
+  deepEqual(sample(['south']), [{type:'ui', owner:'menu', key:{name:'return'}, repeated:false}])
+  deepEqual(focus.gamepad({device:1, sequence:3, held:[]}), [])
+  const old = focus.status().epoch
+  focus.replace({session:'one', profile:gba})
+  equal(focus.presented(old), false)
+  paint()
+  deepEqual(sample(['south']), [])
+  deepEqual(sample([]), [])
+  equal(sample(['south'])[0].data.action, 'a')
+  focus.replace({session:'two', profile:gba})
+  paint()
+  deepEqual(sample(['south']), [])
+  focus.replace({owner:'menu'})
+  paint()
+  deepEqual(sample([]), [])
+  equal(sample(['east'])[0].type, 'cancel')
+  focus.show('capture')
+  paint()
+  sample([])
+  deepEqual(sample(['south']), [])
+})
+
+test('pad buttons bypass remaps, filter unsupported controls and keep Pause separate', () => {
+  const settings = resolveSettings({user:{bindings:{a:'x',b:'z'}}})
+  const {focus, sample, paint, pane} = padFixture({profile:gba, resolve:bindings(settings).resolve})
+  pane(true)
+  deepEqual(sample(['menu']), [])
+  sample([])
+  equal(focus.route({type:'key', key:{name:'x'}}, 1).data.action, 'a')
+  const physical = ['south','east','menu','options','leftShoulder','rightShoulder','up','down','left','right']
+  const actions = ['a','b','start','select','l','r','up','down','left','right']
+  const edges = down => actions.map(action => ({type:'key', data:{action, down, repeated:false, source:'pad'}}))
+  deepEqual(sample([...physical,'west','north']), edges(true))
+  deepEqual(sample(physical), [])
+  deepEqual(sample([]), edges(false))
+  deepEqual(sample(['south','leftStick']), [{type:'key',data:{action:'menu',down:true,repeated:false,source:'pad'}}])
+  equal(focus.status().owner, 'pause')
+  paint()
+  sample([])
+  equal(sample(['south'])[0].owner, 'pause')
+  equal(focus.resume().data.type, 'resume')
+  paint()
+  deepEqual(sample([]), [])
+  focus.replace({session:'other',profile:{buttons:['x','y']}})
+  paint()
+  deepEqual(sample(['west','north','leftShoulder','south']).map(edge => edge.data.action), ['x','y'])
+})
+
+test('legacy expiry and either release order leave the other source held', () => {
+  const input = inputTimeline(gba)
+  const post = (source, at, down) => input.post({source, action:'left', at, down})
+  post('legacy', 0, true)
+  post('pad', 1, true)
+  input.drain(300, () => {})
+  deepEqual(input.sample(300, 1), ['left'])
+  deepEqual(input.sample(320, 2), ['left'])
+  post('kitty', 325, true)
+  post('pad', 330, false)
+  deepEqual(input.sample(350, 3), ['left'])
+  post('pad', 351, true)
+  post('kitty', 352, false)
+  deepEqual(input.sample(370, 4), ['left'])
+  post('pad', 380, false)
+  deepEqual(input.sample(400, 5), [])
+  post('pad', 410, true)
+  post('legacy', 420, true)
+  post('pad', 430, false)
+  input.drain(569, () => {})
+  deepEqual(input.sample(569, 6), ['left'])
+  input.drain(570, () => {})
+  deepEqual(input.sample(570, 7), [])
+})
+
+test('blur consumes a fresh wake press and disconnect requires Resume even after reconnect', () => {
+  const {focus, sample, paint, pane} = padFixture({profile:gba})
+  pane(true)
+  sample([])
+  equal(sample(['right'])[0].data.action, 'right')
+  pane(false)
+  deepEqual(sample(['right','south']), [])
+  pane(true)
+  paint()
+  deepEqual(sample([]), [])
+  equal(sample(['south'])[0].data.action, 'wake')
+  deepEqual(sample(['south','right']), [])
+  deepEqual(sample([]), [])
+  equal(sample(['right'])[0].data.action, 'right')
+  pane(false)
+  deepEqual(sample(null), [{type:'event', data:{type:'menu'}}])
+  pane(true)
+  paint()
+  deepEqual(sample(['south'], 2), [])
+  deepEqual(sample([], 1), [])
+  deepEqual(sample(['south','left'], 2), [])
+  deepEqual(sample([], 2), [])
+  equal(focus.status().paused, true)
+  equal(sample(['south'], 2)[0].owner, 'pause')
+  equal(focus.resume().data.type, 'resume')
+  paint()
+  deepEqual(sample([], 2), [])
+  equal(focus.status().wake, false)
+})
+
+test('Controls explains fallback and the test screen keeps physical holds apart from keys', () => {
+  const report = resolveSettings()
+  report.choices = {user:{values:report.actual}}
+  const list = controls(report, {scope:'user', legacy:true})
+  match(list.model.description, /keyboard.*focus/)
+  match(list.model.description, /left stick to Pause.*Menu for Start, Options for Select/)
+  const testPage = list.handle({type:'ui', key:{name:'return'}})
+  const {sample, pane} = padFixture({owner:'pad'})
+  pane(true)
+  sample([])
+  testPage.handle({type:'pad',key:{name:'left'},down:true})
+  for (const command of sample(['left','leftStick'])) testPage.handle(command)
+  testPage.handle({type:'pad',key:{name:'left'},down:false})
+  deepEqual(testPage.model.items.map(item => item.label), ['Left (left)','Pause (leftStick)'])
+  for (const command of sample([])) testPage.handle(command)
+  equal(testPage.model.items[0].label, 'Press a button')
+})
+
+function terminalFixture(t) {
+  const closed = Promise.withResolvers()
+  t.after(() => closed.resolve({clean:true}))
+  let send, screen
+  function openSession({onInput, pane}) {
+    send = onInput
+    const view = {request(type, message) {
+      if (type === 'screen') screen = message.model
+      return memoryPaint(message)
+    }}
+    const measured = Promise.resolve().then(() => pane.report({epoch:1,source:'kitty',state:{columns:80,rows:24}}))
+    return {view, measured, setRunner(){}, closed:closed.promise, force:() => closed.resolve({clean:false})}
+  }
+  return {openSession, close:() => closed.resolve({clean:true}), get screen() { return screen },
+    focus:focused => send({type:'focus', focused}),
+    key:(name,eventType='press') => send({type:'key',key:{name,eventType}})}
+}
+
+test('interactive helper loss freezes play and silences both sources without an observer', async t => {
+  const terminal = terminalFixture(t)
+  const pipe = Object.assign(new EventEmitter(), {setEncoding() { return this }, write(){}, destroy(){}})
+  const child = Object.assign(new EventEmitter(), {stdio:[null,null,null,pipe]})
+  const tty = {isTTY:true,fd:0}
+  const openPad = receive => openGamepad(receive, {platform:'darwin',env:{},input:tty,output:tty,
+    local:() => true, launch:() => child})
+  const frames = [], muted = []
+  let time = 0, sequence = 0
+  const now = () => time
+  const runner = gameRunner({describe:() => gba, step:buttons => frames.push(buttons)},
+    {input:inputTimeline(gba), now})
+  const life = lifecycle(runner, {resetAudio:value => muted.push(value)})
+  const ready = {session:'game', branch:'one', info:{...gba, snapshots:true}}
+  const picture = {width:1,height:1,aspect:1,pixels:new Uint32Array(1)}
+  function request(action, data, at = time) {
+    const result = action === 'picture' ? picture : action === 'key' ? life.key({...data,at}) : life.event(data.type,{...data,at})
+    return {...ready, sequence:++sequence, type:'result', action, geometry:data.geometry,
+      result, status:life.status(), audio:{}}
+  }
+  const playing = Promise.withResolvers()
+  const run = runApplication({kind:'open'}, {openSession:terminal.openSession, openPad,
+    resolve:() => ({screen:'ready',settings:resolveSettings()}),
+    openRunner:() => ({ready, request, now}), observe:playing.resolve})
+  const {play} = await Promise.race([playing.promise,run])
+  pipe.emit('data','ready\n1 1 \n1 2 right\n')
+  terminal.key('z')
+  await runner.advance(time = 20)
+  deepEqual(frames.at(-1), ['a'])
+  terminal.focus(true)
+  pipe.emit('data','1 3 \n1 4 right\n')
+  terminal.key('space')
+  await runner.advance(time = 200)
+  deepEqual(frames.at(-1), ['right','a'])
+  equal(life.status().speed, 4)
+  child.emit('error', Error('Pipe lost'))
+  await nextTurn()
+  equal(play.focus.status().owner, 'pause')
+  match(terminal.screen.warning, /disconnected/)
+  deepEqual(life.status().reasons, ['menu'])
+  equal(life.status().speed, 1)
+  equal(muted.at(-1), true)
+  terminal.key('return')
+  await nextTurn()
+  equal(life.status().paused, false)
+  terminal.key('z','repeat')
+  await runner.advance(time = 240)
+  deepEqual(frames.at(-1), [])
+  terminal.close()
+  await run
+})
+
+test('the application drops queued pad presses on blur and keeps scripted menus keyboard-only', async t => {
+  for (const scripted of [false,true]) {
+    const terminal = terminalFixture(t)
+    const seen = [], handled = []
+    let receive
+    const page = {screen:'home', model:{items:[]}, handle:command => { handled.push(command.key.name) }}
+    const run = runApplication({kind:'home'}, {scripted, openSession:terminal.openSession,
+      resolve:() => ({screen:'home'}), pages:{openMenu:() => page},
+      openPad:callback => { receive = callback }, onGamepad:event => seen.push(event)})
+    await nextTurn()
+    terminal.key('up')
+    await nextTurn()
+    deepEqual(handled, ['up'])
+    if (scripted) equal(receive, undefined)
+    else {
+      terminal.focus(true)
+      const sample = held => receive({device:1,sequence:seen.length+1,held})
+      sample([])
+      sample(['down'])
+      await nextTurn()
+      sample([])
+      sample(['south'])
+      terminal.focus(false)
+      await nextTurn()
+      deepEqual(handled, ['up','down'])
+      equal(seen.length, 4)
+    }
+    terminal.close()
+    await run
   }
 })

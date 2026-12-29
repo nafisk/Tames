@@ -30,7 +30,7 @@ export async function runApplicationV2(request, options) {
 // runner, independent of the view. Menus serialize their own decisions.
 export async function runApplication(request,{root=home,measure=false,audioSink,observe,openSession=openMeasuredTerminal,
   initialize=false,scripted=false,pages=libraryPages,resolve=pages.resolve ?? resolveLaunch,openRunner:createRunner=productionRunner,openFeedback,
-  audioProbe=inspectAudio,onGamepad}={}) {
+  audioProbe=inspectAudio,onGamepad,openPad=openGamepad}={}) {
   const {openMenu} = pages
   const focus=inputFocus({owner:'menu'})
   const openRunner = options => createRunner({...options, presentPosition})
@@ -350,7 +350,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
         interrupted=undefined
         return
       case 'resume':
-        if ((await play.resume())?.kind==='play') show(undefined)
+        if ((await play.resume())?.kind==='play' && focus.status().owner==='play') show(undefined)
         return
       case 'paint':
         if (focus.status().owner!==(page.owner ?? 'menu')) focus.show(page.owner ?? 'menu')
@@ -391,11 +391,9 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     if (event.type==='focus') return terminal(event)
     if (event.key?.ctrl && event.key.name==='c' && event.key.eventType!=='release') return owner.force('SIGINT')
     if (game?.runner.stopping) return
-    const active=play,source=page
     const accepted=performance.now()
-    const at=game?.runner.now() ?? accepted
     // Legacy expiry uses one clock across games. Runner timestamps restart on open.
-    const command=focus.route(event,accepted,source?.screen==='console')
+    const command=focus.route(event,accepted,page?.screen==='console')
     // Home search can take a catalog read. Carry literal edits only, never
     // actions or input from a previous focus or terminal size.
     if (searchDraft && searchDraft.epoch!==focus.status().epoch) searchDraft=undefined
@@ -404,7 +402,23 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
       else if (command?.type==='ui') searchDraft.field.handle(command)
       return
     }
-    if (!command) return
+    if (command) dispatch(command,accepted)
+  }
+  function gamepad(snapshot) {
+    if (closing) return
+    const accepted=performance.now()
+    const commands=focus.gamepad(snapshot)
+    onGamepad?.(snapshot)
+    if (game?.runner.stopping) return
+    for (const command of commands) {
+      if (command.type==='disconnect') {
+        page?.clear?.()
+        redraw()
+      } else dispatch(command,accepted,focus.status().inputEpoch)
+    }
+  }
+  function dispatch(command,accepted,padEpoch) {
+    const active=play,source=page
     const settling = motion.active
     motion.stop()
     if (command.type==='key' && command.data.action==='detach' && (question || returningHome)) {
@@ -423,12 +437,12 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     }
     if (command.type==='event' || command.type==='key') {
       if (!active) return
-      active.dispatch(command,at).then(next=>{
+      active.dispatch(command,game.runner.now()).then(next=>{
         if (!next || active!==play) return
         enqueue(async()=>{
           if (active!==play) return
           if (next.kind==='play') {
-            if (command.type==='event' && source===page) show(undefined)
+            if (command.type==='event' && source===page && focus.status().owner==='play') show(undefined)
           } else await action(next)
         })
       }).catch(problem)
@@ -441,6 +455,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     }
     enqueue(async()=>{
       if (source!==page || active!==play) return
+      if (padEpoch!==undefined && padEpoch!==focus.status().inputEpoch) return
       const cue=feedback?.begin(source,command,accepted)
       const moving = pages.systems && !reduce() && !command.repeated &&
         (source.screen === 'home' || source.screen === 'pause' && source.owner === 'pause') &&
@@ -472,8 +487,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
   }
 
   owner=await openSession({onInput:input,onRunnerFailure:runnerFailed,output:{measure},pane:{audio:audioProbe,invalidate,report}})
-  // No public caller opts in until the focus and neutral-input gates are wired.
-  const stopGamepad = !scripted && onGamepad ? openGamepad(onGamepad) : undefined
+  const stopGamepad = scripted ? undefined : openPad(gamepad)
   owner.closed.then(()=>{closing=true;stopGamepad?.();finishWait();question?.answer.resolve(false)})
   try {
     await owner.measured
