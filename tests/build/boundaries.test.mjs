@@ -48,6 +48,24 @@ test('the product has exactly three core entry points and an independent sound l
 
 const check = files => verifyBoundaries(new Map(Object.entries(files)))
 
+test('Windows file binding separates the bootstrap installer and controller reader', () => {
+  const leaf = 'src/systems/windows-files.mjs', windows = 'src/systems/windows.mjs'
+  const identity = 'src/systems/identity.mjs'
+  for (const style of [posix,win32]) {
+    const load = 'await import('+JSON.stringify('.'+style.sep+'windows-files.mjs')+')'
+    const install = 'const {installFileService} = '+load
+    const read = 'const {verifiedWindowsFiles} = '+load
+    const graph = (file,code) => check({[style.normalize(file)]:code,[style.normalize(leaf)]:''})
+    graph(windows,install)
+    graph(identity,read)
+    for (const [file,code] of [[windows,read],[identity,install],['src/systems/registry.mjs',install],
+      [identity,'const all = '+load],[identity,'const {installFileService:verifiedWindowsFiles} = '+load],
+      [windows,"import {installFileService} from './windows-files.mjs'"]])
+      assert.throws(() => graph(file,code),/Windows file binding/)
+  }
+  assert.throws(() => check({[windows]:'dlopen(files,{other:{}})'}),/Windows file interface/)
+})
+
 test('both separators produce the same graph and enforce layer and loader rules', () => {
   for (const {sep} of [posix,win32]) {
     const path = file => file.replaceAll('/',sep)

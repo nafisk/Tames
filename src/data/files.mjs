@@ -2,7 +2,9 @@ import fs from 'node:fs'
 import {createHash} from 'node:crypto'
 import {isAbsolute, join} from 'node:path'
 import {getSystemErrorName} from 'node:util'
+import {openWindowsFile} from '../systems/identity.mjs'
 
+const windows = process.platform === 'win32'
 let system
 function linuxStorage() {
   if (system) return system.functions
@@ -58,6 +60,7 @@ export function syncDirectory(dir) {
 }
 
 export function createPrivate(path, write) {
+  if (windows) return windowsPrivate(path, 'create', write)
   const fd = openPrivate(path, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600)
   try {
     const result = write(fd)
@@ -66,13 +69,34 @@ export function createPrivate(path, write) {
   } finally { fs.closeSync(fd) }
 }
 
+// The Windows callback receives the checked file, never a CRT descriptor.
+// Keep all parent pins through the final name and identity comparison.
+function windowsPrivate(path, operation, visit) {
+  const file = openWindowsFile(path, operation)
+  try {
+    const result = visit(file, Number(file.info.size), file.info)
+    file.check(['create','resume','sync'].includes(operation))
+    return result
+  } finally { file.close() }
+}
+
+function writeBytes(fd, bytes) {
+  if (windows) fd.append(typeof bytes === 'string' ? Buffer.from(bytes) : bytes)
+  else fs.writeFileSync(fd, bytes)
+}
+
 export function writeNew(path, bytes) {
-  createPrivate(path, fd => fs.writeFileSync(fd, bytes))
+  createPrivate(path, fd => writeBytes(fd, bytes))
 }
 
 // The caller proves this path belongs to the operation's private stage.
 // Continue a short write only on the same descriptor and an exact prefix.
 export function finishStaged(path, bytes) {
+  if (windows) return windowsPrivate(path, 'resume', (file, size) => {
+    if (size > bytes.length || !file.read(Buffer.alloc(size)).equals(bytes.subarray(0,size)))
+      throw Error('Unexpected staged data. Keep both copies.')
+    file.append(bytes.subarray(size))
+  })
   const fd = openPrivate(path,fs.constants.O_RDWR)
   try {
     const info = fs.fstatSync(fd,{bigint:true})
@@ -94,6 +118,7 @@ export function finishStaged(path, bytes) {
 }
 
 function readInto(fd, bytes, at = 0) {
+  if (windows) return fd.read(bytes, at)
   for (let offset = 0; offset < bytes.length;) {
     const count = fs.readSync(fd, bytes, offset, bytes.length - offset, at + offset)
     if (!count) throw Error('Storage file truncated')
@@ -104,6 +129,10 @@ function readInto(fd, bytes, at = 0) {
 
 function inspectPrivate(path, limit, read, sync = false) {
   if (!Number.isSafeInteger(limit) || limit < 0) throw RangeError('Invalid file limit')
+  if (windows) return windowsPrivate(path, sync ? 'sync' : 'read', (file, size, info) => {
+    if (size > limit) throw Error('Unsafe or oversized storage file')
+    return read(file, size, info)
+  })
   const fd = openPrivate(path, fs.constants.O_RDONLY)
   try {
     const info = fs.fstatSync(fd, {bigint: true})
@@ -135,6 +164,8 @@ export function hashPrivateFile(path, limit, {sync = false} = {}) {
     const block = Buffer.alloc(Math.min(size, 64 * 1024))
     for (let at = 0; at < size; at += block.length)
       hash.update(readInto(fd, block.subarray(0, size - at), at))
+    if (windows) return {platform:'win32', path:info.path, owner:info.owner,
+      volume:String(info.dev), fileId:info.ino, digest:hash.digest('hex')}
     return {path, owner:Number(info.uid), device:String(info.dev), inode:String(info.ino), digest:hash.digest('hex')}
   }, sync)
 }
@@ -151,7 +182,7 @@ export function archivePrivate(source, target, limit, verify = false) {
       for (let at = 0; at < size; at += buffer.length) {
         const chunk = readInto(input, buffer.subarray(0, size - at), at)
         hash.update(chunk)
-        if (!verify) fs.writeFileSync(output, chunk)
+        if (!verify) writeBytes(output, chunk)
         else if (!chunk.equals(readInto(output, check.subarray(0, chunk.length), at)))
           throw Error('Backup verification failed.')
       }
@@ -162,7 +193,13 @@ export function archivePrivate(source, target, limit, verify = false) {
 }
 
 export function checkPrivateDirectory(dir) {
+  if (windows) return windowsPrivate(dir, 'directory', () => {})
   const info = fs.lstatSync(dir)
   if (!info.isDirectory() || info.uid !== process.getuid() || (info.mode & 0o077) ||
       fs.realpathSync(dir) !== dir) throw Error('Unsafe storage directory')
+}
+
+export function createPrivateDirectory(dir) {
+  if (windows) return windowsPrivate(dir, 'mkdir', () => {})
+  fs.mkdirSync(dir, {mode:0o700})
 }

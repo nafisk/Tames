@@ -5,7 +5,7 @@ import {fileURLToPath} from 'node:url'
 import {isMainThread} from 'node:worker_threads'
 import {checksum} from '../contracts/records.mjs'
 import {windowsView} from './registry.mjs'
-import {checkImageReader, checkViewImports} from './adapter.mjs'
+import {checkFileImports, checkImageReader, checkViewImports} from './adapter.mjs'
 
 function requireImage(ok, step) {
   if (!ok) throw Error('Windows native check failed at ' + step + '.')
@@ -69,7 +69,7 @@ function checkModules() {
   for (let i=0; i<used.readUInt32LE(); i+=8) {
     const handle = modules.readBigUInt64LE(i), path = modulePath(handle)
     if (path === process.execPath || pinned.get(path) === handle) continue
-    requireImage(same(dirname(path),system) && !['images.dll','opentui.dll'].includes(basename(path).toLowerCase()),
+    requireImage(same(dirname(path),system) && !['images.dll','opentui.dll','files.dll'].includes(basename(path).toLowerCase()),
       'loaded module')
   }
 }
@@ -167,3 +167,23 @@ try {
   requireImage(measureEditText('Tames',{widthMethod:'unicode'}) === 5,'OpenTUI interface')
   checkModules()
 } finally { delete process.env.OPENTUI_LIB_PATH }
+
+if (controller) {
+  const files = join(root,'images/files.dll')
+  const data = image(files,windowsView.files.digest)
+  checkFileImports(names,inspect.tames_image_imports(data,data.length,names,names.length))
+  // The three required system dependencies are already pinned above.
+  preload(files)
+  const binding = dlopen(files,{
+    tames_files_abi:fn(u32),
+    tames_file_open:fn(u32,buf,u32,u32,buf),
+    tames_file_check:fn(u32,ptr,u32),
+    tames_file_read:fn(u32,ptr,'uint64',buf,u32),
+    tames_file_append:fn(u32,ptr,buf,u32),
+    tames_file_close:fn('void',ptr)
+  })
+  requireImage(binding.functions.tames_files_abi() === windowsView.files.abi,'file service ABI')
+  checkModules()
+  const {installFileService} = await import('./windows-files.mjs')
+  installFileService(binding)
+}

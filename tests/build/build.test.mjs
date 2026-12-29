@@ -594,7 +594,8 @@ esac
 import {pathToFileURL} from 'node:url'
 import {hash} from 'node:crypto'
 import {registerWindowsStage, verifyWindowsStage} from '../../scripts/inputs.mjs'
-import {checkWindowsRegistration, windowsBuild} from '../../src/systems/registry.mjs'
+import {checkWindowsRegistration, fileServiceInputs, imageReaderInputs, windowsBuild} from '../../src/systems/registry.mjs'
+import {checkFileImports} from '../../src/systems/adapter.mjs'
 import {coreSettings} from '../../src/systems/mgba/compat.mjs'
 import {fceumm,nesBuild} from '../../src/systems/nes.mjs'
 
@@ -610,6 +611,58 @@ function windowsReceipts() {
     host:checksum('host'),header:checksum('header'),options:fceumm.options,patches:[]}
   return {common,gba,nes}
 }
+
+test('Windows file service requires its exact recipe and a registered verifier', () => {
+  const {common} = windowsReceipts()
+  const input = {common,cores:{},inventory:checksum('stage'),verifier:null}
+  const files = {abi:1,inputs:fileServiceInputs,digest:checksum('files')}
+  const verifier = {abi:1,inputs:imageReaderInputs,digest:checksum('images')}
+  function check(record) {
+    const bytes = JSON.stringify(record)
+    return checkWindowsRegistration(bytes,checksum(bytes),'win32-x64')
+  }
+  assert.deepEqual(check(input),{})
+  assert.deepEqual(check({...input,verifier,files}),{})
+  assert.throws(() => check({...input,files}))
+  assert.throws(() => check({...input,verifier}))
+  for (const change of [{abi:2},{inputs:imageReaderInputs},{digest:verifier.digest},
+    {digest:'invalid'},{path:'files.dll'}])
+    assert.throws(() => check({...input,verifier,files:{...files,...change}}))
+})
+
+test('Windows file service accepts exactly the three verified system imports', () => {
+  function check(...imports) {
+    const names = Buffer.alloc(8192)
+    imports.forEach((name,i) => names.write(name,i*128))
+    checkFileImports(names,imports.length)
+  }
+  const expected = ['ADVAPI32.dll','KERNEL32.dll','ntdll.dll']
+  check(...expected)
+  assert.throws(() => check(...expected.slice(1)))
+  assert.throws(() => check(...expected,'USER32.dll'))
+  assert.throws(() => check(...expected.slice(1),'kernel32.dll'))
+  assert.throws(() => check(...expected.slice(1),'USER32.dll'))
+  assert.throws(() => checkFileImports(Buffer.alloc(8192),-1))
+})
+
+test('Windows helper inventory rejects missing and substituted file service images', t => {
+  const {dir} = storageFixture(t)
+  const {common} = windowsReceipts()
+  const verifier = {abi:1,inputs:imageReaderInputs,digest:checksum('reader')}
+  const fileService = {abi:1,inputs:fileServiceInputs,digest:checksum('service')}
+  const register = () => registerWindowsStage(dir,{common,plans:{},files:{},verifier,fileService})
+  fs.mkdirSync(join(dir,'images'))
+  fs.writeFileSync(join(dir,'images/images.dll'),'reader')
+  const file = join(dir,'images/files.dll')
+  assert.throws(register,/Incomplete Windows helper/)
+  fs.writeFileSync(file,'wrong')
+  assert.throws(register,/Incomplete Windows helper/)
+  fs.writeFileSync(file,'service')
+  const pin = register()
+  assert.deepEqual(JSON.parse(fs.readFileSync(join(dir,'registration.json'))).files,fileService)
+  fs.appendFileSync(file,'changed')
+  assert.throws(() => verifyWindowsStage(dir,pin),/incomplete/)
+})
 
 test('Windows staging binds verified copies to the private registry in each process', async t => {
   const {root,env} = storageFixture(t)
