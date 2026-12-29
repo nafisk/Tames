@@ -14,20 +14,20 @@ import {privateDirectory} from '../data/lock.mjs'
 import {boundaryIdentity, checkGame, checksum} from '../contracts/records.mjs'
 import {openFailure, recoveryFailure} from '../data/storage/recovery.mjs'
 import {reconcileLibrary} from './reconcile.mjs'
-import {inspectBuild, inspectCandidateBuild, operationBuild} from './probe.mjs'
+import {inspectBuild, inspectCandidateBuild, operationBuild, emulatorRepair} from './probe.mjs'
 import {frameDelivery} from '../runtime/frames.mjs'
 import {acquirePane, pictureDeadline, presentFirst} from './startup.mjs'
 import {directSelection} from './selection.mjs'
 
-function unavailable(request, report) {
+function unavailable(request, report, systems = v2Registry) {
   return {screen: 'setup', error: request.kind !== 'auto', report,
-    message:'Emulator unavailable. Run npm run core from the Tames checkout.'}
+    message:'Emulator unavailable. ' + emulatorRepair(systems,report.system)}
 }
-function recovery(error, entry, request = {kind:'play'}) {
+function recovery(error, entry, request = {kind:'play'}, systems = v2Registry) {
   if (error.code === 'EHOME')
     return {screen:'pause',message:'Save and return Home, then open this game again to check its saves.'}
   if (['EINCOMPATIBLE','EUNSUPPORTED'].includes(error.code))
-    return unavailable(request,{status:'incompatible',system:entry?.game.system ?? error.system})
+    return unavailable(request,{status:'incompatible',system:entry?.game.system ?? error.system},systems)
   if (error.code === 'ESETTINGS') return {screen:'settings-choice', settings:error.settings, entry}
   if (error.code === 'ECATALOG') return {screen:'repair', error:true}
   const report = error.report ?? (error.code === 'EMEMORY' ? recoveryFailure('memory-mismatch')
@@ -123,9 +123,9 @@ export async function resolveLaunchV2(request, {
   const {kind, flags = {}} = request
   async function preflight(system, operation, additional) {
     const report = await operationBuild(systems,system,operation,inspect)
-    if (report.status !== 'ready') return unavailable(request,report)
+    if (report.status !== 'ready') return unavailable(request,report,systems)
     if (additional && !systems.authorize(system,additional,report).allowed)
-      return unavailable(request,{status:'unavailable',system})
+      return unavailable(request,{status:'unavailable',system},systems)
   }
   function checkSwitch(target) {
     if (!switching) return target
@@ -266,7 +266,7 @@ export async function resolveLaunchV2(request, {
     return target
   } catch (error) {
     if (kind === 'home' && error.code === 'ECATALOG') return {screen:'home', damaged:true}
-    return recovery(error, entry, request)
+    return recovery(error, entry, request, systems)
   }
 }
 
@@ -299,7 +299,7 @@ export function launchSlot(key, slot, expectedRevision, {confirmed,root = home,s
     const identity = boundaryIdentity(entry.game,defaultBuildId)
     return {screen:'ready',entry,root,system,identity,
       rom:file.rom,route:{path:file.location,flags,choice,direct:false,launchSlot:{key,slot,expectedRevision,confirmed}}}
-  } catch (error) { return recovery(error,entry) }
+  } catch (error) { return recovery(error,entry,undefined,systems) }
 }
 
 export async function launchSession(openRunner, request, options) {

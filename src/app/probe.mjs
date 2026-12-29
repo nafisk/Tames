@@ -72,6 +72,15 @@ export async function inspectBuild({run = capture, ...request} = {}, registry = 
 
 export const inspectCandidateBuild = inspectBuild
 
+// The checkout build cannot replace a separately supplied, pinned core.
+export function emulatorRepair(registry, system) {
+  if (system === undefined && registry.ids.length === 1) system = registry.ids[0]
+  const descriptor = registry.has(system) ? registry.resolve(system) : undefined
+  return descriptor?.bridge && !descriptor.libretro
+    ? 'Run npm run core from the Tames checkout, then try again.'
+    : 'Restore this Tames build with its original emulator and retry.'
+}
+
 // A menu hint cannot authorize an operation. Ask the local inspector for
 // the selected system again and reject evidence from any other build.
 export async function operationBuild(registry, system, operation, inspect = inspectBuild) {

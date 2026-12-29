@@ -2,7 +2,7 @@ import {fork} from 'node:child_process'
 import {isDeepStrictEqual} from 'node:util'
 import {realpathSync} from 'node:fs'
 import {dirname, join} from 'node:path'
-import {inspectCandidateBuild, operationBuild} from './probe.mjs'
+import {inspectCandidateBuild, operationBuild, emulatorRepair} from './probe.mjs'
 import {randomUUID} from 'node:crypto'
 import {controllerTrials, runPlayerTrial} from './controller.mjs'
 import {trialChannel} from '../runtime/trial.mjs'
@@ -116,7 +116,7 @@ export async function candidatePosition({entry,shown,command}, {root,systems,run
   if (command.action === 'load' && command.confirmed !== 'load') return library()
   const operation = command.action === 'restore' ? 'recover' : command.action.startsWith('dismiss') ? 'save' : command.action
   const evidence = await operationBuild(systems,entry.game.system,operation,inspect)
-  if (evidence.status !== 'ready') return library('Emulator unavailable. Run npm run core from the Tames checkout.')
+  if (evidence.status !== 'ready') return library('Emulator unavailable. ' + emulatorRepair(systems,entry.game.system))
   if (command.action === 'load' && !shown.automatic) {
     return {kind:'slot',key,slot:command.number,expectedRevision:shown.revision,confirmed:'load',flags}
   }
@@ -181,6 +181,8 @@ export async function candidateRecovery({root, entry, systems, run, present, bac
       try { readRom() }
       catch (error) { report = recoveryFailure(!path || error.code === 'ENOENT' ? 'missing-game' : 'wrong-game') }
     }
+    if (evidence && report?.reason === 'setup')
+      report = {...report,explanation:report.explanation + ' ' + emulatorRepair(systems,game.system)}
     const allowed = (operation, proof = evidence) => {
       if (!systems.authorize(game.system,operation,proof).allowed) throw Error('Recovery action unavailable.')
     }

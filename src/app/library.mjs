@@ -13,7 +13,7 @@ import {pastedPath} from '../data/library/import.mjs'
 import {loadPreview, previewSelection as preview, previewTag, previewServiceV2} from '../data/preview.mjs'
 import {repairLibrary as repair} from '../data/launch.mjs'
 import {resolveLaunch,resolveLaunchV2} from './launch.mjs'
-import {inspectBuild,inspectCandidateBuild,menuBuildStatus,operationBuild} from './probe.mjs'
+import {inspectBuild,inspectCandidateBuild,menuBuildStatus,operationBuild,emulatorRepair} from './probe.mjs'
 import {v2Registry} from '../systems/registry.mjs'
 import {previewImports,reconcileLibrary,withCatalogWriter} from './reconcile.mjs'
 import {openVerified} from './controller.mjs'
@@ -29,7 +29,7 @@ import {previewFiles} from './selection.mjs'
 import {reviewAdd} from '../ui/screens/import.mjs'
 import {picker as pick, directoryPicker} from '../ui/screens/picker.mjs'
 import {checkSetup} from './preferences.mjs'
-import {menuGuidance} from '../ui/screens/setup.mjs'
+import {createMenuGuidance} from '../ui/screens/setup.mjs'
 
 function choices(directory,adding) {
   const items = []
@@ -218,6 +218,7 @@ export function candidatePages({settingsMenu:openSettings, positions, systems = 
   previewAdd = previewFiles, ...services}) {
   if (typeof openSettings !== 'function') throw TypeError('Supply a settings page.')
   const recent = new Map()
+  const menuGuidance = createMenuGuidance(system => emulatorRepair(systems,system))
   const pages = libraryActions({...services, systems, guidance:menuGuidance, decorateHome:homeShortcuts,
     setup:({liveBuild = {}}) => menuGuidance.launch(liveBuild)})
   return {...pages, systems, positions,
@@ -258,6 +259,7 @@ export function launchPagesV2({systems = v2Registry, inspectCore = inspectCandid
   const pages = candidatePages({...services,systems,resolve,inspectCore:inspectMenu,
     positions:services.positions && {...services.positions,systems,inspect:inspectCore},
     peekCatalog:root => previewCatalogV2(root,{registry:systems})})
+  const {guidance:menuGuidance} = pages
   async function openMenu(request,{root = home,pane,rememberConsole = true,initial} = {}) {
     const result = initial ?? await resolve(request,{root})
     if (result.screen === 'home') {
