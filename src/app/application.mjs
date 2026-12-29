@@ -427,11 +427,9 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
   }
   function updateSource(command,padEpoch) {
     const edge=command.data ?? command
-    if (edge.down===false || edge.repeated || command.key?.repeated || command.key?.eventType==='repeat') return false
-    const next=padEpoch!==undefined
-    if (usingPad===next) return false
-    usingPad=next
-    return true
+    if (edge.down===false || edge.repeated || command.key?.repeated || command.key?.eventType==='repeat') return
+    if (padEpoch!==undefined && padEpoch!==focus.status().inputEpoch) return
+    usingPad=padEpoch!==undefined
   }
   function dispatch(command,accepted,padEpoch) {
     const active=play,source=page
@@ -442,14 +440,13 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
       return
     }
     if (question && source===question.page && ['ui','cancel'].includes(command.type)) {
-      const switched=updateSource(command,padEpoch)
       const {answer}=question
       const cue=feedback?.begin(source,command,accepted)
       Promise.resolve(source.handle(command)).then(result=>{
+        if (result!==undefined) updateSource(command,padEpoch)
         cue?.(result,page)
         if (typeof result==='boolean') answer.resolve(result)
         else if (result?.kind==='paint') redraw()
-        else if (switched && source===page) redraw(true)
       }).catch(error=>{answer.resolve(false);problem(error)})
       return
     }
@@ -477,12 +474,13 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
       if (padEpoch!==undefined && padEpoch!==focus.status().inputEpoch) return
       if (padEpoch!==undefined && command.repeated && !focus.holding(command)) return
       const cue=feedback?.begin(source,command,accepted)
-      const switched=updateSource(command,padEpoch)
       const moving = pages.systems && !reduce() && !command.repeated &&
         (source.screen === 'home' || source.screen === 'pause' && source.owner === 'pause') &&
         ['up', 'down'].includes(command.key?.name)
       const before = moving && source.model.selected
       const intent=await source.handle(command)
+      // A stray key or an unavailable direction has no menu action.
+      if (intent) updateSource(command,padEpoch)
       if (padEpoch!==undefined && intent?.kind==='paint') {
         focus.repeat(command,source,next=>{
           if (!closing && !game?.runner.stopping) dispatch(next,performance.now(),focus.status().inputEpoch)
@@ -491,7 +489,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
       if (moving && intent?.kind === 'paint' && before !== source.model.selected && source === page)
         motion.begin('nudge')
       if (intent) await action(intent)
-      else if (settling || switched) redraw(true)
+      else if (settling) redraw(true)
       else if (!focus.status().visible) show(source)
       if (!closing) cue?.(intent,page)
     })

@@ -4,7 +4,7 @@ import {fitTitle, listWindow, previewPanel} from './library.mjs'
 
 // When the page does not fit, focus admits only keyboard Escape.
 function escapeHint(put, width, left, row, size, model) {
-  const exit = (model.shortcuts?.full ?? model.footer).find(pair => pair.key === (model.xbox ? 'B' : 'Esc'))
+  const exit = (model.shortcuts?.full ?? model.footer)?.find(pair => pair.key === (model.xbox ? 'B' : 'Esc'))
   if (exit) renderFooter(put,width,left,row,size,{shortcuts:{full:[{key:'Esc',label:exit.label}],short:[]}})
 }
 
@@ -39,17 +39,14 @@ function pickerLayout(model,surface) {
   if (lead) {
     put(left,start-lead,model.title,'title',size)
   }
-  if (lead > 1) {
-    const help = model.xbox ? 'Use the keyboard to paste a ROM path' : 'Paste or drag a ROM path'
-    const instruction = help + (model.locating ? '.' : ', then press ' + (model.xbox ? 'A' : 'Enter') + ' to preview.')
-    put(left,start-lead+1,width(instruction) <= size ? instruction : help,'detail',size)
-  }
+  if (lead > 1 && !model.xbox) put(left,start-lead+1,'Paste or drag a ROM path','detail',size)
   put(left,start,fitTitle(clean(model.directory),room,width),lead ? 'quiet' : 'title',room)
   put(left+size-width(types),start,types,'quiet')
   if (model.places) put(left,start+1,'Places','detail')
   else if (model.listing && !model.locating) {
-    const help = model.xbox ? 'Key P Places · Key / Path · Paste a path' : 'P Places · / Path · Paste a path'
-    put(left,start+1,help,'detail',size)
+    const help = model.shortcuts.help?.map(({key,label}) => key+' '+label) ?? []
+    if (!model.xbox) help.push('Paste a path')
+    put(left,start+1,help.join(' · '),'detail',size)
   } else {
     put(left,start+1,'›',model.listing ? 'quiet' : 'detail')
     putInput(left+1,start+1,size-1,model.field,model.listing ? undefined : 'Path or cd <folder>')
@@ -69,8 +66,8 @@ function pickerLayout(model,surface) {
   const footer = Math.min(rows-1-Number(split),bottom+1)
   if (split) {
     const cut = 2
-    renderFooter(put,width,left,footer,size,{shortcuts:{full:full.slice(0,cut),short:short.slice(0,-1)}})
-    renderFooter(put,width,left,footer+1,size,{shortcuts:{full:full.slice(cut),short:short.slice(-1)}})
+    renderFooter(put,width,left,footer,size,{xbox:model.xbox,shortcuts:{full:full.slice(0,cut),short:short.slice(0,-1)}})
+    renderFooter(put,width,left,footer+1,size,{xbox:model.xbox,shortcuts:{full:full.slice(cut),short:short.slice(-1)}})
   } else renderFooter(put,width,left,footer,size,model)
   return finish({accepts:true,top,count,selected,first,left,stride,selectedRow:first+(selected-top)*stride})
 }
@@ -137,8 +134,7 @@ export function menuLayout(model, surface, footer) {
   function enlarge() {
     put(left, Math.min(1, rows - 1), model.failed ? 'Save failed' : model.title, 'error', size)
     put(left, Math.min(2, rows - 1), size < 19 ? 'Enlarge' : 'Enlarge to continue', 'hint', size)
-    if (model.shortcuts || model.xbox) escapeHint(put,width,left,rows-1,usable,model)
-    else put(left, rows - 1, 'Esc Back', 'hint')
+    escapeHint(put,width,left,rows-1,usable,model)
     return finish({accepts:false})
   }
 

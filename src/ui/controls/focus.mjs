@@ -191,8 +191,14 @@ export function inputFocus(router = {}) {
       return [...released, ...pressed].map(test)
     }
     if (owner !== 'play') {
+      // A chord must not activate the row that Back has just highlighted.
+      if (pressed.includes('east')) {
+        armed = false
+        const command = cancel(owner, true)
+        if (owner === 'menu') command.button = 'east'
+        return [command]
+      }
       const name = pressed.map(button => padNavigation[button]).find(Boolean)
-      if (name === 'escape') return [cancel(owner, true)]
       if (!name || owner === 'capture') return []
       const command = {type:'ui', owner, key:{name}, repeated:false}
       if (buttons.size === 1 && ['up','down','left','right'].includes(name) &&
