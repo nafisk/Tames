@@ -20,9 +20,9 @@ const generators = new Map([
   ['src/diagnostics/test-rom.mjs', '54d2ec09761010e6636624c37e97ed182221f50b73b51a9023d3c8b5a7ec16eb'],
   ['tools/checks/audio-fixture.mjs', '1cd97903d93a44a63d36b2002e4b3d45689c328246fbfde2f2048537525107d0'],
   ['tests/fixtures/arm.mjs', '21280f0da4ecb7b6809e0dd78db7044db2f33543df364f3a46ee5d43940d0ac2'],
-  ['tests/fixtures/cartridges.mjs', '88c5aa9438489e8b18a4e2eb428d172f90109acda5b6a75686fe8895c37e0e17'],
+  ['tests/fixtures/cartridges.mjs', '5a887b2b6e5bb9556b7a1d3e4ff61b7a94d0c14ca59571d94587e8250fffd415'],
   ['tests/fixtures/keypad.mjs', '9daaa1e4b64b8754907c2cfccb0fc29a5182556541680073ecb0142d9b60084e'],
-  ['tests/runtime/sound.test.mjs', '0db505b76f00951834e5c1f9a814792776bf2853323325f9735d80cc03136c7f'],
+  ['tests/runtime/sound.test.mjs', 'aec3f6e14043fb16d74540c45486487bf5442ed6fe1d383a88967f775e07cb53'],
   ['tests/systems/clock.test.mjs', 'cc9667cd2f41bc990d5c54f91b626b1fd5ca741b18d337f760c81b3b95647aa5'],
   ['tests/ui/controls.test.mjs', '6a673010a5259a63aa5ee8980541b38c330902497fc6b217ed3d1bb86499ca18']
 ])

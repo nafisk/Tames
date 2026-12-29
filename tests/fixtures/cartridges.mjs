@@ -263,15 +263,23 @@ export function clockRom() {
 // Original NTSC NROM-128 probe. On the uncropped 256 x 240 picture, sample
 // x = 40 + 24*i for i = 0..7. Blue = 0, white = 1, low bit on the left.
 // y = 80: A B Select Start Up Down Left Right. y = 120/160: frame low/high.
-export function nesRom({mmc3 = false} = {}) {
+// CHR RAM only: A turns the blue square at (40,40) red until reset.
+// In the pinned FCEUmm state, skip each record's four-byte tag and LE32 size.
+// RAM\0 ($800 bytes) starts with the LE16 count and pad byte. CHRR ($2000
+// bytes) holds tile 3 at $30, its high plane at $38..$3f changes from 00 to ff.
+export function nesRom({mmc3 = false, chrRam = false} = {}) {
+  if (mmc3 && chrRam) throw Error('The MMC3 fixture requires CHR ROM')
   const banks = mmc3 ? 16 : 1
   const end = 16 + banks * 0x4000
-  const rom = Buffer.alloc(end + banks * 0x2000)
-  rom.set([0x4e, 0x45, 0x53, 0x1a, banks, banks, mmc3 ? 0x40 : 0])
+  const chrBanks = chrRam ? 0 : banks
+  const rom = Buffer.alloc(end + chrBanks * 0x2000)
+  rom.set([0x4e, 0x45, 0x53, 0x1a, banks, chrBanks, mmc3 ? 0x40 : 0])
   const prg = rom.subarray(end - 0x4000, end) // fixed $c000-$ffff
-  const chr = rom.subarray(end + (mmc3 ? 2048 : 0))
-  chr.fill(255, 16, 24) // tile 1, low plane
-  chr.fill(255, 40, 48) // tile 2, high plane
+  if (!chrRam) {
+    const chr = rom.subarray(end + (mmc3 ? 2048 : 0))
+    chr.fill(255, 16, 24) // tile 1, low plane
+    chr.fill(255, 40, 48) // tile 2, high plane
+  }
 
   let pc = 0
   function emit(...bytes) { prg.set(bytes, pc); pc += bytes.length }
@@ -280,6 +288,7 @@ export function nesRom({mmc3 = false} = {}) {
     store(0x2006, addr >> 8)
     store(0x2006, addr & 255)
   }
+  const fill = (count, value) => emit(0xa0,count, 0xa9,value, 0x8d,7,0x20, 0x88, 0xd0,-6)
 
   emit(0x78, 0xd8, 0xa2,255, 0x9a, 0xe8) // SEI, CLD, stack at $01ff, X = 0
   emit(0x8e,0,0x20, 0x8e,1,0x20, 0x8e,0x15,0x40) // rendering, NMI and APU off
@@ -293,8 +302,21 @@ export function nesRom({mmc3 = false} = {}) {
   for (let i = 0; i < 2; i++) emit(0x2c,2,0x20, 0x10,-5) // warm up PPU
   ppu(0x3f00)
   for (const color of [0x0f, 0x11, 0x30]) store(0x2007, color)
+  if (chrRam) {
+    store(0x2007, 0x16) // both planes set = red
+    ppu(0)
+    fill(16, 0) // blank tile 0
+    fill(8, 255) // tile 1 low plane
+    fill(16, 0) // tile 1 high and tile 2 low
+    fill(16, 255) // tile 2 high and tile 3 low
+    fill(8, 0) // tile 3 high
+  }
   ppu(0x2000)
   emit(0xa9,0, 0xa0,4, 0x8d,7,0x20, 0xe8, 0xd0,-6, 0x88, 0xd0,-9) // clear 4 x 256
+  if (chrRam) for (const row of [4, 5]) {
+    ppu(0x2000 + 32*row + 4)
+    fill(2, 3)
+  }
 
   // Quiet, continuous pulse 1 for offline sample checks. No envelope or sweep.
   store(0x4015, 1)
@@ -312,6 +334,12 @@ export function nesRom({mmc3 = false} = {}) {
   store(0x4016, 1)
   store(0x4016, 0)
   emit(0xa0,8, 0xad,0x16,0x40, 0x4a, 0x66,2, 0x88, 0xd0,-9) // ROR eight D0 reads into $02
+  if (chrRam) {
+    // Release leaves the changed tile in CHR RAM, with no CPU-side copy.
+    emit(0xa5,2, 0x4a, 0x90,20) // LDA $02, LSR, BCC past PPU address and fill
+    ppu(0x0038)
+    fill(8, 255)
+  }
 
   // Two tile rows per byte. Each bit occupies two solid tiles and a gap.
   for (const [row, source] of [[9, 2], [14, 0], [19, 1]]) {
