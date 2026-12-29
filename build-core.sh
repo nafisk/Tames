@@ -88,9 +88,6 @@ if [ "$host" = Linux ]; then
   cc -std=c11 -O2 -Wall -Wextra -Werror -shared -fPIC native/linux/storage.c -o "$stage/storage.so"
 fi
 node scripts/build.mjs "$src" "$stage" "$PWD/.native"
-if [ "$host" = Darwin ]; then
-  node --experimental-ffi --input-type=module -e 'import {inspectGbStage} from "./src/app/probe.mjs"; console.log(JSON.stringify(await inspectGbStage(process.argv[1])))' "${stage##*/}"
-fi
 node --experimental-ffi --input-type=module -e 'import {inspectStage} from "./src/app/probe.mjs"; console.log(JSON.stringify(await inspectStage(process.argv[1])))' "${stage##*/}"
 # Keep both names local to this release. Refuse to replace unrelated launchers.
 test -x terminal.mjs && test ! -L .native/bin || exit 1
@@ -112,7 +109,16 @@ if [ "$host" = Linux ]; then
   set -- storage.so
 else
   cp -cRpP .native "$release/next"
-  set -- gb-bridge.dylib gamepad
+  set -- gamepad
+fi
+# Retire only the old GB outputs in the staged copy. Never descend through
+# a cache link or discard unexpected files alongside the old archive.
+retired="$release/next/core-0c1234063968ea6acc36d00088602a2e52b086e83a7040b9fb4b43421a13df48"
+rm -f "$release/next/gb-bridge.dylib"
+test ! -L "$retired" || exit 1
+if [ -e "$retired" ]; then
+  rm -f "$retired/mgba_libretro.a" "$retired/receipt.json"
+  rmdir "$retired"
 fi
 if [ ! -d "$release/next/bin" ]; then
   mkdir "$release/next/bin"

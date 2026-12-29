@@ -55,11 +55,6 @@ export async function inspectStage(name) {
 
 export const inspectCandidateStage = inspectStage
 
-export async function inspectGbStage(name) {
-  const {probeStagedGbBuild} = await import('../systems/mgba/load.mjs')
-  return probeStagedGbBuild(name)
-}
-
 export async function inspectBuild({run = capture, ...request} = {}, registry = v2Registry) {
   try {
     const descriptor = v2Registry.verifyProbeRequest(Object.keys(request).length ? request : 'gba')

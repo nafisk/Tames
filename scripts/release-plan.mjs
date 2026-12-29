@@ -25,34 +25,23 @@ const baseHardware = [
 ]
 
 export function releaseCommands(systems) {
-  if (systems.join(',') === 'gba') return {installed: baseInstalled, hardware: baseHardware}
-  if (systems.join(',') !== 'gba,gbc,gb') throw Error('Unreviewed system list')
-  const installed = [...baseInstalled], hardware = [...baseHardware]
-  for (const id of systems.slice(1)) {
-    installed.push(pty('matrix',id), pty('matrix','--candidate-focus',id),
-      measure('--stall',id), measure('--play',id))
-    hardware.push(pty('matrix','--live',id), measure('--stall','--device',id),
-      ['npm','run','test:audio','--',id],
-      ['caffeinate','-i','npm','run','test:audio','--','--endurance',id])
-  }
-  installed.push(pty('switch'))
-  return {installed, hardware}
+  if (systems.length !== 1 || systems[0] !== 'gba') throw Error('Unreviewed system list')
+  return {installed: baseInstalled, hardware: baseHardware}
 }
 
 // A scheduler that reports its own rate can make a slow core look healthy.
 // Check the controller's windows against the hardware clock and bound their
 // sum by the time spent in the child, measured here in the release process.
-export function playWindows(output, duration, expectedAbi, expectedSystem = 'gba') {
+export function playWindows(output, duration, expectedAbi) {
   const windows = output.split('\n').filter(line => line.startsWith('{')).map(line => JSON.parse(line))
     .filter(row => row.speed !== undefined)
   if (windows.length !== 2 || windows[0].speed !== 1 || windows[1].speed !== 4)
     throw Error('Missing play window')
   let total = 0
   for (const {system,abi,speed,frames,elapsed,active} of windows) {
-    if (system !== expectedSystem) throw Error('Wrong play system')
+    if (system !== 'gba') throw Error('Wrong play system')
     if (!Number.isInteger(abi) || abi !== expectedAbi) throw Error('Wrong player ABI')
-    const perMs = speed * (system === 'gba' ? 16777216/280896000 :
-      system === 'gb' ? 4194304/70224000 : 8388608/140448000)
+    const perMs = speed * 16777216 / 280896000
     if (!Number.isSafeInteger(frames) || !Number.isFinite(elapsed) || elapsed < 60000 ||
         !Number.isFinite(active) || active < 60000 || Math.abs(active / elapsed - 1) > .01 ||
         Math.abs(frames / (elapsed * perMs) - 1) > .01 ||
@@ -80,8 +69,8 @@ export function inventory(source = root, systems = ['gba']) {
     'tests/fixtures/stall-pty.py', ...installed.flat()])
   // The Linux adapter runs separately on x64 with SDL dummy output.
   covered.add('tests/fixtures/linux-pty.py')
-  // The two extra profiles are prerequisites for running this driver.
-  if (systems.length === 1) covered.add('tests/fixtures/switch-pty.py')
+  // The archived three-system driver belongs to the released player.
+  covered.add('tests/fixtures/switch-pty.py')
   if (files.some(file => file.endsWith('-pty.py') && !covered.has(file)))
     throw Error('Missing terminal check')
   const plan = {systems,suites,installed,hardware,inputs}

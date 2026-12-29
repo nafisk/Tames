@@ -26,23 +26,12 @@ import {gbaDescriptor} from '../../fixtures/mgba.mjs'
 import {createRegistry, v2Registry} from '../../../src/systems/registry.mjs'
 import {capture, manifest as fixedManifest, savedMoment} from '../../fixtures/records.mjs'
 import {cartridges, cartridgeRom, clockRom} from '../../fixtures/cartridges.mjs'
-import {handheld, handheldLog} from '../../fixtures/handhelds.mjs'
 import {storageFixture} from '../../fixtures/storage.mjs'
 
 const ceilings = {state:16 << 20, frame:16 << 20, battery:1 << 20, clock:65536}
 const gbaMax = {state:528448, frame:153600, battery:131072, clock:20}
-const gbMax = {state:202752, frame:92160, battery:131072, clock:26}
 const gbaCases = [...cartridges, {id:'clock', size:65536, timer:true}]
-const gbCases = [
-  {id:'none', type:0, ramSize:0, size:0},
-  {id:'mbc1', type:3, ramSize:3, romSize:6, size:32768},
-  {id:'mbc3-rtc', type:0x10, ramSize:3, size:32768, timer:true},
-  {id:'mbc5', type:0x1b, ramSize:4, size:131072},
-  // Only volatile banks extend the serialized machine image.
-  {id:'mbc5-volatile', type:0x1a, ramSize:4, size:0, volatile:131072}
-]
-
-assert.deepEqual(expectedSystems, expectedSystems.length === 1 ? ['gba'] : ['gba','gbc','gb'])
+assert.deepEqual(expectedSystems, ['gba'])
 assert.deepEqual(v2Registry.ids, expectedSystems)
 assert.deepEqual(limits, {index:262144, manifest:16384, ...ceilings})
 
@@ -175,22 +164,6 @@ function rejectExcess(manifest, shot, maxima, submit) {
   }
 }
 
-function checkBanks(core, shot, size, tag) {
-  const {state, battery, clock} = shot.payloads
-  const log = handheldLog(state.subarray(0x4400))
-  assert.equal(log.model, shot.game.system === 'gb' ? 'dmg' : 'cgb')
-  assert.equal(log.banks.length, size / 8192)
-  if (size) {
-    const ram = battery ?? state.subarray(0x11800)
-    assert.deepEqual(core.readMemory(), ram)
-    for (const [i, pair] of log.banks.entries()) {
-      assert.deepEqual(pair, [tag | i, (tag | i) ^ 255])
-      assert.deepEqual([ram[i * 8192], ram[(i + 1) * 8192 - 1]], pair)
-    }
-  }
-  if (clock) assert.deepEqual(log.clock, {seconds:37, minutes:0, hours:0, days:0, halt:true, carry:true})
-}
-
 async function checkDamage(io, lock, positions, current, previous, prior, shot) {
   const before = io.snapshot()
   const open = () => saveWriterV2(lock, {compress:true, positions})
@@ -198,15 +171,14 @@ async function checkDamage(io, lock, positions, current, previous, prior, shot) 
   const status = writer.status()
   const submit = snapshot => writer.submit({...status, kind:'autosave', sequence:1, snapshot})
   const {game, payloads} = shot
-  const other = game.system === 'gb' ? 'gbc' : 'gb'
-  assert.throws(() => submit({...shot, game:{...game, system:other}}), {code:'EIDENTITY'})
+  assert.throws(() => submit({...shot, game:{...game, system:'gb'}}), {code:'EIDENTITY'})
   const state = Buffer.from(payloads.state)
-  state[8] ^= 0x80
-  assert.throws(() => submit({...shot, payloads:{...payloads, state}}), {code:'EIDENTITY'})
+  state[0] ^= 1
+  assert.throws(() => submit({...shot, payloads:{...payloads, state}}), /cartridge memory disagree/)
   if (payloads.clock) {
     const clock = Buffer.from(payloads.clock)
-    clock[21] ^= 1 // Disagree with the serialized latch.
-    assert.throws(() => submit({...shot, payloads:{...payloads, clock}}), {code:'ECLOCK'})
+    clock[0] ^= 1
+    assert.throws(() => submit({...shot, payloads:{...payloads, clock}}), /clock format/)
   }
   assert.deepEqual(writer.status(), status)
   assert.deepEqual(io.snapshot(), before)
@@ -273,18 +245,17 @@ async function checkCadence(root, game, core) {
 
 for (const system of expectedSystems) test(system + ' v2 commit, retained history and restart', async t => {
   const {openCandidateAdapter} = await import('../../../src/systems/mgba/load.mjs')
-  const gba = system === 'gba'
-  const maxima = gba ? gbaMax : gbMax
+  const maxima = gbaMax
   const stored = {}, decoded = {}, records = {}
   const build = v2Registry.resolve(system).defaultBuild
   assert.deepEqual(saveProfile(system, build).maxima, maxima)
   const positions = positionReader(build)
-  for (const spec of gba ? gbaCases : gbCases) {
-    const {id, size, timer, volatile = 0} = spec
-    const rom = gba ? (timer ? clockRom() : cartridgeRom(id)) : handheld({...spec, model:'dual'})
+  for (const spec of gbaCases) {
+    const {id, size, timer} = spec
+    const rom = timer ? clockRom() : cartridgeRom(id)
     const {game, identity, profile} = v2Registry.prepareBoundary({system, rom})
     const io = storageFixture(t)
-    let now = 1700000000000
+    const now = 1700000000000
     const boot = () => openCandidateAdapter(identity, rom, {civilTime:() => now})
     const writerFor = () => saveWriterV2(lock, {positions, compress:true})
     const reopen = () => {
@@ -297,12 +268,11 @@ for (const system of expectedSystems) test(system + ' v2 commit, retained histor
       core = boot()
       assert.equal(checksum(core.restore(saved).pixels), saved.hashes.frame)
       if (size) assert.deepEqual(core.readMemory(), saved.payloads.battery)
-      if (!gba) assert.deepEqual(core.capture().payloads, saved.payloads)
       return saved
     }
 
     const count = timer && process.env.TAMES_RETENTION_STRESS === '1' ? 10000 : 4
-    const stateBytes = gba ? 0x61000 + (size ? 64 : 48) + size : 0x11800 + volatile
+    const stateBytes = 0x61000 + (size ? 64 : 48) + size
     const bound = 10 * (limits.manifest + stateBytes + maxima.frame + size + (timer ? maxima.clock : 0))
       + 3 * limits.index + 32
     const recent = [], commitMs = []
@@ -312,19 +282,12 @@ for (const system of expectedSystems) test(system + ' v2 commit, retained histor
       let writer = writerFor()
       core = boot()
       for (let i = 0; i < 16; i++) core.step()
-      if (!gba && timer) {
-        const seed = core.capture()
-        seed.payloads.clock[16] = 37
-        seed.payloads.clock[20] = 0xc0 // Halt and carry. The next guest latch observes both.
-        core.restore(sealSnapshot(seed, v2Registry.saveProfile))
-      }
       for (let n = 0; n <= count; n++) {
         if (n === count) {
           reopen()
           writer = writerFor()
-          if (!gba && timer) now += 86400000
         }
-        const key = gba ? (n === count ? 'a' : null) : (n % 2 ? 'b' : 'a')
+        const key = n === count ? 'a' : null
         for (let i = 0; i < 4; ++i) core.step(key ? [key] : [])
         const frameNumber = 20 + n * 4
         const shot = timedCapture(core.capture(), {frameNumber, activeMs:Math.round(frameNumber * 1000 / profile.fps),
@@ -333,12 +296,8 @@ for (const system of expectedSystems) test(system + ' v2 commit, retained histor
         assert.equal(shot.payloads.frame.length, maxima.frame)
         assert.equal(shot.payloads.battery?.length ?? 0, size)
         assert.equal(shot.payloads.clock?.length ?? 0, timer ? maxima.clock : 0)
-        assert.deepEqual([shot.width,shot.height], gba ? [240,160] : [160,144])
-        if (!gba) {
-          assert.equal(shot.cartridge, volatile ? 'mbc5' : id)
-          checkBanks(core, shot, size + volatile, key === 'a' ? 0x40 : 0x80)
-        }
-        if (gba && size && n === count) assert.equal(shot.payloads.battery[1], 0x3c)
+        assert.deepEqual([shot.width,shot.height], [240,160])
+        if (size && n === count) assert.equal(shot.payloads.battery[1], 0x3c)
         const status = writer.status()
         const request = {...status, kind:'autosave', sequence:status.sequence + 1, snapshot:shot}
         const start = performance.now()
@@ -399,20 +358,13 @@ for (const system of expectedSystems) test(system + ' v2 commit, retained histor
       assert.deepEqual(previous.fallback.ref, recent[2].ref)
       for (const {ref,shot} of recent) assert.deepEqual(readGeneration(lock, ref).payloads, shot.payloads)
       assert.deepEqual(positions.read(lock.dir, current, 4).payloads, pin.shot.payloads)
-      if (!gba) {
-        await checkDamage(io, lock, positions, current, previous, recent[1].shot, recent[0].shot)
-        checkPortable(io.root, lock, positions, rom, saved)
-      }
+      await checkDamage(io, lock, positions, current, previous, recent[1].shot, recent[0].shot)
+      checkPortable(io.root, lock, positions, rom, saved)
       core.close()
       core = boot()
       const {state, frame, ...cartridge} = saved.payloads
       assert.deepEqual(core.seedCartridge(saved), cartridge)
       if (timer) await checkCadence(storageFixture(t).dir, game, core)
-      if (!gba) {
-        for (let i = 0; i < 12; ++i) core.step()
-        if (volatile) assert.deepEqual(core.readMemory(), Buffer.alloc(volatile, 255))
-        else checkBanks(core, core.capture(), size, 0x40)
-      }
       t.diagnostic(JSON.stringify({system, id, postPin:count, retained:fs.readdirSync(join(lock.dir,'generations')).length,
         bound, highBytes, commitMs:count === 4 ? commitMs :
           {first:commitMs[0], last:commitMs.at(-1), max:Math.max(...commitMs)}}))

@@ -3,8 +3,8 @@ import {spawnSync} from 'node:child_process'
 import fs from 'node:fs'
 import {homedir, tmpdir} from 'node:os'
 import {join, resolve} from 'node:path'
-import {candidateBuild as expectedBuild, gbBuild} from '../src/systems/mgba/compat.mjs'
-import {verifyCandidateInputs, verifyGbInputs, verifyNativeInputs} from './inputs.mjs'
+import {candidateBuild as expectedBuild} from '../src/systems/mgba/compat.mjs'
+import {verifyCandidateInputs, verifyNativeInputs} from './inputs.mjs'
 import {countResults} from './suites.mjs'
 import {inventory, playWindows} from './release-plan.mjs'
 import {sourcePath} from './verify-layout.mjs'
@@ -91,7 +91,7 @@ function measurements(result) {
     const row = JSON.parse(line)
     if (!row.system && !row.settings) continue
     const facts = {}
-    if (['gba','gbc','gb'].includes(row.system)) facts.system = row.system
+    if (expectedSystems.includes(row.system)) facts.system = row.system
     if (['25ms','blocked'].includes(row.mode)) facts.mode = row.mode
     if (['kitty','blocks'].includes(row.settings)) facts.settings = row.settings
     if (typeof row.rejected === 'boolean') facts.rejected = row.rejected
@@ -114,9 +114,7 @@ function exercise(name, commands) {
     if (args.some(a => ['--play','--stall','tests/fixtures/settings-pty.py','tests/fixtures/import-pty.py'].includes(a)))
       measurements(result)
     if (args.includes('--play')) {
-      const system = args[args.indexOf('--play')+1] ?? 'gba'
-      const abi = system === 'gba' ? expectedBuild.abi : gbBuild.abi
-      for (const {speed,frames,elapsed} of playWindows(result, performance.now()-begin, abi, system)) {
+      for (const {system,speed,frames,elapsed} of playWindows(result, performance.now()-begin, expectedBuild.abi)) {
         console.log(system+' '+speed+'× '+frames+' frames in '+Math.round(elapsed)+' ms')
       }
     }
@@ -146,7 +144,6 @@ if (import.meta.main) try {
   stage='native inputs'
   verifyNativeInputs(source)
   verifyCandidateInputs(source)
-  verifyGbInputs(source)
   stage='release inventory'
   const plan=inventory(source, expectedSystems)
   if (plan.sha256!==inventory(root, expectedSystems).sha256) throw new Failure('release inputs differ')
@@ -163,10 +160,9 @@ if (import.meta.main) try {
     if (report.version !== 1 || Object.keys(report.builds).join(',') !== expectedSystems.join(','))
       throw new Failure('wrong console list')
     for (const id of expectedSystems) {
-      const required = id === 'gba' ? expectedBuild : gbBuild
       const info = report.builds[id]
-      if (info.status !== 'ready' || info.abi !== required.abi || info.adapter !== required.adapter ||
-          info.revision !== required.revision.slice(0,12)) throw new Failure('wrong candidate for '+id)
+      if (info.status !== 'ready' || info.abi !== expectedBuild.abi || info.adapter !== expectedBuild.adapter ||
+          info.revision !== expectedBuild.revision.slice(0,12)) throw new Failure('wrong candidate for '+id)
     }
   }
   const node=['node','--experimental-ffi','--test','--test-reporter=./scripts/suites.mjs']

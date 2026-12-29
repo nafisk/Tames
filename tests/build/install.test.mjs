@@ -38,7 +38,7 @@ test('source install keeps both launchers usable through bad inputs and an inter
   fs.writeFileSync(driver,contents)
   assert.deepEqual(installedPlan(),originalPlan)
   const cache=process.env.npm_config_cache ?? join(homedir(),'.npm')
-  const settings={...env,npm_config_cache:cache,npm_config_offline:'true',npm_config_update_notifier:'false'}
+  const settings={...env,GIT_ALLOW_PROTOCOL:'file',npm_config_cache:cache,npm_config_offline:'true',npm_config_update_notifier:'false'}
   function run(command,args,options={}) {
     const result=spawnSync(command,args,{cwd,env:settings,encoding:'utf8',maxBuffer:8<<20,...options})
     assert.ifError(result.error)
@@ -53,7 +53,7 @@ test('source install keeps both launchers usable through bad inputs and an inter
   // Git metadata the default verification command must stop on drift first.
   const recipe=file('scripts','verify-release.mjs')
   const reviewed=fs.readFileSync(recipe,'utf8')
-  const alternate=expectedSystems.length===1 ? ['gba','gbc','gb'] : ['gba']
+  const alternate=['gba','gbc','gb']
   const changedRecipe=reviewed.replace(/expectedSystems = Object.freeze\(\[[^\]]*\]\)/,
     'expectedSystems = Object.freeze('+JSON.stringify(alternate)+')')
   assert.notEqual(changedRecipe,reviewed)
@@ -69,14 +69,15 @@ test('source install keeps both launchers usable through bad inputs and an inter
   fs.chmodSync(native(),0o755)
   assert.match(ok(build()),/mgba_libretro/)
   assert.equal(fs.lstatSync(native()).mode & 0o777,0o700)
-  const installed=()=>['bridge.dylib','gb-bridge.dylib','audio.dylib','audio-probe'].map(name=>
+  const installed=()=>['bridge.dylib','gamepad','audio.dylib','audio-probe','tty-probe','legacy-owner'].map(name=>
     [fs.lstatSync(native(name)).ino,checksum(fs.readFileSync(native(name)))])
   function verify(previous) {
     if (previous) assert.deepEqual(installed(),previous)
-    for (const dir of ['legacy','candidate']) assert.equal(fs.existsSync(native(dir)),false)
+    for (const entry of ['legacy','candidate','gb-bridge.dylib','core-'+fingerprintId(gbBuild)])
+      assert.equal(fs.existsSync(native(entry)),false)
     const probe=script=>JSON.parse(ok(run(process.execPath,['--experimental-ffi',...script])))
     for (const id of expectedSystems)
-      assert.deepEqual(probe(['src/app/probe.mjs',id]),id === 'gba' ? candidateBuild : gbBuild)
+      assert.deepEqual(probe(['src/app/probe.mjs',id]),candidateBuild)
     assert.deepEqual(probe(['src/systems/audio.mjs']),expectedAudioBuild)
     for (const name of ['tames','termgba']) {
       const path=native('bin',name)
@@ -86,7 +87,7 @@ test('source install keeps both launchers usable through bad inputs and an inter
       assert.equal(report.build.abi,candidateBuild.abi)
       assert.deepEqual(Object.keys(report.builds),expectedSystems)
       for (const id of expectedSystems) {
-        const {adapter,revision,abi,serialization}=id === 'gba' ? candidateBuild : gbBuild
+        const {adapter,revision,abi,serialization}=candidateBuild
         assert.deepEqual(report.builds[id],{
           status:'ready',adapter,revision:revision.slice(0,12),abi,serialization
         })

@@ -2,6 +2,20 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {advanceGbClock, checkGbClockState, decodeGbClock, encodeGbClock,
   gbClockBytes, readGbClock, syncGbClock, writeGbClock} from '../../src/systems/mgba/gb-clock.mjs'
+import {writeFileSync} from 'node:fs'
+import {join} from 'node:path'
+import {crc32} from 'node:zlib'
+import {checksum, filenames} from '../../src/contracts/records.mjs'
+import {generationSnapshot, gbBuild} from '../../src/systems/mgba/compat.mjs'
+import {checkClock} from '../../src/systems/mgba/state.mjs'
+import {gb, gbc} from '../../src/systems/gb-profile.mjs'
+import {describeGeneration} from '../../src/data/storage/generation.mjs'
+import {decodeRecord, encodeRecord, readGenerationPart} from '../../src/data/storage/schema.mjs'
+import {verifyGeneration} from '../../src/data/storage/read.mjs'
+import {privateDirectory} from '../../src/data/lock.mjs'
+import {storageFixture} from '../fixtures/storage.mjs'
+import {handheld} from '../fixtures/handhelds.mjs'
+import {manifest as gbaManifest} from '../fixtures/records.mjs'
 
 const initial = {civilMs: 10000, subMs: 900, latchHigh: true,
   live: Buffer.from([59, 59, 23, 255, 1]), latched: Buffer.from([7, 6, 5, 4, 0xc1])}
@@ -113,278 +127,81 @@ for (const system of ['gb', 'gbc']) {
   })
 }
 
-// The repository's suite runner enables FFI. Plain Node can run the codec
-// checks independently while the GB-only image is being built.
-if (process.execArgv.includes('--experimental-ffi')) {
-  const {dlopen} = await import('node:ffi')
-  const {readFileSync, writeFileSync} = await import('node:fs')
-  const {join} = await import('node:path')
-  const {checksum, filenames} = await import('../../src/contracts/records.mjs')
-  const {gbBridgeHash} = await import('../../src/systems/mgba/compat.mjs')
-  const {gbSymbols} = await import('../../src/systems/mgba/load.mjs')
-  const {checkClock} = await import('../../src/systems/mgba/state.mjs')
-  const {handheld, handheldLog} = await import('../fixtures/handhelds.mjs')
-  const {gb, gbc} = await import('../../src/systems/gb-profile.mjs')
-  const {adapterFor} = await import('../../src/systems/adapter.mjs')
-  const {openGb} = await import('../../src/systems/mgba/gb.mjs')
-  const {gameRunner} = await import('../../src/runtime/runner.mjs')
-  const {generationSnapshot, sealSnapshot, timedCapture} = await import('../../src/systems/mgba/compat.mjs')
-  const {describeGeneration} = await import('../../src/data/storage/generation.mjs')
-  const {decodeRecord, encodeRecord, readGenerationPart} = await import('../../src/data/storage/schema.mjs')
-  const {verifyGeneration} = await import('../../src/data/storage/read.mjs')
-  const {privateDirectory} = await import('../../src/data/lock.mjs')
-  const {storageFixture} = await import('../fixtures/storage.mjs')
-  const {manifest: gbaManifest} = await import('../fixtures/records.mjs')
-  const library = join(import.meta.dirname, '../../.native/gb-bridge.dylib')
-
-  for (const system of ['gb', 'gbc']) {
-    test(system + ' cartridge bus holds the old latch across sleep, restore and reset', () => {
-      assert.equal(checksum(readFileSync(library)), gbBridgeHash)
-      const {functions: core, lib} = dlopen(library, gbSymbols)
-      const frame = Buffer.alloc(160 * 144 * 4), pcm = Buffer.alloc(4096 * 4)
-      const state = Buffer.alloc(0x11800)
-      const read = () => readGbClock(core, system, true)
-      const step = (now, select, frames = 4) => {
-        for (let i = 0; i < frames; i++) {
-          syncGbClock(core, system, now)
-          assert.ok(core.gb_step(select ? 4 : 0, frame, frame.length, pcm, pcm.length) >= 0)
-        }
-        assert.equal(core.gb_save(state, state.length), 1)
-        checkGbClockState(system, state, read())
-        return handheldLog(state.subarray(0x4400)).clock
-      }
-      try {
-        for (const [type, ramSize] of [[0x0f, 0], [0x10, 3]]) {
-          const rom = handheld({model: 'dual', type, ramSize})
-          const ram = Buffer.alloc(ramSize ? 32768 : 0)
-          const open = () => assert.equal(core.gb_open(rom, rom.length, system === 'gb' ? 0 : 128), 1)
-          open()
-          const source = encodeGbClock(system, initial)
-          assert.throws(() => checkClock(source), /clock/)
-          assert.throws(() => checkClock(source.subarray(0, 20)), /clock/)
-          writeGbClock(core, system, source)
-          const held = {seconds: 7, minutes: 6, hours: 5, days: 260, halt: true, carry: true}
-          assert.deepEqual(step(10100, true, 12), held)
-          assert.equal(core.gb_read_ram(0x103, ram, ram.length), 1)
-          const saved = {clock: read(), state: Buffer.from(state), frame: Buffer.from(frame)}
-          const after = {seconds: 3, minutes: 2, hours: 1, days: 1, halt: false, carry: true}
-          const now = 10100 + day + 3723000
-          assert.deepEqual(step(now, false, 240), after)
-          assert.deepEqual(step(now - 5000, false), after)
-          assert.equal(core.gb_reset(), 1)
-          assert.deepEqual(step(now, false, 12), after)
-          for (let i = 0; i < 2; i++) {
-            core.gb_close()
-            open()
-            writeGbClock(core, system, saved.clock)
-            assert.equal(core.gb_restore(saved.state, state.length, 0x103, ram, ram.length,
-              saved.frame, frame.length), 1)
-            assert.deepEqual(read(), saved.clock)
-            assert.deepEqual(step(now, true), held)
-            assert.deepEqual(step(now, false), after)
-          }
-          core.gb_close()
-          open()
-          writeGbClock(core, system, saved.clock)
-          const changed = Buffer.from(saved.state)
-          changed[0x17f] ^= 1
-          assert.equal(core.gb_restore(changed, state.length, 0x103, ram, ram.length,
-            saved.frame, frame.length), 0)
-          core.gb_close()
-          open()
-          const halted = Buffer.from(source)
-          halted[20] |= 0x40
-          writeGbClock(core, system, halted)
-          assert.deepEqual(step(now, false, 12),
-            {seconds: 59, minutes: 59, hours: 23, days: 511, halt: true, carry: false})
-          core.gb_close()
-        }
-      } finally { core.gb_close(); lib.close() }
-    })
+test('GBA manifests reject both the GB timer format and its length', () => {
+  for (const change of [
+    m => { m.clock = 'mbc3-v1' },
+    m => { m.payloads.clock.stored = m.payloads.clock.decoded = gbClockBytes }
+  ]) {
+    const record = gbaManifest()
+    change(record)
+    assert.throws(() => encodeRecord(record))
+    const envelope = Buffer.from(JSON.stringify({record, checksum: checksum(JSON.stringify(record))}))
+    assert.throws(() => decodeRecord(envelope, 'manifest', record.game, record.id))
   }
+})
 
-  test('GBA manifests reject both the GB timer format and its length', () => {
-    for (const change of [
-      m => { m.clock = 'mbc3-v1' },
-      m => { m.payloads.clock.stored = m.payloads.clock.decoded = gbClockBytes }
+for (const profile of [gb, gbc]) for (const [type, ramSize] of [[0x0f, 0], [0x10, 5]]) {
+  test(profile.id + ' validates saved timer type ' + type + ' and rejects conflicting latches offline', t => {
+    const rom = handheld({model:'dual', type, ramSize, sound:'silent'})
+    const game = profile.identify(rom)
+    const clock = encodeGbClock(profile.id, initial)
+    assert.throws(() => checkClock(clock), /clock/)
+    assert.throws(() => checkClock(clock.subarray(0, 20)), /clock/)
+    const state = Buffer.alloc(0x11800)
+    state.writeUInt32LE(0x00400003)
+    state.writeUInt32LE(crc32(rom), 4)
+    state[8] = clock[4]
+    state[0x194] = 4
+    state.set(initial.latched, 0x17f)
+    const payloads = {state, frame:Buffer.alloc(160 * 144 * 4, 255), clock}
+    if (ramSize) payloads.battery = Buffer.alloc(65536, 0xa5)
+    const capture = {game, build:gbBuild, width:160, height:144, format:'xrgb8888-le',
+      clock:'mbc3-v1', cartridge:ramSize ? 'mbc3-rtc' : 'mbc3-rtc-only', payloads,
+      frameNumber:12, activeMs:200, capturedAt:initial.civilMs}
+    const dir = privateDirectory(storageFixture(t).root, 'save')
+    const id = 'c'.repeat(32)
+    const folder = privateDirectory(dir, 'generations', id)
+    const data = describeGeneration(game, id, null, capture)
+    const manifest = decodeRecord(data, 'manifest', game, id)
+    const ref = {id, hash:checksum(data)}
+    const write = (name, bytes) => writeFileSync(join(folder, name), bytes, {mode:0o600})
+    write('manifest.json', data)
+    for (const [part, bytes] of Object.entries(payloads)) write(filenames[part], bytes)
+    assert.deepEqual(readGenerationPart(dir, id, 'clock', manifest), clock)
+    assert.deepEqual(generationSnapshot(verifyGeneration(folder, game, ref), ref).payloads, payloads)
+    for (const [part, bytes] of Object.entries(payloads)) {
+      const corrupt = Buffer.from(bytes)
+      corrupt[corrupt.length - 1] ^= 1
+      for (const bad of [corrupt, Buffer.concat([bytes, Buffer.of(0)])]) {
+        write(filenames[part], bad)
+        assert.throws(() => verifyGeneration(folder, game, ref), /generation payload|oversized/)
+      }
+      write(filenames[part], bytes)
+    }
+    for (const mutate of [
+      m => { m.clock = 'none'; delete m.payloads.clock },
+      m => { m.clock = 'cartridge-v1' },
+      m => { m.cartridge = ramSize ? 'mbc3' : 'none' },
+      m => { m.payloads.clock.stored = m.payloads.clock.decoded = 20 },
+      m => { m.payloads.clock.stored = m.payloads.clock.decoded = 27 },
+      m => { m.payloads.clock.encoding = 'deflate' },
+      m => { m.cartridge = ramSize ? 'mbc3-rtc-only' : 'mbc3-rtc' }
     ]) {
-      const record = gbaManifest()
-      change(record)
-      assert.throws(() => encodeRecord(record))
-      const envelope = Buffer.from(JSON.stringify({record, checksum: checksum(JSON.stringify(record))}))
-      assert.throws(() => decodeRecord(envelope, 'manifest', record.game, record.id))
+      const bad = structuredClone(manifest)
+      mutate(bad)
+      assert.throws(() => encodeRecord(bad))
+      const envelope = Buffer.from(JSON.stringify({record: bad, checksum: checksum(JSON.stringify(bad))}))
+      assert.throws(() => decodeRecord(envelope, 'manifest', game, id))
     }
-  })
-
-  function player(profile, rom, civilTime, override) {
-    const bind = () => {
-      assert.equal(checksum(readFileSync(library)), gbBridgeHash)
-      const {functions, lib} = dlopen(library, gbSymbols)
-      return {lib, functions: {...functions, ...override?.(functions)}}
-    }
-    return adapterFor(profile, {open: bytes => openGb(bind, profile, bytes, {civilTime})}).open(rom)
-  }
-
-  function sample(core, frames = 4, buttons = []) {
-    for (let i = 0; i < frames; i++) core.step(buttons)
-    return handheldLog(core.capture().payloads.state.subarray(0x4400)).clock
-  }
-
-  for (const profile of [gb, gbc]) for (const [type, ramSize] of [[0x0f, 0], [0x10, 5]]) {
-    test(profile.id + ' timer type ' + type + ' survives 4x, sleep, detach, repeat restore and cold seed', async t => {
-      const rom = handheld({model: 'dual', type, ramSize})
-      const start = 1700000000000
-      let now = start
-      const open = () => player(profile, rom, () => now)
-      let core = open()
-      t.after(() => core.close())
-      const zero = {seconds: 0, minutes: 0, hours: 0, days: 0, halt: false, carry: false}
-      assert.deepEqual(sample(core, 12, ['a']), zero)
-      const runner = gameRunner(core, {now: () => 0})
-      runner.setSpeed(4)
-      now += 1000
-      const fast = await runner.advance(1000)
-      assert.equal(fast.speed, 4)
-      assert.equal(fast.frameNumber, Math.floor(4 * profile.fps))
-      now += day + 250
-      const slept = await runner.advance(day + 1250)
-      assert.equal(slept.sleeps, 1)
-      assert.equal(slept.frameNumber, fast.frameNumber)
-      const saved = core.capture()
-      const {game, payloads: {battery, clock}} = saved
-      assert.equal(saved.clock, 'mbc3-v1')
-      assert.equal(saved.cartridge, ramSize ? 'mbc3-rtc' : 'mbc3-rtc-only')
-      assert.equal(battery?.length ?? 0, ramSize ? 65536 : 0)
-      assert.deepEqual(decodeGbClock(profile.id, clock), {civilMs: now, subMs: 250, latchHigh: true,
-        live: Buffer.of(1, 0, 0, 1, 0), latched: Buffer.of(1, 0, 0, 0, 0)})
-      core.close()
-
-      const dir = privateDirectory(storageFixture(t).root, 'save')
-      const id = 'c'.repeat(32)
-      const folder = privateDirectory(dir, 'generations', id)
-      const capture = timedCapture(saved, {...slept, capturedAt: now})
-      const data = describeGeneration(game, id, null, capture)
-      const manifest = decodeRecord(data, 'manifest', game, id)
-      const ref = {id, hash: checksum(data)}
-      const write = (name, bytes) => writeFileSync(join(folder, name), bytes, {mode: 0o600})
-      write('manifest.json', data)
-      for (const [part, bytes] of Object.entries(saved.payloads)) write(filenames[part], bytes)
-      assert.deepEqual(readGenerationPart(dir, id, 'clock', manifest), clock)
-      const detached = generationSnapshot(verifyGeneration(folder, game, ref), ref)
-      assert.deepEqual(detached, saved)
-      now += 3750
-      core = open()
-      const elapsed = {...zero, days: 1, seconds: 5}
-      for (let i = 0; i < 2; i++) {
-        assert.equal(checksum(core.restore(structuredClone(detached)).pixels), saved.hashes.frame)
-        const captured = core.capture()
-        assert.deepEqual(captured.payloads.clock, advanceGbClock(profile.id, clock, now))
-        assert.deepEqual(captured.payloads.battery, battery)
-        assert.deepEqual(sample(core, 4, ['select']), {...zero, seconds: 1})
-        assert.deepEqual(sample(core), elapsed)
-      }
-      now -= 1000
-      assert.deepEqual(sample(core), elapsed)
-      now += 2500
-      core.reset()
-      assert.deepEqual(sample(core, 12), {...elapsed, seconds: 6})
-      core.close()
-      core = open()
-      assert.deepEqual(core.seedCartridge(structuredClone(detached)), battery ? {battery, clock} : {clock})
-      assert.deepEqual(sample(core, 12), {...elapsed, seconds: 6})
-      assert.deepEqual(core.capture().payloads.battery, battery)
-
-      for (const mutate of [
-        m => { m.clock = 'none'; delete m.payloads.clock },
-        m => { m.clock = 'cartridge-v1' },
-        m => { m.cartridge = ramSize ? 'mbc3' : 'none' },
-        m => { m.payloads.clock.stored = m.payloads.clock.decoded = 20 },
-        m => { m.payloads.clock.stored = m.payloads.clock.decoded = 27 },
-        m => { m.payloads.clock.encoding = 'deflate' },
-        m => { m.cartridge = ramSize ? 'mbc3-rtc-only' : 'mbc3-rtc' }
-      ]) {
-        const bad = structuredClone(manifest)
-        mutate(bad)
-        assert.throws(() => encodeRecord(bad))
-        const envelope = Buffer.from(JSON.stringify({record: bad, checksum: checksum(JSON.stringify(bad))}))
-        assert.throws(() => decodeRecord(envelope, 'manifest', game, id))
-      }
-      for (const index of [0, 4, 21]) {
-        const bad = Buffer.from(clock)
-        bad[index] ^= 1
-        manifest.payloads.clock.hash = checksum(bad)
-        const record = encodeRecord(manifest)
-        write('manifest.json', record)
-        write(filenames.clock, bad)
-        if (index !== 21) assert.throws(() => readGenerationPart(dir, id, 'clock', manifest), invalid)
-        assert.throws(() => verifyGeneration(folder, game, {id, hash: checksum(record)}), invalid)
-      }
-    })
-  }
-
-  test('guest writes set halt and carry, reset fractional seconds and leave RAM alone', () => {
-    const rom = handheld({type: 0x10, ramSize: 2})
-    // Jump to a short SM83 prelude before the unmodified observation loop.
-    rom.set([0, 0x30], 0x102)
-    rom.set([0xf5,                           // PUSH AF, preserve the model
-      0x3e, 10, 0xea, 0, 0,                 // enable RAM and clock
-      0x3e, 8, 0xea, 0, 0x40, 0x3e, 37, 0xea, 0, 0xa0,
-      0x3e, 12, 0xea, 0, 0x40, 0x3e, 0xc1, 0xea, 0, 0xa0,
-      0xf1, 0xc3, 0x50, 1], 0x3000)         // POP AF, JP $0150
-    let now = 10000
-    const core = player(gb, rom, () => now)
-    try {
-      now += 900
-      const held = {seconds: 37, minutes: 0, hours: 0, days: 256, halt: true, carry: true}
-      assert.deepEqual(sample(core, 12), held)
-      now += day
-      assert.deepEqual(sample(core), held)
-      const {clock, battery} = core.capture().payloads
-      assert.equal(decodeGbClock('gb', clock).subMs, 0)
-      assert.ok(battery.every(byte => byte === 255))
-    } finally { core.close() }
-  })
-
-  test('timer seeds and restores reject damaged sources before copying and verify final native readback', () => {
-    const rom = handheld({type: 0x10, ramSize: 3})
-    const fresh = player(gb, rom, () => 1000)
-    let saved
-    try { sample(fresh, 12); saved = fresh.capture() }
-    finally { fresh.close() }
-    for (const action of ['restore', 'seedCartridge']) {
-      for (const change of [
-        s => { s.payloads.clock[0] ^= 1 },
-        s => { s.payloads.clock[21] ^= 1 },
-        s => { s.payloads.state[0x194] ^= 4 },
-        s => { s.clock = 'none'; delete s.payloads.clock; s.cartridge = 'mbc3' }
-      ]) {
-        const source = structuredClone(saved)
-        change(source)
-        let writes = 0
-        const core = player(gb, rom, () => 2000, c => ({
-          gb_set_clock(...args) { writes++; return c.gb_set_clock(...args) }
-        }))
-        try {
-          assert.throws(() => core[action](sealSnapshot(source)))
-          assert.equal(writes, 1) // Only the initial anchor.
-          assert.throws(() => core.step(), {code: 'ECLOSED'})
-        } finally { core.close() }
-      }
-      const operation = action === 'restore' ? 'gb_restore' : 'gb_write_ram'
-      let changed = false
-      const core = player(gb, rom, () => 2000, c => ({
-        [operation](...args) { changed = true; return c[operation](...args) },
-        gb_get_clock(bytes, n) {
-          const result = c.gb_get_clock(bytes, n)
-          if (changed) bytes[16] ^= 1
-          return result
-        }
-      }))
-      try {
-        assert.throws(() => core[action](saved), invalid)
-        assert.ok(changed)
-        assert.throws(() => core.step(), {code: 'ECLOSED'})
-      } finally { core.close() }
+    for (const index of [0, 4, 21]) {
+      const bad = Buffer.from(clock)
+      bad[index] ^= 1
+      manifest.payloads.clock.hash = checksum(bad)
+      const record = encodeRecord(manifest)
+      write('manifest.json', record)
+      write(filenames.clock, bad)
+      if (index !== 21) assert.throws(() => readGenerationPart(dir, id, 'clock', manifest), invalid)
+      assert.throws(() => verifyGeneration(folder, game, {id, hash: checksum(record)}), invalid)
     }
   })
 }

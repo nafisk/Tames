@@ -4,7 +4,6 @@ import {hash} from 'node:crypto'
 import {dirname, join, resolve} from 'node:path'
 import {tmpdir} from 'node:os'
 import {candidateBuild} from '../../src/systems/mgba/compat.mjs'
-import {v2Registry} from '../../src/systems/registry.mjs'
 import {gamepadImage} from '../../src/app/supervisor.mjs'
 import {verifyInputs} from '../inputs.mjs'
 import {layoutAt, recordedStep} from '../verify-layout.mjs'
@@ -52,7 +51,6 @@ export function bundle(out, fetch = false) {
   for (const file of [...retained, ...added])
     if (file.startsWith('src/') && /\.m?js$/.test(file)) copy(file)
   const native = ['audio-probe','tty-probe','legacy-owner','audio.dylib','bridge.dylib']
-  if (v2Registry.has('gb')) native.push('gb-bridge.dylib')
   if (process.platform === 'linux') native.push('storage.so')
   if (process.platform === 'darwin') {
     copy('.native/gamepad')

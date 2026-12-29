@@ -172,7 +172,7 @@ export function checkProject() {
   const graph = verifyBoundaries(new Map(paths.map(file => [file,readFileSync(join(root,file),'utf8')])))
   const shell = readFileSync(join(root,'build-core.sh'),'utf8')
   if (!shell.includes('import {inspectStage} from "./src/app/probe.mjs"') ||
-      /node:ffi|dlopen|mgba\/(?:load|mgba)\.mjs|systems\/audio\.mjs/.test(shell)) throw Error('Build must use the staged probe')
+      /node:ffi|dlopen|inspectGbStage|mgba\/(?:load|mgba)\.mjs|systems\/audio\.mjs/.test(shell)) throw Error('Build must use the staged probe')
   return graph
 }
 

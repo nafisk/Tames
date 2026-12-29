@@ -27,8 +27,9 @@ test('both handhelds validate offline with eight buttons and the expected releas
       [160,144,10 / 9,4194304 / 70224,131072,2])
     assert.equal(local.forExtension('GAME' + profile.extension.toUpperCase()).profile, profile)
     assert.equal(registry.forExtension(profile.extension), null)
-    assert.equal(v2Registry.forExtension(profile.extension)?.profile ?? null,
-      expectedSystems.includes(profile.id) ? profile : null)
+    assert.equal(v2Registry.forExtension(profile.extension), null)
+    assert.equal(v2Registry.authorize(profile.id, 'preserve').allowed, true)
+    assert.equal(v2Registry.authorize(profile.id, 'probe').allowed, false)
     assert.throws(() => profile.identify(new Uint8Array(new SharedArrayBuffer(32768))))
   }
   assert.equal(v2Registry.forExtension('.nes'), null)

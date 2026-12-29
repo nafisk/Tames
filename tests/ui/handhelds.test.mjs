@@ -13,7 +13,7 @@ import {libraryEntryV2} from '../../src/data/library/catalog-records.mjs'
 import {decodePreferenceRecord} from '../../src/data/preferences.mjs'
 import {editSettingsV2, resolveSettingsV2} from '../../src/data/settings.mjs'
 import {openSettingsV2} from '../../src/data/settings-writer.mjs'
-import {openWriter} from '../../src/data/upgrade/replay.mjs'
+import {openCurrentWriter} from '../../src/data/upgrade/replay.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
 import {inputTimeline} from '../../src/runtime/playback.mjs'
 import {gb, gbc} from '../../src/systems/gb-profile.mjs'
@@ -54,7 +54,7 @@ async function preparedHome(t) {
   const f = storageFixture(t)
   const root = fs.realpathSync(f.dir)
   fs.chmodSync(root, 0o700)
-  const lease = await openWriter(root)
+  const lease = await openCurrentWriter(root, {registry: handheldRegistry})
   lease.close()
   return {...f, root}
 }
@@ -164,14 +164,14 @@ test('GB Mute on A, GBA A/Mute and shoulder swaps stay isolated across Home, Pau
   })
 
   // 2. Map GB Mute to A from Pause (both This game and All games on GB) and verify live play + Pause UI.
-  const lease = await openWriter(root)
+  const lease = await openCurrentWriter(root, {registry: handheldRegistry})
   t.after(() => lease.close())
   const gbLock = lease.claim({games: [gbGame]}).sessions.get(gameKey(gbGame))
-  const gbOwner = openSettingsV2({root, lease, lock: gbLock})
+  const gbOwner = openSettingsV2({root, lease, lock: gbLock, registry: handheldRegistry})
   t.after(() => gbOwner.close())
 
   const gbPauseSettings = await candidateSettings({
-    root, pane: blocksPane, system: 'gb', play: {preferences: gbOwner.command}
+    root, pane: blocksPane, system: 'gb', registry: handheldRegistry, play: {preferences: gbOwner.command}
   })
   t.after(() => gbPauseSettings.close())
   assert.equal(gbPauseSettings.scope, 'game')
@@ -253,7 +253,7 @@ test('GB Mute on A, GBA A/Mute and shoulder swaps stay isolated across Home, Pau
 
   // 3. Reopen across both circuits (GBA -> GBC -> GB -> GBA and GBA -> GB -> GBC -> GBA).
   for (const system of ['gba', 'gbc', 'gb', 'gba', 'gb', 'gbc', 'gba']) {
-    const reopened = openSettingsV2({root, system, prepare: openWriter})
+    const reopened = openSettingsV2({root, system, registry: handheldRegistry, prepare: openCurrentWriter})
     try {
       const {volume, bindings: map} = reopened.review().actual
       assert.equal(volume, 43)
@@ -272,7 +272,7 @@ test('GB Mute on A, GBA A/Mute and shoulder swaps stay isolated across Home, Pau
   }
 
   // 4. config check and config show match the scoped maps for all three handhelds.
-  const options = {root, systems: ['gba', 'gb', 'gbc']}
+  const options = {root, registry: handheldRegistry, systems: ['gba', 'gb', 'gbc']}
   assert.deepEqual(inspectCandidateConfig({kind: 'config', operation: 'check'}, options),
     {out: 'Configuration OK.'})
   const shown = inspectCandidateConfig({kind: 'config', operation: 'show'}, options)
@@ -325,7 +325,7 @@ test('malformed inactive maps are reported and preserved without affecting healt
     // config check and config show fail and identify the broken system without writing.
     const rawBefore = fs.readFileSync(join(root, 'config.json'))
     for (const operation of ['check', 'show']) {
-      const inspected = inspectCandidateConfig({kind: 'config', operation}, {root, systems: ['gba', 'gb', 'gbc']})
+      const inspected = inspectCandidateConfig({kind: 'config', operation}, {root, registry: handheldRegistry, systems: ['gba', 'gb', 'gbc']})
       assert.equal(inspected.out, undefined, entry.label)
       assert.match(inspected.error, entry.pattern, entry.label)
     }
@@ -383,7 +383,7 @@ test('console picker, routes, settings targeting and library views stay independ
   const gbOther = gb.identify(handheld({model: 'dmg'}))
 
   await (async () => {
-    const lease = await openWriter(root)
+    const lease = await openCurrentWriter(root, {registry: handheldRegistry})
     try {
       await editCatalogV2(lease, data => {
         data.nextOrder = 4
@@ -421,7 +421,7 @@ test('console picker, routes, settings targeting and library views stay independ
           ? {action: 'Resume', revision: 4, ref: {id: 'gb1'}, frame, slots: [null, null, null, null]}
           : {action: 'Play'},
         remove: async row => {
-          const lease = await openWriter(root)
+          const lease = await openCurrentWriter(root, {registry: handheldRegistry})
           try {
             await editCatalogV2(lease, data => {
               const target = data.entries.find(e => gameKey(e.game) === row.key)

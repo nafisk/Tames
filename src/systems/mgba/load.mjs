@@ -1,11 +1,9 @@
 import {checkBoundary, fingerprintId} from '../../contracts/records.mjs'
 import {v2Registry} from '../registry.mjs'
 import {dlopen} from 'node:ffi'
-import {adapterFor, bridgeFiles, bridgePath, checkedBridge, bindLocal} from '../adapter.mjs'
+import {adapterFor, bridgePath, checkedBridge, bindLocal} from '../adapter.mjs'
 import {gba} from '../profile.mjs'
-import {gbBridgeHash, gbBuild} from './compat.mjs'
 import {loadedCandidateBuild, openCandidateGba} from './candidate.mjs'
-import {loadedGbBuild} from './gb.mjs'
 
 const bufferLen = {arguments:['buffer','uint32'],return:'int32'}
 const size = {arguments:[],return:'uint32'}
@@ -29,34 +27,6 @@ const candidateSymbols = {
   gba_last_error:{arguments:[],return:'int32'},
   gba_seed_cartridge:{arguments:['int32','buffer','uint32','buffer','uint32'],return:'int32'},
   gba_step:{arguments:['uint32','buffer','uint32','buffer','uint32'],return:'int32'}
-}
-
-const status = {arguments:[],return:'int32'}
-const ratio = {arguments:[],return:'double'}
-const gbRam = {arguments:['int32','buffer','uint32'],return:'int32'}
-export const gbSymbols = Object.freeze({
-  gb_build:bufferLen,
-  gb_open:{arguments:['buffer','uint32','int32'],return:'int32'},
-  gb_close:{arguments:[],return:'void'},
-  gb_model:status, gb_width:size, gb_height:size, gb_aspect:ratio, gb_fps:ratio, gb_sample_rate:ratio,
-  gb_step:{arguments:['uint32','buffer','uint32','buffer','uint32'],return:'int32'},
-  gb_frame_status:status, gb_reset:status, gb_reset_audio:status,
-  gb_state_size:size, gb_save:bufferLen, gb_read_frame:bufferLen,
-  gb_get_clock:bufferLen, gb_set_clock:bufferLen,
-  gb_ram_controller:status, gb_ram_size:size, gb_read_ram:gbRam, gb_write_ram:gbRam,
-  gb_restore:{arguments:['buffer','uint32','int32','buffer','uint32','buffer','uint32'],return:'int32'}
-})
-
-// Build verification only. No registered system can select this image.
-export function probeStagedGbBuild(name) {
-  if (process.platform !== 'darwin' || process.arch !== 'arm64') throw Error('Unsupported native bridge.')
-  const descriptor = {bridge:'gb-bridge.dylib',defaultBuild:gbBuild,defaultBuildId:fingerprintId(gbBuild)}
-  const {stageBridge,checkedBridge} = bridgeFiles(() => descriptor,{pin:gbBridgeHash})
-  const stage = stageBridge(descriptor,name ?? null)
-  try {
-    const handle = dlopen(checkedBridge(descriptor,stage.stamp),gbSymbols)
-    try { return loadedGbBuild(handle.functions) } finally { handle.lib.close() }
-  } finally { stage.close() }
 }
 
 // A runner reuses its controller's sealed copy for probing, play and rollback.

@@ -763,10 +763,10 @@ def installed(home, graphics):
         assert backup["version"] == 2 and backup["overrides"] == saved["overrides"]
     with Player(env, ["--menu"], graphics=graphics, size=(90, 36)) as p:
         for system in expected_systems():
-            label = CONSOLES[system] + " 0 games"
-            p.choose("Select console", label, "NES Coming soon")
-            p.choose(label, "▸ + Add game", f"Choose a .{system} file.")
-            p.step("esc", "▸ " + label)
+            label = "▸ " + CONSOLES[system]
+            p.choose("Select console", "1 / 1", label, "Ready · 0 games")
+            p.step("enter", "▸ + Add game", f"Choose a .{system} file.")
+            p.step("esc", "1 / 1", label, "Ready · 0 games")
             p.step("esc", "▸ Select console", "Settings")
             p.choose("Settings", "Controls")
             p.step("end", "▸ Controls")
