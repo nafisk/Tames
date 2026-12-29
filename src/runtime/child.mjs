@@ -6,7 +6,7 @@ import {lifecycle} from './lifecycle.mjs'
 import {gameAudio, stereoOutput} from './audio.mjs'
 import {checkpointService, slotCommandsV2} from './checkpoints.mjs'
 import {measurements} from './metrics.mjs'
-import {acceptsPresentation, isPackedPicture} from '../contracts/receipt.mjs'
+import {acceptsPresentation, firstPresentation, isPackedPicture} from '../contracts/receipt.mjs'
 import {requireCapability, sameMode} from '../systems/adapter.mjs'
 import {sealSnapshot} from '../systems/mgba/compat.mjs'
 import {captureMoment} from './snapshot.mjs'
@@ -338,7 +338,8 @@ async function dispatch(command) {
           const {reasons} = life.status()
           if (!reasons.includes('present') || reasons.includes('tiny') || reasons.includes('blur') ||
               !Number.isSafeInteger(epoch) || epoch <= 0 || paneRevision !== data.geometry ||
-              !Number.isSafeInteger(sequence) || sequence <= 0) throw Error('Invalid first presentation.')
+              !Number.isSafeInteger(sequence) || sequence <= 0 ||
+              !Number.isFinite(data.deadline)) throw Error('Invalid first presentation.')
           if (!restored && !frame) frame = await runner.boot()
         }
         if (!isPackedPicture(frame)) {
@@ -346,8 +347,7 @@ async function dispatch(command) {
           return reply(command, 'result', {result: null, geometry: data.geometry})
         }
         if (data.first) {
-          pendingPicture = {action: 'frame', kind: 'first', session, branch, geometry: data.geometry,
-            ticket: command.sequence, epoch, paneRevision, sequence}
+          pendingPicture = {...firstPresentation(command, data), deadline:data.deadline}
         }
         const {width, height, aspect, pixels, fps, sampleRate, channels} = frame
         const result = {width, height, aspect, pixels, fps, sampleRate, channels, modeEpoch}
@@ -394,7 +394,8 @@ async function dispatch(command) {
             (saves?.status().failed && !['blur','focus','resize'].includes(data.type)))
           throw Error('Resolve the save failure first.')
         if (data.type === 'presented') {
-          if (!acceptsPresentation(pendingPicture, data.receipt)) throw Error('Unverified presentation.')
+          if (!acceptsPresentation(pendingPicture, data.receipt) ||
+              Number(process.hrtime.bigint()) / 1e6 >= pendingPicture.deadline) throw Error('Unverified presentation.')
           // Consume before publication, even if the storage operation fails.
           pendingPicture = undefined
         }

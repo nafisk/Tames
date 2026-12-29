@@ -3,7 +3,9 @@ import assert from 'node:assert/strict'
 import {openSync, closeSync, readFileSync, readdirSync, unlinkSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {execFileSync} from 'node:child_process'
-import {presentFirst} from '../../src/app/startup.mjs'
+import {pictureDeadline, presentFirst} from '../../src/app/startup.mjs'
+import {launchResolved} from '../../src/app/launch.mjs'
+import {peekCatalog} from '../../src/data/library/catalog.mjs'
 import {coldPicture} from '../../src/runtime/frame.mjs'
 import {inputFocus} from '../../src/ui/controls/focus.mjs'
 import {paintScreen} from '../../src/ui/screen.mjs'
@@ -29,15 +31,21 @@ import {memoryPaint, presentToMemory} from '../fixtures/presentation.mjs'
 
 const options = {pane: {epoch: 2}, video: 'Blocks'}
 function heldView() {
-  const start = Promise.withResolvers(), wait = Promise.withResolvers()
-  const delivery = frameDelivery({async request(action, data) {
+  let start, wait
+  function hold() {
+    start = Promise.withResolvers()
+    wait = Promise.withResolvers()
+    return {sent:start.promise, finish:wait.resolve}
+  }
+  const view = {async request(action, data) {
     assert.equal(action, 'frame')
     assert.equal(data.kind, 'first')
+    assert.equal(data.force, true)
     start.resolve(data)
     const override = await wait.promise
     return {...memoryPaint(data), ...override}
-  }})
-  return {delivery, sent: start.promise, finish: wait.resolve}
+  }}
+  return {view, delivery:frameDelivery(view), hold, ...hold()}
 }
 
 async function runnerFor(t, root, rest = {}, open = openRunner) {
@@ -136,6 +144,99 @@ for (const scenario of ['timeout', 'stale', 'missing', 'sequence', 'ticket', 'br
     const retry = await runnerFor(t, dir)
     assert.equal(retry.ready.resumed, false)
     await retry.close()
+  })
+}
+
+test('resize retires the held ticket and only its replacement can publish and start play', async t => {
+  const {root, dir} = storageFixture(t)
+  const path = join(root, 'held.gba'), rom = keypadRom()
+  writeFileSync(path, rom)
+  const runner = await runnerFor(t, dir, {rom, route:{direct:true, path}})
+  const screen = heldView(), limit = {deadline:pictureDeadline()}
+  const before = peekCatalog(dir)
+  const launch = presentFirst(runner, screen.delivery, options, limit)
+  const old = await screen.sent
+  const present = receipt => runner.request('event', {type:'presented', receipt})
+  screen.delivery.invalidate()
+  assert.deepEqual(await launch, {presented:false, stale:true})
+  await assert.rejects(present(memoryPaint(old)), {type:'failure'})
+  const next = screen.hold()
+  const pane = {epoch:3, state:{columns:96, rows:28}}
+  const retry = presentFirst(runner, screen.delivery, {pane}, limit)
+  screen.finish()
+  const sent = await next.sent
+  assert.equal(sent.geometry, pane.epoch)
+  assert.notEqual(sent.ticket, old.ticket)
+  assert.notEqual(sent.sequence, old.sequence)
+  assert.deepEqual(sent.frame.pixels, old.frame.pixels)
+  const receipt = memoryPaint(sent)
+  for (const invalid of [memoryPaint(old), receipt, {...receipt, kind:'ordinary', skipped:true, submitted:false}])
+    await assert.rejects(present(invalid), {type:'failure', action:'event'})
+  assert.equal((await runner.request('key', {action:'a', down:true}, 10)).result, 'paused')
+  const frozen = await runner.request('advance', {}, 500)
+  assert.equal(frozen.status.frameNumber, old.frameNumber)
+  assert.equal(frozen.status.activeMs, 0)
+  assert.equal(frozen.audio.running, false)
+  assert.equal(frozen.activity, undefined)
+  assert.deepEqual(peekCatalog(dir), before)
+  next.finish()
+  const first = await retry
+  assert.equal(first.picture.ticket, sent.ticket)
+  assert.equal(first.activity.status, 'target')
+  assert.equal(first.status.paused, false)
+  const published = peekCatalog(dir)
+  assert.equal(published.target.order, before.nextOrder - 1)
+  assert.equal(published.nextOrder, before.nextOrder)
+  await assert.rejects(present(receipt), {type:'failure'})
+  assert.deepEqual(peekCatalog(dir), published)
+  const step = await runner.request('advance', {}, 518)
+  assert.equal(step.status.frameNumber, old.frameNumber + 1)
+  assert.equal(keypadLog((await runner.request('memory')).result).samples.at(-1), 0)
+  await runner.close()
+})
+
+for (const stage of ['view', 'presented']) {
+  test('resize keeps the launch deadline while waiting for the replacement ' + stage, async t => {
+    const screen = heldView()
+    screen.view.paneRevision = 1
+    const event = Promise.withResolvers(), reply = Promise.withResolvers()
+    let ticket = 0, panes = 0
+    const ready = {session:'launch', branch:'runner'}
+    const runner = {ready, disconnect() {}, async request(action, data) {
+      if (action === 'picture') return {...ready, action, type:'result', geometry:data.geometry,
+        sequence:++ticket, status:{frameNumber:1}, result:{width:1, height:1, aspect:1, pixels:Uint32Array.of(1)}}
+      event.resolve(data)
+      return reply.promise
+    }}
+    t.mock.timers.enable({apis:['setTimeout']})
+    let clock = process.hrtime.bigint()
+    t.mock.method(process.hrtime, 'bigint', () => clock)
+    function tick(ms) {
+      clock += BigInt(ms) * 1000000n
+      t.mock.timers.tick(ms)
+    }
+    const launch = launchResolved(async () => runner, {screen:'ready',
+      settings:{requested:{video:'blocks', layout:'fit'}}}, {view:screen.view,
+      beforePresent() { ++panes; return {epoch:screen.view.paneRevision} }})
+    await screen.sent
+    tick(4000)
+    const next = screen.hold()
+    screen.view.paneRevision = 2
+    screen.finish()
+    const replacement = await next.sent
+    assert.equal(replacement.ticket, 2)
+    if (stage === 'presented') {
+      next.finish()
+      assert.equal((await event.promise).receipt.ticket, replacement.ticket)
+    }
+    screen.view.paneRevision = 3
+    tick(500)
+    const result = await launch
+    assert.equal(result.screen, 'setup')
+    assert.equal(panes, 2)
+    next.finish()
+    reply.resolve({})
+    assert.equal(ticket, 2)
   })
 }
 
@@ -269,17 +370,26 @@ test('the runner checks the reserved sequence, ticket and paint independently an
   const {dir} = storageFixture(t)
   const runner = await runnerFor(t, dir)
   const screen = heldView()
-  const launch = presentFirst(runner, screen.delivery, options)
-  const receipt = memoryPaint(await screen.sent)
+  const pane = {epoch:2, state:{columns:80, rows:24}}
   const present = fields => runner.request('event', {type:'presented', receipt:{...receipt, ...fields}})
-  for (const fields of rejected) await assert.rejects(present(fields), {type:'failure', action:'event'})
-  const frozen = await runner.request('advance', {}, 100)
-  assert.deepEqual(frozen.status.reasons, ['present'])
+  // Exercise the child after the view has submitted, while the controller
+  // permits delivery of the receipt and before it sends the valid one.
+  const client = {ready:runner.ready, async request(action, data) {
+    if (action === 'event') {
+      for (const fields of [...rejected, {columns:79}, {rows:23}])
+        await assert.rejects(present(fields), {type:'failure', action:'event', code:'ERUNNER'})
+      const frozen = await runner.request('advance', {}, 100)
+      assert.deepEqual(frozen.status.reasons, ['present'])
+    }
+    return runner.request(action, data)
+  }}
+  const launch = presentFirst(client, screen.delivery, {pane})
+  const receipt = memoryPaint(await screen.sent)
   screen.finish({redraw:false})
   assert.equal((await launch).presented, true)
   assert.equal(screen.delivery.isCurrentPicture(receipt), true)
   assert.equal(screen.delivery.isCurrentPicture({...receipt, ticket:receipt.ticket + 1}), false)
-  await assert.rejects(present({}), {type:'failure', action:'event'})
+  await assert.rejects(present({}), {type:'failure', action:'event', code:'ERUNNER'})
   await runner.close()
 })
 

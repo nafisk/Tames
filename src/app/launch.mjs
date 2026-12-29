@@ -14,7 +14,7 @@ import {openFailure, recoveryFailure} from '../data/storage/recovery.mjs'
 import {reconcileLibrary} from './reconcile.mjs'
 import {inspectBuild, inspectCandidateBuild} from './probe.mjs'
 import {frameDelivery} from '../runtime/frames.mjs'
-import {presentFirst} from './startup.mjs'
+import {pictureDeadline, presentFirst} from './startup.mjs'
 import {directSelection} from './selection.mjs'
 
 function unavailable(request, report) {
@@ -277,16 +277,18 @@ export async function launchResolved(openRunner, destination, options) {
   const {root, rom, resumePaused, route, entry, system} = destination
   let runner, delivery
   try {
+    const deadline = pictureDeadline(10000)
     runner = await openRunner({root, rom, resumePaused, route, system, identity:destination.identity, scripted:options.scripted,
       measure:options.measure, audioSink:options.audioSink, onSaveFailure:options.onSaveFailure})
     const {preparation, game} = runner.ready
     delivery = frameDelivery(options.view)
     const settings = preparation?.settings ?? destination.settings
+    const limit = {deadline:Math.min(deadline, pictureDeadline())}
     let first
     for (;;) {
       const current = options.beforePresent ? await options.beforePresent(runner) : options.pane
       if (!current) throw Object.assign(Error('Terminal closed.'), {code:'EPICTURE'})
-      first = await presentFirst(runner, delivery, videoOptions(settings, current))
+      first = await presentFirst(runner, delivery, videoOptions(settings, current), limit)
       if (first.presented) break
       // Only a superseded pane can retry. A broken receipt for the live
       // pane must fail without publishing the pending launch.

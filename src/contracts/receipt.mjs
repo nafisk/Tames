@@ -33,6 +33,13 @@ export function acceptsScreen(pending, receipt, state) {
     (!state.pixels || (state.pixels.width === actual.pixels?.width && state.pixels.height === actual.pixels?.height)))
 }
 
+// The IPC command number is the ticket. The view sequence is reserved
+// separately, before the runner returns any pixels.
+export function firstPresentation({session, branch, sequence:ticket}, {geometry, epoch, paneRevision, sequence, state}) {
+  return {action:'frame', kind:'first', session, branch, geometry, ticket, epoch, paneRevision, sequence,
+    pane:{epoch:paneRevision, state}}
+}
+
 export function acceptsPresentation(pending, receipt) {
   if (!completed(pending, receipt, 'frame') || receipt.accepts !== true) return false
   if (pending.pane && pending.pane.epoch !== pending.paneRevision) return false
