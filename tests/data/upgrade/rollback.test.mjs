@@ -103,15 +103,38 @@ test('v1 rollback verifies a managed activity path omitted from the seal', async
   assert.throws(() => recoverGbaHome(root,id,dest))
   assert.equal(fs.existsSync(dest),false)
   fs.writeFileSync(path,bytes)
-  const before = inventoryTree(root)
-  const copy = recoverGbaHome(root,id,dest)
-  assert.equal(fs.existsSync(join(copy,'format.json')),false)
-  assert.deepEqual(fs.readFileSync(join(copy,name)),bytes)
-  for (const file of ['game.json','game.previous.json']) {
-    const {record} = JSON.parse(fs.readFileSync(join(copy,'games',gameKey(id),file)))
-    assert.equal(record.activity.path,join(copy,name))
+  function checkLegacy(copy) {
+    assert.equal(fs.existsSync(join(copy,'format.json')),false)
+    assert.deepEqual(fs.readFileSync(join(copy,name)),bytes)
+    for (const file of ['game.json','game.previous.json']) {
+      const {record} = JSON.parse(fs.readFileSync(join(copy,'games',gameKey(id),file)))
+      assert.equal(record.version,1)
+      assert.equal(record.activity.path,join(copy,name))
+    }
   }
+  const before = inventoryTree(root)
+  checkLegacy(recoverGbaHome(root,id,dest))
   assert.deepEqual(inventoryTree(root),before)
+
+  // The next upgrade seals the unlisted ROM independently of the v1 tree.
+  // A later change at the live path must not supersede its archived bytes.
+  const current = await openWriter(root,{version:3})
+  current.close()
+  fs.renameSync(path,join(f.root,'unlisted.gba'))
+  fs.writeFileSync(path,Buffer.alloc(bytes.length),{mode:0o600})
+  const both = inventoryTree(root)
+  const legacy = recoverGbaHome(root,id,join(f.root,'three-slot'),{originFormat:1})
+  checkLegacy(legacy)
+  const rollback = lockGame(id,legacy)
+  try {
+    assert.equal(initializeIndex(rollback).revision,2)
+    await save(saveWriter(rollback),'detach',savedMoment(expectedBuild,3))
+    assert.equal(initializeIndex(rollback).revision,3)
+  } finally { rollback.close() }
+  const released = recoverGbaHome(root,id,join(f.root,'released'),{originFormat:2})
+  assert.equal(JSON.parse(fs.readFileSync(join(released,'format.json'))).version,2)
+  assert.deepEqual(fs.readFileSync(join(released,name)),bytes)
+  assert.deepEqual(inventoryTree(root),both)
 })
 
 // Run a real writer after owner death. No exception handlers can undo the

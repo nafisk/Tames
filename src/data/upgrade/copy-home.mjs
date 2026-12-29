@@ -92,7 +92,7 @@ function stageHome(root, stage, target, source) {
     if (!name) return
     if (legacy && !expected.has(name)) {
       const profile = releasedProfiles.profile(game.system)
-      const bytes = readPrivate(join(root,name),profile.maxBytes)
+      const bytes = readPrivate(source.archivedRoms.get(name) ?? join(root,name),profile.maxBytes)
       checkGame(profile.identify(bytes),game)
       for (const folder of ['roms',dirname(name)]) if (!expected.has(folder)) {
         const path = join(stage,folder)
@@ -189,7 +189,7 @@ export function copyRollbackHome(root, game, destination, options) {
   return materialize(root,destination,options,game)
 }
 
-function materialize(root, destination, {protectedRoots = []} = {}, game) {
+function materialize(root, destination, {protectedRoots = [],originFormat} = {}, game) {
   const lease = copyLease(root)
   try {
     const target = destinationPath(destination,[lease.dir,...protectedRoots])
@@ -198,7 +198,7 @@ function materialize(root, destination, {protectedRoots = []} = {}, game) {
       version = formatVersion(dir)
       return true
     })
-    const source = game ? rollbackSource(lease.dir,live.entries,version) : live
+    const source = game ? rollbackSource(lease.dir,live.entries,version,originFormat) : live
     if (game && !source.entries.some(item => item.name === 'games/'+gameKey(game)+'/game.json'))
       throw Error('No sealed save for this game.')
     const parent = dirname(target)

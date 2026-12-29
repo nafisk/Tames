@@ -27,26 +27,39 @@ function digest(entries) {
     .sort(([a],[b]) => a < b ? -1 : a > b ? 1 : 0))
 }
 
-// Use the same inventory that was pinned under the live lease. The marker
-// inside a pre-M2 seal describes the old home, not the archive's inodes.
-export function rollbackSource(root, live, version) {
-  const bytes = readPrivate(join(root,'format.json'),16384)
-  if (checksum(bytes) !== live.find(item => item.name === 'format.json')?.hash) conflict()
-  const marker = JSON.parse(bytes)
-  if (marker.version !== version || !marker.snapshot) conflict()
-  const legacy = version === 2
-  const prefix = legacy ? 'rollback/v1' : 'rollback/pre-m2-'+marker.operation
+// The live marker was checked against the locked home. For an archived
+// marker, trust its sealed bytes only. Its anchors still name the old inodes.
+function priorSeal(root, live, version, parent) {
+  const bytes = readPrivate(join(parent?.dir ?? root,'format.json'),16384)
+  const marker = (parent?.entries ?? live).find(item => item.name === 'format.json')
+  if (checksum(bytes) !== marker?.hash) conflict()
+  const {checksum:hash,...body} = JSON.parse(bytes)
+  if (body.version !== version || !body.snapshot || fingerprint(body) !== hash) conflict()
+  const prefix = version === 2 ? 'rollback/v1' : 'rollback/pre-m2-'+body.operation
   const entries = live.filter(item => item.name === prefix || item.name.startsWith(prefix+'/'))
     .map(item => ({...item,name:item.name.slice(prefix.length+1)}))
-  if (!entries[0]?.dir || digest(entries) !== marker.snapshot) conflict()
-  const dir = join(root,prefix)
+  if (!entries[0]?.dir || digest(entries) !== body.snapshot) conflict()
+  return {dir:join(root,prefix),entries}
+}
+
+export function rollbackSource(root, live, version, originFormat = version-1) {
+  if (![1,2].includes(originFormat) || originFormat >= version) conflict()
+  const legacy = originFormat === 1
+  const released = version === 3 ? priorSeal(root,live,3) : null
+  const {dir,entries} = legacy ? priorSeal(root,live,2,released) : released
   const catalog = legacy ? peekCatalog(dir) : peekCatalogV2(dir,{registry:releasedProfiles})
   const stores = []
   for (const {name} of entries) {
     const match = /^games\/([^/]+)\/([a-f0-9]{64})$/.exec(name)
     if (match) stores.push({game:{system:match[1],digest:match[2]}})
   }
-  return {dir,entries,catalog,stores,legacy}
+  // The v1 snapshot excludes ROMs. Prefer the independently sealed copy
+  // even if a later player has relinked the game or removed its catalog row.
+  const archivedRoms = new Map()
+  if (legacy && released) for (const {name} of released.entries) {
+    if (name.startsWith('roms/')) archivedRoms.set(name,join(released.dir,name))
+  }
+  return {dir,entries,catalog,stores,legacy,archivedRoms}
 }
 
 export function verifySealedHome(root, expected) {
