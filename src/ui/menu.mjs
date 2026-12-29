@@ -86,7 +86,7 @@ export function menuShortcuts(screen, model, xbox = false) {
   if (!xbox && actions === model.shortcuts) return actions
   const {full, short, minimal} = actions
   const more = (model.resettable || xbox && model.pickerActions) && {key:menuKey('actions',xbox),label:'Actions'}
-  const edit = xbox && model.editable && {key:menuKey('editText',true),label:model.listing ? 'Path' : 'Edit'}
+  const edit = xbox && model.editable && {key:menuKey('editText',true),label:model.single ? 'Enter path' : model.listing ? 'Path' : 'Edit'}
   const prompts = entries => entries.flatMap(action => {
     const key = xbox ? menuKey(action.name,true) : action.key
     if (!key) return []

@@ -1,4 +1,4 @@
-import {menuAction, menuCommand} from '../controls/bindings.mjs'
+import {chord, menuAction, menuCommand} from '../controls/bindings.mjs'
 import {actionMenu, listSelection, menu} from '../menu.mjs'
 import {textField} from '../field.mjs'
 
@@ -79,6 +79,115 @@ export function picker(mode,options={}) {
         ...(field.value && {items:[{label:adding?'Preview this path':mode==='locate'?'Check this game':'Open this game'}],
           selected:0,top:0})}
     }}
+}
+
+// The single-file prompt never starts the directory browser. Find games
+// requests just one destination and returns the chosen file to this field.
+export function pathPicker({browser,extensions,system,consoleName,review,changed,
+  value='',warning,back='library'}) {
+  const paint = {kind:'paint'}
+  const directory = browser.directory
+  let field = textField(value), choices, pending, closed = false, span = 24
+  function cancel() {
+    pending?.abort()
+    browser.cancel()
+    pending = undefined
+  }
+  function begin(job) {
+    const controller = pending = new AbortController()
+    warning = undefined
+    choices = undefined
+    const work = job(controller.signal).catch(() => ({
+      kind:'error',message:'Could not check this file. Check the path and try again.'
+    })).then(next => {
+      if (pending !== controller) { next?.close?.(); return }
+      pending = undefined
+      if (next?.kind === 'error' || next?.kind === 'edit') {
+        warning = next.message ?? next.warning
+        next = paint
+      }
+      changed?.(page,next)
+      return next
+    })
+    return changed ? paint : work
+  }
+  function check() {
+    const input = field.value
+    const result = browser.filePath(input)
+    if (result.kind === 'error') { warning = result.message; return paint }
+    return begin(async signal => review({path:result.path,system,directory,input,signal,folder:false}))
+  }
+  async function find(place,signal) {
+    const result = await browser.inspect(place.path)
+    signal.throwIfAborted()
+    if (result.kind === 'error')
+      return {kind:'error',message:'Cannot open '+place.name+'. Enter a game path or try another folder.'}
+    const items = result.entries.filter(entry => !entry.directory)
+      .map(({name}) => ({id:'game',label:name,libraryTitle:true}))
+    if (!items.length) return {kind:'error',message:'No matching files here. Enter a game path or try another folder.'}
+    choices = menu('add', {title:'Find games',subtitle:browser.display(result.directory),pathSubtitle:true,
+      items,footer:[menuAction('move','Move'),menuAction('select','Check'),menuAction('back','Back')]},
+      {select:item => {
+        field = textField(browser.fileInput(result.directory,item.label))
+        return check()
+      }})
+    return paint
+  }
+  function actions() {
+    const folders = browser.gameFolders
+    const items = folders.map(place => ({id:'find',label:'Find games · '+place.name}))
+    items.push({id:'folder',label:'Review folder'})
+    choices = menu('add',{title:'Actions',items,footer:[menuAction('select','Open'),menuAction('back','Back')]},
+      {select:(item,index) => item.id === 'folder' ? {kind:'edit',system,restore:{listing:true}}
+        : begin(signal => find(folders[index],signal))})
+    return paint
+  }
+  function handle(command) {
+    if (!command || closed) return
+    if (command.type === 'cancel') {
+      if (pending) cancel()
+      else if (choices) choices = undefined
+      else return {kind:back,system}
+      return paint
+    }
+    if (choices) return choices.handle(command)
+    if (command.type === 'search' && !pending && !command.repeated)
+      return field.edit('Enter path',() => { warning = undefined })
+    const action = command.type === 'actions' ? 'actions'
+      : command.type === 'ui' && menuCommand(['select','actions'],chord(command.key))
+    if (action) {
+      if (pending || command.repeated) return
+      return action === 'select' ? check() : actions()
+    }
+    if (command.type === 'paste') field = textField()
+    const edited = field.handle(command)
+    if (edited === undefined) return
+    cancel()
+    warning = edited ? undefined : 'Enter one path without control characters.'
+    return paint
+  }
+  const page = {screen:'add',system,handle,
+    close() { closed = true; cancel(); browser.close() },
+    painted(view) {
+      if (view.count) span = Math.max(24,view.count)
+      choices?.painted(view)
+    },
+    get owner() { return choices ? 'menu' : 'field' },
+    get value() { return field.value },
+    get model() {
+      if (choices) {
+        const model = choices.model
+        const itemOffset = Math.max(0,model.selected-span)
+        return {...model,itemOffset,total:model.items.length,items:model.items.slice(itemOffset,model.selected+span+1)}
+      }
+      const exit = menuAction('back',pending ? 'Cancel' : 'Back')
+      const check = menuAction('select','Check')
+      const full = pending ? [exit] : [check,menuAction('actions','Actions'),menuAction('clear','Clear'),exit]
+      return {mode:'picker',single:true,title:'Add to '+consoleName,directory,extensions,
+        field:field.cursor,warning,busy:!!pending,editable:!pending,
+        items:[],itemOffset:0,top:0,shortcuts:{full,short:pending ? [exit] : [check,exit]}}
+    }}
+  return page
 }
 
 // The prompt keeps its edit buffer when the player moves into the listing.

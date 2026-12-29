@@ -46,6 +46,15 @@ async function expand(source, entry, signal) {
   return rom
 }
 
+// A rejected member can exceed the playable limit. Bound diagnostic work
+// independently and require the same exact length, stream end and CRC.
+export async function explainZipHeader(source, entry, profile, signal) {
+  const limit = 8 * 1024 * 1024
+  if (entry.size < 16 || entry.size > limit || entry.compressed > limit) return
+  const rom = await expand(source, entry, signal)
+  return profile.explainHeader(rom.subarray(0,16),rom.length)
+}
+
 // Re-select on the verified descriptor. Never take offsets or limits from
 // a picker row, a displayed name or a previous inspection.
 export async function readZipMatches(source, index, {registry = defaultRegistry, system, signal} = {}) {

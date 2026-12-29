@@ -2,7 +2,7 @@ import {realpathSync} from 'node:fs'
 import {basename, dirname, join} from 'node:path'
 import {setImmediate} from 'node:timers/promises'
 import {previewImports} from './reconcile.mjs'
-import {cancelSelection, chooseSelection, confirmSelection, inspectSelection, readArchive, takeArchive} from '../data/library/selection.mjs'
+import {cancelSelection, chooseSelection, confirmSelection, importProblem, inspectSelection, readArchive, takeArchive} from '../data/library/selection.mjs'
 import {managedRomPath} from '../data/library/managed.mjs'
 import {checkGame} from '../contracts/records.mjs'
 import {home} from '../data/root.mjs'
@@ -27,7 +27,7 @@ function pick(token, {accept, reject, back, skip, changed, signal}) {
     async choose(index, active, system) {
       let choice
       try { choice = await chooseSelection(token, index, {signal:active, system}) }
-      catch (error) { return reject(guidance(error), active) }
+      catch (error) { return reject(guidance(error), active, error.code, index) }
       return accept(choice, active)
     },
     cancel() { cancelSelection(token); return back() },
@@ -46,6 +46,13 @@ export async function previewFiles({root = home, path, directory, system, input,
     release()
     return {kind:'edit', system, cwd:directory, value:input, ...(restore && {restore}), ...(warning && {warning})}
   }
+  async function problem(file, code, reason, signal, index) {
+    const hint = await importProblem(file,code,{registry,system,signal,index})
+    if (hint) return hint
+    if (code === 'ENOENT') return 'File not found. Check the path and try again.'
+    if (code === 'EINVAL') return 'Choose one regular game file. Use Actions to review a folder.'
+    return reason
+  }
   async function next(signal) {
     try {
       while (rows.length < files.length) {
@@ -56,13 +63,18 @@ export async function previewFiles({root = home, path, directory, system, input,
         try { token = await inspectSelection(file, {system, registry, interactive:true, signal}) }
         catch (error) {
           signal?.throwIfAborted()
+          if (!folder && !restore) return back(await problem(file,error.code,guidance(error),signal))
           rows.push({label,
             ...(error?.code && {code:error.code}), reason:guidance(error)})
         }
         if (token?.kind === 'choose') {
           return pick(token, {back, changed,
             accept(selected, active) { rows.push({label, token:selected}); return next(active) },
-            reject(reason, active) { rows.push({label, reason}); return next(active) },
+            async reject(reason, active, code, index) {
+              if (!folder && !restore) return back(await problem(file,code,reason,active,index))
+              rows.push({label, reason})
+              return next(active)
+            },
             skip:folder && (active => { rows.push({label, reason:'Skipped by choice.'}); return next(active) })
           })
         }

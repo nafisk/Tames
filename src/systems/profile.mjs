@@ -129,6 +129,10 @@ export function systemProfile(spec) {
       stereoBudget(mode.sampleRate, mode.fps, undefined, spec.maxAudioFrames)
     profile.maxAudioFrames = spec.maxAudioFrames
   }
+  if (spec.explainHeader !== undefined) {
+    requireValue(typeof spec.explainHeader === 'function', 'header diagnostic')
+    Object.defineProperty(profile, 'explainHeader', {value:spec.explainHeader})
+  }
   // A spread used to define a different system must opt into its own serializer.
   if (spec.save !== undefined) Object.defineProperty(profile, 'save', {value: saveRules(profile, spec.save)})
   // Legacy callers spread a single-suffix profile and override just extension.

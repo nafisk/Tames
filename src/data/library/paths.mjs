@@ -64,14 +64,7 @@ async function lookup(read, path) {
   }
 }
 
-// The caller supplies absolute browser locations, accepted extensions and
-// a metadata lookup. An intent never changes the browser or opens a game.
-export async function parsePathPrompt(input, {directory, home, extensions, stat}) {
-  const parsed = prompt(input, directory, home)
-  if (!parsed) return unsupported
-  const {line, cd} = parsed
-  if (line === 'ls') return {kind: 'ls', path: directory}
-  let name = line === 'cd' ? '~' : parsed.name
+function localPath(name, directory, home) {
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(name)) {
     // Decode local file links once, preserving '..' for filesystem lookup.
     const local = /^file:\/\/(?:localhost)?(\/[^?#]*)$/i.exec(name)
@@ -81,8 +74,27 @@ export async function parsePathPrompt(input, {directory, home, extensions, stat}
     if (!safeText(name)) return invalid
   }
   if (!name) return unsupported
+  return {kind:'path', path:absolute(name, directory, home), name}
+}
 
-  const path = absolute(name, directory, home)
+// Add accepts a literal filename only. Inspection checks the final component
+// without following links or turning a directory into a listing.
+export function parseFilePath(input, directory, home) {
+  const name = safeText(input) && decode(trimPrompt(input))
+  if (!name) return {kind:'error',message:'Enter one file path with matching quotes.'}
+  return localPath(name, directory, home)
+}
+
+// The caller supplies absolute browser locations, accepted extensions and
+// a metadata lookup. An intent never changes the browser or opens a game.
+export async function parsePathPrompt(input, {directory, home, extensions, stat}) {
+  const parsed = prompt(input, directory, home)
+  if (!parsed) return unsupported
+  const {line, cd} = parsed
+  if (line === 'ls') return {kind: 'ls', path: directory}
+  const resolved = localPath(line === 'cd' ? '~' : parsed.name, directory, home)
+  if (resolved.kind === 'error') return resolved
+  const {name, path} = resolved
   const info = await lookup(stat, path)
   if (info?.isDirectory()) return {kind: 'cd', path}
   if (cd) return missing
@@ -112,7 +124,7 @@ function commonPrefix(name, key) {
   return prefix
 }
 
-function encode(name, operand) {
+export function encodePath(name, operand = '') {
   // A literal completion must survive Enter, including command-like names.
   const quote = /^['"]/.test(operand) ? operand[0] : ''
   if (!quote && operand.includes('\\')) return name.replace(finderCharacter, '\\$&')
@@ -128,7 +140,7 @@ export async function completePathPrompt(input, {directory, home, list}) {
   const {line, cd, operand, name} = parsed
   if (line === 'ls' || (line === 'cd' && !input.endsWith(' '))) return input
   const command = cd ? 'cd ' : ''
-  if (name === '~') return command + encode('~/', operand)
+  if (name === '~') return command + encodePath('~/', operand)
 
   const slash = name.lastIndexOf('/')
   const parent = slash < 0 ? directory : absolute(name.slice(0, slash) || '/', directory, home)
@@ -151,5 +163,5 @@ export async function completePathPrompt(input, {directory, home, list}) {
   const completed = name.slice(0, slash + 1) + match
   if (completed === name) return input
   const literal = completed === '~/' || completed === '~' ? './' + completed : completed
-  return command + encode(literal, operand)
+  return command + encodePath(literal, operand)
 }

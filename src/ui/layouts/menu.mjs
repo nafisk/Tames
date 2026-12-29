@@ -21,8 +21,9 @@ function pickerLayout(model,surface) {
   const split = overflows && size >= 32
   const hint = model.busy ? 'Reading…' : model.empty && !warning.length
     ? 'No ' + model.extensions.join(' or ') + ' files here' : ''
+  const instruction = model.single ? wrap('Paste a game path or drag a file here',size) ?? [] : []
   const required = 3 + Number(split) + warning.length + Number(!!hint)
-  const lead = model.prompt && rows >= required+3 ? (rows >= 14 ? 3 : 2) : Number(!model.locating)
+  const lead = model.single ? 1+instruction.length : model.prompt && rows >= required+3 ? (rows >= 14 ? 3 : 2) : Number(!model.locating)
   const overhead = required + lead
   const stride = compact ? 1
     : menuSize === 'large' && Math.floor((rows - overhead) / 2) >= Math.min(Math.max(1, total), 6) ? 2
@@ -40,9 +41,11 @@ function pickerLayout(model,surface) {
   if (lead) {
     put(left,start-lead,model.title,'title',size)
   }
-  if (lead > 1 && !model.xbox) put(left,start-lead+1,'Paste or drag a ROM path','detail',size)
-  put(left,start,fitTitle(clean(model.directory),room,width),lead ? 'quiet' : 'title',room)
-  put(left+size-width(types),start,types,'quiet')
+  if (model.single) {
+    for (const [i,line] of instruction.entries()) put(left,start-lead+1+i,line,'detail',size)
+  } else if (lead > 1 && !model.xbox) put(left,start-lead+1,'Paste or drag a ROM path','detail',size)
+  if (!model.single) put(left,start,fitTitle(clean(model.directory),room,width),lead ? 'quiet' : 'title',room)
+  put(model.single ? left : left+size-width(types),start,types,'quiet')
   if (more && model.listing && !split && overflows) {
     put(left,start+1,more.key+' '+more.label,'detail',size)
   } else if (model.places) put(left,start+1,'Places','detail')
@@ -52,7 +55,7 @@ function pickerLayout(model,surface) {
     put(left,start+1,help.join(' · '),'detail',size)
   } else {
     put(left,start+1,'›',model.listing ? 'quiet' : 'detail')
-    putInput(left+1,start+1,size-1,model.field,model.listing ? undefined : 'Path or cd <folder>')
+    putInput(left+1,start+1,size-1,model.field,model.single ? 'Game path' : model.listing ? undefined : 'Path or cd <folder>')
   }
   for (const [i,line] of warning.entries()) put(left,start+2+i,line,'error',size)
   const first = start+2+warning.length
