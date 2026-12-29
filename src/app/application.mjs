@@ -86,7 +86,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
   }
 
   function problem(error) {
-    if (closing || fatal) return
+    if (closing || fatal || error.code === 'ECHILD' && error.session) return
     if (game && error.session===game.runner.ready.session && error.saves?.failed) {
       enqueue(()=>recover(error))
       return
@@ -258,9 +258,24 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     if (focus.status().paused) return show(await play.pause())
     show(undefined)
   }
-  async function finishReturnHome(current) {
+  function runnerFailed(runner, exit) {
+    if (closing || game?.runner !== runner) return
+    timer.stop()
+    feedback?.cancel()
+    focus.interrupt()
+    question?.answer.resolve(false)
+    const current = game
     current.delivery.close()
-    const warning = shortcutWarning(current.runner.receipt)
+    enqueue(async () => {
+      if (game !== current) return
+      await nav.dispose()
+      await finishReturnHome(current,exit.quarantined
+        ? 'Game exit unconfirmed. This game is blocked until its process exits.'
+        : 'Game stopped. Reopen it to resume from the last confirmed save.')
+    })
+  }
+  async function finishReturnHome(current, warning = shortcutWarning(current.runner.receipt)) {
+    current.delivery.close()
     game = play = undefined
     returningHome = false
     focus.replace({owner:'menu'})
@@ -283,7 +298,8 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     owner.setRunner(undefined)
     try {
       const exit = await current.runner.close({leaveWithoutSaving, destination:'home'})
-      if (exit.code !== 0 || (!leaveWithoutSaving && !current.runner.receipt)) {
+      if (exit.code !== 0) return runnerFailed(current.runner,exit)
+      if (!leaveWithoutSaving && !current.runner.receipt) {
         throw Object.assign(Error('Unconfirmed save.'), {type:'failure', action:'close'})
       }
       await finishReturnHome(current)
@@ -295,6 +311,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
         return
       }
       returningHome = false
+      if (error.code === 'ECHILD') return runnerFailed(current.runner,await current.runner.closed)
       await current.runner.disconnect()
       throw error
     }
@@ -364,7 +381,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
       page?.clear?.()
     }
     if (command.data.type==='blur' || (event.type==='resize' && focus.status().tiny)) lastHold=command.data
-    if (game) dispatchTerminal(command.data)
+    if (game && !game.runner.stopping) dispatchTerminal(command.data)
   }
   function dispatchTerminal(data) {
     const current=play
@@ -376,6 +393,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     if (closing) return
     if (event.type==='focus') return terminal(event)
     if (event.key?.ctrl && event.key.name==='c' && event.key.eventType!=='release') return owner.force('SIGINT')
+    if (game?.runner.stopping) return
     const active=play,source=page
     const accepted=performance.now()
     const at=game?.runner.now() ?? accepted
@@ -456,7 +474,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     redraw()
   }
 
-  owner=await openSession({onInput:input,output:{measure},pane:{audio:audioProbe,invalidate,report}})
+  owner=await openSession({onInput:input,onRunnerFailure:runnerFailed,output:{measure},pane:{audio:audioProbe,invalidate,report}})
   // No public caller opts in until the focus and neutral-input gates are wired.
   const stopGamepad = !scripted && onGamepad ? openGamepad(onGamepad) : undefined
   owner.closed.then(()=>{closing=true;stopGamepad?.();finishWait();question?.answer.resolve(false)})

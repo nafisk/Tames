@@ -116,15 +116,18 @@ const reset = Buffer.from('\x1b[?2026l\x1b_Ga=d,d=A,q=2\x1b\\\x1b[>4;0m\x1b[?200
   '\x1b[?2031l\x1b[?2027l\x1b[0m\x1b[?1049l\x1b[?25h')
 
 export function supervise({view, runner, probes, input = process.stdin, events = process,
-  onBytes, emergency = rescue, graceMs = 2500}) {
+  onBytes, onRunnerFailure, emergency = rescue, graceMs = 2500}) {
   const completion = Promise.withResolvers()
-  let closing, forced, released = false, deadline, detach, failedChild, hungUp = false
+  let closing, forced, released = false, guard, detach, failedChild, hungUp = false
+  const now = () => Number(process.hrtime.bigint()) / 1e6
+  let deadline
+  const remaining = () => Math.max(0,Math.ceil(deadline-now()))
   function force(reason) {
     if (reason === 'SIGHUP' || reason === 'hangup') hungUp = true
     if (released) return completion.promise
     forced ??= reason
     // Grace starts at the first loss, even if a normal close is underway.
-    if (!deadline) deadline = setTimeout(() => runner?.disconnect(), graceMs)
+    if (!guard) guard = setTimeout(() => runner?.disconnect(), graceMs)
     return close()
   }
   function signal(name) { force(name) }
@@ -135,8 +138,13 @@ export function supervise({view, runner, probes, input = process.stdin, events =
     catch { force('input') }
   }
   function watch(child, kind) {
-    child?.closed.then(() => {
+    child?.closed.then(exit => {
       if (child !== (kind === 'view' ? view : runner) || closing || released) return
+      if (kind === 'runner' && onRunnerFailure) {
+        runner = undefined
+        onRunnerFailure(child,exit)
+        return
+      }
       failedChild = kind
       force(kind)
     })
@@ -153,17 +161,21 @@ export function supervise({view, runner, probes, input = process.stdin, events =
   }
   async function closeView() {
     const pop = probes?.shutdown() ?? Buffer.alloc(0)
-    const guard = setTimeout(() => view.disconnect(), graceMs)
+    const expired = Promise.withResolvers()
+    const limit = setTimeout(expired.resolve,remaining())
+    const delay = Math.min(graceMs,Math.max(remaining()/2,remaining()-1600))
+    const disconnect = setTimeout(() => view.disconnect(),delay)
     try {
       if (failedChild !== 'view') {
-        // The view also tracks the push so a lost controller can pop it.
-        const exit = await view.close()
-        if (exit.code === 0) return true
+        const exit = await Promise.race([view.close(),expired.promise])
+        if (exit?.code === 0) { clearTimeout(limit); return true }
       }
     } catch {
-      await view.disconnect()
-    } finally { clearTimeout(guard) }
-    await view.closed
+      void view.disconnect()
+    } finally { clearTimeout(disconnect) }
+    const exit = await Promise.race([view.closed,expired.promise])
+    clearTimeout(limit)
+    if (!exit) return false
     // Initializing Node's stdout can stall after a Darwin PTY hangup.
     // Do not attempt any rescue output when there is no pane to repaint.
     if (hungUp) return false
@@ -171,10 +183,13 @@ export function supervise({view, runner, probes, input = process.stdin, events =
     catch { return false }
   }
   async function shutdown(options) {
-    let saved = false, clean = !failedChild
+    let saved = false, clean = !failedChild, uncertain = false
     if (runner && failedChild !== 'runner') {
       try {
-        const exit = await runner.close(options)
+        const result = runner.close(options)
+        deadline = Math.min(deadline,runner.deadline ?? Infinity)
+        const exit = await result
+        uncertain = exit.quarantined
         saved = exit.code === 0 && !!runner.receipt
         clean &&= exit.code === 0
       } catch (error) {
@@ -184,22 +199,26 @@ export function supervise({view, runner, probes, input = process.stdin, events =
           return {closed: false, saved: false, reason: error.code === 'EUNSUPPORTED' ? 'unsupported' : 'storage'}
         }
         clean = false
-        await runner.disconnect()
+        uncertain = (await runner.disconnect())?.quarantined
       }
     }
     const screen = await closeView()
-    clearTimeout(deadline)
+    clearTimeout(guard)
     try { detach() } catch { clean = false }
     unlisten()
     released = true
     const result = {closed: true, saved, clean: clean && screen, reason: forced ?? 'detach'}
     const warning = saved && !hungUp && shortcutWarning(runner.receipt)
     if (warning) result.warning = warning
+    else if (!hungUp && uncertain) result.warning = 'Game exit unconfirmed. Check the running game before reopening.'
+    else if (!hungUp && !clean && runner && !saved)
+      result.warning = 'Game stopped. Reopen it to resume from the last confirmed save.'
     completion.resolve(result)
     return result
   }
   function close(options) {
     // Publish the in-flight guard before either child can report exit.
+    if (!closing) deadline = Math.min(now()+10000,runner?.deadline ?? Infinity)
     return closing ??= Promise.resolve().then(() => shutdown(options))
   }
   listen()

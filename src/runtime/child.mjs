@@ -24,8 +24,23 @@ let metrics, restored = false, pendingPicture, activity, finalReceipt
 let activate, reopen, parked, rollback = false
 let slotAction, slotPending, slotPicture
 let sequence = 0, last = 0, clock = 0, scripted = false, ended = false
-const origin = Number(process.hrtime.bigint()) / 1e6
-const now = () => scripted ? clock : Number(process.hrtime.bigint()) / 1e6 - origin
+const monotonic = () => Number(process.hrtime.bigint()) / 1e6
+const origin = monotonic()
+let deadline, position, progress, sending = false
+
+// Keep at most one message in flight and one completed step behind it.
+// Neither the scripted clock nor the view's delivery rate measures liveness.
+function flushProgress() {
+  if (sending || !progress || ended || !process.connected) return
+  sending = true
+  process.send(progress, error => {
+    sending = false
+    if (error) return void stop(1)
+    flushProgress()
+  })
+  progress = undefined
+}
+const now = () => scripted ? clock : monotonic() - origin
 
 async function release(abandon = false) {
   clearTimeout(timer)
@@ -101,7 +116,7 @@ async function open(data) {
     // Slot failures have their own retry and confirmed exit while parked.
     if (!life || ended || slotPending?.v2) return
     life.event('saveFailed')
-    if (process.connected) process.send({type:'save-failure', session, branch, status:life.status(),
+    if (process.connected) process.send({type:'save-failure', session, branch, position, status:life.status(),
       audio:audio.status(), saves:saves.status()}, error => { if (error) stop(1) })
   }}
   if (data.route) {
@@ -233,9 +248,13 @@ function start(data, adapter, game, resume) {
       muteFastForward:settings.muteFastForward} : data.preferences
     audio = gameAudio(player, {output, preferences, now})
   } catch (error) { output?.close(); throw error }
+  position = sequence
+  progress = undefined
   runner = gameRunner(player, {input, now, paused: true, canStep: audio.canStep, metrics,
     frameNumber: resume?.frameNumber, activeMs: resume?.activeMs,
-    onSpeed: audio.speed, onSleep: audio.reset, onFrame(value) {
+    onSpeed: audio.speed, onSleep: audio.reset, onFrame(value, {frameNumber}) {
+      progress = {type:'progress', session, branch, position, frameNumber, completedAt:monotonic()}
+      flushProgress()
       if (frame && !sameMode(frame, value)) ++modeEpoch
       frame = value
       const {fps, sampleRate, channels} = value
@@ -252,7 +271,7 @@ function start(data, adapter, game, resume) {
 function reply(command, type, fields, done) {
   if (ended || !process.connected) return
   const {action, sequence} = command
-  process.send({session, branch, sequence, action, type, status: life?.status(), audio: audio?.status(),
+  process.send({session, branch, position, sequence, action, type, status: life?.status(), audio: audio?.status(),
     saves: saves?.status(), activity, ...fields},
     error => error ? stop(1) : done?.())
 }
@@ -266,6 +285,7 @@ async function dispatch(command) {
     return
   }
   ++sequence
+  deadline = command.deadline ?? monotonic()+10000
   last = at
   if (scripted) clock = at
   try {
@@ -487,7 +507,7 @@ async function shortcut(action) {
 // replace them or name a file to import.
 export function runChild(registry, load, sound, stats, storageWorker) {
   if (systems) throw Error('Runner already started.')
-  trials = trialChannel(session,branch,() => sequence)
+  trials = trialChannel(session,branch,() => sequence,process,() => deadline)
   systems = registry
   loadAdapter = load
   bindSound = sound
