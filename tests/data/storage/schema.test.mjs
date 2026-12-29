@@ -19,7 +19,7 @@ import {decodeTransitionV2} from '../../../src/data/storage/transition.mjs'
 import {decodePart, positionReader, readGeneration, verifyGeneration} from '../../../src/data/storage/read.mjs'
 import {saveWriter} from '../../../src/data/storage/writer.mjs'
 import {decodeCheckpoint, maxStateBytes} from '../../../src/systems/mgba/state.mjs'
-import {gbaDescriptor, prepareBoundary} from '../../../src/systems/registry.mjs'
+import {gbaDescriptor, prepareBoundary} from '../../fixtures/mgba.mjs'
 import {lockGame, privateDirectory, publicationPending} from '../../../src/data/lock.mjs'
 import {checkPayloadSize, checksum, filenames, fingerprintId, limits} from '../../../src/contracts/records.mjs'
 import {decodeRecord, emptyIndex, emptyIndexV2, encodeRecord, indexV1Codec, indexV2Codec,
@@ -693,7 +693,7 @@ test('the flat v1 decoder bounds padded base64 and actual expansion without chan
 // Time the entire submit-to-commit path, then independently measure each
 // file and its verified decoded bytes. Keep timing outside the live writer.
 test('GBA saves report observed stored and decoded maxima and durable commit times', async t => {
-  const {openAdapter} = await import('../../../src/systems/mgba/load.mjs')
+  const {openAdapter} = await import('../../fixtures/mgba.mjs')
   const {cartridges, cartridgeRom, clockRom} = await import('../../fixtures/cartridges.mjs')
   const {dir} = storageFixture(t)
   const stored = {}, decoded = {}, commitMs = {}

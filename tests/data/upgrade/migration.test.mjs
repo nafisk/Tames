@@ -1,5 +1,7 @@
-import {trialService, upgradeAutomatic} from '../../../src/data/storage/trial.mjs'
-import {runPlayerTrial, runTrial} from '../../../src/app/controller.mjs'
+import {upgradeAutomatic} from '../../../src/data/storage/trial.mjs'
+import {recover} from '../../../src/app/app.mjs'
+import {runPlayerTrial} from '../../../src/app/controller.mjs'
+import {runTrial, trialService} from '../../fixtures/legacy-runner.mjs'
 import {restoreTrial} from '../../../src/runtime/trial.mjs'
 import {createRegistry, v2Registry} from '../../../src/systems/registry.mjs'
 import {openCandidateAdapter} from '../../../src/systems/mgba/load.mjs'
@@ -19,7 +21,7 @@ import {convertLegacy, migrateLibrary as migrate} from '../../../src/data/upgrad
 import {stageOffline} from '../../../src/data/upgrade/convert.mjs'
 import {storageFixture} from '../../fixtures/storage.mjs'
 import {lockGame} from '../../../src/data/lock.mjs'
-import {classifyIndexes, ownedIndexesV2, publishIndexV2, checkpointIndex} from '../../../src/data/storage/index.mjs'
+import {classifyIndexes, inspectIndexesV2, ownedIndexesV2, publishIndexV2, checkpointIndex} from '../../../src/data/storage/index.mjs'
 import {checksum} from '../../../src/contracts/records.mjs'
 import {gameKey, readCatalog, updateCatalog} from '../../../src/data/library/catalog.mjs'
 import {hideGame} from '../../../src/data/library/activity.mjs'
@@ -27,7 +29,7 @@ import {browse, locate, rowAction} from '../../../src/data/library/query.mjs'
 import {resolveLaunch, resolveLaunchV2} from '../../../src/app/launch.mjs'
 import {reconcileGame} from '../../../src/data/launch.mjs'
 import {openSettingsV2} from '../../../src/data/settings-writer.mjs'
-import {openWriter} from '../../../src/data/upgrade/replay.mjs'
+import {openCurrentWriter as openWriter, verifyFormat} from '../../../src/data/upgrade/replay.mjs'
 import {positionReader, readGeneration} from '../../../src/data/storage/read.mjs'
 import {prepareGenerationV2} from '../../../src/data/storage/generation.mjs'
 import {indexV2Codec} from '../../../src/data/storage/schema.mjs'
@@ -42,7 +44,7 @@ const migrateLibrary = (root,paths) => migrate(root,paths,trialService(runTrial)
 async function reopen(home, inspect, verify = trialService(runTrial)) {
   const writer = await openWriter(home.dir)
   try {
-    const {lock,migration} = await reconcileGame(writer,home.game,home.path,verify)
+    const {lock,migration} = await reconcileGame(writer,home.game,home.path,verify,nativeBuild())
     const {current} = ownedIndexesV2(lock)
     const saved = positionReader(nativeBuild()).read(lock.dir,current)
     const settings = openSettingsV2({root:writer.dir,lease:writer,lock})
@@ -359,6 +361,22 @@ test('a newer launch reservation or clear supersedes a legacy target forever', a
   }
 })
 
+test('current recovery verifies a flat save on the installed GBA build and can retry', async t => {
+  const f = await createV1(t,3)
+  const game = id(f)
+  fs.writeFileSync(join(f.dir,f.id+'.json.pid'),'2147483647',{mode:0o600})
+  const destination = join(storageFixture(t).root,'recovered')
+  const copy = () => recover({path:f.path,destination},{root:f.dir})
+  await copy()
+  const root = fs.realpathSync(destination)
+  assert.equal(verifyFormat(root,3),true)
+  const dir = join(root,'games',gameKey(game))
+  const {current} = inspectIndexesV2(dir,game)
+  assert.equal(current.automatic.fingerprint,v2Registry.resolve('gba').defaultBuildId)
+  await copy()
+  assert.deepEqual(inspectIndexesV2(dir,game).current,current)
+})
+
 test('private controller retries a stopped offline upgrade without rewinding later play', async t => {
   const f = await createV1(t,3)
   const game = id(f)
@@ -394,6 +412,19 @@ test('private controller retries a stopped offline upgrade without rewinding lat
   const result = await open('TERMGBA_HOME').choose('copy',dest)
   assert.equal(result.status,'copied')
   assert.equal(fs.existsSync(join(dest,'upgrade.json')),false)
+  assert.equal(verifyFormat(result.root,3),true)
+  const {operation} = JSON.parse(fs.readFileSync(join(dest,'format.json')))
+  const archived = join(dest,'rollback','pre-m2-'+operation,'format.json')
+  const prior = fs.readFileSync(archived)
+  assert.equal(JSON.parse(prior).version,2)
+  assert.equal(JSON.parse(prior).snapshot,null)
+  const unexpected = join(dest,'rollback','pre-m2-other')
+  fs.mkdirSync(unexpected,{mode:0o700})
+  await assert.rejects(menu.choose('copy',dest),/destination/)
+  fs.rmdirSync(unexpected)
+  fs.writeFileSync(archived,Buffer.concat([prior,Buffer.from(' ')]))
+  await assert.rejects(menu.choose('copy',dest),/Rollback evidence/)
+  fs.writeFileSync(archived,prior)
   const home = {dir:result.root,game,path:f.path}
   const newest = await reopen(home, data => advance(home,data))
   for (const name of ['TAMES_HOME','TERMGBA_HOME']) {
@@ -458,6 +489,7 @@ test('an offline home already played on v1 retains its nested sealed rollback', 
   const menu = offlineController(env,game,f.path)
   const first = await menu.choose('copy',root)
   assert.deepEqual(await menu.choose('copy',root),first)
+  assert.equal(verifyFormat(root,3),true)
   const original = join(root,'rollback/v1/rollback/original.pid')
   assert.equal(fs.readFileSync(original,'utf8'),'2147483647')
   fs.writeFileSync(original,'2147483646')

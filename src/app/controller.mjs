@@ -4,7 +4,7 @@ import {fork} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
 import {checkBoundary, checkGame, checkId, checkRunnerFields, fields} from '../contracts/records.mjs'
 import {spawnWithBridge} from '../systems/adapter.mjs'
-import {registry, v2Registry} from '../systems/registry.mjs'
+import {registry} from '../systems/registry.mjs'
 
 const local = path => fileURLToPath(new URL(path,import.meta.url))
 
@@ -28,24 +28,16 @@ function checkOwner(game) {
 
 // A single request per child. The caller must not resume on receipt of a
 // message alone. Both successful exit and a single complete reply are required.
-export function runTrial(request, signal, deadline) {
-  return startTrial(request,signal,registry,deadline)
-}
-
-export function runPlayerTrial(request,signal,deadline) {
-  return startTrial(request,signal,v2Registry,deadline)
-}
-
-function startTrial(request,signal,systems,deadline = monotonic()+10000) {
+export function runPlayerTrial(request,signal,deadline = monotonic()+10000) {
   signal?.throwIfAborted()
   fields(request,['ticket','rom','input'])
   if (!request.rom) throw Error('Missing trial cartridge.')
-  const {descriptor} = systems.verifyBoundary(request.ticket.identity, {rom:request.rom})
-  checkTrialRequest(request,systems)
+  const {descriptor} = registry.verifyBoundary(request.ticket.identity, {rom:request.rom})
+  checkTrialRequest(request,registry)
   checkOwner(request.ticket.identity)
   const child = spawnWithBridge(descriptor,({stamp,path}) => {
     const files = [path]
-    if (systems === v2Registry && request.ticket.kind === 'reset') files.push(local('../runtime/frame.mjs'))
+    if (request.ticket.kind === 'reset') files.push(local('../runtime/frame.mjs'))
     return fork(fileURLToPath(new URL('../runtime/trial.mjs',import.meta.url)), [stamp], {
       env:{}, cwd:local('../systems/'), serialization:'advanced', stdio:['ignore','ignore','ignore','ipc'],
       execArgv:['--permission','--experimental-ffi','--allow-ffi',
@@ -59,7 +51,7 @@ function startTrial(request,signal,systems,deadline = monotonic()+10000) {
     if (child.exitCode === null && !child.signalCode) quarantine(request.ticket.identity,child)
   }
   signal?.addEventListener('abort',abandoned,{once:true})
-  return receiveTrial(child, request, signal, deadline, systems).catch(error => {
+  return receiveTrial(child, request, signal, deadline, registry).catch(error => {
     if (error.unconfirmed && !signal?.aborted) abandoned()
     throw error
   }).finally(() => signal?.removeEventListener('abort',abandoned))
@@ -136,22 +128,29 @@ export function matchesReply(request, reply) {
 
 // No emulator imports, even transitively. Opening the picker doesn't spawn
 // anything. Each play or recovery session gets one private IPC endpoint.
-export function runnerFactory(systems, spawn, {allowSlot = false} = {}) {
-  return options => connect(systems, spawn, options, allowSlot)
+export function runnerFactory(systems, spawn, services = {}) {
+  return options => connect(systems, spawn, options, services)
 }
 
-export const openPlayerRunner = runnerFactory(v2Registry, (args, options) =>
+function stageRunner(descriptor, launch) {
+  const {system,defaultBuildId} = descriptor
+  registry.verifyBuild(system,defaultBuildId)
+  return spawnWithBridge(registry.resolve(system),launch)
+}
+
+export const openPlayerRunner = runnerFactory(registry, (args, options) =>
   fork(new URL('../runtime/runner-entry.mjs', import.meta.url), args, options), {allowSlot:true})
 export const openRunner = openPlayerRunner
 
-async function connect(systems, spawn, {purpose = 'play', scripted = false, onSaveFailure, presentPosition, ...options}, allowSlot) {
+async function connect(systems, spawn, {purpose = 'play', scripted = false, onSaveFailure, presentPosition, ...options},
+  {allowSlot = false, stage = stageRunner, trial = runPlayerTrial}) {
   let startup = monotonic()+10000
   if (!['play', 'recovery'].includes(purpose)) throw RangeError('Invalid runner purpose.')
   checkRunnerFields(options,allowSlot)
-  // Only a standalone diagnostic or the legacy runner can omit a profile.
-  if (systems === v2Registry && (options.route || options.identity) && options.system === undefined)
+  // Only a standalone diagnostic can omit a profile.
+  if ((options.route || options.identity) && options.system === undefined)
     throw Object.assign(Error('Missing game system.'), {code:'EIDENTITY'})
-  const {system = 'gba', rom} = options
+  const {system = systems.ids[0], rom} = options
   const {identity, game} = systems.prepareBoundary({system, rom})
   checkOwner(game)
   if (options.identity !== undefined) checkBoundary(options.identity, identity)
@@ -174,12 +173,9 @@ async function connect(systems, spawn, {purpose = 'play', scripted = false, onSa
     execArgv: ['--experimental-ffi'], stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
     serialization: 'advanced'
   })
-  // Re-resolve fixture registrations too. Never take a factory or filename from a caller.
-  const local = registry.has(system) && registry.acceptsBuild(system,identity.buildId) ? registry : v2Registry
-  const child = systems.resolve(system).bridge === null ? launch()
-    : spawnWithBridge(local.verifyBoundary(identity).descriptor,launch)
+  const child = systems.resolve(system).bridge === null ? launch() : stage(systems.resolve(system),launch)
   const pending = new Map()
-  const trials = controllerTrials(child,session,branch,identity,local === registry ? runTrial : runPlayerTrial,
+  const trials = controllerTrials(child,session,branch,identity,trial,
     () => { uncertain = true; stop() })
   let writerBranch, retryAction, currentPicture
   let sequence = 0, last = 0, closing = false, stopping = false, exited = false

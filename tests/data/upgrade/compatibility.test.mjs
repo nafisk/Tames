@@ -32,7 +32,8 @@ import {navigation} from '../../../src/app/routes.mjs'
 import {handheld} from '../../fixtures/handhelds.mjs'
 import {capture} from '../../fixtures/records.mjs'
 import {frameDelivery} from '../../../src/runtime/frames.mjs'
-import {openAdapter, openCandidateAdapter, loadCandidateAdapter} from '../../../src/systems/mgba/load.mjs'
+import {openAdapter} from '../../fixtures/mgba.mjs'
+import {openCandidateAdapter, loadCandidateAdapter} from '../../../src/systems/mgba/load.mjs'
 import {decodeCheckpoint, validatePosition} from '../../../src/systems/mgba/state.mjs'
 import {storageFixture} from '../../fixtures/storage.mjs'
 import {createV1, inputs} from '../../fixtures/v1.mjs'
@@ -42,14 +43,14 @@ import {changeFromLibraryV2, reconcileGame} from '../../../src/data/launch.mjs'
 import {openSettings, resolveSettingsV2} from '../../../src/data/settings.mjs'
 import {inspectIndexesV2, ownedIndexesV2} from '../../../src/data/storage/index.mjs'
 import {candidateRecovery} from '../../../src/app/recovery.mjs'
-import {trialService, upgradeAutomatic} from '../../../src/data/storage/trial.mjs'
+import {upgradeAutomatic} from '../../../src/data/storage/trial.mjs'
 import {beginUpgrade} from '../../../src/data/upgrade/convert.mjs'
 import {guardWriters} from '../../../src/data/upgrade/guards.mjs'
-import {inventoryTree} from '../../../src/data/upgrade/inventory.mjs'
+import {inventoryTree, releasedProfiles} from '../../../src/data/upgrade/inventory.mjs'
 import {preparationLease} from '../../../src/data/upgrade/lease.mjs'
-import {openWriter, verifyFormat} from '../../../src/data/upgrade/replay.mjs'
+import {openCurrentWriter, openWriter, verifyFormat} from '../../../src/data/upgrade/replay.mjs'
 import {sealSnapshot, verifySealedHome} from '../../../src/data/upgrade/snapshot.mjs'
-import {runTrial} from '../../../src/app/controller.mjs'
+import {runTrial, trialService} from '../../fixtures/legacy-runner.mjs'
 
 for (const style of [0, 1, 2, 3]) {
   test(`archived flat style ${style} restores the saved and next frames`, async t => {
@@ -138,7 +139,7 @@ async function upgradeHomes(t) {
     for (let pass=0;pass<2;pass++) {
       const writer = await openWriter(dir)
       try {
-        const {lock,migration} = await reconcileGame(writer,game,path,trialService(runTrial))
+        const {lock,migration} = await reconcileGame(writer,game,path,trialService(runTrial),expectedBuild)
         const {current} = ownedIndexesV2(lock)
         assert.deepEqual(current.automatic,{fingerprint,ref})
         assert.deepEqual(current.slots,[...prior.slots,null])
@@ -216,7 +217,7 @@ test('GBA upgrades keep the active picture across archived and current players',
   const homes = await upgradeHomes(t)
   for (const home of homes) await t.test(`direct v1 upgrade after a matching first frame (${home.name})`, async () => {
     const rom = readFileSync(home.path)
-    let writer = await openWriter(home.dir)
+    let writer = await openCurrentWriter(home.dir)
     try {
       const lock = writer.claim({games:[home.game]}).sessions.get(gameKey(home.game))
       const index = () => ownedIndexesV2(lock).current
@@ -305,7 +306,7 @@ test('GBA upgrades keep the active picture across archived and current players',
           assert.equal(restored.recovered,true)
           assert.equal(fs.realpathSync(restored.backup),fs.realpathSync(destination))
         } finally { await page.close() }
-        writer = await openWriter(home.dir)
+        writer = await openCurrentWriter(home.dir)
         const next = writer.claim({games:[home.game]}).sessions.get(gameKey(home.game))
         const current = ownedIndexesV2(next).current
         const recovered = positions.read(next.dir,current)
@@ -330,7 +331,14 @@ test('GBA upgrades keep the active picture across archived and current players',
       const copy = {...home, dir}
       const advanced = await play(phase0.source, copy, home.automatic.saved, 10)
       const latest = await play(join(import.meta.dirname, '../../..'), copy, advanced, 20)
-      await play(phase0.source, copy, latest)
+      assert.equal(verifyFormat(dir,3),true)
+      const sealed = inventoryTree(dir)
+      const {openWriter:openArchived} = await phase0.load('src/data/upgrade/replay.mjs')
+      await assert.rejects(openArchived(dir),{code:'ERECOVERY'})
+      const released = copyHome(dir,dir+'-released')
+      assert.equal(verifyFormat(released),true)
+      await play(phase0.source,{...copy,dir:released},latest)
+      assert.deepEqual(inventoryTree(dir),sealed)
       await checkPhase0(copy, async ({lock, index, resume, rom, view}) => {
         const prior = readGeneration(lock, index.fallback.ref)
         assert.equal(prior.manifest.parent, home.prior.histories[0].current.id)
@@ -398,7 +406,7 @@ async function play(source, {dir, game, path}, prior, second) {
 }
 
 async function checkPhase0({dir, game, path}, check) {
-  const writer = await openWriter(dir)
+  const writer = await openCurrentWriter(dir)
   try {
     const lock = writer.claim({games:[game], existing:true}).sessions.get(gameKey(game))
     const index = ownedIndexesV2(lock).current
@@ -566,7 +574,7 @@ test('older games resume at Home and export from Settings without a retired core
   assert.equal(copy.entries[0].hidden,true)
   assert.equal(copy.entries[0].path,original)
   assert.equal(copy.target.key,gameKey(games[1]))
-  assert.equal(verifyManagedOwnership(dest,copy.entries[1]).verified,true)
+  assert.equal(verifyManagedOwnership(dest,copy.entries[1],{registry:releasedProfiles}).verified,true)
   assert.equal(copy.entries[1].path,join(dest,'roms',gameKey(games[1])+'.gbc'))
   assert.deepEqual(fs.readdirSync(join(dest,'games/gba')),[])
   assert.deepEqual(fs.readdirSync(join(dest,'roms/gba')),[])

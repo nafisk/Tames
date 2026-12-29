@@ -732,7 +732,7 @@ test('both aliases omit disabled diagnostics and recovery before touching a fres
   assert.equal(existsSync(destination),false)
   const result = await resolveLaunchV2(demo,{root,inspect:() => ({status:'ready'})})
   assert.equal(result.root,join(realpathSync(root),'demos','stripe-v2'))
-  assert.ok(verifyFormat(root))
+  assert.ok(verifyFormat(realpathSync(root),3))
 })
 
 test('direct ZIP selection never guesses and binds the game path to the managed destination', async t => {

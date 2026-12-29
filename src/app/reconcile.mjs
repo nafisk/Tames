@@ -3,7 +3,7 @@ import {v2Registry} from '../systems/registry.mjs'
 import {operationBuild} from './probe.mjs'
 import {trialService} from '../data/storage/trial.mjs'
 import {trialOwner} from '../runtime/trial.mjs'
-import {openWriter} from '../data/upgrade/replay.mjs'
+import {openCurrentWriter} from '../data/upgrade/replay.mjs'
 import {repairGuardedCatalogV2} from '../data/library/catalog.mjs'
 import {previewImports as inspectImports} from '../data/library/import.mjs'
 import {verifiedProgress} from '../data/preview.mjs'
@@ -11,7 +11,7 @@ import {staleSession} from '../data/storage/offline.mjs'
 
 // Only confirmed repair and deliberate menu edits enter the writer path.
 export async function withCatalogWriter(root, edit = repairGuardedCatalogV2, {registry} = {}) {
-  const lease = await openWriter(root,{registry})
+  const lease = await openCurrentWriter(root,{registry})
   try { return await edit(lease,{registry}) }
   finally { lease.close() }
 }
@@ -65,8 +65,8 @@ export async function reconcileLibrary(root, paths = []) {
   })
 }
 
-export function startReconciliation(runTrial) {
-  const trials = trialOwner(runTrial)
+export function startReconciliation(runPlayerTrial) {
+  const trials = trialOwner(runPlayerTrial)
   process.once('disconnect',trials.close)
   process.once('message', async ({root, paths}) => {
     try {

@@ -1,5 +1,4 @@
-import {trialService} from '../../../src/data/storage/trial.mjs'
-import {runTrial} from '../../../src/app/controller.mjs'
+import {runTrial, trialService} from '../../fixtures/legacy-runner.mjs'
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import fs from 'node:fs'

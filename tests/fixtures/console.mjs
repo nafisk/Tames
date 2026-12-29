@@ -5,7 +5,8 @@ import {readPrivate, syncDirectory, writeNew} from '../../src/data/files.mjs'
 import {adapterFor} from '../../src/systems/adapter.mjs'
 import {frameStream} from '../../src/runtime/frame.mjs'
 import {systemProfile} from '../../src/systems/profile.mjs'
-import {createRegistry, gbaDescriptor} from '../../src/systems/registry.mjs'
+import {createRegistry} from '../../src/systems/registry.mjs'
+import {gbaDescriptor} from './mgba.mjs'
 import {checksum} from '../../src/contracts/records.mjs'
 
 const cartridge = Buffer.from('tames test console 1')

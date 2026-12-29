@@ -9,7 +9,7 @@ import {gameKey, peekCatalogV2} from '../../src/data/library/catalog.mjs'
 import {ownedIndexesV2} from '../../src/data/storage/index.mjs'
 import {positionReader} from '../../src/data/storage/read.mjs'
 import {inspectRecoveryV2, readResumeV2} from '../../src/data/storage/recovery.mjs'
-import {openWriter} from '../../src/data/upgrade/replay.mjs'
+import {openCurrentWriter} from '../../src/data/upgrade/replay.mjs'
 import {checkpointService, slotCommandsV2} from '../../src/runtime/checkpoints.mjs'
 import {resetTrial, restoreTrial, trialOwner} from '../../src/runtime/trial.mjs'
 import {readGba} from '../../src/systems/identity.mjs'
@@ -98,7 +98,7 @@ async function play(root, path, game, rom) {
 
 async function reopen(root, path, game, expected) {
   const {rom} = readGba(path)
-  const writer = await openWriter(root)
+  const writer = await openCurrentWriter(root)
   try {
     const catalog = peekCatalogV2(root)
     assert.equal(catalog.target.key,gameKey(game))
@@ -136,7 +136,7 @@ export async function withPhase0(use) {
   const index = await reopen(dir,path,game,expected)
 
   // Format guards bind directory and lock inodes. Give the copy its own.
-  const writer = await openWriter(copy)
+  const writer = await openCurrentWriter(copy)
   writer.close()
   for (const name of ['library.json','library.backup.json',join('games',gameKey(game))])
     cpSync(join(dir,name),join(copy,name),{recursive:true})

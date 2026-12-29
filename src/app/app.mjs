@@ -66,7 +66,7 @@ if (import.meta.main) {
     startRecovery()
   } else if (process.send && !args.length && role==='reconcile') {
     const {startReconciliation}=await import('./reconcile.mjs')
-    const {runTrial}=await import('./controller.mjs')
-    startReconciliation(runTrial)
+    const {runPlayerTrial}=await import('./controller.mjs')
+    startReconciliation(runPlayerTrial)
   } else throw Error('Private player channel required.')
 }

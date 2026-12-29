@@ -15,11 +15,21 @@ import {checkExclusion, lockGuard, lockSettings} from '../../src/data/lock.mjs'
 import {decodePreferenceRecord} from '../../src/data/preferences.mjs'
 import {editSettingsV2, openSettings, resolveSettings, resolveSettingsV2} from '../../src/data/settings.mjs'
 import {openSettingsV2} from '../../src/data/settings-writer.mjs'
-import {openWriter, verifyFormat} from '../../src/data/upgrade/replay.mjs'
-import {registry} from '../../src/systems/registry.mjs'
+import {openCurrentWriter, openWriter, verifyFormat} from '../../src/data/upgrade/replay.mjs'
+import {gb, gbc} from '../../src/systems/gb-profile.mjs'
+import {gbBuild} from '../../src/systems/mgba/compat.mjs'
+import {createRegistry, registry} from '../../src/systems/registry.mjs'
 import {testRegistry} from '../fixtures/console.mjs'
 import {game} from '../fixtures/records.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
+
+// Exercise the released control layouts without enabling their native cores.
+const handhelds = createRegistry([registry.resolve('gba'),
+  ...[gb,gbc].map(profile => ({profile,factory:'mgba-gb',bridge:null,builds:[gbBuild]}))])
+
+function handheldSettings(options) {
+  return openSettingsV2({...options, registry:handhelds, prepare:openCurrentWriter})
+}
 
 function settingsHome(t) {
   const {dir, snapshot} = storageFixture(t)
@@ -517,7 +527,8 @@ test('Appearance previews without writing, applies for every system and resets o
   await settings.close()
   assertPair(root,'config',{volume:47,theme:'sakura'})
 
-  const reopened = await candidateSettings({root,pane:measured,system:'gbc'})
+  const reopened = await candidateSettings({root,pane:measured,system:'gbc',
+    registry:handhelds,create:handheldSettings})
   t.after(() => reopened.close())
   assert.equal(reopened.report.source.theme,'user')
   assert.equal(reopened.model.theme,'sakura')
@@ -555,7 +566,8 @@ test('Pause applies Appearance to the user while retaining the game scope and fr
 test('Reduced motion persists across consoles and resets from Pause without changing game settings', async t => {
   const {root} = settingsHome(t)
   openSettings({root}).edit('user','volume',47)
-  const page = await candidateSettings({root,pane:measured,system:'gbc'})
+  const page = await candidateSettings({root,pane:measured,system:'gbc',
+    registry:handhelds,create:handheldSettings})
   t.after(() => page.close())
   const row = page.model.items.find(item => item.id === 'reducedMotion')
   assert.equal(row.label,'Reduced motion')
@@ -567,7 +579,7 @@ test('Reduced motion persists across consoles and resets from Pause without chan
   await page.close()
   assertPair(root,'config',{volume:47,reducedMotion:true})
 
-  const lease = await openWriter(root)
+  const lease = await openCurrentWriter(root)
   t.after(() => lease.close())
   const lock = lease.claim({games:[game]}).sessions.get(gameKey(game))
   const owner = openSettingsV2({root,lease,lock})
@@ -698,7 +710,9 @@ test('A confirmed Settings edit keeps Esc available unless its visible result ch
 })
 
 test('Settings watches external edits, recovers after graphics denial and offers safe defaults on damage', async t => {
-  const {root} = await prepared(t)
+  const {root} = settingsHome(t)
+  const lease = await openCurrentWriter(root)
+  lease.close()
   const changed = Promise.withResolvers()
   let latest
   const page = await candidateSettings({root, pane:denied, redraw(previous,next) {
@@ -819,7 +833,7 @@ function checkPad(list, first, second) {
 
 for (const system of ['gba','gb','gbc']) test(system+' Home and Pause edit, reset and test the selected map', async t => {
   const {root} = settingsHome(t)
-  const home = menuSettings({root,system})
+  const home = system === 'gba' ? menuSettings({root,system}) : handheldSettings({root,system})
   try {
     const page = await settingsMenu({root,preferences:home})
     const shoulders = system === 'gba'
@@ -848,11 +862,11 @@ for (const system of ['gba','gb','gbc']) test(system+' Home and Pause edit, rese
   const user = {systems:{[system]:{bindings:{a:'m',mute:'z'}}}}
   assertPair(root,'config',user)
 
-  const lease = await openWriter(root)
+  const lease = await openCurrentWriter(root)
   try {
     const identity = {...game,system}
     const lock = lease.claim({games:[identity]}).sessions.get(system+'/'+game.digest)
-    const owner = openSettingsV2({root,lease,lock})
+    const owner = openSettingsV2({root,lease,lock,registry:handhelds})
     try {
       const page = await settingsMenu({play:{preferences:owner.command}})
       let list = select(page,'controls')
@@ -864,7 +878,7 @@ for (const system of ['gba','gb','gbc']) test(system+' Home and Pause edit, rese
       list = await select(prompt(),'swap')
       checkPad(list,'z','m')
       const request = {kind:'config',operation:'show'}
-      const options = {root,systems:[system]}
+      const options = {root,systems:[system],registry:handhelds}
       const homeMap = inspectCandidateConfig(request, options)
       const gameMap = inspectCandidateConfig(request, {...options,game:identity})
       assert.match(homeMap.out, new RegExp('bindings[.]a\\s+m \\(user[.]systems[.]'+system+'\\)'))
@@ -905,11 +919,11 @@ test('GBA shoulder swap survives a GB shortcut on the same key in either reopen 
   const swapped = await select(key(select(changed,'l'),'m'),'swap')
   assert.equal(swapped.model.items.find(row => row.id === 'l').action,'M')
   await owner.close()
-  const gb = openSettingsV2({root,prepare:openWriter,system:'gb'})
+  const gb = openSettingsV2({root,prepare:openWriter,system:'gb',registry:handhelds})
   try { await key(select(await controls(gb),'mute'),'a') }
   finally { await gb.close() }
   for (const system of ['gba','gbc','gb','gba','gb','gbc','gba']) {
-    const current = openSettingsV2({root,system,prepare:openWriter})
+    const current = openSettingsV2({root,system,prepare:openWriter,registry:handhelds})
     try {
       const {volume,bindings} = current.review().actual
       assert.equal(volume,43)

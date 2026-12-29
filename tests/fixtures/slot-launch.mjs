@@ -12,7 +12,7 @@ if (isMainThread) {
     workerData => new Worker(new URL(import.meta.url),{workerData}),candidateTrial)
 } else {
   const {runStorageWorkerV2} = await import('../../src/data/storage/worker.mjs')
-  const {openWriter} = await import('../../src/data/upgrade/replay.mjs')
+  const {openCurrentWriter:openWriter} = await import('../../src/data/upgrade/replay.mjs')
   const {prepareLaunchV2,reconcileGame} = await import('../../src/data/launch.mjs')
   const {readArchive} = await import('../../src/data/library/selection.mjs')
   const {slotServiceV2} = await import('../../src/data/storage/slot-service.mjs')

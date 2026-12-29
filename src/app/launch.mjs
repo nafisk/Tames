@@ -4,7 +4,7 @@ import {isDeepStrictEqual} from 'node:util'
 import {previewReaderV2} from '../data/preview.mjs'
 import {freshRoot, home} from '../data/root.mjs'
 import {switchPosition} from '../data/launch.mjs'
-import {openWriter} from '../data/upgrade/replay.mjs'
+import {openCurrentWriter} from '../data/upgrade/replay.mjs'
 import {descriptorForExtension, resolveSystem, v2Registry} from '../systems/registry.mjs'
 import {testRom} from '../diagnostics/test-rom.mjs'
 import {gameKey, peekCatalog, peekCatalogV2, previewCatalogV2, readCatalog, retiredContent} from '../data/library/catalog.mjs'
@@ -244,7 +244,7 @@ export async function resolveLaunchV2(request, {
     const {identity} = systems.prepareBoundary({system,rom,digest:file?.identity.digest,build})
     // Protect a new parent before the nested demo store makes it nonempty.
     if (demo && switching && !existsSync(join(root,'demos','stripe-v2'))) return recovery({code:'EHOME'})
-    if (demo && !switching && freshRoot(root)) (await openWriter(root,{registry:systems})).close()
+    if (demo && !switching && freshRoot(root)) (await openCurrentWriter(root,{registry:systems})).close()
     const target = checkSwitch({screen:'ready', entry, system, identity, rom, resumePaused:!!request.paused,
       root:demo ? privateDirectory(root, 'demos', 'stripe-v2') : root,
       route:{direct:direct || !!flat, demo, resume,

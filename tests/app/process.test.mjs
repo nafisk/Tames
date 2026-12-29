@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import {fork, spawnSync} from 'node:child_process'
 import {once} from 'node:events'
 import {setTimeout as delay} from 'node:timers/promises'
+import {prepareBoundary as legacyBoundary} from '../fixtures/mgba.mjs'
 import {openRunner} from '../fixtures/legacy-runner.mjs'
 import {matchesReply, openView, claimKeyboard} from '../../src/app/controller.mjs'
 import {closeSync, openSync, readFileSync} from 'node:fs'
@@ -102,7 +103,7 @@ test('a duplicate operation and stale session or branch never mutate game state'
   child.on('message', msg => replies.push(msg))
   const result = once(child, 'message')
   const rom = keypadRom(), system = 'gba'
-  const {identity} = prepareBoundary({system, rom})
+  const {identity} = legacyBoundary({system, rom})
   send(1, 'open', {origin: 0, purpose: 'play', rom:new Uint8Array(rom), root: dir, scripted: true, system, identity})
   const [ready] = await result
   assert.equal(ready.type, 'ready')
@@ -287,7 +288,7 @@ test('only a test host can select its runner, never CLI or settings', async () =
 test('a runner refuses changed ROM and build identities and injected paths before any save', async t => {
   const {dir, snapshot, env} = storageFixture(t)
   const rom = keypadRom(), system = 'gba'
-  const {identity} = prepareBoundary({rom, system})
+  const {identity} = legacyBoundary({rom, system})
   const options = {rom, system, identity, root:dir, scripted:true}
   const fake = simulated.probe('fixture.sim').rom
   const forged = testRegistry.prepareBoundary({system:simulated.id,rom:fake})
@@ -395,9 +396,10 @@ test('recovery refuses an unknown game or a changed identity before performing a
     {serialization:'advanced',stdio:['ignore','ignore','ignore','ipc']})
   const exit = once(child,'exit')
   const timer = setTimeout(()=>child.kill('SIGKILL'),5000).unref()
+  let sequence = 0
   async function send(op,id) {
     const next = once(child,'message')
-    child.send({op,data:{root:dir,inspectOnly:true},identity:id})
+    child.send({op,session:'recovery',branch:'initial',sequence:++sequence,data:{root:dir,inspectOnly:true},identity:id})
     const [reply] = await Promise.race([next,exit.then(()=>{throw Error('No recovery reply.')})])
     return reply
   }

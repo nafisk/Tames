@@ -8,8 +8,8 @@ import {readGba, validateGba} from '../../systems/identity.mjs'
 import {gameKey, guardedCatalogV2, libraryEntry, readCatalog, updateCatalog} from '../library/catalog.mjs'
 import {libraryEntryV2} from '../library/catalog-records.mjs'
 import {offlineSource} from './convert.mjs'
-import {openWriter} from './replay.mjs'
-import {verifySealedHome} from './snapshot.mjs'
+import {formatMarker, openCurrentWriter} from './replay.mjs'
+import {offlineSeals} from './snapshot.mjs'
 import {lockGame, ownedGame} from '../lock.mjs'
 import {beginMigration, checkLegacyInputs, decodeLegacy, decodeLegacyPointer, guardedSource, legacyInputs,
   verifyBarrier} from './legacy.mjs'
@@ -86,8 +86,9 @@ export async function convertLegacy(lock, rom, registered, verify) {
       if (exists(join(lock.dir, 'v1'))) conflict()
       return null
     }
-    const build = resolveSystem(game.system).defaultBuild
-    const decoded = decodeLegacy(game, inputs.checkpoint, inputs.battery, build)
+    // This three-slot writer records the original flat-save fingerprint.
+    const decoded = decodeLegacy(game, inputs.checkpoint, inputs.battery)
+    const {build} = decoded.snapshot
     let index = initializeIndex(lock)
     if (index.revision && !index.migration) conflict()
     const rollback = preserve(lock, root, inputs, !!index.migration)
@@ -227,13 +228,12 @@ export async function migrateOffline(game, root, destination, path, verify, buil
   const copy = offlineSource(game,root,destination)
   let writer
   try {
-    writer = await openWriter(copy.target)
+    writer = await openCurrentWriter(copy.target)
     const {sessions,guards} = writer.claim({games:[game],locks:['migration','settings','catalog']})
     const lock = sessions.get(gameKey(game))
     function check() {
       lock.assertHeld()
-      const {snapshot} = JSON.parse(readPrivate(join(writer.dir,'format.json'),16384))
-      copy.verifyPrepared(verifySealedHome(writer.dir,snapshot))
+      copy.verifyPrepared(offlineSeals(writer.dir,formatMarker(writer.dir)))
       guards.catalog.assertHeld()
     }
     check()

@@ -3,6 +3,7 @@ import {test} from 'node:test'
 import {crc32, deflateRawSync, inflateRawSync} from 'node:zlib'
 import {clockRom, cartridgeRom, cartridges} from '../fixtures/cartridges.mjs'
 import {assembleRom} from '../fixtures/arm.mjs'
+import {launchWorker, runTrial} from '../fixtures/legacy-runner.mjs'
 import {mgba, openGame, restoreCheckpoint} from '../fixtures/mgba.mjs'
 import {randomUUID} from 'node:crypto'
 import {storageFixture} from '../fixtures/storage.mjs'
@@ -12,7 +13,7 @@ import {checkpointService} from '../../src/runtime/checkpoints.mjs'
 import {sealSnapshot} from '../../src/systems/mgba/compat.mjs'
 import {captureMoment} from '../../src/runtime/snapshot.mjs'
 import {boundaryIdentity, checksum} from '../../src/contracts/records.mjs'
-import {openSeededTrial as seedTrial} from '../../src/runtime/trial.mjs'
+import {openSeededTrial as seedTrial, trialOwner} from '../../src/runtime/trial.mjs'
 import {gba} from '../../src/systems/profile.mjs'
 import {candidateBuild, expectedBuild} from '../../src/systems/mgba/compat.mjs'
 import {openCandidateGba} from '../../src/systems/mgba/candidate.mjs'
@@ -184,8 +185,8 @@ test('4× and sleep advance only civil RTC time through worker Load, detach and 
   const initial=player.capture()
   initial.payloads.clock.writeBigInt64LE(BigInt(offset),4)
   player.restore(sealSnapshot(initial))
-  const opts={game:initial.game,root}
-  worker=await checkpointService(player,{...opts,session:randomUUID()})
+  const opts=()=>({game:initial.game,root,launch:launchWorker,trials:trialOwner(runTrial),session:randomUUID()})
+  worker=await checkpointService(player,opts())
   buttons('a')
   await play(650)
   check()
@@ -221,7 +222,7 @@ test('4× and sleep advance only civil RTC time through worker Load, detach and 
 
   now-=3609000
   player=open()
-  worker=await checkpointService(player,{...opts,session:randomUUID()})
+  worker=await checkpointService(player,opts())
   const restored=worker.takeResume()
   assert.deepEqual(restored.snapshot.hashes,small.hashes)
   bind(restored)

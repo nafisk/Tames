@@ -20,7 +20,7 @@ import {prepareGenerationV2} from '../../src/data/storage/generation.mjs'
 import {initializeIndexV2, publishIndexV2} from '../../src/data/storage/index.mjs'
 import {positionReader} from '../../src/data/storage/read.mjs'
 import {inventoryTree} from '../../src/data/upgrade/inventory.mjs'
-import {openWriter} from '../../src/data/upgrade/replay.mjs'
+import {openCurrentWriter} from '../../src/data/upgrade/replay.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
 import {candidateBuild} from '../../src/systems/mgba/compat.mjs'
 import {gb} from '../../src/systems/gb-profile.mjs'
@@ -229,7 +229,7 @@ test('invalid games and arbitrary read errors cannot inject paths or terminal te
 async function prepared(t) {
   const f = fixture(t)
   fs.chmodSync(f.dir, 0o700)
-  const lease = await openWriter(f.dir)
+  const lease = await openCurrentWriter(f.dir)
   t.after(() => lease.close())
   return {...f, lease}
 }
@@ -509,11 +509,11 @@ const interruptImport = String.raw`
   import {peekCatalogV2} from './src/data/library/catalog.mjs'
   import {previewImports} from './src/app/reconcile.mjs'
   import {inspectSelection} from './src/data/library/selection.mjs'
-  import {openWriter} from './src/data/upgrade/replay.mjs'
+  import {openCurrentWriter} from './src/data/upgrade/replay.mjs'
 
   const [side, root, source, copy, journal] = process.argv.slice(1)
   const token = await inspectSelection(source)
-  const lease = await openWriter(root)
+  const lease = await openCurrentWriter(root)
   const get = process.getBuiltinModule
   let renamed = false, synced = false, committed, removed = false
   process.getBuiltinModule = name => {

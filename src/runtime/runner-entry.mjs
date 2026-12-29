@@ -1,9 +1,13 @@
 import {Worker} from 'node:worker_threads'
-import {registry,v2Registry} from '../systems/registry.mjs'
+import {registry} from '../systems/registry.mjs'
 
 if (import.meta.main) {
   if (!process.send || !process.env.TAMES_CORE_STAMP) throw Error('Private game channel required.')
-  await startRunner(v2Registry)
+  const {runChild} = await import('./child.mjs')
+  const {loadCandidateAdapter} = await import('../systems/mgba/load.mjs')
+  const {loadCandidateAudio} = await import('../systems/audio.mjs')
+  runChild(registry, system => checkedAdapter(registry,system,loadCandidateAdapter), loadCandidateAudio, undefined,
+    workerData => new Worker(new URL('../data/player-worker.mjs',import.meta.url),{workerData}))
 }
 
 function checkedAdapter(systems, system, load) {
@@ -21,20 +25,9 @@ function checkedAdapter(systems, system, load) {
   }}
 }
 
-export async function startRunner(systems = registry, select, stats) {
-  const {runChild} = await import('./child.mjs')
-  const {loadAdapter, loadSound, loadCandidateAdapter} = await import('../systems/mgba/load.mjs')
-  if (systems === v2Registry) {
-    const {loadCandidateAudio} = await import('../systems/audio.mjs')
-    return runChild(systems, system => checkedAdapter(systems,system,loadCandidateAdapter), loadCandidateAudio, stats,
-      workerData => new Worker(new URL('../data/player-worker.mjs',import.meta.url),{workerData}))
-  }
-  runChild(systems, system => select?.(system) ?? loadAdapter(system), loadSound, stats)
-}
-
 // The preparation benchmark only needs the emulator. Audio checks use
 // the full runner and its independent output stream.
-export async function openDiagnosticGame(rom, systems = v2Registry) {
+export async function openDiagnosticGame(rom, systems = registry) {
   const {identity:boundary} = systems.prepareBoundary({system:'gba',rom})
   const {loadCandidateAdapter} = await import('../systems/mgba/load.mjs')
   const adapter = checkedAdapter(systems,boundary.system,loadCandidateAdapter)

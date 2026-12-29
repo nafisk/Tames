@@ -3,7 +3,7 @@ import {realpathSync} from 'node:fs'
 import {dirname, join} from 'node:path'
 import {inspectCandidateBuild, operationBuild} from './probe.mjs'
 import {randomUUID} from 'node:crypto'
-import {controllerTrials, runTrial} from './controller.mjs'
+import {controllerTrials, runPlayerTrial} from './controller.mjs'
 import {trialChannel} from '../runtime/trial.mjs'
 import {trialService} from '../data/storage/trial.mjs'
 import {saveProfile} from '../systems/mgba/compat.mjs'
@@ -18,7 +18,7 @@ import {pastedPath} from '../data/library/import.mjs'
 import {preparedRoot} from '../data/root.mjs'
 import {sessionParts} from '../data/session.mjs'
 import {writerLease} from '../data/upgrade/lease.mjs'
-import {verifyFormat} from '../data/upgrade/replay.mjs'
+import {verifyCurrentFormat} from '../data/upgrade/replay.mjs'
 import {lockGame} from '../data/lock.mjs'
 import {beginMigration,verifyBarrier,checkLegacyInputs,legacyInputs} from '../data/upgrade/legacy.mjs'
 import {classifyIndexes} from '../data/storage/index.mjs'
@@ -44,8 +44,8 @@ async function existingSave(root, entry, systems) {
   const {profile,defaultBuild} = systems.descriptors.find(entry => entry.system === game.system)
   const parts = sessionParts(game)
   const dir = realpathSync(root)
-  if (!preparedRoot(dir, verifyFormat)) throw Error('Storage preparation required.')
-  const lease = await writerLease(dir, {verify:verifyFormat})
+  if (!preparedRoot(dir, verifyCurrentFormat)) throw Error('Storage preparation required.')
+  const lease = await writerLease(dir, {verify:verifyCurrentFormat})
   const close = () => lease.close({abandon:true})
   try {
     checkPrivateDirectory(join(dir, ...parts))
@@ -200,7 +200,7 @@ export function recoveryOwner(root,entry,{inspectOnly=false}={}) {
   const child=fork(new URL('./app.mjs',import.meta.url),['recovery'],{execArgv:['--experimental-ffi'],
     stdio:['ignore','ignore','ignore','ipc'],serialization:'advanced'})
   const session=randomUUID(), branch=randomUUID()
-  const trials=controllerTrials(child,session,branch,identity,runTrial)
+  const trials=controllerTrials(child,session,branch,identity,runPlayerTrial)
   let pending,closed=false,sequence=0
   const exit=Promise.withResolvers()
   function lost() {

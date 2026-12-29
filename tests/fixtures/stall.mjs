@@ -42,7 +42,7 @@ async function run() {
   const {runApplicationV2}=await import('../../src/app/application.mjs')
   const {playerServices}=await import('../../src/app/app.mjs')
   const {fixturePosition}=await import('./records.mjs')
-  const {openWriter}=await import('../../src/data/upgrade/replay.mjs')
+  const {openCurrentWriter}=await import('../../src/data/upgrade/replay.mjs')
   const {reference,verifyPlayer}=await import('../../tools/checks/timing.mjs')
   const system=process.argv.slice(2).find(arg=>!arg.startsWith('--')) ?? 'gba'
   const {model,width,height}=reference(system)
@@ -84,7 +84,7 @@ async function run() {
       }})
   if (!result.saved || !runner.receipt) throw Error('Unconfirmed detach')
   if (!result.clean && !process.argv.includes('--no-reader')) throw Error('Unclean terminal shutdown')
-  const lease=await openWriter(root)
+  const lease=await openCurrentWriter(root)
   try {
     const [lock]=lease.claim({games:[runner.ready.game],existing:true}).sessions.values()
     const {manifest,payloads}=fixturePosition(lock)

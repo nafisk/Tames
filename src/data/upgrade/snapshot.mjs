@@ -29,12 +29,18 @@ function digest(entries) {
 
 // The live marker was checked against the locked home. For an archived
 // marker, trust its sealed bytes only. Its anchors still name the old inodes.
-function priorSeal(root, live, version, parent) {
+function sealedMarker(root, live, version, parent) {
   const bytes = readPrivate(join(parent?.dir ?? root,'format.json'),16384)
   const marker = (parent?.entries ?? live).find(item => item.name === 'format.json')
   if (checksum(bytes) !== marker?.hash) conflict()
   const {checksum:hash,...body} = JSON.parse(bytes)
-  if (body.version !== version || !body.snapshot || fingerprint(body) !== hash) conflict()
+  if (body.version !== version || fingerprint(body) !== hash) conflict()
+  return body
+}
+
+function priorSeal(root, live, version, parent) {
+  const body = sealedMarker(root,live,version,parent)
+  if (!body.snapshot) conflict()
   const prefix = version === 2 ? 'rollback/v1' : 'rollback/pre-m2-'+body.operation
   const entries = live.filter(item => item.name === prefix || item.name.startsWith(prefix+'/'))
     .map(item => ({...item,name:item.name.slice(prefix.length+1)}))
@@ -67,6 +73,18 @@ export function verifySealedHome(root, expected) {
   const folder = join(root,'rollback/v1')
   if (digest(inventoryTree(folder)) !== expected) conflict()
   return true
+}
+
+// The current lease verifies the live anchors. The older marker belongs
+// to the sealed image and still names the original inodes.
+export function offlineSeals(root, {version,operation,snapshot}) {
+  if (version !== 3 || !snapshot) conflict()
+  const name = 'pre-m2-'+operation
+  const folder = join(root,'rollback',name)
+  const entries = inventoryTree(folder)
+  if (digest(entries) !== snapshot) conflict()
+  const prior = sealedMarker(folder,entries,2)
+  return verifySealedHome(root,prior.snapshot) ? [name,'v1'] : [name]
 }
 
 export function verifyPreviousSeal(root) {

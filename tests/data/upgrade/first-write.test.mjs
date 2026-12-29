@@ -24,12 +24,12 @@ import {stageGeneration} from '../../../src/data/storage/generation.mjs'
 import {checkpointIndex, initializeIndex, publishIndex} from '../../../src/data/storage/index.mjs'
 import {pruneGenerationsV2} from '../../../src/data/storage/retention.mjs'
 import {emptyIndexV2, indexV2Codec} from '../../../src/data/storage/schema.mjs'
-import {openWriter, verifyFormat} from '../../../src/data/upgrade/replay.mjs'
+import {openCurrentWriter as openWriter, openWriter as priorWriter, verifyFormat} from '../../../src/data/upgrade/replay.mjs'
 import {testRom} from '../../../src/diagnostics/test-rom.mjs'
 import {checkpointService} from '../../../src/runtime/checkpoints.mjs'
 import {trialOwner} from '../../../src/runtime/trial.mjs'
 import {readGba} from '../../../src/systems/identity.mjs'
-import {openAdapter} from '../../../src/systems/mgba/load.mjs'
+import {openAdapter} from '../../fixtures/mgba.mjs'
 import {candidateBuild, expectedBuild} from '../../../src/systems/mgba/compat.mjs'
 import {registry} from '../../../src/systems/registry.mjs'
 import {candidateTrial} from '../../fixtures/candidate-trial.mjs'
@@ -114,7 +114,7 @@ for (const [name,act] of Object.entries(actions)) {
       assert.deepEqual(snapshot(root),before)
     } finally { barrier.close() }
     await act(f,false)
-    assert.equal(verifyFormat(root),true)
+    assert.equal(verifyFormat(root,3),true)
     const catalog = peekCatalogV2(root)
     assert.equal(catalog.entries.length,name === 'import' ? 2 : 1)
     assert.equal(catalog.entries[0].hidden,name === 'removal')
@@ -138,7 +138,7 @@ test('a settings-only installation protects both original files without inventin
   const files = ['config.json','config.last-good.json']
   const original = files.map(file => fs.readFileSync(join(root,file)))
   assert.equal((await audio(root)).temporaryOnly,false)
-  assert.equal(verifyFormat(root),true)
+  assert.equal(verifyFormat(root,3),true)
   assert.deepEqual(peekCatalogV2(root).entries,[])
   assert.equal(fs.existsSync(join(root,'rollback/v1')),false)
   for (const [i,name] of files.entries())
@@ -217,7 +217,7 @@ test('library Resume previews v1 without writes and launches the exact selected 
   assert.equal(result.screen,'game',result.message)
   assert.equal(first.frameNumber,saved.frameNumber)
   assert.deepEqual(Buffer.from(first.frame.pixels.buffer),saved.payloads.frame)
-  assert.equal(verifyFormat(root),true)
+  assert.equal(verifyFormat(root,3),true)
   assert.equal((await result.runner.close()).code,0)
 })
 
@@ -285,13 +285,22 @@ for (const settingsFirst of [false,true]) test('first direct play preserves flat
         assert.equal(pair.overrides.volume,70)
       }
       assert.throws(() => lockUpgrade(root,true),{code:'EBUSY'})
-      assert.equal(verifyFormat(root),true)
+      assert.equal(verifyFormat(root,3),true)
       for (const [name,bytes] of original) {
         assert.deepEqual(fs.readFileSync(join(root,name)),bytes)
         assert.deepEqual(fs.readFileSync(join(root,'games/gba',id,'v1',name)),bytes)
       }
     } finally { await service.close({abandon:true}) }
   }
+})
+
+test('an earlier writer prepares format 2 and cannot reopen after a current catalog edit', async t => {
+  const {root} = home(t)
+  ;(await priorWriter(root,{version:2})).close()
+  assert.equal(verifyFormat(root),true)
+  await actions.sort({root})
+  assert.equal(verifyFormat(root,3),true)
+  await assert.rejects(priorWriter(root,{version:2}),{code:'ERECOVERY'})
 })
 
 test('a late v1 store stays isolated from a live writer and cleanup', async t => {

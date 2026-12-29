@@ -230,7 +230,7 @@ test('raw and ZIP imports reconnect one save per system and recheck linked and m
   f.lease.close()
 
   const registry = createRegistry([
-    {profile:systemProfile({...gba,extensions:['.gba','.alt']}),factory:'gba',bridge:null,builds:[candidateBuild]},
+    {profile:systemProfile({...gba,save:gba.save,extensions:['.gba','.alt']}),factory:'gba',bridge:null,builds:[candidateBuild]},
     {profile:systemProfile({...simulated,extensions:['.sim','.alt']}),factory:simulated.id,bridge:null,
       builds:testRegistry.resolve(simulated.id).builds}
   ])
@@ -240,7 +240,8 @@ test('raw and ZIP imports reconnect one save per system and recheck linked and m
   fs.writeFileSync(zip,packed)
   const preview = async (source,system = game.system) => {
     const token = await inspectSelection(source,{registry,system})
-    return previewImports(root,[{token,label:token.name}],{registry})
+    const inspect = ({system}) => ({system,status:'ready',buildId:registry.resolve(system).defaultBuildId})
+    return previewImports(root,[{token,label:token.name}],{registry,inspect})
   }
   const edit = action => withCatalogWriter(root,action,{registry})
   const catalog = () => peekCatalogV2(root,{registry})

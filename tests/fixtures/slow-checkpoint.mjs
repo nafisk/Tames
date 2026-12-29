@@ -34,4 +34,4 @@ fs.fsyncSync = fd => {
   return sync(fd)
 }
 syncBuiltinESMExports()
-await import('../../src/data/worker-entry.mjs')
+await (await import('./legacy-runner.mjs')).startWorker()

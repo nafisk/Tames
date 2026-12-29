@@ -12,7 +12,7 @@ import {inspectSelection} from '../../src/data/library/selection.mjs'
 import {previewReaderV2,verifiedProgress} from '../../src/data/preview.mjs'
 import {prepareGenerationV2} from '../../src/data/storage/generation.mjs'
 import {readBackup} from '../../src/data/storage/portable.mjs'
-import {openWriter} from '../../src/data/upgrade/replay.mjs'
+import {openCurrentWriter} from '../../src/data/upgrade/replay.mjs'
 import {checkpointIndex} from '../../src/data/storage/index.mjs'
 import {positionReader} from '../../src/data/storage/read.mjs'
 import {recoveryFailure} from '../../src/data/storage/recovery.mjs'
@@ -570,7 +570,7 @@ test('recovery exports the active battery independently of the checkpoint, ROM a
   const io = storageFixture(t)
   const {defaultBuild:build,profile} = v2Registry.resolve('gba')
   const rom = testRom(), game = profile.identify(rom)
-  const writer = await openWriter(io.dir)
+  const writer = await openCurrentWriter(io.dir)
   const path = join(io.root,'Game.gba')
   writeFileSync(path,rom)
   const moment = savedMoment(build,7)

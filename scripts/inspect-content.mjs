@@ -16,14 +16,14 @@ import {sourcePath} from './verify-layout.mjs'
 const generators = new Map([
   ['tests/fixtures/handhelds.mjs', '4b996cef203c4a3bb720ad6c0b013fcefcfe967542410bf6b066df080f7b321b'],
   ['tests/fixtures/gb-clock.mjs', 'bd7bd6fef5751546c7de01731bae4c2498e0a1b0957e63f602bd4bf1d9fdca1b'],
-  ['tests/data/import-replay.test.mjs', '2ffe44c79daa68d749819a87cdd89a8b83e6862bed9940a0ef733ec7a85bbceb'],
+  ['tests/data/import-replay.test.mjs', '2934bb2c7add30d4a9c6b4cc90ae1218944693e141b8386f1d9388ca7c39eb9f'],
   ['src/diagnostics/test-rom.mjs', '54d2ec09761010e6636624c37e97ed182221f50b73b51a9023d3c8b5a7ec16eb'],
   ['tools/checks/audio-fixture.mjs', '1cd97903d93a44a63d36b2002e4b3d45689c328246fbfde2f2048537525107d0'],
   ['tests/fixtures/arm.mjs', '21280f0da4ecb7b6809e0dd78db7044db2f33543df364f3a46ee5d43940d0ac2'],
   ['tests/fixtures/cartridges.mjs', '54575f9a0f463834b576ddb24a2060316d158acd6ff481782812b221cdf0b07c'],
   ['tests/fixtures/keypad.mjs', '9daaa1e4b64b8754907c2cfccb0fc29a5182556541680073ecb0142d9b60084e'],
   ['tests/runtime/sound.test.mjs', '0db505b76f00951834e5c1f9a814792776bf2853323325f9735d80cc03136c7f'],
-  ['tests/systems/clock.test.mjs', '50d9b91e53d403b430b5a5887a7d710f71d4f0ea81accef32ab4438ccb745090'],
+  ['tests/systems/clock.test.mjs', 'cc9667cd2f41bc990d5c54f91b626b1fd5ca741b18d337f760c81b3b95647aa5'],
   ['tests/ui/controls.test.mjs', '590753a49e00c599dc487d8a1e5c3349a3eb110ecd2a330f8a6aee6559ef89f3']
 ])
 
