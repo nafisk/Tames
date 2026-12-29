@@ -1,11 +1,9 @@
 import {candidateBuild} from '../../src/systems/mgba/compat.mjs'
-import {v2Registry} from '../../src/systems/registry.mjs'
 import {nodeURL, archiveHash} from './bundle.mjs'
 
 export function formula({version, file, digest}) {
-  const games = v2Registry.has('gb') ? 'Game Boy, Game Boy Color and Game Boy Advance' : 'Game Boy Advance'
   return `class Tames < Formula
-  desc "Play ${games} games in a terminal"
+  desc "Play Game Boy Advance games in a terminal"
   homepage "https://github.com/nafisk/Tames"
   url "https://github.com/nafisk/Tames/releases/download/v${version}/${file}"
   sha256 "${digest}"
@@ -34,7 +32,6 @@ export function formula({version, file, digest}) {
     (buildpath/"build-home/Developer").mkpath
     (buildpath/"build-home/Developer/termgba-mgba").make_symlink resource("mgba").cached_download
     system "npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"
-    # Build with the same Apple tools as the verified Game Boy archive.
     ENV["PATH"] = "#{buildpath}/tools/bin:#{formula_opt_bin("cmake")}:/usr/bin:/bin:/usr/sbin:/sbin"
     system "/usr/bin/env", "-i", "HOME=#{buildpath}/build-home", "PATH=#{ENV["PATH"]}", "sh", "build-core.sh"
     system "node", "scripts/distribution/bundle.mjs", libexec

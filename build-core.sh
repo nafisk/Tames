@@ -88,9 +88,6 @@ if [ "$host" = Linux ]; then
   cc -std=c11 -O2 -Wall -Wextra -Werror -shared -fPIC native/linux/storage.c -o "$stage/storage.so"
 fi
 node scripts/build.mjs "$src" "$stage" "$PWD/.native"
-if [ "$host" = Darwin ]; then
-  node --experimental-ffi --input-type=module -e 'import {inspectGbStage} from "./src/app/probe.mjs"; console.log(JSON.stringify(await inspectGbStage(process.argv[1])))' "${stage##*/}"
-fi
 node --experimental-ffi --input-type=module -e 'import {inspectStage} from "./src/app/probe.mjs"; console.log(JSON.stringify(await inspectStage(process.argv[1])))' "${stage##*/}"
 # Keep both names local to this release. Refuse to replace unrelated launchers.
 test -x terminal.mjs && test ! -L .native/bin || exit 1
@@ -112,7 +109,7 @@ if [ "$host" = Linux ]; then
   set -- storage.so
 else
   cp -cRpP .native "$release/next"
-  set -- gb-bridge.dylib gamepad
+  set -- gamepad
 fi
 if [ ! -d "$release/next/bin" ]; then
   mkdir "$release/next/bin"

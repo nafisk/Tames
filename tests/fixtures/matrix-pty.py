@@ -147,11 +147,11 @@ def controls(home, system='gba'):
     env,path,folder = game(home,system)
     config = home/'data'/'config.json'
     # A config in an unmarked directory is an upgrade input. Let the installed
-    # player initialize the v2 root before introducing a conflicting key.
+    # player initialize the v3 root before introducing a conflicting key.
     with Player(env, ['--menu']) as p:
         p.expect('Select console')
         p.quit_home()
-    assert json.loads((config.parent/'format.json').read_bytes())['version'] == 2
+    assert json.loads((config.parent/'format.json').read_bytes())['version'] == 3
     # Use real launcher startup here. The offline sink imports FFI itself
     # before the controller starts, so disable menu sound via settings.
     config.write_bytes(b'{"version":2,"overrides":{"menuAudio":false}}')
@@ -391,7 +391,7 @@ def candidate_focus(home, terminal, mode, graphics, system='gba'):
 
 def main():
     args = sys.argv[1:]
-    system = args.pop() if args and args[-1] in ('gba','gb','gbc') else 'gba'
+    system = args.pop() if args and args[-1] == 'gba' else 'gba'
     if args==['--candidate-focus']:
         for terminal,mode,graphics in [(Echo,'auto',True),(Matrix,'blocks',True),(Echo,'auto',False)]:
             with tempfile.TemporaryDirectory() as tmp:
@@ -406,7 +406,7 @@ def main():
             print(play(Path(tmp),size,Relay,system=system))
         return
     if args:
-        raise SystemExit('Usage: python3 tests/fixtures/matrix-pty.py [--live | --candidate-focus] [gba|gb|gbc]')
+        raise SystemExit('Usage: python3 tests/fixtures/matrix-pty.py [--live | --candidate-focus] [gba]')
     for check in (controls,interruptions,blurred,tiny_start,reattach):
         with tempfile.TemporaryDirectory() as tmp:
             check(Path(tmp),system)

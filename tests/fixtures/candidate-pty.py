@@ -181,6 +181,35 @@ def check(tmp):
     print("Both commands · active diagnostics, Pause, slot, mute, demo isolation, exact resume")
     check_missing(tmp,env,path,root)
 
+def screen(p, *labels, key=None):
+    lines = p.step(key,*labels) if key else p.expect(*labels)
+    visible = ''.join(''.join(lines).split()).lower()
+    for label in ('Checksetup','Reloadsettings','Devicepicker','MacAudio','Focus tracking','Kitty','Sixel'):
+        assert label.lower().replace(' ','') not in visible, (labels,label)
+
+def selector(p):
+    screen(p,'▸ Select console')
+    p.step('down','▸ Settings')
+    screen(p,'Menu audio','Controls',key='enter')
+    screen(p,'▸ Select console',key='esc')
+    screen(p,'Game Boy Advance','Ready · 0 games','1 / 1','━',key='enter')
+    p.resize(40,18)
+    # OpenTUI can repaint the previous list before the resize probe.
+    # Only the menu painted after that probe owns navigation keys.
+    p.wait(b'\x1b[?1004$p')
+    p.expect('1 / 1','▸ Game Boy Advance',gone='Coming soon')
+    p.key('end')
+    p.resize(64,20)
+    p.wait(b'\x1b[?1004$p')
+    screen(p,'1 / 1','▸ Game Boy Advance','Ready · 0 games')
+    p.send(b'\x1b[57356;1:1u\x1b[57356;1:3u')  # Kitty Home press and release.
+    screen(p,'▸ Game Boy Advance','1 / 1')
+    screen(p,'▸ + Add game','Choose a .gba file.',key='enter')
+    screen(p,'Select console','▸ Game Boy Advance','Ready · 0 games','1 / 1',key='esc')
+    screen(p,'Settings','▸ Select console',key='esc')
+    p.key('q')
+    p.exit()
+
 def menus(tmp):
     home = Path(tmp)
     env = environment(tmp)
@@ -191,34 +220,8 @@ def menus(tmp):
          writeFileSync(process.argv[1],testRom())""",env,path)
     def launch(name,*args):
         return Player(env,args,name=name,size=(120,36))
-    def screen(p, *labels, key=None):
-        lines = p.step(key,*labels) if key else p.expect(*labels)
-        visible = ''.join(''.join(lines).split()).lower()
-        for label in ('Checksetup','Reloadsettings','Devicepicker','MacAudio','Focus tracking','Kitty','Sixel'):
-            assert label.lower().replace(' ','') not in visible, (labels,label)
     with launch('tames') as p:
-        screen(p,'▸ Select console')
-        p.step('down','▸ Settings')
-        screen(p,'Menu audio','Controls',key='enter')
-        screen(p,'▸ Select console',key='esc')
-        screen(p,'Game Boy Advance','1 / 17','━',key='enter')
-        p.resize(40,18)  # Force the disabled notice onto two lines.
-        # OpenTUI can repaint the previous list before the resize probe.
-        # Only the menu painted after that probe owns navigation keys.
-        p.wait(b'\x1b[?1004$p')
-        p.expect('1 / 17','▸ Game Boy Advance')
-        p.step('end','▸ Wii','17 / 17')
-        p.step('enter','Wii is coming soon. Choose another console.')
-        p.resize(64,20)
-        p.wait(b'\x1b[?1004$p')
-        screen(p,'17 / 17','▸ Wii')
-        p.send(b'\x1b[57356;1:1u\x1b[57356;1:3u')  # Kitty Home press and release.
-        screen(p,'▸ Game Boy Advance','1 / 17')
-        screen(p,'▸ + Add game',key='enter')
-        screen(p,'Select console','▸ Game Boy Advance',key='esc')
-        screen(p,'Settings','▸ Select console',key='esc')
-        p.key('q')
-        p.exit()
+        selector(p)
     assert not any((root/'games'/'gba').iterdir())
     with launch('termgba',path.name) as p:
         p.expect('Detach')

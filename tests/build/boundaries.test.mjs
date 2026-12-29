@@ -4,7 +4,6 @@ import fs from 'node:fs'
 import {join,resolve} from 'node:path'
 import {test} from 'node:test'
 import {checkProject,verifyBoundaries} from '../../scripts/verify-boundaries.mjs'
-import {expectedSystems} from '../../scripts/verify-release.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
 
 const root = resolve(import.meta.dirname,'../..')
@@ -154,14 +153,12 @@ test('trace native opens for passive commands, isolated doctor probe and offline
   for (const args of [['--help'],['list','--json'],['config','show'],['config','check']])
     assert.deepEqual(run('terminal.mjs',...args),[])
   const probes = run('terminal.mjs','doctor','--json')
-  const expectedBridges = expectedSystems.map(id => id === 'gba' ? 'bridge.dylib' : 'gb-bridge.dylib')
-  assert.deepEqual(probes.map(row=>row.library).sort(),['audio.dylib',...expectedBridges].sort())
+  assert.deepEqual(probes.map(row=>row.library).sort(),['audio.dylib','bridge.dylib'])
   const coreProbes = probes.filter(row=>row.script==='probe.mjs')
-  assert.equal(coreProbes.length,expectedSystems.length)
+  assert.equal(coreProbes.length,1)
   assert.ok(!probes.some(row => row.opened))
   for (const report of coreProbes) {
-    const symbol = report.library === 'bridge.dylib' ? 'gba_build' : 'gb_build'
-    assert.ok(report.symbols.includes(symbol) && !report.symbols.some(s=>s.startsWith('sound_')))
+    assert.ok(report.symbols.includes('gba_build') && !report.symbols.some(s=>s.startsWith('sound_')))
   }
   assert.ok(probes.find(row=>row.script==='audio.mjs').symbols.includes('sound_build'))
   assert.deepEqual(f.snapshot(),[])
@@ -202,8 +199,10 @@ test('trace native opens for passive commands, isolated doctor probe and offline
   assert.equal(bindings.length,2)
   assert.deepEqual(diagnostic.filter(o => o.opened),[{opened:bindings[1].file}])
   assert.ok(bindings.every(o => o.symbols.includes('gba_open') && o.symbols.includes('gba_seed_cartridge')))
+  for (const row of [...opened,...candidate,...diagnostic])
+    if (row.library) assert.ok(['bridge.dylib','audio.dylib'].includes(row.library))
   for (const row of [...coreProbes,...bridge,...core,...bindings]) {
-    assert.match(row.file,/\/tames-core-[a-f0-9]{32}\/(gb-)?bridge\.dylib$/)
+    assert.match(row.file,/\/tames-core-[a-f0-9]{32}\/bridge\.dylib$/)
     assert.equal(fs.existsSync(row.file),false)
   }
   const streams = candidate.filter(o => o.library === 'audio.dylib')

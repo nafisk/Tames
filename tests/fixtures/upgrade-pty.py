@@ -1,5 +1,5 @@
 """Move an archived v1 writer's position forward, then roll back on a copy."""
-from candidate import CONSOLES, Player, Terminal, ROOT, environment, expected_systems, generation, record, _digest, _record
+from candidate import Player, Terminal, ROOT, environment, expected_systems, generation, record, _digest, _record
 from pathlib import Path
 import json
 import os
@@ -34,7 +34,7 @@ def legacy_fixture(home,offline):
         old.append(marker)
     return setup,info,source,old
 
-def check(home,systems,offline,name,other):
+def check(home,offline,name,other):
     setup,info,source,old=legacy_fixture(home,offline)
     digest=info['id']
     data=home/'Recovery copy' if offline else source
@@ -80,7 +80,7 @@ def check(home,systems,offline,name,other):
         recover(name)
     else:
         restore(name)
-    assert json.loads((data/'format.json').read_bytes())['version']==2
+    assert json.loads((data/'format.json').read_bytes())['version']==3
     pin=index()['migration']['ref']
     initial=checkpoint(generation(folder,pin))
     assert initial[0]==info['frames'] and initial[2]==info['frame']
@@ -110,8 +110,7 @@ def check(home,systems,offline,name,other):
         p.expect('▸ Original fixture Resume', 'Enter Resume')
         p.step('right', 'Automatic Resume', 'Start fresh Review')
         p.step('left', 'Enter Resume', gone='Start fresh Review')
-        p.step('esc', '▸ Game Boy Advance 1 game', 'NES Coming soon',
-               *(CONSOLES[system]+' 0 games' for system in systems if system!='gba'))
+        p.step('esc', '1 / 1', '▸ Game Boy Advance', 'Ready · 1 game')
         p.step('esc', '▸ Select console')
         p.quit_home()
     assert checkpoint(record(folder))==current
@@ -161,7 +160,7 @@ def empty_home(home):
         with Terminal(env,name=name,size=(120,36)) as p:
             p.wait('Select console')
             marker=json.loads((data/'format.json').read_bytes())
-            assert marker['version']==2 and marker['snapshot'] is None
+            assert marker['version']==3 and marker['snapshot'] is None
             assert not (data/'rollback'/'v1').exists() and not (data/'upgrade.json').exists()
             assert (data/'catalog.lock').read_bytes()==b'1'
             primary=(data/'library.json').read_bytes()
@@ -170,13 +169,13 @@ def empty_home(home):
             assert catalog['version']==2 and catalog['entries']==[] and catalog['target'] is None
             p.press('q')
             p.exit()
-    print('Installed · empty v2 Home initialized and reopened',flush=True)
+    print('Installed · empty v3 Home initialized and reopened',flush=True)
 
 if __name__=='__main__':
-    systems=expected_systems()
+    assert expected_systems()==['gba']
     with tempfile.TemporaryDirectory(prefix='tames upgrade ') as tmp:
         empty_home(Path(tmp).resolve())
     for offline in (False,True):
         for pair in (('tames','termgba'),('termgba','tames')):
             with tempfile.TemporaryDirectory(prefix='tames upgrade ') as tmp:
-                check(Path(tmp).resolve(),systems,offline,*pair)
+                check(Path(tmp).resolve(),offline,*pair)

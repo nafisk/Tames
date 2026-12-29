@@ -258,17 +258,11 @@ for (const [dir, build] of [['.native', candidateBuild], ['.native/legacy', expe
   })
 }
 
-test('GB bridge and archive must match their independent reviewed bytes', () => {
-  for (const file of ['.native/gb-bridge.dylib', '.native/core-' + fingerprintId(gbBuild) + '/mgba_libretro.a']) {
-    const bytes = source(file)
-    for (const scope of ['native', 'archive']) {
-      inspectFile(scope, file, bytes)
-      const changed = Buffer.from(bytes)
-      changed[changed.length - 1] ^= 1
-      assert.throws(() => inspectFile(scope, file, changed), /Unreviewed GB core/)
-      assert.throws(() => inspectFile(scope, file, Buffer.concat([bytes,game])), /Unreviewed GB core/)
-    }
-  }
+test('retired GB artifacts have no place in a native build or release archive', () => {
+  const cache = '.native/core-' + fingerprintId(gbBuild)
+  for (const file of ['.native/gb-bridge.dylib', cache + '/mgba_libretro.a', cache + '/receipt.json'])
+    for (const scope of ['native', 'archive'])
+      assert.throws(() => inspectFile(scope, file, prefix), /Retired GB/)
 })
 
 test('the writable home helper enters the source layout after step 229', () => {
@@ -308,14 +302,12 @@ test('only the native build accepts the two exact launcher links', t => {
   assert.throws(() => inspectTree(native, 'native'), /Incomplete/)
   fs.writeFileSync(join(native, 'audio.dylib'), source('.native/audio.dylib'))
   assert.throws(() => inspectTree(native, 'native'), /Incomplete/)
-  fs.writeFileSync(join(native, 'gb-bridge.dylib'), source('.native/gb-bridge.dylib'))
-  assert.throws(() => inspectTree(native, 'native'), /Incomplete/)
   fs.writeFileSync(join(native, 'gamepad'), source('.native/gamepad'))
-  assert.equal(inspectTree(root, 'archive'), 5)
+  assert.equal(inspectTree(root, 'archive'), 4)
   for (const name of ['tames', 'termgba']) {
     const link = join(bin, name)
     fs.symlinkSync('../../terminal.mjs', link)
-    assert.equal(inspectTree(native, 'native'), 4)
+    assert.equal(inspectTree(native, 'native'), 3)
     assert.throws(() => inspectTree(root, 'archive'), /Unexpected link/)
     fs.unlinkSync(link)
     fs.symlinkSync('../../other.mjs', link)

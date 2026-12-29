@@ -19,13 +19,10 @@ def picker(p, system):
     p.expect('Add to ' + CONSOLES[system], f'.{system} .zip', 'Places', '▸ Downloads')
 
 
-def add_folder(p, system, systems, north):
+def add_folder(p, system, north):
     console = CONSOLES[system]
-    p.choose('Select console', '▸ Game Boy Advance 0 games', '1 / 17')
-    disabled_names = [label for key, label in CONSOLES.items() if key not in systems]
-    for disabled in [*disabled_names, 'NES']:
-        p.choose(disabled + ' Coming soon', disabled + ' is coming soon. Choose another console.')
-    p.choose(console + ' 0 games', '▸ + Add game', f'Choose a .{system} file.')
+    p.choose('Select console', '1 / 1', '▸ ' + console, 'Ready · 0 games')
+    p.step('enter', '▸ + Add game', f'Choose a .{system} file.')
     p.focus('+ Add game')
     p.key('enter')
     picker(p, system)
@@ -44,7 +41,7 @@ def add_folder(p, system, systems, north):
     p.choose('A to Z', console + ' A to Z', '▸ North Play')
     p.focus('South')
     p.expect('▸ South Play', 'Enter Play')
-    p.step('esc', '▸ ' + console + ' 2 games')
+    p.step('esc', '1 / 1', '▸ ' + console, 'Ready · 2 games')
     p.step('esc', '▸ Select console')
     p.quit_home()
 
@@ -72,8 +69,8 @@ def save_slots(p):
 
 def readd(p, source, managed, system):
     console = CONSOLES[system]
-    p.choose('Select console', '▸ ' + console + ' 2 games')
-    p.choose(console + ' 2 games', '▸ South Resume', 'Enter Resume')
+    p.choose('Select console', '1 / 1', '▸ ' + console, 'Ready · 2 games')
+    p.step('enter', '▸ South Resume', 'Enter Resume')
     p.step('right', 'Automatic Resume', '← Close', 'Start fresh Review',
            *(f'Slot {i} · {name} Load' for i, name in enumerate(NAMES, 1)))
     p.step('left', 'R Remove', gone='Slot 4')
@@ -81,8 +78,8 @@ def readd(p, source, managed, system):
            'Your original file, saved progress and settings stay safe.')
     p.choose('Remove copy', 'Copy removed · Saves kept', '▸ North Play')
     assert not managed.exists() and source.exists()
-    p.step('esc', '▸ ' + console + ' 1 game')
-    p.choose(console + ' 1 game', '▸ North Play', 'Enter Play')
+    p.step('esc', '1 / 1', '▸ ' + console, 'Ready · 1 game')
+    p.step('enter', '▸ North Play', 'Enter Play')
     p.key('a')
     picker(p, system)
     p.paste('~/Incoming/' + source.name)
@@ -150,7 +147,7 @@ def restart_and_undo(p, folder, undo, slots):
     p.quit_home()
 
 
-def check(home, name, other, system, systems):
+def check(home, name, other, system):
     console = CONSOLES[system]
     data = home / 'data'
 
@@ -181,7 +178,7 @@ def check(home, name, other, system, systems):
         return Player(environment(home), args, name=name, size=(90, 36))
 
     with launch(name) as p:
-        add_folder(p, system, systems, other_file.name)
+        add_folder(p, system, other_file.name)
     if system != 'gba':
         # Import uses a stereo test cartridge. Mute the private game session
         # once the launcher has initialized its v2 folder.
@@ -223,8 +220,8 @@ def check(home, name, other, system, systems):
         north_saved = record(data / 'games' / north_key)
         assert north_saved['frameNumber'] > 0 and record(folder) == first
         assert catalog()['target'] is None
-        p.choose('Select console', '▸ ' + console + ' 2 games')
-        p.choose(console + ' 2 games', '▸ North Resume')
+        p.choose('Select console', '1 / 1', '▸ ' + console, 'Ready · 2 games')
+        p.step('enter', '▸ North Resume')
         p.step('down', '▸ South Resume', 'Enter Resume')
         p.step('right', 'Automatic Resume', 'Slot 1 · Dock Load')
         p.choose('Slot 1 · Dock Load', 'Load Slot 1?', 'Undo Load')
@@ -304,4 +301,4 @@ if __name__ == '__main__':
                 archive_budget(Path(tmp), system)
         for pair in (('tames', 'termgba'), ('termgba', 'tames')):
             with tempfile.TemporaryDirectory(prefix='tames import ') as tmp:
-                check(Path(tmp).resolve(), *pair, system, systems)
+                check(Path(tmp).resolve(), *pair, system)

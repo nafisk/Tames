@@ -6,7 +6,7 @@ import fs from 'node:fs'
 import {join} from 'node:path'
 import {inflateRawSync} from 'node:zlib'
 import {checksum, fingerprintId} from '../src/contracts/records.mjs'
-import {candidateBuild, expectedBuild, gbBuild, gbArchiveHash, gbBridgeHash} from '../src/systems/mgba/compat.mjs'
+import {candidateBuild, expectedBuild, gbBuild} from '../src/systems/mgba/compat.mjs'
 import {gamepadImage} from '../src/app/supervisor.mjs'
 import {checkGamepadInput} from './inputs.mjs'
 import {sourcePath} from './verify-layout.mjs'
@@ -59,12 +59,9 @@ export function verifyReplacement(revision, digest) {
     throw Error('Unreviewed mGBA BIOS replacement')
 }
 
-// The GB-only build contains no GBA BIOS replacement. Match both reviewed
-// outputs exactly, independently of the mutable local cache receipt.
-const gbImages = new Map([
-  ['.native/gb-bridge.dylib', gbBridgeHash],
-  ['.native/core-' + fingerprintId(gbBuild) + '/mgba_libretro.a', gbArchiveHash]
-])
+// Reject even a renamed copy of the retired image.
+const retiredBridge = '524cdb8b6acfdae08786676587fe3c6e9791343efa18c48fc39860c71908b48c'
+const retiredCache = '.native/core-' + fingerprintId(gbBuild) + '/'
 const cores = new Map()
 for (const [dir, build] of [['.native', candidateBuild], ['.native/legacy', expectedBuild]]) {
   cores.set(dir + '/bridge.dylib', build)
@@ -136,7 +133,6 @@ function checkArchive(bytes, build, rawOffset) {
     const object = bytes.subarray(start, end)
     checkImageSize(object)
     if (name === 'hle-bios.c.o') {
-      if (build === gbBuild) throw Error('Unexpected GB BIOS replacement')
       if (found) throw Error('Duplicate BIOS replacement')
       found = true
       if (rawOffset < 0) checkBitcode(object, build)
@@ -146,7 +142,7 @@ function checkArchive(bytes, build, rawOffset) {
     pos = end + (size % 2)
     if (pos > bytes.length) throw Error('Truncated native archive')
   }
-  if (build !== gbBuild && !found) throw Error('Missing reviewed BIOS replacement')
+  if (!found) throw Error('Missing reviewed BIOS replacement')
 }
 
 function checkImageSize(bytes) {
@@ -160,6 +156,7 @@ function checkBytes(bytes, core, archive = false) {
   checkImageSize(bytes)
   const digest = checksum(bytes)
   const text = bytes.toString('latin1')
+  if (digest === retiredBridge) throw Error('Retired GB native artifact')
   if (starterCode.has(digest) ||
       /#define\s+REG_DISPCNT\b|function\s+(?:buildStarters|starterForGame)\s*\(/.test(text))
     throw Error('Bundled starter code')
@@ -290,9 +287,9 @@ export function inspectFile(scope, file, bytes) {
   if (/\.(?:gba?|agb|gbc|sgb|gbx|rom|bin|bios|zip|7z|rar|tgz|tar|gz|bz2|xz)$/i.test(file))
     throw Error('Game, firmware or packed archive')
   const build = scope === 'source' ? undefined : cores.get(file)
-  const gb = scope !== 'source' && gbImages.get(file)
-  if (gb && checksum(bytes) !== gb) throw Error('Unreviewed GB core image')
-  const archive = (gb || build) && file.endsWith('.a')
+  if (file.endsWith('/gb-bridge.dylib') || file === 'gb-bridge.dylib' || file.startsWith(retiredCache))
+    throw Error('Retired GB native artifact')
+  const archive = build && file.endsWith('.a')
   const {rawOffset, digest, text} = checkBytes(bytes, build, archive)
   if (file.endsWith('.swift')) {
     if (scope === 'native' || file !== 'native/gamepad/main.swift') throw Error('Unexpected Swift source')
@@ -304,9 +301,9 @@ export function inspectFile(scope, file, bytes) {
   }
   checkEncoded(text)
   checkLinkedImage(bytes)
-  if (archive) checkArchive(bytes, gb ? gbBuild : build, rawOffset)
-  else if ((gb || build) && (bytes.readUInt32LE() !== 0xfeedfacf || bytes.readUInt32LE(4) !== 0x0100000c ||
-      bytes.readUInt32LE(12) !== 6 || !text.includes(JSON.stringify(gb ? gbBuild : build))))
+  if (archive) checkArchive(bytes, build, rawOffset)
+  else if (build && (bytes.readUInt32LE() !== 0xfeedfacf || bytes.readUInt32LE(4) !== 0x0100000c ||
+      bytes.readUInt32LE(12) !== 6 || !text.includes(JSON.stringify(build))))
     throw Error('Wrong native core identity')
   if (generators.has(file)) {
     if (generators.get(file) !== digest) throw Error('Changed ROM generator')
@@ -336,7 +333,7 @@ export function inspectSource(root) {
 }
 
 export function inspectTree(root, scope) {
-  let count = 0, bridge = false, audio = false, gb = false, gamepad = false
+  let count = 0, bridge = false, audio = false, gamepad = false
   function walk(path, file) {
     const stat = fs.lstatSync(path)
     if (stat.isDirectory()) {
@@ -349,12 +346,11 @@ export function inspectTree(root, scope) {
     inspectFile(scope, file, fs.readFileSync(path))
     if (file === '.native/bridge.dylib') bridge = true
     if (file === '.native/audio.dylib') audio = true
-    if (file === '.native/gb-bridge.dylib') gb = true
     if (file === '.native/gamepad') gamepad = true
     count++
   }
   walk(root, scope === 'native' ? '.native' : '')
-  if (!count || (scope === 'native' && (!bridge || !audio || !gb || !gamepad)))
+  if (!count || (scope === 'native' && (!bridge || !audio || !gamepad)))
     throw Error('Incomplete content inventory')
   return count
 }

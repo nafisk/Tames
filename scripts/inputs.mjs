@@ -4,8 +4,7 @@ import {lstatSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {abi3Inputs, abi4Inputs, bridgeFlags, bridgeFrameworks, candidateBuild, candidateFlags, candidateFrameworks,
-  coreSettings, expectedBuild, gbBuild, gbInputs, gbSettings, patchGbCore,
-  patchBattery, patchCandidateRestore, patchRestore} from '../src/systems/mgba/compat.mjs'
+  coreSettings, expectedBuild, patchBattery, patchCandidateRestore, patchRestore} from '../src/systems/mgba/compat.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 
@@ -17,11 +16,6 @@ export const abi3Files = Object.freeze({
 
 export const abi4Files = Object.freeze({
   'bridge-v4.c': 'native/mgba/bridge-v4.c',
-  'frame.h': 'native/mgba/frame.h'
-})
-
-export const gbFiles = Object.freeze({
-  'gb-bridge.c': 'native/mgba/gb-bridge.c',
   'frame.h': 'native/mgba/frame.h'
 })
 
@@ -125,31 +119,6 @@ export function verifyStagedCandidateInputs(stage) {
   checked(files, true)
 }
 
-function checkedGb(files) {
-  const actual = inputDigest({...files, 'core.options': JSON.stringify(gbSettings),
-    'libretro.patch': patchGbCore.toString()})
-  if (actual !== gbInputs) throw Error('Unexpected GB source or patch fingerprint')
-  return files
-}
-
-export function verifyGbInputs(source = root, paths = gbFiles) {
-  const files = {}
-  for (const id of Object.keys(gbFiles)) files[id] = readSource(join(source, paths[id]))
-  files['build-info.h'] = buildInfoHeader(gbBuild)
-  return checkedGb(files)
-}
-
-export function stageGbInputs(stage) {
-  for (const [id, bytes] of Object.entries(verifyGbInputs()))
-    writeFileSync(join(stage, id), bytes, {flag:'wx'})
-}
-
-export function verifyStagedGbInputs(stage) {
-  const files = {}
-  for (const id of [...Object.keys(gbFiles), 'build-info.h']) files[id] = readSource(join(stage, id))
-  checkedGb(files)
-}
-
 export function verifyInputs(root) {
   const read=path=>readFileSync(join(root,path),'utf8')
   const node=read('.node-version').trim()
@@ -176,10 +145,7 @@ if (import.meta.main) {
   } else if (process.argv.length === 2) {
     audioInputs()
     verifyCandidateInputs()
-    if (process.platform === 'darwin') {
-      verifyGbInputs()
-      gamepadInput()
-    }
+    if (process.platform === 'darwin') gamepadInput()
   } else throw Error('Unexpected inputs check argument.')
   verifyInputs(root)
   // Exercise the actual platform library before replacing a working bridge.

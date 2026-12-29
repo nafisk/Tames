@@ -18,7 +18,6 @@ const serial = [
   'tests/ui/handhelds.test.mjs',
   'tests/app/profile-routing.test.mjs',
   'tests/app/doctor.test.mjs',
-  'tests/build/gb-build.test.mjs',
   'tests/data/import-replay.test.mjs',
   'tests/data/import.test.mjs',
   'tests/data/library.test.mjs',
@@ -53,6 +52,7 @@ const serial = [
 const parallel = [
   'tests/runtime/handheld-audio.test.mjs',
   'tests/data/storage/profile-storage.test.mjs',
+  'tests/build/gb-build.test.mjs',
   'tests/systems/gb-clock.test.mjs',
   'tests/systems/gb-memory.test.mjs',
   'tests/systems/gb-adapter.test.mjs',

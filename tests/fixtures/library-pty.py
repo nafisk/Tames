@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import zipfile
-from candidate import CONSOLES, cartridge, command, environment, expected_systems, record, ROOT, Player
+from candidate import cartridge, command, environment, expected_systems, record, ROOT, Player
 
 SEED = """
 import {withCatalogWriter} from './src/app/reconcile.mjs'
@@ -43,24 +43,21 @@ fs.writeFileSync(join(batch,'Unsupported.gb'),'')
 fs.mkdirSync(join(batch,'Ignored folder'))
 """
 
-def check(home,name,systems):
+def check(home,name):
     env=environment(home)
     data=Path(env['TAMES_HOME'])
     with Player(env,name=name,size=(90,36)) as p:
-        p.choose('Select console','▸ Game Boy Advance 0 games')
-        for system in reversed(systems):
-            label=CONSOLES[system]+' 0 games'
-            p.choose(label,'▸ + Add game',f'Choose a .{system} file.')
-            p.step('esc','▸ '+label)
-        p.choose('NES Coming soon','NES is coming soon. Choose another console.')
+        p.choose('Select console','1 / 1','▸ Game Boy Advance','Ready · 0 games')
+        p.step('enter','▸ + Add game','Choose a .gba file.')
+        p.step('esc','1 / 1','▸ Game Boy Advance','Ready · 0 games')
         p.step('esc','▸ Select console','Settings')
         p.key('q')
         p.exit()
     result=subprocess.check_output([command(name),'list','--json'],env=env,cwd=home)
     assert json.loads(result)['games']==[]
-    assert json.loads((data/'format.json').read_bytes())['version']==2
+    assert json.loads((data/'format.json').read_bytes())['version']==3
     assert all(not any((data/part/'gba').iterdir()) for part in ('games','roms'))
-    assert all(not any((data/part/system).glob('*')) for part in ('games','roms') for system in systems[1:])
+    assert all(not any((data/part/system).glob('*')) for part in ('games','roms') for system in ('gb','gbc'))
     print(name,'· First launch has no games or saved sessions',flush=True)
     subprocess.run(['node','--experimental-ffi','--input-type=module','-e',SEED],cwd=ROOT,env=env,check=True)
     batch=home/'Add here'
@@ -124,7 +121,7 @@ def check(home,name,systems):
             assert managed.read_bytes()==source.read_bytes()
             entry,=(row for row in catalog()['entries'] if row['game']['digest']==digest)
             assert entry['path']==entry['managedCopy']['path']==str(managed)
-        p.step('esc','▸ Game Boy Advance 1001 games')
+        p.step('esc','1 / 1','▸ Game Boy Advance','Ready · 1001 games')
         p.step('esc','Select console')
         p.quit_home()
     after=listing()
@@ -397,10 +394,11 @@ def picker(home,systems):
 
 if __name__=='__main__':
     systems=expected_systems()
+    assert systems==['gba']
     with tempfile.TemporaryDirectory(prefix='tames first ') as tmp:
         first_game(Path(tmp).resolve())
     for name in ('tames','termgba'):
         with tempfile.TemporaryDirectory(prefix='tames library ') as tmp:
-            check(Path(tmp).resolve(),name,systems)
+            check(Path(tmp).resolve(),name)
     with tempfile.TemporaryDirectory(prefix='tames picker ') as tmp:
         picker(Path(tmp).resolve(),systems)

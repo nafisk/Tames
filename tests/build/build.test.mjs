@@ -80,22 +80,9 @@ test('release selects every terminal variant and keeps hardware manual', () => {
   ].sort())
 })
 
-test('only the three-profile recipe switches consoles and runs both handheld matrices', () => {
-  const {installed, hardware} = releaseCommands(['gba','gbc','gb'])
-  assert.equal(installed.filter(args => args.includes('tests/fixtures/switch-pty.py')).length, 1)
-  for (const system of ['gb','gbc']) {
-    const suffixes = list => list.filter(args => args.at(-1) === system)
-      .map(args => args.slice(0,-1).join(' ')).sort()
-    assert.deepEqual(suffixes(installed), [
-      'python3 -B tests/fixtures/matrix-pty.py', 'python3 -B tests/fixtures/matrix-pty.py --candidate-focus',
-      'node --experimental-ffi tools/checks/measure.mjs --play', 'node --experimental-ffi tools/checks/measure.mjs --stall'
-    ].sort())
-    assert.deepEqual(suffixes(hardware), [
-      'python3 -B tests/fixtures/matrix-pty.py --live', 'node --experimental-ffi tools/checks/measure.mjs --stall --device',
-      'npm run test:audio --', 'caffeinate -i npm run test:audio -- --endurance'
-    ].sort())
-  }
-  assert.throws(() => releaseCommands(['gba','gb']), /Unreviewed/)
+test('release rejects the retired handheld recipes', () => {
+  for (const systems of [['gba','gbc','gb'], ['gba','gb'], ['gbc'], []])
+    assert.throws(() => releaseCommands(systems), /Unreviewed/)
 })
 
 test('release timing checks both speeds against a separate clock', () => {
@@ -104,7 +91,6 @@ test('release timing checks both speeds against a separate clock', () => {
   assert.equal(playWindows(samples(59.73),121000,4).length,2)
   for (const system of ['gb','gbc']) {
     const windows = samples(59.73).replaceAll('"gba"', JSON.stringify(system))
-    assert.equal(playWindows(windows,121000,4,system).length,2)
     assert.throws(() => playWindows(windows,121000,4), /system/)
   }
   assert.throws(()=>playWindows(samples(59.73),121000,3),/ABI/)
@@ -272,7 +258,7 @@ test('source and installed OpenTUI inputs agree, including the native platform p
 })
 import {spawnSync} from 'node:child_process'
 import {fileURLToPath} from 'node:url'
-import {abi3Inputs, abi4Inputs, candidateBuild, gbBuild, patchCandidateRestore, verifyCandidateBuild} from '../../src/systems/mgba/compat.mjs'
+import {abi3Inputs, abi4Inputs, candidateBuild, patchCandidateRestore, verifyCandidateBuild} from '../../src/systems/mgba/compat.mjs'
 import {expectedAudioBuild} from '../../src/systems/audio-compat.mjs'
 import {abi4Files, stageCandidateInputs, verifyCandidateInputs,
   verifyStagedCandidateInputs} from '../../scripts/inputs.mjs'
@@ -490,13 +476,12 @@ test('failed updates preserve the installed pair, device probe and ABI 3 fixture
   for (const name of ['src', 'scripts', 'native', 'build-core.sh', '.node-version', 'package.json',
     'package-lock.json', 'terminal.mjs', 'tests/fixtures/mgba.mjs', '.native/legacy/bridge.dylib'])
     fs.cpSync(join(source, name), join(cwd, name), {recursive: true})
-  for (const dir of [cache, '.native/core-' + fingerprintId(gbBuild)]) {
-    if (fs.existsSync(join(source, dir))) fs.cpSync(join(source, dir), join(cwd, dir), {recursive:true})
-  }
+  if (fs.existsSync(join(source, cache))) fs.cpSync(join(source, cache), join(cwd, cache), {recursive:true})
   fs.symlinkSync(join(source, 'node_modules'), join(cwd, 'node_modules'))
   fs.mkdirSync(join(cwd, 'Developer'))
   fs.symlinkSync(join(homedir(), 'Developer/termgba-mgba'), join(cwd, 'Developer/termgba-mgba'))
-  env.PATH = cwd + ':' + env.PATH
+  Object.assign(env, {PATH:cwd + ':' + env.PATH, GIT_ALLOW_PROTOCOL:'file',
+    npm_config_offline:'true', npm_config_cache:process.env.npm_config_cache})
   const build = (status) => {
     const result = spawnSync('sh', ['build-core.sh'], {cwd, env, encoding: 'utf8', maxBuffer: 8 << 20})
     assert.ifError(result.error)
@@ -506,7 +491,7 @@ test('failed updates preserve the installed pair, device probe and ABI 3 fixture
   build(0)
   const identify = file => [fs.lstatSync(file).ino, checksum(fs.readFileSync(file))]
   const audio = join(native,'audio.dylib')
-  const installed = () => [legacy, core, audio, join(native,'gb-bridge.dylib'),
+  const installed = () => [legacy, core, audio, join(native,'gamepad'),
     join(native,'audio-probe'), join(native,'tty-probe'), join(native,'legacy-owner')].map(identify)
   const originalLegacy = checksum(fs.readFileSync(legacy))
   function rejected() {
