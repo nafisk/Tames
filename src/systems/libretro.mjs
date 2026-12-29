@@ -1,5 +1,6 @@
 import {dlopen} from 'node:ffi'
 import {fields} from '../contracts/records.mjs'
+import {verifySnapshot} from '../contracts/snapshot.mjs'
 import {adapterFor, avTolerance, checkedCore, checkedHost, verifyAv} from './adapter.mjs'
 import {stereoBudget} from './profile.mjs'
 import {bridgeRecord, registry} from './registry.mjs'
@@ -9,6 +10,11 @@ const symbols = {
   host_open:{arguments:['buffer','buffer','buffer','buffer','buffer','uint32'],return:'int32'},
   host_load:{arguments:['buffer','uint32','buffer'],return:'int32'},
   host_step:{arguments:['uint32','buffer','uint32','buffer','uint32','uint32','buffer','buffer','uint32'],return:'int32'},
+  host_state_size:{arguments:['uint32'],return:'uint32'},
+  host_save:{arguments:['buffer','uint32'],return:'int32'},
+  host_restore:{arguments:['buffer','uint32','buffer'],return:'int32'},
+  host_memory_size:{arguments:['uint32','uint32'],return:'int32'},
+  host_memory:{arguments:['uint32','buffer','uint32','uint32'],return:'int32'},
   host_reset:{arguments:[],return:'int32'},
   host_close:{arguments:[],return:'void'}
 }
@@ -69,15 +75,19 @@ function heldMask(buttons) {
   return mask
 }
 
-function openCore(descriptor, rom) {
+function modeValues({width,height,aspect,fps,sampleRate}) {
+  return [width,height,aspect,fps,sampleRate]
+}
+
+function openCore(descriptor, rom, game) {
   const {profile,defaultBuild:build} = descriptor
   const {host,close} = bind(descriptor)
   try {
     const mode = new Float64Array(6)
     if (!host.host_load(rom,rom.length,mode)) throw Error('Libretro content rejected.')
-    const modes = profile.modes ?? [profile]
-    const declared = new Float64Array(modes.flatMap(({width,height,aspect,fps,sampleRate}) =>
-      [width,height,aspect,fps,sampleRate]))
+    const {save,modes} = profile
+    if (!save?.modes) throw Error('Expected libretro save modes.')
+    const declared = new Float64Array(modes.flatMap(modeValues))
     function reported() {
       const [width,height,aspect,fps,sampleRate] = mode
       return {width,height,aspect,fps,sampleRate,channels:2}
@@ -93,9 +103,76 @@ function openCore(descriptor, rom) {
     const pixels = new Uint32Array(capacity)
     const samples = new Int16Array(room * 2)
     const useBurst = profile.maxAudioFrames === undefined ? 1 : 0
+    const {maxima} = save
+    const maxStateBytes = host.host_state_size(maxima.state)
+    if (maxStateBytes < save.stateBase) throw RangeError('Invalid libretro state size.')
+    // Only query devices declared by the profile. Zero means absent.
+    const hasRam = profile.memory.some(kind => kind !== 'none')
+    const ramSize = () => hasRam ? host.host_memory_size(0,maxima.battery) : 0
+    const rtcSize = () => maxima.clock ? host.host_memory_size(1,maxima.clock) : 0
+    const ram = ramSize(), rtc = rtcSize()
+    const kinds = profile.memory.filter(kind => (kind === 'none') === (ram === 0) &&
+      save.memorySizes[kind].includes(ram))
+    if (kinds.length !== 1 || (rtc && rtc !== maxima.clock))
+      throw Error('Invalid libretro memory size.')
+    const [memory] = kinds
+    const clock = rtc ? save.clockFormat : 'none'
+    if (save.layout(memory,clock,ram,maxStateBytes) !== maxStateBytes)
+      throw RangeError('Unexpected libretro state length.')
+    const info = {...av,build,memory,clock:!!rtc,maxStateBytes}
+    let cold = true
+    function checkSizes() {
+      if (host.host_state_size(maxima.state) !== maxStateBytes || ramSize() !== ram || rtcSize() !== rtc)
+        throw Error('Libretro save sizes changed.')
+    }
+    function read(id,size) {
+      const bytes = Buffer.alloc(size)
+      if (!host.host_memory(id,bytes,size,0)) throw Error('Libretro memory read failed.')
+      return bytes
+    }
+    function readCartridge() {
+      checkSizes()
+      return {...(ram && {battery:read(0,ram)}),...(rtc && {clock:read(1,rtc)})}
+    }
+    function seed({cartridge,payloads}) {
+      checkSizes()
+      if (cartridge !== memory || payloads.state.length !== maxStateBytes ||
+          (payloads.battery?.length ?? 0) !== ram || (payloads.clock?.length ?? 0) !== rtc)
+        throw Error('Unexpected libretro cartridge layout.')
+      if ((ram && !host.host_memory(0,payloads.battery,ram,1)) ||
+          (rtc && !host.host_memory(1,payloads.clock,rtc,1)))
+        throw Error('Libretro memory seed failed.')
+    }
     return {
-      describe:() => ({...av,build,memory:'none',clock:false,maxStateBytes:0}),
+      describe:() => info,
+      readMemory:() => read(0,ram),
+      capture() {
+        checkSizes()
+        const state = Buffer.alloc(maxStateBytes)
+        if (!host.host_save(state,state.length)) throw Error('Libretro serialization failed.')
+        return {game,build,format:'xrgb8888-le',cartridge:memory,clock,payloads:{state,...readCartridge()}}
+      },
+      restore(snapshot) {
+        cold = false
+        seed(snapshot)
+        const {state} = snapshot.payloads
+        if (!host.host_restore(state,state.length,new Float64Array(modeValues(snapshot))))
+          throw Error('Libretro restore failed.')
+        // adapterFor reads live memory and recaptures the entire position before play.
+      },
+      seedCartridge(snapshot) {
+        if (!cold) throw Object.assign(Error('A fresh machine is required.'),{code:'EBUSY'})
+        cold = false
+        verifySnapshot(snapshot,game,info,() => save)
+        fields(snapshot.hashes,Object.keys(snapshot.payloads))
+        seed(snapshot)
+        const parts = readCartridge()
+        for (const [name,bytes] of Object.entries(parts))
+          if (!bytes.equals(snapshot.payloads[name])) throw Error('Libretro cold readback differs.')
+        return parts
+      },
       step(buttons) {
+        cold = false
         const frames = host.host_step(heldMask(buttons),pixels,capacity,samples,room,
           useBurst,mode,declared,modes.length)
         if (frames < 0 || frames > room) throw Error('Invalid libretro output.')
@@ -103,6 +180,7 @@ function openCore(descriptor, rom) {
         return {...reported(),duplicate,pixels:duplicate ? null : pixels,samples:samples.subarray(0,frames * 2)}
       },
       reset() {
+        cold = false
         if (!host.host_reset()) throw Error('Libretro reset failed.')
       },
       resetAudio() {}, // No samples are queued across steps.
@@ -114,13 +192,14 @@ function openCore(descriptor, rom) {
 export function loadCandidateAdapter(system) {
   const descriptor = selected(system)
   const {profile,defaultBuild:build} = descriptor
-  const adapter = adapterFor(profile,{open:rom => openCore(descriptor,rom)})
+  const adapter = adapterFor(profile,{open:(rom,game) => openCore(descriptor,rom,game)})
   return Object.freeze({...adapter,system,descriptor,probeBuild:() => probeCandidateBuild(system),
     open(rom,options) {
       fields(options,['boundary'])
-      if (registry.verifyBoundary(options.boundary,{rom,build}).descriptor !== descriptor)
+      const verified = registry.verifyBoundary(options.boundary,{rom,build})
+      if (verified.descriptor !== descriptor)
         throw Error('Unexpected libretro system.')
-      return adapter.open(rom)
+      return adapter.open(rom,verified.game)
     }})
 }
 

@@ -747,7 +747,7 @@ function writeLibretroHeader(inc) {
   fs.writeFileSync(join(inc, 'libretro.h'), libretroHeader)
 }
 
-test('libretro owns one software step, repeats and changes modes without mixing callbacks',
+test('libretro owns one software step and restores exact state, live memory and repeat timing',
   {skip: process.platform !== 'darwin' || process.arch !== 'arm64'}, async t => {
     const {root, snapshot} = storageFixture(t)
     const repo = join(import.meta.dirname, '../..')
@@ -775,15 +775,18 @@ test('libretro owns one software step, repeats and changes modes without mixing 
       import {systemProfile} from './profile.mjs'
       const initial = {width:2,height:2,aspect:1,fps:60,sampleRate:48000,channels:2}
       const fixture = systemProfile({...initial,id:'callback',name:'Callback',extension:'.bin',
-        firmware:'none',probe(){},memory:['none'],clock:'none',bindings:{a:'z'},
+        firmware:'none',probe(){},memory:['none','sram'],clock:'optional',bindings:{a:'z'},
         modes:[initial,{...initial,width:1,aspect:0.5},
           {...initial,height:1,aspect:2,fps:50,sampleRate:32000}],
-        save:{stateBase:1,stateBytes:() => 1,clockFormat:'none',maxima:{state:1,battery:0,clock:0},
-          memorySizes:{none:[0]},portable:() => false,accepts:() => true,layout:assertNever}})
-      function assertNever() { throw Error('Unexpected save') }
+        save:{stateBase:1,stateBytes:() => 1,clockFormat:'rtc',maxima:{state:2,battery:1,clock:1},
+          memorySizes:{none:[0],sram:[1]},portable:() => false,accepts:b => b.adapter === 'fixture',
+          layout(kind,clock,size,length) {
+            if (!this.memorySizes[kind]?.includes(size) || clock !== (size ? 'rtc' : 'none'))
+              throw Error('Invalid fixture memory.')
+            return length
+          }}})
       export const registry = createRegistry([{profile:fixture,...${JSON.stringify(entry)}},
     `))
-    fs.appendFileSync(join(systems, 'libretro.mjs'), '\nexport {openCore}\n')
     const {registry} = await import(file)
     const {stageBridge, bridgeEnvironment} = await import(join(systems, 'adapter.mjs'))
     const stage = stageBridge(registry.resolve('callback'))
@@ -791,24 +794,32 @@ test('libretro owns one software step, repeats and changes modes without mixing 
     const script = join(root, 'check.mjs')
     fs.writeFileSync(script, `
       import assert from 'node:assert/strict'
-      import {adapterFor} from './src/systems/adapter.mjs'
+      import {sealSnapshot} from './src/contracts/snapshot.mjs'
+      import {resetTrial} from './src/runtime/trial.mjs'
       import {registry} from './src/systems/registry.mjs'
-      import {openCore} from './src/systems/libretro.mjs'
-      const descriptor = registry.resolve('callback')
-      const {profile} = descriptor
-      // Only the test driver supplies the capability needed for adapterFor's
-      // saved-picture path. Stepping must never call either method.
-      const adapter = adapterFor(profile,{open(rom) {
-        const driver = openCore(descriptor,rom)
-        return {...driver,describe:() => ({...driver.describe(),maxStateBytes:profile.save.maxima.state}),
-          capture:assert.fail,restore:assert.fail}
-      }})
-      const session = adapter.open(Buffer.of(0))
+      import {loadCandidateAdapter} from './src/systems/libretro.mjs'
+      const adapter = loadCandidateAdapter('callback')
+      const boundary = rom => registry.prepareBoundary({system:'callback',rom}).identity
+      const open = (identity,rom) => adapter.open(rom,{boundary:identity})
+      function load(id) {
+        const rom = Buffer.of(id)
+        return open(boundary(rom),rom)
+      }
+      async function reset(id,input,seeded) {
+        const rom = Buffer.of(id)
+        const ticket = {kind:'reset',identity:boundary(rom)}
+        const {result} = await resetTrial(open,{ticket,rom,input})
+        assert.deepEqual(result.seeded,seeded)
+        assert.equal(result.frames,1)
+      }
+      let plain, saved
+      const session = load(0)
       try {
         const first = session.step(['a'])
         const colors = [0xffff0000,0xff00ff00,0xff0000ff,0xffffffff]
         assert.deepEqual([...first.pixels],colors)
         assert.deepEqual([...first.samples],[101,-101,201,-200])
+        plain = session.capture()
         first.pixels.fill(0)
         const repeat = session.step()
         assert.equal(repeat.duplicate,true)
@@ -820,17 +831,46 @@ test('libretro owns one software step, repeats and changes modes without mixing 
         assert.deepEqual([...narrow.pixels],[colors[0],colors[2]])
         assert.throws(() => session.step(),/Invalid libretro output/)
       } finally { session.close() }
-      const other = adapter.open(Buffer.of(1))
+      await reset(0,plain,{})
+      const other = load(1)
       try {
         const wide = other.step()
         assert.deepEqual([wide.width,wide.height,wide.aspect,wide.fps,wide.sampleRate],[2,1,2,50,32000])
         assert.deepEqual([...wide.pixels],[0xff123456,0xff789abc])
         assert.deepEqual([...wide.samples],[-1,1])
-        assert.throws(() => other.step(),/Invalid libretro output/)
+        saved = other.capture()
+        assert.deepEqual(saved.payloads.battery,Buffer.of(0xa5))
+        assert.deepEqual(saved.payloads.clock,Buffer.of(0x5a))
+        assert.throws(() => other.seedCartridge(saved),{code:'EBUSY'})
+        assert.throws(() => other.step(['a']),/Invalid libretro output/)
       } finally { other.close() }
-      const mixed = adapter.open(Buffer.of(1))
+      const mixed = load(1)
       try { assert.throws(() => mixed.step(['a']),/Invalid libretro output/) }
       finally { mixed.close() }
+
+      const resumed = load(1)
+      try {
+        const restored = resumed.restore(saved)
+        assert.deepEqual(resumed.capture(),saved)
+        assert.deepEqual(resumed.readMemory(),saved.payloads.battery)
+        const next = resumed.step()
+        assert.deepEqual([next.duplicate,next.fps,next.sampleRate],[true,50,32000])
+        assert.deepEqual(next.pixels,restored.pixels)
+        assert.deepEqual([...next.samples],[-2,2])
+      } finally { resumed.close() }
+      await reset(1,saved,{battery:saved.hashes.battery,clock:saved.hashes.clock})
+
+      // These are sealed, profile-valid inputs. The loaded core must agree.
+      for (const [state,error] of [[Buffer.of(1),/cartridge layout/],
+        [Buffer.of(2,2),/Restored cartridge/],[Buffer.of(3,3),/memory or clock/],
+        [Buffer.of(4,4),/Restored state/]]) {
+        const input = sealSnapshot({...saved,payloads:{...saved.payloads,state}},() => adapter.profile.save)
+        const bad = load(1)
+        assert.throws(() => bad.restore(input),error)
+        assert.throws(() => bad.step(),{code:'ECLOSED'})
+      }
+      assert.throws(() => load(2),/state size/)
+      for (const id of [3,4]) assert.throws(() => load(id),/memory size/)
     `)
     execFileSync(process.execPath, ['--experimental-ffi', script],
       {...bridgeEnvironment(stage), argv0:'tames-core-probe', timeout:5000})
