@@ -12,6 +12,7 @@ import {parseKeypress} from '@opentui/core'
 import {mgba, openGame} from '../fixtures/mgba.mjs'
 import {inputTimeline, playback} from '../../src/runtime/playback.mjs'
 import {gba} from '../../src/systems/profile.mjs'
+import {nes} from '../../src/systems/nes.mjs'
 import {gameRunner} from '../../src/runtime/runner.mjs'
 import {keypadRom, keypadLog} from '../fixtures/keypad.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
@@ -342,6 +343,53 @@ test('pad buttons bypass remaps, filter unsupported controls and keep Pause sepa
   deepEqual(sample(['west','north','leftShoulder','south']).map(edge => edge.data.action), ['x','y'])
 })
 
+test('RT and Space share 4× holds and toggles on GBA and NES without reaching game buttons', async () => {
+  for (const profile of [gba, nes]) for (const speedMode of ['hold','toggle']) {
+    const {sample, pane} = padFixture({profile})
+    pane(true)
+    sample([])
+    const input = inputTimeline(profile, {speedMode})
+    const runner = gameRunner({describe:() => profile, step:held => deepEqual(held, [])}, {input, now:() => 0})
+    function trigger(at, down) {
+      const [edge] = sample(down ? ['rightTrigger'] : [])
+      deepEqual(edge.data, {action:'fastForward', down, repeated:false, source:'pad'})
+      runner.post({...edge.data, at})
+    }
+    const space = (at, down, source = 'kitty') => runner.post({action:'fastForward', at, down, source})
+    trigger(0, true)
+    space(10, true, 'legacy')
+    equal((await runner.advance(200)).speed, 4)
+    equal(runner.status().frameNumber, Math.floor(profile.fps * 0.8))
+    trigger(210, false)
+    equal((await runner.advance(220)).speed, speedMode === 'hold' ? 1 : 4)
+    space(230, true)
+    trigger(240, true)
+    trigger(250, false)
+    equal((await runner.advance(260)).speed, speedMode === 'hold' ? 4 : 1)
+    space(270, false)
+    equal((await runner.advance(280)).speed, 1)
+    trigger(290, true)
+    equal((await runner.advance(300)).speed, 4)
+    equal(runner.pause(310).speed, 1)
+    runner.resume(320)
+    trigger(330, false)
+    equal((await runner.advance(340)).speed, 1)
+  }
+})
+
+test('RT is inert in menus and on profiles without 4× playback', () => {
+  const {focus, sample, pane, paint} = padFixture({owner:'menu'})
+  pane(true)
+  sample([])
+  deepEqual(sample(['rightTrigger']), [])
+  equal(sample(['rightTrigger','down'])[0].key.name, 'down')
+  sample([])
+  focus.replace({profile:simulated})
+  paint()
+  deepEqual(sample(['rightTrigger']), [])
+  equal(inputTimeline(simulated).post({action:'fastForward', at:0, down:true, source:'pad'}), false)
+})
+
 test('legacy expiry and either release order leave the other source held', () => {
   const input = inputTimeline(gba)
   const post = (source, at, down) => input.post({source, action:'left', at, down})
@@ -520,6 +568,30 @@ test('a pad Back interrupted by blur keeps Pause search in control until the nex
   await run
 })
 
+test('RT clears on blur, waits for neutral and wake, and stops on stick click', async t => {
+  const {terminal, pipe, life, play, run, advance} = await playFixture(t)
+  terminal.focus(true)
+  pipe.emit('data','ready\n1 1 \n1 2 rightTrigger\n')
+  equal((await advance(20)).speed, 4)
+  terminal.focus(false)
+  equal(life.status().speed, 1)
+  terminal.focus(true)
+  terminal.refresh()
+  await nextTurn()
+  await play.draw()
+  pipe.emit('data','1 3 rightTrigger,up\n1 4 \n1 5 rightTrigger\n')
+  equal((await advance(40)).speed, 1)
+  equal(life.status().paused, false)
+  pipe.emit('data','1 6 \n1 7 rightTrigger\n')
+  equal((await advance(60)).speed, 4)
+  pipe.emit('data','1 8 leftStick,rightTrigger\n')
+  await nextTurn()
+  equal(play.focus.status().owner, 'pause')
+  equal(life.status().speed, 1)
+  terminal.close()
+  await run
+})
+
 test('interactive helper loss freezes play and silences both sources without an observer', async t => {
   const {terminal, pipe, child, frames, muted, life, play, run, advance} = await playFixture(t)
   pipe.emit('data','ready\n1 1 \n1 2 right\n')
@@ -527,8 +599,9 @@ test('interactive helper loss freezes play and silences both sources without an 
   await advance(20)
   deepEqual(frames.at(-1), ['a'])
   terminal.focus(true)
-  pipe.emit('data','1 3 \n1 4 right\n')
+  pipe.emit('data','1 3 \n1 4 right,rightTrigger\n')
   terminal.key('space')
+  terminal.key('space','release')
   await advance(200)
   deepEqual(frames.at(-1), ['right','a'])
   equal(life.status().speed, 4)

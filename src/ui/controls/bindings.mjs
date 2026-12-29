@@ -3,7 +3,8 @@ import {bindingKey, menuKeys, fixedExitKeys} from '../../contracts/bindings.mjs'
 // Physical controls name actions directly, independent of keyboard remaps.
 export const padBindings = Object.freeze({
   up:'up', down:'down', left:'left', right:'right', south:'a', east:'b', west:'x', north:'y',
-  leftShoulder:'l', rightShoulder:'r', menu:'start', options:'select', leftStick:'menu'
+  leftShoulder:'l', rightShoulder:'r', menu:'start', options:'select', leftStick:'menu',
+  rightTrigger:'fastForward'
 })
 
 export const padNavigation = Object.freeze({

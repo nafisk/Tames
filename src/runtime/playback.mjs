@@ -56,7 +56,8 @@ export function inputTimeline(profile, {controllerOrigin = 0, runnerOrigin = 0,
   const buttons = new Map(profile.buttons.map(name => [name, {held: false, keyboard: false, pad: false, queue: []}]))
   const expires = new Map()
   const speeds = []
-  let spaceDown = false, fast = false
+  const speedKey = {keyboard: false, pad: false}
+  let fast = false
   let pending = 0, last = -Infinity, sampled = -Infinity, cutoff = -Infinity, late = 0
 
   function clear(at, controllerAt) {
@@ -67,7 +68,7 @@ export function inputTimeline(profile, {controllerOrigin = 0, runnerOrigin = 0,
     pending = 0
     expires.clear()
     speeds.length = 0
-    spaceDown = fast = false
+    speedKey.keyboard = speedKey.pad = fast = false
     // IPC can deliver a wake key and the subsequent tap together. Drop
     // only input that predates the controller's interruption boundary.
     cutoff = last = Number.isFinite(controllerAt) ? controllerAt + offset : at
@@ -75,27 +76,24 @@ export function inputTimeline(profile, {controllerOrigin = 0, runnerOrigin = 0,
   }
 
   function transition(action, time, down, repeated, source) {
-    const key = buttons.get(action)
+    const key = buttons.get(action) ?? speedKey
     const pad = source === 'pad'
     const owner = pad ? 'pad' : 'keyboard'
-    const wasDown = key ? key[owner] : spaceDown
+    const wasDown = key[owner]
     if (repeated && (!wasDown || !down)) return false
     if (!pad) {
       if (source !== 'kitty' && down) expires.set(action, time + 150)
       else expires.delete(action)
     }
     if (wasDown === down) return false
-    // Queue only changes to the combined button seen by the game.
-    if (key) {
-      key[owner] = down
-      if (key[pad ? 'keyboard' : 'pad']) return false
-    }
+    // Overlapping holds form one press, including Space and RT in toggle mode.
+    key[owner] = down
+    if (key[pad ? 'keyboard' : 'pad']) return false
     if (pending + speeds.length >= 4096) {
       clear(time)
       throw Error('Too many pending button edges. Controls released.')
     }
-    if (!key) {
-      spaceDown = down
+    if (key === speedKey) {
       if (speedMode === 'toggle' && !down) return false
       fast = speedMode === 'toggle' ? !fast : down
       speeds.push({at: time, rate: fast ? 4 : 1})
@@ -117,7 +115,7 @@ export function inputTimeline(profile, {controllerOrigin = 0, runnerOrigin = 0,
     const time = at + offset
     if ((!buttons.has(action) && action !== 'fastForward') || !Number.isFinite(time) ||
         typeof down !== 'boolean' || typeof repeated !== 'boolean') throw TypeError('Invalid button event.')
-    if (action === 'fastForward' && (source === 'pad' || !profile.speeds.includes(4))) return false
+    if (action === 'fastForward' && !profile.speeds.includes(4)) return false
     if (time < cutoff) return false
     if (time < last) throw RangeError('Input arrived out of order.')
     last = time
@@ -155,7 +153,7 @@ export function inputTimeline(profile, {controllerOrigin = 0, runnerOrigin = 0,
     return Number.isFinite(at) && at + offset >= cutoff
   }
   function setSpeedMode(mode) {
-    if (!['hold','toggle'].includes(mode) || fast || spaceDown || speeds.length)
+    if (!['hold','toggle'].includes(mode) || fast || speedKey.keyboard || speedKey.pad || speeds.length)
       throw Error('Clear speed input before changing mode.')
     speedMode=mode
   }
