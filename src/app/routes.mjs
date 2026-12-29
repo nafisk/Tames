@@ -29,7 +29,7 @@ export function playSession(game, {pane, focus, now = () => performance.now(), v
   const {info, resumed, session, branch} = runner.ready
   const title = game.entry?.title || (game.demo ? 'Tames demo' :
     game.path ? basename(game.path, extname(game.path)) : 'Game')
-  return playScreen({title, info, snapshots:capability(info, 'detach').enabled,
+  return playScreen({title, info, session, snapshots:capability(info, 'detach').enabled,
     resumed, first, warning, settings, pane, focus, now, videoFor, pauseMenu,
     changed(next) { game.settings = next },
     controls:{

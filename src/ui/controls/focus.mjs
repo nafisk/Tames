@@ -16,6 +16,7 @@ export function inputFocus(router = {}) {
   let interruptedDepth, acknowledged, exiting = false
   const current = () => failed && stack.length===interruptedDepth ? 'recovery' : stack.at(-1)
   const playing = () => stack[0] === 'play'
+  if (playing() && router.paused) stack.push('pause')
   const paused = () => playing() && stack[1] === 'pause'
   const canDetach = () => router.emergencyDetach !== false && paneFocus !== false &&
     playing() && !failed && !exiting &&
@@ -28,16 +29,17 @@ export function inputFocus(router = {}) {
     for (const entry of held.values()) entry.blocked = true
     return epoch
   }
-  // A new destination borrows the terminal's clock, focus and key holds.
-  // Only the game bindings and its screen stack belong to the router.
+  // Pane state and held keys span games. A new runner supplies its own
+  // pause reasons, while a screen change within a game keeps them.
   function replace(next) {
-    const manual = paused()
+    const sameGame = next.session === undefined || next.session === router.session
+    const manual = next.paused || (sameGame && paused())
     router = next
     stack.splice(0, stack.length, next.owner ?? 'play')
     if (playing() && manual) stack.push('pause')
     interruptedDepth = undefined
     failed = exiting = false
-    wake = playing() && (wake || !!next.wake || tiny || paneFocus === false)
+    wake = playing() && ((sameGame && wake) || !!next.wake || tiny || paneFocus === false)
     return interrupt()
   }
   function beginPaint(keep = false) {

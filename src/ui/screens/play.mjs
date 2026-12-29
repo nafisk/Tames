@@ -2,13 +2,13 @@ import {bindings} from '../controls/bindings.mjs'
 import {inputFocus} from '../controls/focus.mjs'
 import {pauseMenu,leaveDecision} from './pause.mjs'
 
-export function playScreen({title, info, snapshots, resumed, first, warning:gameWarning,
+export function playScreen({title, info, session, snapshots, resumed, first, warning:gameWarning,
   settings:initial, pane, focus, now, videoFor, changed, controls, frames, pauseMenu:openPause = pauseMenu}) {
   let settings=initial
   let keys=bindings(settings),status=first.status,audio=first.audio,output=first.picture
   let note,until=0,latest=0,force=true
   const exit=snapshots?'Detach':'Leave'
-  const router={source:pane.source,wake:status.reasons.includes('wake'),
+  const router={session,source:pane.source,paused:status.reasons.includes('menu'),wake:status.reasons.includes('wake'),
     profile:info,resolve:key=>keys.resolve(key),emergencyDetach:snapshots}
   // The first frame has a runner-local ticket. Only a validated current
   // picture can acknowledge the new controls in the terminal's epoch.

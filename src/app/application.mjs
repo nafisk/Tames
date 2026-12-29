@@ -40,8 +40,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
   audioProbe=inspectAudio}={}) {
   const {openMenu} = pages
   const focus=inputFocus({owner:'menu'})
-  const openRunner = options => createRunner({...options, presentPosition,
-    resumePaused:options.resumePaused || focus.status().wake})
+  const openRunner = options => createRunner({...options, presentPosition})
   const explicit=['resume','open','demo'].includes(request.kind)
   const initial=await resolve(request,{root,changed})
   if (explicit && initial.error && ['open','library','home','setup'].includes(initial.screen))
@@ -193,7 +192,6 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
         // Until adoption only the outgoing game receives terminal events.
         // Carry any interruption across the handoff, even if it ended
         // while the new runner was opening. The next key only wakes play.
-        if (focus.status().paused) await runner.request('event',{type:'menu'})
         for (;;) {
           const current=await waitForPane()
           if (!current || !lastHold) return current

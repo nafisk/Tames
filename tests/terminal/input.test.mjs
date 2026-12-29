@@ -448,6 +448,7 @@ async function stalledPlay(t, rom, {source = 'kitty', speedMode = 'hold', bindin
   const first = await presentFirst(runner, delivery, {pane})
   const settings = resolveSettings({user: {speedMode, bindings}})
   const play = playSession({runner, delivery, first, settings}, {pane, focus})
+  assert.equal(play.focus.status().owner, 'play')
   const draw = play.draw()
   await started.promise
   const send = (at, bytes) => Promise.all(decode([bytes]).map(event => play.input(event, at)))
@@ -471,6 +472,8 @@ test('Enter stays suppressed across launch, switch and Home until released', asy
     const {runner, play, send, advance, release} = await stalledPlay(t, keypadRom(), {focus})
     assert.ok(play.focus.status().epoch > old)
     assert.equal(play.focus.status().paneFocus, true)
+    assert.equal(play.focus.status().wake, false)
+    assert.deepEqual(play.status.reasons, [])
     assert.equal(play.focus.presented(old), false)
     await send(5, '\x1b[13;1:2u\x1b[13;1:1u')
     await advance(45)
@@ -480,6 +483,13 @@ test('Enter stays suppressed across launch, switch and Home until released', asy
     await advance(90)
     assert.equal(await buttons(), 8)
     await release()
+    if (destination === 'launch') {
+      await send(91, '\x1b[27;1:1u')
+      await send(92, '\x1b[O\x1b[I')
+      assert.deepEqual(play.status.reasons, ['menu', 'wake'])
+      assert.equal(focus.status().paused, true)
+      assert.equal(focus.status().wake, true)
+    }
     await runner.close()
   }
   focus.replace({owner:'menu'})
