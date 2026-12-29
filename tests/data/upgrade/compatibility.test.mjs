@@ -42,14 +42,14 @@ import {createV1Homes} from '../../fixtures/v1-homes.mjs'
 import {changeFromLibraryV2, reconcileGame} from '../../../src/data/launch.mjs'
 import {openSettings, resolveSettingsV2} from '../../../src/data/settings.mjs'
 import {inspectIndexesV2, ownedIndexesV2} from '../../../src/data/storage/index.mjs'
-import {candidateRecovery} from '../../../src/app/recovery.mjs'
+import {candidatePosition, candidateRecovery} from '../../../src/app/recovery.mjs'
 import {upgradeAutomatic} from '../../../src/data/storage/trial.mjs'
 import {beginUpgrade} from '../../../src/data/upgrade/convert.mjs'
 import {guardWriters} from '../../../src/data/upgrade/guards.mjs'
 import {inventoryTree, releasedProfiles} from '../../../src/data/upgrade/inventory.mjs'
 import {preparationLease} from '../../../src/data/upgrade/lease.mjs'
 import {openCurrentWriter, openWriter, verifyFormat} from '../../../src/data/upgrade/replay.mjs'
-import {sealSnapshot, verifySealedHome} from '../../../src/data/upgrade/snapshot.mjs'
+import {offlineSeals, sealSnapshot, verifySealedHome} from '../../../src/data/upgrade/snapshot.mjs'
 import {runTrial, trialService} from '../../fixtures/legacy-runner.mjs'
 
 for (const style of [0, 1, 2, 3]) {
@@ -323,6 +323,7 @@ test('GBA upgrades keep the active picture across archived and current players',
 
   const phase0 = archivedPhase0(t)
   const {withPhase0} = await phase0.load('tests/fixtures/phase-0.mjs')
+  await t.test('confirmed library Load is the first write on Phase 0', () => withPhase0(firstLibraryLoad))
   await t.test('direct Phase 0 upgrade restores all seven positions', () => withPhase0(directPhase0))
   for (const home of homes.filter(home => home.name !== 'manual'))
     await t.test(`v1 through Phase 0 and back after newer play (${home.name})`, async t => {
@@ -424,6 +425,41 @@ async function checkPhase0({dir, game, path}, check) {
     }
     await check({lock, index, resume, rom, view})
   } finally { writer.close({abandon:true}) }
+}
+
+async function firstLibraryLoad({dir,copy:root,game,index}) {
+  const original = inventoryTree(dir)
+  const before = inventoryTree(root)
+  assert.equal(verifyFormat(root,2),true)
+  const [entry] = peekCatalogV2(root).entries
+  const {revision,ref:automatic,slots,undo,preReset} = preview.read({root,row:entry})
+  const shown = {revision,automatic,slots,undo,preReset}
+  assert.deepEqual(automatic,index.automatic.ref)
+  const options = {root,systems,run,present}
+  const page = await candidateRecovery({...options,entry,inspect:assert.fail})
+  try { assert.deepEqual(page.model.items.map(item => item.id),['cancel','inspect','copy']) }
+  finally { await page.close() }
+  const command = {action:'load',number:1}
+  assert.equal((await candidatePosition({entry,shown,command},{...options,inspect:assert.fail})).kind,'library')
+  command.confirmed = 'load'
+  const blocked = await candidatePosition({entry,shown,command},{...options,inspect:async () => ({status:'missing'})})
+  assert.equal(blocked.kind,'library')
+  await assert.rejects(candidatePosition({entry,shown:{...shown,revision:revision-1},command},options),{code:'ESTALE'})
+  assert.deepEqual(inventoryTree(root),before)
+
+  const result = await candidatePosition({entry,shown,command},options)
+  assert.equal(result.kind,'play')
+  assert.deepEqual(result.ref,index.slots[0].ref)
+  assert.equal(verifyFormat(root,3),true)
+  const folder = join('games',gameKey(game))
+  const {current} = inspectIndexesV2(join(root,folder),game)
+  assert.deepEqual(current.automatic.ref,result.ref)
+  assert.deepEqual(current.undo,automatic)
+  assert.deepEqual(current.slots,index.slots)
+  assert.deepEqual(current.preReset,index.preReset)
+  const [seal] = offlineSeals(root,JSON.parse(readFileSync(join(root,'format.json'))))
+  assert.deepEqual(inspectIndexesV2(join(root,'rollback',seal,folder),game).current,index)
+  assert.deepEqual(inventoryTree(dir),original)
 }
 
 async function directPhase0({dir, copy, path, game, index:original, expected, buildId}) {

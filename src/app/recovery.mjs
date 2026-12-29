@@ -1,4 +1,5 @@
 import {fork} from 'node:child_process'
+import {isDeepStrictEqual} from 'node:util'
 import {realpathSync} from 'node:fs'
 import {dirname, join} from 'node:path'
 import {inspectCandidateBuild, operationBuild} from './probe.mjs'
@@ -11,19 +12,21 @@ import {generationSnapshot} from '../contracts/snapshot.mjs'
 import {registry, resolveSystem, verifyBoundary} from '../systems/registry.mjs'
 import {checkPrivateDirectory} from '../data/files.mjs'
 import {gameKey} from '../data/library/catalog-records.mjs'
-import {peekCatalogV2} from '../data/library/catalog.mjs'
+import {previewReaderV2} from '../data/preview.mjs'
+import {peekCatalogV2, previewCatalogV1} from '../data/library/catalog.mjs'
 import {changeFromLibraryV2} from '../data/launch.mjs'
 import {recoverSlotV2} from '../data/storage/slot-service.mjs'
 import {pastedPath} from '../data/library/import.mjs'
 import {preparedRoot} from '../data/root.mjs'
 import {sessionParts} from '../data/session.mjs'
 import {writerLease} from '../data/upgrade/lease.mjs'
-import {verifyCurrentFormat} from '../data/upgrade/replay.mjs'
+import {formatVersion, openCurrentWriter, verifyCurrentFormat, verifyFormat} from '../data/upgrade/replay.mjs'
 import {lockGame} from '../data/lock.mjs'
 import {beginMigration,verifyBarrier,checkLegacyInputs,legacyInputs} from '../data/upgrade/legacy.mjs'
-import {classifyIndexes} from '../data/storage/index.mjs'
+import {resetSlotsV2} from '../data/storage/transition.mjs'
+import {classifyIndexes, inspectIndexes} from '../data/storage/index.mjs'
 import {positionReader} from '../data/storage/read.mjs'
-import {historyRecoveryV2, recoveryFailure, recoveryOptions, restoreEarlier} from '../data/storage/recovery.mjs'
+import {historyRecoveryV2, inspectRecoveryV2, recoveryFailure, recoveryOptions, restoreEarlier} from '../data/storage/recovery.mjs'
 import {backupGame,cartridgeExportV2,prepareAdoption} from '../data/storage/portable.mjs'
 import {boundaryIdentity, checkBoundary, checkGame, fingerprintId} from '../contracts/records.mjs'
 import {pathField} from '../ui/decision.mjs'
@@ -35,17 +38,53 @@ import {menu} from '../ui/menu.mjs'
 // By default the copy uses the format immediately before the last upgrade.
 export {copyRollbackHome as recoverGbaHome} from '../data/upgrade/copy-home.mjs'
 
-// Private candidate only. Inspection must never initialize a root, upgrade
-// an older game or create a missing session lock.
-async function existingSave(root, entry, systems) {
+function selectedEntry(catalog, entry) {
+  const key = gameKey(entry.game)
+  const current = catalog.entries.find(row => gameKey(row.game) === key)
+  if (!current || current.hidden || current.path !== entry.path || current.visibility !== entry.visibility)
+    throw Error('Review this game again.')
+  return current
+}
+
+// The first confirmed edit can also be the first write by this player.
+// Match the passive preview before sealing, then check again under the game lock.
+function upgradeForPosition(dir, entry, systems, {shown, command}) {
+  const released = preparedRoot(dir,verifyFormat)
+  const catalog = released ? peekCatalogV2(dir,{registry:systems}) : previewCatalogV1(dir)
+  const row = selectedEntry(catalog,entry)
+  const view = previewReaderV2(dir,row,undefined,systems).read({root:dir,row})
+  if (view.action !== 'Resume' || !isDeepStrictEqual(view.ref,shown.automatic) ||
+      ['revision','slots','undo','preReset'].some(key => !isDeepStrictEqual(view[key],shown[key])))
+    throw Object.assign(Error('Review the saved positions again.'),{code:'ESTALE'})
+  if (!released && !inspectIndexes(join(dir,...sessionParts(row.game)),row.game).paired)
+    throw Error('Expected an earlier save.')
+  const {action,number,copyTo,replaceBackup} = command
+  if (action === 'load' ? !Number.isInteger(number) : number !== undefined) throw Error('Invalid Library action.')
+  if (action === 'reset') {
+    if (view.preReset?.incompatible) throw Error('Unavailable saved position.')
+    resetSlotsV2(view,command)
+  } else {
+    const target = action === 'load' ? view.slots[number-1] :
+      action === 'undo' || action === 'dismiss' ? view.undo : view.preReset
+    if (!target || target.damaged || target.incompatible || copyTo !== undefined || replaceBackup !== undefined)
+      throw Error('Unavailable saved position.')
+  }
+  return openCurrentWriter(dir,{registry:systems})
+}
+
+async function existingSave(root, entry, systems, {change, inspect = false} = {}) {
   const game = Object.freeze({...entry.game})
   const {path} = entry
   if (!systems.authorize(game.system,'inspect').allowed) throw Error('Inspection unavailable.')
   const {profile,defaultBuild} = systems.descriptors.find(entry => entry.system === game.system)
   const parts = sessionParts(game)
   const dir = realpathSync(root)
-  if (!preparedRoot(dir, verifyCurrentFormat)) throw Error('Storage preparation required.')
-  const lease = await writerLease(dir, {verify:verifyCurrentFormat})
+  const current = preparedRoot(dir,path => formatVersion(path) === 3)
+  let lease
+  if (current) lease = await writerLease(dir,{verify:verifyCurrentFormat})
+  else if (change) lease = await upgradeForPosition(dir,entry,systems,change)
+  else if (inspect && preparedRoot(dir,verifyFormat)) lease = await writerLease(dir,{verify:verifyFormat})
+  else throw Error('Storage preparation required.')
   const close = () => lease.close({abandon:true})
   try {
     checkPrivateDirectory(join(dir, ...parts))
@@ -62,7 +101,7 @@ async function existingSave(root, entry, systems) {
         system === game.system && fingerprintId(build) === active
           ? systems.saveProfile(system,build) : saveProfile(system,build))
     }
-    return {lock,game,path,profile,positions,readRom,close}
+    return {lock,game,path,profile,positions,readRom,close,readOnly:!current && !change}
   } catch (error) {
     close()
     throw error
@@ -81,11 +120,12 @@ export async function candidatePosition({entry,shown,command}, {root,systems,run
   if (command.action === 'load' && !shown.automatic) {
     return {kind:'slot',key,slot:command.number,expectedRevision:shown.revision,confirmed:'load',flags}
   }
-  const {lock,positions:reader,readRom,close} = await existingSave(root,entry,systems)
+  const editing = ['load','undo','restore','reset','dismiss','dismiss-reset'].includes(command.action)
+  if (editing && command.confirmed !== command.action) return library()
+  const request = editing && typeof run === 'function' && typeof present === 'function' && {shown,command}
+  const {lock,positions:reader,readRom,close} = await existingSave(root,entry,systems,{change:request})
   try {
-    const current = peekCatalogV2(root,{registry:systems}).entries.find(row => gameKey(row.game) === key)
-    if (!current || current.hidden || current.path !== entry.path || current.visibility !== entry.visibility)
-      throw Error('Review this game again.')
+    selectedEntry(peekCatalogV2(root,{registry:systems}),entry)
     const positions = reader()
     const rom = readRom()
     if (command.action === 'recover') {
@@ -126,13 +166,14 @@ export async function candidatePosition({entry,shown,command}, {root,systems,run
 }
 
 export async function candidateRecovery({root, entry, systems, run, present, back, inspectOnly = false, inspect = inspectCandidateBuild}) {
-  const {lock,game,path,profile,positions:reader,readRom,close} = await existingSave(root,entry,systems)
+  const {lock,game,path,profile,positions:reader,readRom,close,readOnly} = await existingSave(root,entry,systems,{inspect:true})
   try {
     // A late v1 index or an unavailable trial can never authorize a write.
     let report, evidence
     if (classifyIndexes(lock).usable) report = {reason:'lost-indexes',
       explanation:'This save uses an older format. Inspect the files or save a copy.'}
     else if (inspectOnly) report = recoveryFailure('busy')
+    else if (readOnly) report = systems.has(game.system) ? inspectRecoveryV2(lock,reader()) : recoveryFailure('setup')
     else if (typeof run !== 'function' || typeof present !== 'function' ||
         (evidence = await operationBuild(systems,game.system,'recover',inspect)).status !== 'ready')
       report = recoveryFailure('setup')
@@ -143,7 +184,7 @@ export async function candidateRecovery({root, entry, systems, run, present, bac
     const allowed = (operation, proof = evidence) => {
       if (!systems.authorize(game.system,operation,proof).allowed) throw Error('Recovery action unavailable.')
     }
-    const positions = !inspectOnly && systems.has(game.system) ? reader() : undefined
+    const positions = !readOnly && !inspectOnly && systems.has(game.system) ? reader() : undefined
     const trial = trialService(run,undefined,undefined,systems)
     const owner = report ? {inspect:() => ({report, choices:[], pending:false})} : historyRecoveryV2(lock, {
       positions, aspect:profile.aspect, readRom, trial,
