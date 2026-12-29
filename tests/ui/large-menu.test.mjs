@@ -323,7 +323,17 @@ for (const protocol of ['kitty', 'sixel']) {
       assert.equal(art.failed, false)
 
       const deck = makeCatalogDeck(protocol)
-      for (const [theme, menuSize] of [['riptide', 'auto'], ['sakura', 'compact']]) {
+      let background
+      Object.defineProperty(renderer, 'paletteDetectionStatus', {get: () => background ? 'cached' : 'idle'})
+      renderer.getPalette = async () => ({defaultBackground:background})
+      for (const [theme, menuSize, terminal, corner] of [
+        ['riptide', 'auto', undefined, [0,28,52,255]],
+        ['riptide', 'auto', '#001c34', [0,0,0,0]],
+        ['riptide', 'auto', '#1a1a1a', [0,28,52,255]],
+        ['sakura', 'auto', '#1a1a1a', [255,241,246,255]],
+        ['sakura', 'compact', '#fff1f6', [0,0,0,0]]
+      ]) {
+        background = terminal
         if (menuSize === 'compact') {
           hit(deck, 'right')
           hit(deck, 'right')
@@ -342,8 +352,8 @@ for (const protocol of ['kitty', 'sixel']) {
           }
           const {data, width, height} = surface.image.raw()
           const center = Math.floor(height / 2) * width + Math.floor(width / 2)
-          assert.equal(data[3], 0)
-          assert.equal(data.at(-1), 0)
+          assert.deepEqual([...data.subarray(0, 4)], corner)
+          assert.deepEqual([...data.subarray(-4)], corner)
           assert.equal(data[center * 4 + 3], 255)
         }
         assert.equal(art.failed, false)
