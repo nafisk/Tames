@@ -5,7 +5,7 @@ import {parseCandidateCommand, commandHelp} from './src/app/cli.mjs'
 
 // Node 26 gives FFI no warning code. Filter only its default printer,
 // keeping user warning listeners and all other diagnostics intact.
-if (import.meta.url.endsWith('?screen')) {
+function screenWarnings() {
   const print = process.rawListeners('warning').find(fn => fn.name === 'onWarning')
   if (print) {
     process.off('warning', print)
@@ -17,12 +17,14 @@ if (import.meta.url.endsWith('?screen')) {
   }
 }
 
+if (import.meta.url.endsWith('?screen')) screenWarnings()
+
 async function main() {
   const request = parseCandidateCommand(process.argv.slice(2), process.argv[1], v2Registry)
   if (request.kind === 'help') return console.log(commandHelp(v2Registry))
   if (['list', 'doctor', 'config'].includes(request.kind)) {
     const {inspectCommand} = await import('./src/app/inspection.mjs')
-    const terminal = request.kind === 'doctor' && !request.json
+    const terminal = request.kind === 'doctor' && !request.json && process.platform !== 'win32'
       ? (await import('./src/terminal/inspection.mjs')).probeForeground() : undefined
     const {out, error} = await inspectCommand(request, {terminal, candidate:true, registry:v2Registry})
     if (out) console.log(out)
@@ -33,7 +35,13 @@ async function main() {
     return
   }
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
-    throw Error('Start Tames in an interactive terminal such as Rex or Ghostty.')
+    throw Error(process.platform === 'win32' ? 'Start Tames in Windows Terminal.' :
+      'Start Tames in an interactive terminal such as Rex or Ghostty.')
+  }
+  if (process.platform === 'win32') {
+    if (process.stderr.isTTY && request.kind !== 'recover') screenWarnings()
+    const {runController} = await import('./src/app/app.mjs')
+    return runController(process.argv.slice(1))
   }
 
   // Keep our PID while leaving the older player's command names behind.
