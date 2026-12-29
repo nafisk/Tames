@@ -47,7 +47,8 @@ for (const [id, {base, active, detail, white, muted, shade, deep, error}] of Obj
   })
 }
 
-export function layout(model, {columns, rows, widthMethod, protocol}) {
+export function layout(model, dimensions) {
+  const {columns, rows, widthMethod, protocol} = dimensions
   if (![columns, rows].every(n => Number.isSafeInteger(n) && n >= 0 && n <= 16384) ||
       !Array.isArray(model.items)) throw Error('Invalid screen size or choices.')
   const {width, clip, wrap, fieldText} = cellTools(widthMethod)
@@ -132,9 +133,12 @@ export function layout(model, {columns, rows, widthMethod, protocol}) {
   const surface = {columns, rows, width, wrap, put, putPill, putInput, finish, selected, total, protocol}
   if (model.mode === 'home') return model.shortcuts ? compactHome(model, surface) : homeLayout(model, surface)
   if (model.mode === 'deck') return consoleLayout(model, surface)
-  if (model.mode === 'confirm-game') return confirmGameLayout(model, surface)
   if (model.mode === 'pause') return pauseLayout(model, surface)
-  return menuLayout(model, surface)
+  const page = model.mode === 'confirm-game' ? confirmGameLayout(model, surface) : menuLayout(model, surface)
+  // Retry on a clean grid before letting a compact preview block an action.
+  if (!page.accepts && columns >= 80 && columns < 96 && model.aside?.art)
+    return layout({...model, aside:undefined}, dimensions)
+  return page
 }
 
 // Lay out a smaller grid first, so paging, prompts and confirmations all

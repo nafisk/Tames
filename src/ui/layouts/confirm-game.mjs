@@ -4,7 +4,7 @@ import {renderFooter} from './footer.mjs'
 export function confirmGameLayout(model, {columns, rows, width, wrap, put, finish, protocol}) {
   const image = model.aside?.art
   const artWidth = image && model.color !== false && ['kitty','sixel'].includes(protocol) &&
-    columns >= 82 && rows >= 13 ? Math.min(42, Math.floor(columns/4), (rows-4)*2) : 0
+    columns >= 80 && rows >= 13 ? Math.min(42, Math.floor(columns/4), (rows-4)*2) : 0
   const offset = artWidth ? artWidth + 3 : 0
   const size = columns - 2 - offset
   const center = cells => Math.floor((columns - cells) / 2)
