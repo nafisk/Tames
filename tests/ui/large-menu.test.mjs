@@ -126,7 +126,7 @@ test('Home scales smoothly across intermediate sizes and stays compact in small 
   assert.ok(regular.art.banner.y + regular.art.banner.height < regular.first)
   assert.ok(regular.lines[regular.selectedRow].some(run => run.tone === 'pill'))
   assert.match(regular.plain.join(' '), /↑ ↓ Move .*Enter Open .*Esc Quit/)
-  for (const page of [layout(home.model, {...pane, protocol:'blocks'}), layout(blocksHome.model, pane),
+  for (const page of [layout(blocksHome.model, pane),
     layout({...home.model, color:false}, pane), layout({...home.model, warning:'Check library'}, pane)]) {
     assert.equal(page.art, undefined)
     assert.match(page.plain.join(' '), /Tames/)
@@ -140,6 +140,40 @@ test('Home scales smoothly across intermediate sizes and stays compact in small 
     assert.equal(compact.art, undefined)
     assert.ok(compact.lines[compact.selectedRow].every(run => run.tone !== 'pill'))
     assert.match(compact.plain[compact.selectedRow], /▸ (Select console|Consoles)/)
+  }
+})
+
+test('Blocks Home keeps readable shortcuts and adapts the wordmark to the grid', () => {
+  const {model} = homeMenu({art:true}, homeShortcuts)
+  const normal = {columns:80, rows:24, protocol:'blocks'}
+  const large = {columns:240, rows:60, protocol:'blocks'}
+  for (const [pane, aside] of [[normal, model.aside], [large, undefined]]) {
+    const page = layout({...model,aside},pane)
+    assertFitsPane(page, pane.columns, pane.rows)
+    assert.equal(page.art, undefined)
+    assert.match(page.plain.join('\n'), /▀▀█▀▀[\s\S]*Games for your Terminal/)
+    assert.ok(page.lines[page.selectedRow].some(run => run.tone === 'pill'))
+    assert.match(page.plain.join(' '), /↑ ↓ Move .*Enter Open .*Esc Quit/)
+  }
+  for (const [pane, overrides] of [[large, {color:false}], [normal, {warning:'Check library'}],
+    [{...normal,columns:79}, {}], [{...normal,rows:21}, {}]]) {
+    const page = layout({...model,...overrides},pane)
+    assertFitsPane(page, pane.columns, pane.rows)
+    assert.equal(page.art, undefined)
+    assert.match(page.plain.join(' '), /Tames.*▸ Select console/)
+    assert.ok(page.lines[page.selectedRow].every(run => run.tone !== 'pill'))
+  }
+  let previous = 0
+  for (const menuSize of ['compact','standard','large','auto']) {
+    const page = menuPage({...model,menuSize},large)
+    assertFitsPane(page, large.columns, large.rows)
+    const {image,x,y,width,height} = page.art.banner
+    assert.equal(image,'logo')
+    assert.equal(x, Math.floor((large.columns - width) / 2))
+    assert.ok(menuSize === 'auto' ? width === previous : width > previous)
+    previous = width
+    assert.match(page.plain[y + height + 1], /Games for your Terminal/)
+    assert.ok(page.lines[page.selectedRow].some(run => run.tone === 'pill'))
   }
 })
 
