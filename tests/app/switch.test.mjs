@@ -6,6 +6,8 @@ import fs from 'node:fs'
 import {join} from 'node:path'
 import {resolveLaunchV2} from '../../src/app/launch.mjs'
 import {openVerified,openPlayerRunner} from '../../src/app/controller.mjs'
+import {launchPagesV2} from '../../src/app/library.mjs'
+import {navigation,playSession} from '../../src/app/routes.mjs'
 import {switchGame} from '../../src/app/switch.mjs'
 import {presentFirst} from '../../src/app/startup.mjs'
 import {createV1} from '../fixtures/v1.mjs'
@@ -64,7 +66,13 @@ test('a new demo needs idle preparation and can then switch back to the saved ga
   const before = f.snapshot()
   const kept = await switchGame(source,request,f.options)
   assert.equal(kept.runner,source.runner)
-  assert.match(kept.failure.notice,/Save and return Home/)
+  const pages = launchPagesV2({settingsMenu:assert.fail})
+  const play = playSession(source,{pane:f.options.pane,pauseMenu:pages.pauseMenu})
+  const nav = navigation({root:f.dir,pages,context:() => ({play}),open:async () => kept.failure})
+  const page = await nav.route(request)
+  assert.equal(page.screen,'pause')
+  assert.match(page.model.warning,/Save and return Home/)
+  assert.ok(page.model.items.some(item => item.id === 'return-home'))
   assert.deepEqual(f.snapshot(),before)
   await source.runner.close({destination:'home'})
   const demo = await f.open(request)
@@ -97,7 +105,7 @@ test('a flat save arriving after preflight blocks reservation until Save and ret
     const kept = await switchGame(source,f.b,options)
     assert.equal(kept.switched,false)
     assert.equal(kept.runner,source.runner)
-    assert.match(kept.failure.notice,/Save and return Home/)
+    assert.match(kept.failure.message,/Save and return Home/)
     assert.equal(attempts,1)
     assert.equal(reserved,false)
     const status = await source.runner.request('status')

@@ -24,10 +24,8 @@ function unavailable(request, report) {
     message:'Emulator unavailable. Run npm run core from the Tames checkout.'}
 }
 function recovery(error, entry, request = {kind:'play'}) {
-  if (error.code === 'EHOME') {
-    const message = 'Save and return Home, then open this game again to check its saves.'
-    return {screen:'library',notice:message,message}
-  }
+  if (error.code === 'EHOME')
+    return {screen:'pause',message:'Save and return Home, then open this game again to check its saves.'}
   if (['EINCOMPATIBLE','EUNSUPPORTED'].includes(error.code))
     return unavailable(request,{status:'incompatible',system:entry?.game.system ?? error.system})
   if (error.code === 'ESETTINGS') return {screen:'settings-choice', settings:error.settings, entry}
