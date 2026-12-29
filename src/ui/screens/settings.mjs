@@ -199,7 +199,7 @@ export async function settingsMenu({playing, olderGames, speeds, frame, access, 
       }
     })
     page.xboxPrompts = model => {
-      if (model.aside?.pairs) model.aside = {label:'Xbox controls', pairs:keyReference(report, fastForward, true)}
+      if (model.aside?.pairs) model.aside = {label:project ? model.aside.label : 'Xbox controls', pairs:keyReference(report, fastForward, true)}
       model.items = model.items.map(item => {
         if (item.id === 'appearance') return {...item, action:themes[report.actual.theme ?? 'amber'].name+' A'}
         if (['controls','older-games','setup'].includes(item.id)) return {...item, action:'A'}

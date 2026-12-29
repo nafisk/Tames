@@ -18,10 +18,14 @@ export function playScreen({title, info, session, snapshots, resumed, first, war
     focus.presented(epoch)
   function flash(text,duration=1400) { note=text; until=now()+duration }
   if (resumed) flash('Resumed')
-  function warning(usingPad=false) {
+  function warning({usingPad, paused}) {
     const warnings=[]
     if (status.reasons.includes('storage')) warnings.push('Save failed')
-    if (audio.failed) warnings.push('Audio off · '+(usingPad?'Key ':'')+keys.name('mute')+' Retry')
+    if (audio.failed) {
+      const key=keys.name('mute')
+      warnings.push(paused ? 'Audio off · Resume, then press key '+key+' to retry'
+        : 'Audio off · '+(usingPad?'Key ':'')+key+' Retry')
+    }
     if (settings.temporaryOnly) warnings.push('Temporary settings · '+settings.errors[0].field)
     if (gameWarning) warnings.push(gameWarning)
     return warnings.join(' · ')
@@ -31,7 +35,7 @@ export function playScreen({title, info, session, snapshots, resumed, first, war
     const video=videoFor(settings,pane)
     const help=usingPad ? padHelp+'   Menu Start   View Select' : keys.hint('play',exit)
     const wake=status.reasons.includes('wake')
-    const error=warning(usingPad)
+    const error=warning({usingPad})
     const feedback=now()<until?note:status.speed===4?'4×':''
     const sign=wake ? (usingPad?'Press A to resume':'Press a key to resume') : feedback
     const label=[error,sign,video.video==='Blocks'?'Blocks':'',help,title].filter(Boolean).join('   ')
@@ -83,7 +87,7 @@ export function playScreen({title, info, session, snapshots, resumed, first, war
     const frame={...shot.result,id:frames.id(shot.sequence)}
     return openPause({title,system:info?.system,speeds:info?.speeds,focus,frame,
       activeMs:status.activeMs,legacy:pane.source!=='kitty',
-      warning:notice ?? warning(),snapshots})
+      warning:notice ?? warning({paused:true}),snapshots})
   }
   function resize(next) {
     pane=next

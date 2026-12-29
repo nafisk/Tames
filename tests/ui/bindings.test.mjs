@@ -174,6 +174,8 @@ function xboxModel(page) {
 test('Xbox prompts preserve contextual actions and distinguish keyboard-only shortcuts', () => {
   const pause = candidatePauseMenu({title:'Lake'})
   const render = (model, columns=64) => layout(model,{columns, rows:20}).plain.join('\n')
+  const setup = xboxModel({screen:'setup',model:{items:[{label:'Save folder'}]}})
+  assert.match(render(setup), /D-pad\/LS Details.*A Retry checks.*B Back/)
   const text = render(xboxModel(pause))
   assert.match(text, /A Select.*B Resume/)
   assert.doesNotMatch(text, /Esc|Ctrl\+D|Enter|home +H/)
@@ -195,6 +197,9 @@ test('Xbox controls and status show only supported mappings and name physical ho
   for (const speeds of [[1],[1,4]]) {
     const settings = await settingsMenu({access:() => report, previewFor:() => report, speeds})
     const reference = Object.fromEntries(xboxModel(settings).aside.pairs)
+    const blocks = await settingsMenu({access:() => report, project:() => report, speeds,
+      previewFor:() => ({...report, caption:'Blocks'})})
+    assert.equal(xboxModel(blocks).aside.label, 'Blocks')
     assert.equal(reference['Start / Select'], 'Menu / View')
     assert.equal(reference.Pause, 'LS click')
     assert.equal(reference['Fast-forward'], speeds.includes(4) ? 'RT' : undefined)
@@ -207,6 +212,9 @@ test('Xbox controls and status show only supported mappings and name physical ho
     const focus = inputFocus({owner:'pad'})
     focus.route({type:'focus',focused:true})
     focus.presented(focus.status().epoch)
+    const press = {type:'key',key:{name:'up'}}
+    assert.equal(focus.route(press,0).repeated, false)
+    assert.equal(focus.route(press,50).repeated, true)
     focus.gamepad({device:1, sequence:1, held:[]})
     for (const edge of focus.gamepad({device:1, sequence:2, held:['options','leftStick','rightTrigger']})) page.handle(edge)
     const held = xboxModel(page)

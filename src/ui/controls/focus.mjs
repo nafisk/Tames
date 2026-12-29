@@ -221,7 +221,7 @@ export function inputFocus(router = {}) {
     if (!accepts && (id !== 'escape' || owner === 'play')) return
     if (owner !== 'play') {
       if (owner === 'pad' && id !== 'escape') {
-        if (!repeated || entry.source==='legacy') return {type: 'pad', owner, key, down, action}
+        if (!repeated || entry.source==='legacy') return {type: 'pad', owner, key, down, action, repeated}
         return
       }
       // Without release reporting, two fast letters and a held letter
