@@ -7,29 +7,41 @@ import {assertPreparing, inventoryTree} from './inventory.mjs'
 
 const limit = 128 << 20
 const encode = intent => Buffer.from(JSON.stringify(intent))
-const conflict = () => { throw Error('Unknown or changed upgrade intent. Preserve the files for inspection.') }
-const phases = new Set(['setup','guarding','guarded','copying','publishing','sealed',
+const conflict = () => { throw Object.assign(Error('Unknown or changed upgrade intent. Preserve the files for inspection.'),
+  {code:'ERECOVERY'}) }
+const legacyPhases = new Set(['setup','guarding','guarded','copying','publishing','sealed',
   'converting','converted','finishing','aborting'])
 
-function decode(file, version, sync = false) {
+const freshPhases = new Set(['setup','guarding','guarded','sealed','converting','converted','staging','marking','finishing'])
+const releasedPhases = new Set(['guarded','copying','publishing','sealed','staging','marking','finishing'])
+const freshPaths = new Set(['','games','games/gba','roms','roms/gba',
+  'upgrade.lock','migration.lock','settings.lock','catalog.lock'])
+
+function decode(file, expected, sync = false) {
   if (!fs.lstatSync(file,{throwIfNoEntry:false})) return null
   const bytes = readPrivate(file,limit,{sync})
   const record = JSON.parse(bytes)
   const {proof,...body} = record
-  if (!bytes.equals(encode(record)) || proof !== checksum(encode(body)) || body.version !== version ||
-      !phases.has(body.phase) || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(body.operation) ||
+  const {version} = body
+  if (!bytes.equals(encode(record)) || proof !== checksum(encode(body)) ||
+      expected !== 'either' && version !== expected || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(body.operation) ||
       !Array.isArray(body.entries) || !Array.isArray(body.stores)) conflict()
-  if (version === 2) {
-    if (body.snapshot !== 'pre-m2-'+body.operation ||
-        !['guarded','copying','publishing','sealed'].includes(body.phase)) conflict()
-  } else if (version !== 1 || ![null,'v1','config-v1'].includes(body.snapshot)) conflict()
   const names = new Set()
   for (const {name} of body.entries) {
     if (typeof name !== 'string' || names.has(name) || name.includes('\0') ||
         name && name.split('/').some(part => !part || part === '.' || part === '..')) conflict()
     names.add(name)
   }
-  if (version === 2 && !names.has('format.json')) conflict()
+  if (names.has('.format-next')) conflict()
+  if (version === 1) {
+    if (names.has('format.json') || !legacyPhases.has(body.phase) || ![null,'v1','config-v1'].includes(body.snapshot)) conflict()
+  } else if (version === 2 && body.snapshot === null) {
+    if (!freshPhases.has(body.phase) || body.kind !== 'new' || body.seal || body.revision !== 0 ||
+        body.stores.length || !names.isSubsetOf(freshPaths)) conflict()
+  } else if (version !== 2 || !releasedPhases.has(body.phase) || !names.has('format.json') ||
+      body.snapshot !== 'pre-m2-'+body.operation) conflict()
+  if (version === 2 && ['marking','finishing'].includes(body.phase) &&
+      (!/^[0-9]+$/.test(body.marker?.dev) || !/^[0-9]+$/.test(body.marker?.ino))) conflict()
   for (const {game} of body.stores) {
     checkGame(game)
     if (version === 1 && game.system !== 'gba' ||
@@ -44,7 +56,7 @@ function publish(lease, prior, candidate) {
   lease.assertHeld()
   if (candidate.parentProof !== (prior?.proof ?? null) ||
       prior && candidate.operation !== prior.operation ||
-      !prior && candidate.phase !== (candidate.version === 2 ? 'guarded' : 'setup'))
+      !prior && candidate.phase !== (candidate.version === 2 && candidate.snapshot ? 'guarded' : 'setup'))
     conflict()
   if (!prior && !isDeepStrictEqual(inventoryTree(lease.dir,new Set(['.upgrade-next'])),candidate.entries))
     conflict()
@@ -63,7 +75,7 @@ function publish(lease, prior, candidate) {
 export function readIntent(lease, version = 1) {
   assertPreparing(lease)
   const prior = decode(join(lease.dir,'upgrade.json'),version,true)
-  const candidate = decode(join(lease.dir,'.upgrade-next'),version,true)
+  const candidate = decode(join(lease.dir,'.upgrade-next'),prior?.version ?? version,true)
   if (candidate) return publish(lease,prior,candidate)
   if (prior) syncDirectory(lease.dir)
   return prior
