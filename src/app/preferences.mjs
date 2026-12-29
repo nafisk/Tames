@@ -41,9 +41,10 @@ export function previewSettings(settings, pane = {}, frame = {width:240, height:
     smooth:smooth && plan.video === 'Sharp' && box.contentWidth > frame.width && box.contentHeight > frame.height}
   const reasons = {...settings.reasons}
   for (const field of ['layout', 'video', 'statusRow', 'smooth']) delete reasons[field]
-  if (box.reason) reasons.layout = box.reason
+  // Settings already identifies the active layout before the explanation.
+  if (box.reason) reasons.layout = box.reason.replace(/^Fit · /, '')
   if (plan.reason) reasons.video = graphicsReason(plan.reason)
-  if (hideHud && actual.statusRow) reasons.statusRow = notice ? graphicsReason(notice) : box.reason
+  if (hideHud && actual.statusRow) reasons.statusRow = notice ? graphicsReason(notice) : reasons.layout
   if (smooth && !actual.smooth) reasons.smooth = 'Smoothing needs enlarged Sharp output.'
   const audio = measuredAudio(pane)
   if (audio && audio.status !== 'available') {

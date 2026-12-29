@@ -1,13 +1,16 @@
 import fs from 'node:fs'
 import {join} from 'node:path'
+import {v2Registry} from '../systems/registry.mjs'
 import {lockGuard, ownedGame} from './lock.mjs'
 import {sessionParts} from './session.mjs'
 import {preferenceFiles, backupPreferences, storePreferencesV2} from './preferences.mjs'
-import {decodeSettingsV2, editSettingsV2, inspectPreferences, resolveSettingsV2, settingsRoot} from './settings.mjs'
+import {decodeSettingsV2, editSettingsV2, inspectPreferences, resetUserSettingsV2,
+  resolveSettingsV2, settingsRoot} from './settings.mjs'
 
 // One queue per menu or session. A game edit also depends on the user map,
 // so those writes share the queue and the same settings guard.
-export function openSettingsV2({root, prepare, lease, lock, system, flags = {}, capabilities = {}}) {
+export function openSettingsV2({root, prepare, lease, lock, system, flags = {}, capabilities = {},
+  registry = v2Registry}) {
   root = settingsRoot(root)
   if (lock) {
     const game = ownedGame(lock)
@@ -18,7 +21,7 @@ export function openSettingsV2({root, prepare, lease, lock, system, flags = {}, 
   system ??= 'gba'
   const scopes = lock ? ['user','game'] : ['user']
   const files = scope => scope === 'user' ? preferenceFiles(root, 'config') : preferenceFiles(lock.dir, 'settings')
-  const resolve = layers => resolveSettingsV2(layers, capabilities, system)
+  const resolve = layers => resolveSettingsV2(layers, capabilities, system, registry)
   let loaded, layers, errors, choice, pending, conflict
   let tail = Promise.resolve(), closed = false, listener, timer
   const watchers = new Map()
@@ -109,13 +112,23 @@ export function openSettingsV2({root, prepare, lease, lock, system, flags = {}, 
         }
       }
     }
-    const overrides = editSettingsV2(layers, {scope, changes, system})
+    const overrides = editSettingsV2(layers, {scope, changes, system, registry})
     const next = {...layers, [scope]:overrides}
     resolve({...next, flags})
     if (temporary) {
       layers = next
       pending = request
     }
+    return overrides
+  }
+
+  function resetOverrides(scope) {
+    // An earlier choice of temporary defaults must not replace a valid
+    // last-good record or hide a conflict with the other file.
+    const saved = key => loaded[key]?.main ?? loaded[key]?.good ?? {}
+    const user = saved('user')
+    const overrides = scope === 'user' ? resetUserSettingsV2(user, system) : {}
+    resolve({user, game:saved('game'), [scope]:overrides, flags})
     return overrides
   }
 
@@ -136,7 +149,7 @@ export function openSettingsV2({root, prepare, lease, lock, system, flags = {}, 
             pending = request
             return
           }
-          const overrides = op === 'reset' ? {} : apply(request, changes, false)
+          const overrides = op === 'reset' ? resetOverrides(scope) : apply(request, changes, false)
           if (!overrides) return
           const check = ({rollback = false} = {}) => {
             guard.assertHeld()
@@ -176,11 +189,13 @@ export function openSettingsV2({root, prepare, lease, lock, system, flags = {}, 
       return review()
     }
     if (!scopes.includes(scope)) throw Error('Unknown or unavailable settings scope.')
+    registry.resolve(system)
     conflict = undefined
     let changes
     if (op === 'reset') {
       if (request.confirmed !== true || !loaded[scope].errors.length || request.stamp !== loaded[scope].files.stamp)
         throw Error('Review settings first.')
+      resetOverrides(scope)
     } else {
       if (op === 'bindings') changes = {bindings:request.entries}
       else if (op === 'edit' && typeof field === 'string' && field !== 'bindings')
