@@ -4,7 +4,7 @@ import {openWriter} from '../data/upgrade/replay.mjs'
 import {inspectAudio} from './probe.mjs'
 import {frameTimer} from '../runtime/frames.mjs'
 import {openMeasuredTerminal} from '../terminal/session.mjs'
-import {shortcutWarning} from './supervisor.mjs'
+import {openGamepad, shortcutWarning} from './supervisor.mjs'
 import {openRunner as productionRunner,openVerified} from './controller.mjs'
 import {resolveLaunch,launchResolved,videoOptions} from './launch.mjs'
 import {switchGame} from './switch.mjs'
@@ -37,7 +37,7 @@ export async function runApplicationV2(request, options) {
 // runner, independent of the view. Menus serialize their own decisions.
 export async function runApplication(request,{root=home,measure=false,audioSink,observe,openSession=openMeasuredTerminal,
   scripted=false,pages=libraryPages,resolve=pages.resolve ?? resolveLaunch,openRunner:createRunner=productionRunner,openFeedback,
-  audioProbe=inspectAudio}={}) {
+  audioProbe=inspectAudio,onGamepad}={}) {
   const {openMenu} = pages
   const focus=inputFocus({owner:'menu'})
   const openRunner = options => createRunner({...options, presentPosition})
@@ -451,7 +451,9 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
   }
 
   owner=await openSession({onInput:input,output:{measure},pane:{audio:audioProbe,invalidate,report}})
-  owner.closed.then(()=>{closing=true;finishWait();question?.answer.resolve(false)})
+  // No public caller opts in until the focus and neutral-input gates are wired.
+  const stopGamepad = !scripted && onGamepad ? openGamepad(onGamepad) : undefined
+  owner.closed.then(()=>{closing=true;stopGamepad?.();finishWait();question?.answer.resolve(false)})
   try {
     await owner.measured
     if (!closing && pane) {

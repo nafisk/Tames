@@ -5,6 +5,7 @@ import {dirname, join, resolve} from 'node:path'
 import {tmpdir} from 'node:os'
 import {candidateBuild} from '../../src/systems/mgba/compat.mjs'
 import {v2Registry} from '../../src/systems/registry.mjs'
+import {gamepadImage} from '../../src/app/supervisor.mjs'
 import {verifyInputs} from '../inputs.mjs'
 import {layoutAt, recordedStep} from '../verify-layout.mjs'
 
@@ -53,6 +54,10 @@ export function bundle(out, fetch = false) {
   const native = ['audio-probe','tty-probe','legacy-owner','audio.dylib','bridge.dylib']
   if (v2Registry.has('gb')) native.push('gb-bridge.dylib')
   if (process.platform === 'linux') native.push('storage.so')
+  if (process.platform === 'darwin') {
+    copy('.native/gamepad')
+    if (sha256(join(out, '.native/gamepad')) !== gamepadImage) throw Error('Unexpected gamepad helper.')
+  }
   for (const name of native) copy('.native/' + name)
   fs.chmodSync(join(out,'.native'),0o700)
   for (const file of ['terminal.mjs','package.json','package-lock.json','.node-version']) copy(file)

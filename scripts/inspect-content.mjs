@@ -7,6 +7,8 @@ import {join} from 'node:path'
 import {inflateRawSync} from 'node:zlib'
 import {checksum, fingerprintId} from '../src/contracts/records.mjs'
 import {candidateBuild, expectedBuild, gbBuild, gbArchiveHash, gbBridgeHash} from '../src/systems/mgba/compat.mjs'
+import {gamepadImage} from '../src/app/supervisor.mjs'
+import {checkGamepadInput} from './inputs.mjs'
 import {sourcePath} from './verify-layout.mjs'
 
 // These files generate or assemble cartridge instructions. A test that only
@@ -292,6 +294,14 @@ export function inspectFile(scope, file, bytes) {
   if (gb && checksum(bytes) !== gb) throw Error('Unreviewed GB core image')
   const archive = (gb || build) && file.endsWith('.a')
   const {rawOffset, digest, text} = checkBytes(bytes, build, archive)
+  if (file.endsWith('.swift')) {
+    if (scope === 'native' || file !== 'native/gamepad/main.swift') throw Error('Unexpected Swift source')
+    checkGamepadInput(bytes)
+  }
+  if (digest === gamepadImage || file === '.native/gamepad') {
+    if (scope === 'source' || file !== '.native/gamepad' || digest !== gamepadImage)
+      throw Error('Unreviewed gamepad helper')
+  }
   checkEncoded(text)
   checkLinkedImage(bytes)
   if (archive) checkArchive(bytes, gb ? gbBuild : build, rawOffset)
@@ -326,7 +336,7 @@ export function inspectSource(root) {
 }
 
 export function inspectTree(root, scope) {
-  let count = 0, bridge = false, audio = false, gb = false
+  let count = 0, bridge = false, audio = false, gb = false, gamepad = false
   function walk(path, file) {
     const stat = fs.lstatSync(path)
     if (stat.isDirectory()) {
@@ -340,10 +350,12 @@ export function inspectTree(root, scope) {
     if (file === '.native/bridge.dylib') bridge = true
     if (file === '.native/audio.dylib') audio = true
     if (file === '.native/gb-bridge.dylib') gb = true
+    if (file === '.native/gamepad') gamepad = true
     count++
   }
   walk(root, scope === 'native' ? '.native' : '')
-  if (!count || (scope === 'native' && (!bridge || !audio || !gb))) throw Error('Incomplete content inventory')
+  if (!count || (scope === 'native' && (!bridge || !audio || !gb || !gamepad)))
+    throw Error('Incomplete content inventory')
   return count
 }
 

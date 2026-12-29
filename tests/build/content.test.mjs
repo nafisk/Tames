@@ -5,6 +5,7 @@ import {dirname, join} from 'node:path'
 import {test} from 'node:test'
 import {deflateRawSync} from 'node:zlib'
 import {inspectFile, inspectSource, inspectTree, verifyReplacement} from '../../scripts/inspect-content.mjs'
+import {layoutAt, recordedStep, sourcePath} from '../../scripts/verify-layout.mjs'
 import {fingerprintId} from '../../src/contracts/records.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
 import {candidateBuild, expectedBuild, gbBuild} from '../../src/systems/mgba/compat.mjs'
@@ -270,6 +271,26 @@ test('GB bridge and archive must match their independent reviewed bytes', () => 
   }
 })
 
+test('only the pinned gamepad source and helper belong at their exact paths', () => {
+  const swift = 'native/gamepad/main.swift', helper = '.native/gamepad'
+  const bytes = source(swift), image = source(helper)
+  assert.ok(sourcePath(swift))
+  assert.ok(!sourcePath('native/gamepad/other.swift'))
+  assert.ok(!layoutAt(145).added.includes(swift))
+  assert.ok(layoutAt(recordedStep).added.includes(swift))
+  for (const scope of ['source','archive']) {
+    inspectFile(scope, swift, bytes)
+    assert.throws(() => inspectFile(scope, swift, Buffer.concat([bytes,prefix])), /source or flags/)
+    assert.throws(() => inspectFile(scope, 'other/' + swift, bytes), /Swift source/)
+  }
+  for (const scope of ['native','archive']) {
+    inspectFile(scope, helper, image)
+    assert.throws(() => inspectFile(scope, 'other/' + helper, image), /gamepad helper/)
+    assert.throws(() => inspectFile(scope, helper, source('.native/tty-probe')), /gamepad helper/)
+    assert.throws(() => inspectFile(scope, helper, Buffer.concat([image,prefix])), /gamepad helper/)
+  }
+})
+
 test('only the native build accepts the two exact launcher links', t => {
   const {root} = storageFixture(t)
   const native = join(root, '.native')
@@ -281,11 +302,13 @@ test('only the native build accepts the two exact launcher links', t => {
   fs.writeFileSync(join(native, 'audio.dylib'), source('.native/audio.dylib'))
   assert.throws(() => inspectTree(native, 'native'), /Incomplete/)
   fs.writeFileSync(join(native, 'gb-bridge.dylib'), source('.native/gb-bridge.dylib'))
-  assert.equal(inspectTree(root, 'archive'), 4)
+  assert.throws(() => inspectTree(native, 'native'), /Incomplete/)
+  fs.writeFileSync(join(native, 'gamepad'), source('.native/gamepad'))
+  assert.equal(inspectTree(root, 'archive'), 5)
   for (const name of ['tames', 'termgba']) {
     const link = join(bin, name)
     fs.symlinkSync('../../terminal.mjs', link)
-    assert.equal(inspectTree(native, 'native'), 3)
+    assert.equal(inspectTree(native, 'native'), 4)
     assert.throws(() => inspectTree(root, 'archive'), /Unexpected link/)
     fs.unlinkSync(link)
     fs.symlinkSync('../../other.mjs', link)

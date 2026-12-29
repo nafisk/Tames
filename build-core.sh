@@ -109,17 +109,17 @@ mv "$stage" "$release/work"
 # the temporary compiler tree. Older players can keep their images mapped.
 if [ "$host" = Linux ]; then
   cp -a --reflink=auto .native "$release/next"
-  platform_file=storage.so
+  set -- storage.so
 else
   cp -cRpP .native "$release/next"
-  platform_file=gb-bridge.dylib
+  set -- gb-bridge.dylib gamepad
 fi
 if [ ! -d "$release/next/bin" ]; then
   mkdir "$release/next/bin"
   ln -s ../../terminal.mjs "$release/next/bin/tames"
   ln -s ../../terminal.mjs "$release/next/bin/termgba"
 fi
-for name in audio-probe tty-probe legacy-owner audio.dylib bridge.dylib "$platform_file"; do
+for name in audio-probe tty-probe legacy-owner audio.dylib bridge.dylib "$@"; do
   test ! -d "$release/next/$name" || exit 1
   mv -f "$release/work/$name" "$release/next/$name"
 done

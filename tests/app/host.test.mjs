@@ -1,4 +1,7 @@
 import {test} from 'node:test'
+import {spawn} from 'node:child_process'
+import {EventEmitter, once} from 'node:events'
+import {gamepadImage, localTerminal, openGamepad} from '../../src/app/supervisor.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import {join} from 'node:path'
@@ -27,6 +30,66 @@ import {checksum} from '../../src/contracts/records.mjs'
 const key=(name,down=true)=>({type:'key',key:{name,eventType:down?'press':'release'}})
 const bytes=data=>Buffer.from(data.buffer,data.byteOffset,data.byteLength)
 const hash=values=>checksum(bytes(values))
+
+// Use one harmless descriptor for both simulated ends. The foreground
+// check also requires the controlling TTY and a known local parent chain.
+const tty = {isTTY:true, fd:0}
+const interactive = {platform:'darwin', env:{}, input:tty, output:tty, local:() => true}
+
+test('gamepad admission needs a foreground local Mac terminal without remote or multiplexer hints', () => {
+  let launches = 0
+  const tryOpen = options => openGamepad(assert.fail, {...interactive, launch() { launches++ }, ...options})
+  const terminal = (path, state = 'S+') => () => {
+    const rows = [['4',state,'ttys004'], ['3','S','ttys004','/bin/zsh'], ['1','S','??',path]]
+    return localTerminal(() => rows.shift(), () => fs.fstatSync(0).rdev)
+  }
+  const ghostty = '/Applications/Ghostty.app/Contents/MacOS/ghostty'
+  for (const name of ['SSH_TTY','SSH_CONNECTION','SSH_CLIENT','TMUX','STY','MOSH_CONNECTION'])
+    tryOpen({env:{[name]:'', TERM_PROGRAM:'ghostty'}})
+  for (const denied of [{platform:'linux'}, {input:{...tty,isTTY:false}}, {output:{...tty,isTTY:false}},
+    {local:() => undefined}, {local:() => { throw Error() }}, {local:terminal(ghostty,'S')},
+    {local:terminal('/usr/sbin/sshd'),env:{TERM_PROGRAM:'ghostty'}}, {local:terminal('/other/ghostty')}])
+    tryOpen(denied)
+  assert.equal(launches, 0)
+  for (const path of [ghostty, '/Applications/Rex.app/Contents/MacOS/Rex']) tryOpen({local:terminal(path)})
+  assert.equal(launches, 2)
+  tryOpen({launch() { throw Error('Missing helper') }})
+})
+
+test('one private gamepad stream preserves first holds and releases and drops late events', () => {
+  const child = new EventEmitter(), pipe = new EventEmitter(), seen = []
+  child.stdio = [null,null,null,pipe]
+  pipe.setEncoding = () => pipe
+  pipe.write = bytes => assert.deepEqual(bytes, Buffer.of(1))
+  pipe.destroy = () => { pipe.destroyed = true }
+  const close = openGamepad(event => seen.push(event), {...interactive, launch:() => child})
+  pipe.emit('data', 'ready\n1 1 left,so')
+  pipe.emit('data', 'uth\n1 1 east\n1 2 \n1 3 disconnected\n1 4 left\n2 5 menu\n1 6 east\n')
+  child.emit('error', Error('Helper stopped'))
+  close()
+  assert.equal(pipe.destroyed, true)
+  assert.deepEqual(seen, [
+    {device:1,sequence:1,held:['left','south']}, {device:1,sequence:2,held:[]},
+    {device:1,sequence:3,held:null}, {device:2,sequence:5,held:['menu']},
+    {device:2,sequence:6,held:null}
+  ])
+})
+
+if (process.platform === 'darwin') test('idle helper exits on pipe loss before monitoring hardware', async t => {
+  const file = join(import.meta.dirname, '../../.native/gamepad')
+  assert.equal(checksum(fs.readFileSync(file)), gamepadImage)
+  const child = spawn(file, [], {env:{}, stdio:['ignore','ignore','ignore','pipe'], timeout:5000})
+  t.after(() => child.kill())
+  const pipe = child.stdio[3], closed = once(child, 'close')
+  const [ready] = await Promise.race([once(pipe,'data'), closed])
+  assert.equal(ready.toString(), 'ready\n')
+  // An immediate exit after the greeting would also give a zero status.
+  await new Promise(resolve => setTimeout(resolve, 100))
+  assert.equal(child.exitCode, null)
+  assert.equal(pipe.destroyed, false)
+  pipe.destroy()
+  assert.deepEqual(await closed, [0,null])
+})
 
 // This reference is independent of the simulated adapter and its stride
 // conversion. Frame two is the initial image, before controls are enabled.
