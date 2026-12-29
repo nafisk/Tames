@@ -902,6 +902,32 @@ test('Pause Settings uses the frozen image and respects flags while saving a sco
   assert.equal((await owner.command({op:'read'})).actual.video,'fast')
 })
 
+test('Pause shows the selected volume and explains a lower All games limit', async t => {
+  const {root} = settingsHome(t)
+  const lease = await openWriter(root)
+  t.after(() => lease.close())
+  const lock = lease.claim({games:[game]}).sessions.get(gameKey(game))
+  const owner = openSettingsV2({root,lease,lock})
+  t.after(() => owner.close())
+  await owner.command({op:'edit',scope:'game',field:'volume',value:80})
+  await owner.command(edit('volume',20))
+  const page = await candidateSettings({root,pane:denied,play:{preferences:owner.command}})
+  t.after(() => page.close())
+  const volume = () => page.model.items.find(item => item.id === 'volume').action
+  assert.equal(volume(), '80%')
+  await select(page, 'volume', 'left')
+  assert.equal(volume(), '70%')
+  assert.match(page.model.description, /20%.*All games/)
+  await select(page, 'scope')
+  assert.equal(volume(), '20%')
+  await select(page, 'volume', 'right')
+  assert.equal(volume(), '30%')
+  await page.drain()
+  assert.equal(page.report.actual.volume, 30)
+  assertPair(lock.dir, 'settings', {volume:70})
+  assertPair(root, 'config', {volume:30})
+})
+
 test('Menu audio edits and resets All games while Pause stays on This game', async t => {
   const {root} = settingsHome(t)
   const lease = await openWriter(root)

@@ -252,15 +252,15 @@ function start(data, adapter, game, resume) {
         {code:'ERECOVERY', report:recoveryFailure(reason,{operation:'resume'})})
     }
   }
-  const settings = saves?.preparation?.settings.actual
+  const report = saves?.preparation?.settings
+  const settings = report?.actual
   input = inputTimeline(adapter.profile, {controllerOrigin: data.origin,
     onApplied: edge => metrics?.applied(edge, now()),
     runnerOrigin: scripted ? 0 : origin, speedMode: settings?.speedMode ?? data.speedMode})
   const output = stereoOutput(data.audioSink ?? (scripted ? 'silent' : 'device'), bindSound)
   try {
-    const preferences = settings ? {volume:settings.volume, muted:settings.muted,
-      muteFastForward:settings.muteFastForward} : data.preferences
-    audio = gameAudio(player, {output, preferences, now})
+    audio = gameAudio(player, {output, preferences:settings ? undefined : data.preferences, now})
+    if (settings) audio.configure(settings, report.audioLimits)
   } catch (error) { output?.close(); throw error }
   position = sequence
   progress = undefined
@@ -367,7 +367,7 @@ async function dispatch(command) {
           throw Error('Pause before editing settings.')
         const settings=await saves.preference(data)
         if (!settings.needsChoice) {
-          audio.configure(settings.requested)
+          audio.configure(settings.actual, settings.audioLimits)
           input.setSpeedMode(settings.requested.speedMode)
         }
         return reply(command,'result',{settings})
@@ -515,8 +515,9 @@ async function shortcut(action) {
     if (values.video==='sharp') changes.smooth=!values.smooth
   } else {
     const {muted,volume}=audio.status()
-    if (volume!==values.volume) changes.volume=volume
-    if (muted!==values.muted) changes.muted=muted
+    const {actual}=saves.preparation.settings
+    if (volume!==actual.volume) changes.volume=volume
+    if (muted!==actual.muted) changes.muted=muted
   }
   for (const [field,value] of Object.entries(changes)) {
     if (saves.preparation.settings.source[field]!=='flags')

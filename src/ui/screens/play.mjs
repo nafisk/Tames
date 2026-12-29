@@ -148,7 +148,12 @@ export function playScreen({title, info, session, snapshots, resumed, first, war
         case 'video': flash(retry?'Retry video':settings.source.video==='flags'?'Fixed by flag':values.video); break
         case 'layout': flash(values.layout); break
         case 'statusRow': flash(values.statusRow?'Status on':'Status off'); break
-        default: flash(audio.muted || !audio.volume?'Muted':'Volume '+audio.volume+'%')
+        default:
+          if (settings.audioLimits?.muted) flash('Muted in All games')
+          else if (settings.audioLimits?.volume === 0) flash('All games volume is 0%')
+          else if (data.action==='louder' && audio.volume===settings.audioLimits?.volume && audio.volume<100)
+            flash('All games limit '+audio.volume+'%')
+          else flash(audio.muted || !audio.volume?'Muted':'Volume '+audio.volume+'%')
       }
       force=true
       return {kind:retry?'retry-video':'play'}

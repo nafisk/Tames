@@ -21,7 +21,11 @@ export function stereoOutput(kind = 'device', bindSound) {
   }
   function volume(value) {
     if (!Number.isInteger(value) || value < 0 || value > 100) throw RangeError('Invalid game volume.')
-    return value
+    // The current mixer squares its integer percentage. Trim game PCM by
+    // about 21.5 dB relative to menu audio, keeping nonzero levels usable.
+    // The legacy bridge has linear gain and no menu mixer.
+    if (!f.sound_menu_start || !value) return value
+    return Math.max(1, Math.round(value * 29 / 100))
   }
   return {
     capacity,
@@ -83,6 +87,7 @@ export function gameAudio(player, {output, settings, scope = 'game', preferences
   if (initial?.needsChoice) throw Error('Choose fallback settings before opening audio.')
   const values = initial?.requested ?? resolveSettings({temporary: preferences}).requested
   let {volume, muted, muteFastForward} = values
+  let ceiling = 100, masterMuted = false
   let previous = volume || 60, paused = true, speed = 1, failed = false, running = false
   let closed = false, stalled, stream = 0, temporary = initial?.temporaryOnly ?? false
   const audible = () => !closed && !paused && !muted && volume > 0 &&
@@ -164,12 +169,13 @@ export function gameAudio(player, {output, settings, scope = 'game', preferences
     }
     const before = audible()
     if (name === 'mute') {
+      if (masterMuted || !ceiling) return status()
       if (!volume) {
-        volume = change('volume', previous)
+        volume = change('volume', Math.min(previous, ceiling))
         if (muted) muted = change('muted', false)
       } else muted = change('muted', !muted)
     } else if (name === 'louder' || name === 'quieter') {
-      const level = Math.max(0, Math.min(100, volume + (name === 'louder' ? 10 : -10)))
+      const level = Math.max(0, Math.min(ceiling, volume + (name === 'louder' ? 10 : -10)))
       if (level !== volume) volume = change('volume', level)
       if (volume > 0) previous = volume
     } else throw RangeError('Unknown audio action.')
@@ -184,8 +190,10 @@ export function gameAudio(player, {output, settings, scope = 'game', preferences
     return true
   }
   return Object.freeze({action, status, control, lost, canStep, write, reset,
-    configure(values) {
+    configure(values, limits) {
       if (!paused) throw Error('Pause before editing audio.')
+      ceiling=limits?.volume ?? 100
+      masterMuted=limits?.muted ?? false
       volume=values.volume
       muted=values.muted
       muteFastForward=values.muteFastForward

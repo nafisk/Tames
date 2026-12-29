@@ -385,6 +385,26 @@ test('Reduced motion defaults off and accepts only global user booleans', () => 
   assert.throws(() => editSettingsV2({}, {scope:'game', changes}), {field:'reducedMotion'})
 })
 
+test('only explicit All games audio limits constrain louder requests and stale unmute overrides', () => {
+  const game = {volume:90, muted:false}
+  const limited = resolveSettingsV2({user:{volume:20, muted:true}, game})
+  assert.equal(limited.actual.volume, 20)
+  assert.equal(limited.actual.muted, true)
+  assert.equal(limited.requested.volume, 90)
+  assert.equal(limited.requested.muted, false)
+  assert.equal(limited.source.volume, 'game')
+  assert.match(limited.reasons.volume, /All games/)
+  assert.match(limited.reasons.muted, /All games/)
+  const quiet = resolveSettingsV2({user:{volume:60}, game:{volume:20, muted:true}})
+  assert.equal(quiet.actual.volume, 20)
+  assert.equal(quiet.actual.muted, true)
+  const user = editSettingsV2({}, {scope:'user', changes:{volume:60}})
+  assert.equal(resolveSettingsV2({user, game}).actual.volume, 60)
+  const reset = editSettingsV2({user}, {scope:'user', changes:{volume:undefined}})
+  assert.equal(resolveSettingsV2({user:reset, game}).actual.volume, 90)
+  assert.deepEqual(game, {volume:90, muted:false})
+})
+
 test('v2 resolves six layers with shared then console-specific user values and exact sources', () => {
   const base = resolveSettingsV2()
   assert.equal(base.requested.menuAudio, true)
@@ -397,7 +417,8 @@ test('v2 resolves six layers with shared then console-specific user values and e
     systems: {gba: {volume: 80, bindings: {mute: 'v', a: 'j'}}}}
   const layers = {user}
   const first = resolveSettingsV2(layers)
-  assert.equal(first.actual.volume, 80)
+  assert.equal(first.requested.volume, 80)
+  assert.equal(first.actual.volume, 70)
   assert.equal(first.source.volume, 'user.systems.gba')
   assert.equal(first.actual.bindings.a, 'j')
   assert.equal(first.actual.bindings.mute, 'v')
@@ -497,7 +518,7 @@ test('v2 swaps use one sparse scope and resets cannot leave a duplicate key', ()
     {scope: 'game', code: 'ESETTING'})
   assert.deepEqual(editSettingsV2({user, game}, {scope: 'game', changes: {bindings: {a: 'k', detach: 'Q'}}}), {})
   assert.deepEqual(editSettingsV2({user}, {scope: 'user', changes: {bindings: {a: 'z', mute: 'k'}}}), before)
-  assert.deepEqual(editSettingsV2({}, {scope: 'user', changes: {bindings: {a: 'z'}, volume: 60}}), {})
+  assert.deepEqual(editSettingsV2({}, {scope: 'user', changes: {bindings: {a: 'z'}, volume: 60}}), {volume: 60})
   const layers = {user: {video: 'fast'}, game: {smooth: true}, flags: {volume: 45}, temporary: {muted: true}}
   assert.equal(resolveSettingsV2(layers, {graphics: false}).actual.video, 'blocks')
   assert.deepEqual(editSettingsV2(layers, {scope: 'game', changes: {volume: 45}}), {smooth: true, volume: 45})

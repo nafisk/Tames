@@ -59,6 +59,53 @@ function playerFixture(t) {
   return f
 }
 
+test('All games limits hold through live keys, Pause edits and reopening the player', async t => {
+  const f = playerFixture(t)
+  f.options.audioSink = 'offline'
+  const {runner} = await f.open()
+  const event = type => runner.request('event', {type})
+  const edit = (scope, field, value) => runner.request('settings', {op:'edit', scope, field, value})
+  async function press(action) {
+    const reply = await runner.request('key', {action, down:true})
+    await runner.request('key', {action, down:false})
+    return reply
+  }
+  assert.equal((await press('louder')).audio.volume, 70)
+  await event('menu')
+  const limited = await edit('user', 'volume', 20)
+  assert.equal(limited.audio.volume, 20)
+  assert.equal(limited.settings.requested.volume, 70)
+  await event('resume')
+  assert.equal((await press('louder')).audio.effectiveVolume, 20)
+  assert.equal((await press('mute')).settings.requested.volume, 70)
+  await event('menu')
+  await edit('user', 'muted', true)
+  await edit('game', 'muted', false)
+  await event('resume')
+  assert.equal((await press('mute')).audio.effectiveVolume, 0)
+  assert.equal((await press('quieter')).settings.requested.muted, false)
+  await event('menu')
+  await edit('user', 'muted', false)
+  await edit('game', 'volume', 0)
+  await edit('user', 'volume', 5)
+  await event('resume')
+  assert.equal((await press('mute')).audio.effectiveVolume, 5)
+  await event('menu')
+  await edit('game', 'volume', 80)
+  await edit('user', 'volume', 0)
+  await event('resume')
+  assert.equal((await press('mute')).audio.volume, 0)
+  assert.equal((await press('louder')).settings.requested.volume, 80)
+  await event('menu')
+  await edit('user', 'volume', 20)
+  await runner.close()
+  const reopened = await f.open()
+  assert.equal(reopened.first.audio.volume, 20)
+  assert.equal(reopened.settings.requested.volume, 80)
+  assert.equal(reopened.first.audio.muted, false)
+  await reopened.runner.close()
+})
+
 test('a new demo needs idle preparation and can then switch back to the saved game',async t => {
   const f = playerFixture(t)
   const source = await f.open()
