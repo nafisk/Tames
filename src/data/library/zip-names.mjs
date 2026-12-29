@@ -70,9 +70,10 @@ export function zipCandidates(source, {registry = defaultRegistry, system} = {})
       seen.add(fingerprint)
     }
     if (entry.directory || metadata(original) || metadata(path)) continue
-    const profile = registry.forExtension(extname(path))?.profile
-    if (!profile || (selected && selected !== profile)) continue
-    candidates.push({index, name: label(path), system: profile.id, entry})
+    for (const profile of registry.candidates(extname(path))) {
+      if (selected && selected !== profile) continue
+      candidates.push({index, name: label(path), system: profile.id, entry})
+    }
   }
   return candidates
 }

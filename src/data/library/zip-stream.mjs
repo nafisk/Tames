@@ -7,6 +7,7 @@ import {zipCandidates} from './zip-names.mjs'
 
 const blockSize = 64 * 1024
 const damaged = () => Object.assign(Error('Damaged or oversized game in ZIP archive.'), {code: 'EZIP'})
+export const fitsSize = (entry, profile) => entry.size >= profile.minBytes && entry.size <= profile.maxBytes
 
 async function* payload(source, entry, signal) {
   for (let at = entry.start; at < entry.end; at += blockSize) {
@@ -47,14 +48,28 @@ async function expand(source, entry, signal) {
 
 // Re-select on the verified descriptor. Never take offsets or limits from
 // a picker row, a displayed name or a previous inspection.
-export async function readZipGame(source, index, {registry = defaultRegistry, system, signal} = {}) {
+export async function readZipMatches(source, index, {registry = defaultRegistry, system, signal} = {}) {
   signal?.throwIfAborted()
-  const match = zipCandidates(source, {registry, system}).find(item => item.index === index)
-  if (!match) throw Object.assign(Error('Choose a game in the archive.'), {code: 'EZIP'})
-  const profile = registry.profile(match.system)
-  const {entry, name} = match
-  if (entry.size < profile.minBytes || entry.size > profile.maxBytes) throw damaged()
+  const matches = zipCandidates(source, {registry, system}).filter(item => item.index === index)
+  if (!matches.length) throw Object.assign(Error('Choose a game in the archive.'), {code: 'EZIP'})
+  const [{entry, name}] = matches
+  const sized = matches.filter(({system: id}) => fitsSize(entry, registry.profile(id)))
+  if (!sized.length) throw damaged()
   const rom = await expand(source, entry, signal)
   signal?.throwIfAborted()
-  return {name, game: profile.identify(rom), rom}
+  const games = []
+  let lastError
+  for (const match of sized) {
+    try { games.push({name, system: match.system, game: registry.profile(match.system).identify(rom)}) }
+    catch (cause) { lastError = cause }
+  }
+  if (!games.length) throw lastError
+  return {name, rom, games}
+}
+
+export async function readZipGame(source, index, options = {}) {
+  const {name, rom, games} = await readZipMatches(source, index, options)
+  if (games.length > 1)
+    throw Object.assign(Error('Multiple consoles match this game. Choose a console.'), {code: 'EAMBIGUOUS'})
+  return {name, game: games[0].game, rom}
 }

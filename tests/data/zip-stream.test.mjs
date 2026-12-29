@@ -4,10 +4,12 @@ import {join} from 'node:path'
 import test from 'node:test'
 import {crc32, deflateRawSync} from 'node:zlib'
 import {withSource} from '../../src/data/library/source.mjs'
-import {readZipGame} from '../../src/data/library/zip-stream.mjs'
+import {readZipGame, readZipMatches} from '../../src/data/library/zip-stream.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
-import {gba} from '../../src/systems/profile.mjs'
-import {testRegistry} from '../fixtures/console.mjs'
+import {gb} from '../../src/systems/gb-profile.mjs'
+import {gba, systemProfile} from '../../src/systems/profile.mjs'
+import {createRegistry, gbaDescriptor} from '../../src/systems/registry.mjs'
+import {simulated, testRegistry} from '../fixtures/console.mjs'
 import {archive} from '../fixtures/archive.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
 
@@ -98,4 +100,48 @@ test('cancelled reads and I/O errors stop both methods without returning partial
     const failed = source(file, (at, length) => { if (at === start && length) throw stale })
     await assert.rejects(readZipGame(failed, 0), error => error === stale)
   }
+})
+
+test('shared suffixes narrow by explicit system, size and board without expanding retired members', async () => {
+  const simDesc = testRegistry.resolve(simulated.id)
+  const altBoard = systemProfile({...simulated, id: 'alt-board', name: 'Alt Board',
+    extensions: ['.gba', '.alt'], minBytes: 2, maxBytes: rom.length,
+    validate(bytes) { if (bytes[0] !== 7) throw Error('Wrong board.') }})
+  const dual = systemProfile({...simulated, id: 'dual', name: 'Dual System',
+    extensions: ['.gba'], minBytes: gba.minBytes, maxBytes: gba.maxBytes, validate() {}})
+  const boardRegistry = createRegistry([
+    gbaDescriptor,
+    {profile: altBoard, factory: 'alt-board', bridge: null, builds: simDesc.builds, order: 1},
+    {status: 'retired', profile: gb, order: 2}
+  ])
+  const dualRegistry = createRegistry([
+    gbaDescriptor,
+    {profile: dual, factory: 'dual', bridge: null, builds: simDesc.builds, order: 1},
+    {status: 'retired', profile: gb, order: 2}
+  ])
+
+  const boardBytes = Buffer.from([7, 8])
+  const retiredPayload = Buffer.alloc(128 * 1024, 9)
+  const mixed = archive([
+    {name: 'old.gb', data: retiredPayload, crc: 0},
+    {name: 'game.gba', data: rom},
+    {name: 'board.gba', data: boardBytes}
+  ])
+  const [{start: retiredStart}] = mixed.records
+  let touchedRetired = false
+  const tracked = source(mixed, (at, length) => {
+    if (length && at <= retiredStart && at + length > retiredStart) touchedRetired = true
+  })
+  await assert.rejects(readZipGame(tracked, 0, {registry: boardRegistry}), damaged)
+  await assert.rejects(readZipGame(tracked, 1, {registry: boardRegistry, system: 'gb'}), {code: 'EUNSUPPORTED'})
+  assert.deepEqual((await readZipGame(tracked, 1, {registry: boardRegistry})).game, gba.identify(rom))
+  assert.deepEqual((await readZipGame(tracked, 2, {registry: boardRegistry})).game, altBoard.identify(boardBytes))
+  assert.equal(touchedRetired, false)
+
+  const shared = source(archive([{name: 'old.gb', data: rom, crc: 0}, {name: 'shared.gba', data: rom}]))
+  await assert.rejects(readZipGame(shared, 1, {registry: dualRegistry}), {code: 'EAMBIGUOUS'})
+  assert.deepEqual((await readZipGame(shared, 1, {registry: dualRegistry, system: 'gba'})).game, gba.identify(rom))
+  assert.deepEqual((await readZipGame(shared, 1, {registry: dualRegistry, system: 'dual'})).game, dual.identify(rom))
+  const all = await readZipMatches(shared, 1, {registry: dualRegistry})
+  assert.deepEqual(all.games.map(item => item.system), ['gba', 'dual'])
 })

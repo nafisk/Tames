@@ -100,33 +100,74 @@ export async function withSource(path, visit, expected, {signal} = {}) {
   return inspectFile(location(path), expected, 128 * 1024, visit, signal)
 }
 
-function readGame(path, profile, stamp, signal) {
-  return inspectFile(path, stamp, profile.maxBytes, source => {
-    if (source.size < profile.minBytes || source.size > profile.maxBytes)
-      throw error('ERANGE', 'Expected a ' + profile.extension + ' file from ' +
-        profile.minBytes + ' through ' + profile.maxBytes + ' bytes.')
+function readMatches(path, profiles, stamp, signal) {
+  const maxBytes = Math.max(...profiles.map(profile => profile.maxBytes))
+  return inspectFile(path, stamp, maxBytes, source => {
+    const sized = profiles.filter(profile => source.size >= profile.minBytes && source.size <= profile.maxBytes)
+    if (!sized.length) {
+      if (profiles.length === 1) {
+        const [profile] = profiles
+        throw error('ERANGE', 'Expected a ' + profile.extension + ' file from ' +
+          profile.minBytes + ' through ' + profile.maxBytes + ' bytes.')
+      }
+      throw error('ERANGE', 'Choose a game within the size limit for this console.')
+    }
     const rom = source.read(0, source.size)
-    return {stamp: source.stamp, rom, game: profile.identify(rom)}
+    const identified = []
+    let lastError
+    for (const profile of sized) {
+      try { identified.push({profile, game: profile.identify(rom)}) }
+      catch (cause) { lastError = cause }
+    }
+    if (!identified.length) throw lastError
+    return {stamp: source.stamp, rom, identified}
   }, signal)
 }
 
 // The preview itself is the token. Neither a file handle nor the ROM is
 // retained while a folder is being inspected or a user is deciding.
-export async function inspectSource(input, {system, registry = defaultRegistry, signal} = {}) {
+export async function inspectSource(input, {system, registry = defaultRegistry, signal, interactive = false} = {}) {
   const path = location(input)
   signal?.throwIfAborted()
   const selected = system === undefined ? undefined : registry.profile(system)
-  const profile = registry.forExtension(extname(path))?.profile
-  if (!profile) {
+  const matches = registry.candidates(extname(path))
+  if (!matches.length) {
     initialStat(path)
     throw error('EUNSUPPORTED', 'Unsupported file type')
   }
-  if (selected && selected !== profile)
-    throw error('EUNSUPPORTED', 'Different console (' + profile.name + ')')
-  const {stamp, game} = await readGame(path, profile, undefined, signal)
+  const profiles = selected ? matches.filter(profile => profile === selected) : matches
+  if (!profiles.length)
+    throw error('EUNSUPPORTED', 'Different console (' + matches.map(profile => profile.name).join(', ') + ')')
+  const {stamp, identified} = await readMatches(path, profiles, undefined, signal)
+  if (identified.length > 1) {
+    if (interactive !== true)
+      throw error('EAMBIGUOUS', 'Multiple consoles match this file. Choose a console or open it in an interactive terminal.')
+    const choices = identified.map(({profile}) => Object.freeze({system: profile.id, consoleName: profile.name}))
+    const token = Object.freeze({kind: 'choose', path, choices: Object.freeze(choices)})
+    const games = new Map(identified.map(({profile, game}) => [profile.id, {profile, game}]))
+    pending.set(token, {stamp, games})
+    return token
+  }
+  const [{profile, game}] = identified
   const token = Object.freeze({path, game, bytes: Number(stamp.size), consoleName: profile.name})
   pending.set(token, {profile, stamp})
   return token
+}
+
+export async function chooseSource(token, system, {signal} = {}) {
+  const selection = pending.get(token)
+  // Consume before any I/O, including a failed or concurrent selection.
+  if (!pending.delete(token) || token?.kind !== 'choose')
+    throw error('ESTALE', 'Inspect the game again before confirming.')
+  signal?.throwIfAborted()
+  const expected = selection.games.get(system)
+  if (!expected) throw error('EINVAL', 'Choose a console from the list.')
+  const {stamp, identified: [{game}]} = await readMatches(selection.stamp.path, [expected.profile], selection.stamp, signal)
+  if (game.system !== expected.game.system || game.digest !== expected.game.digest)
+    throw error('EIDENTITY', 'Mismatched game identity.')
+  const ready = Object.freeze({path: stamp.path, game, bytes: Number(stamp.size), consoleName: expected.profile.name})
+  pending.set(ready, {profile: expected.profile, stamp})
+  return ready
 }
 
 export function cancelSource(token) {
@@ -136,8 +177,9 @@ export function cancelSource(token) {
 export async function confirmSource(token, {signal} = {}) {
   const selection = pending.get(token)
   // Consume before any I/O, including a failed or concurrent confirmation.
-  if (!pending.delete(token)) throw error('ESTALE', 'Inspect the game again before confirming.')
-  const {game, rom} = await readGame(selection.stamp.path, selection.profile, selection.stamp, signal)
+  if (!pending.delete(token) || !selection?.profile)
+    throw error('ESTALE', 'Inspect the game again before confirming.')
+  const {identified: [{game}], rom} = await readMatches(selection.stamp.path, [selection.profile], selection.stamp, signal)
   if (game.system !== token.game.system || game.digest !== token.game.digest)
     throw error('EIDENTITY', 'Mismatched game identity.')
   return {...token, rom}

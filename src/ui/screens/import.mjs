@@ -53,23 +53,35 @@ export function reviewAdd(preview, system = 'gba', changed = false) {
 }
 
 export function chooseMember({file, choices, choose, skip, cancel, changed, signal}) {
-  const items = choices.map(({index, name}) => ({id:'member', label:name, index}))
-  if (skip) items.push({id:'skip', label:'Skip this archive'})
+  const archive = choices.some(({index}) => Number.isInteger(index))
+  const items = choices.map(({index, name, system, consoleName}) => {
+    const label = consoleName ?? system
+    return {
+      id:'member', label:name, index, system,
+      ...(label && {action:label, consoleName:label})
+    }
+  })
+  if (skip) items.push({id:'skip', label:archive ? 'Skip this archive' : 'Skip this file'})
   const controller = new AbortController()
   const active = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal
   let busy = false
   const page = menu('import', {
-    title:'Choose a game', subtitle:file, items,
+    title:archive ? 'Choose a game' : 'Choose a console', subtitle:file, items,
     footer:[{key:'↑ ↓',label:'Move'}, {key:'Enter',label:'Select'}, {key:'Esc',label:'Cancel'}]
   }, {
     decorate(item) {
       if (busy) return {description:'Checking games…'}
-      if (item.id === 'member') return {description:'File ' + (item.index + 1) + ' · ' +
-        Array.from(item.label).slice(-32).join('')}
+      if (item.id === 'member') {
+        const parts = []
+        if (Number.isInteger(item.index)) parts.push('File ' + (item.index + 1))
+        if (item.consoleName) parts.push(item.consoleName)
+        parts.push(Array.from(item.label).slice(-32).join(''))
+        return {description:parts.join(' · ')}
+      }
     },
     select(item) {
       busy = true
-      const work = item.id === 'skip' ? skip(active) : choose(item.index, active)
+      const work = item.id === 'skip' ? skip(active) : choose(item.index, active, item.system)
       if (!changed) return work
       // Leave the input queue available for Esc during the remaining scan.
       Promise.resolve(work).then(next => {
@@ -126,7 +138,8 @@ function importOutcome({count,selected,failures,restored},system,back) {
 
 function confirmGame(item, directory, system) {
   const {token, reason} = item
-  const consoleName = token?.consoleName ?? item.consoleName ?? {gba:'Game Boy Advance', gbc:'Game Boy Color', gb:'Game Boy'}[system]
+  const chosen = token?.game?.system ?? system
+  const consoleName = token?.consoleName ?? item.consoleName ?? {gba:'Game Boy Advance', gbc:'Game Boy Color', gb:'Game Boy'}[chosen]
   const folder = directory?.split('/').filter(Boolean).at(-1) ?? (directory ? '/' : undefined)
   const member = token?.archive ? token.name : undefined
   const detail = reason === member || reason === 'Copy into Tames.' || reason === 'Copy into Tames library'
@@ -139,7 +152,7 @@ function confirmGame(item, directory, system) {
     member,
     warning:detail ?? (item.restored ? 'Restore game and saved progress' : undefined),
     description:'Tames keeps a copy. Your original stays in place.',
-    aside:{art:'cart' + system.toUpperCase()},
+    aside:{art:'cart' + chosen.toUpperCase()},
     items:[{id:'confirm', label}],
     footer:[{key:'Enter', label}, {key:'Esc', label:'Back'}]
   }
