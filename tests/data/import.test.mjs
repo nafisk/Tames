@@ -15,7 +15,7 @@ import {editCatalogV2, peekCatalogV2} from '../../src/data/library/catalog.mjs'
 import {previewImports,withCatalogWriter} from '../../src/app/reconcile.mjs'
 import {managedRomPath, verifyManagedOwnership} from '../../src/data/library/managed.mjs'
 import {cancelSelection, chooseSelection, confirmSelection,
-  inspectSelection} from '../../src/data/library/selection.mjs'
+  inspectSelection, takeArchive} from '../../src/data/library/selection.mjs'
 import {prepareGenerationV2} from '../../src/data/storage/generation.mjs'
 import {initializeIndexV2, publishIndexV2} from '../../src/data/storage/index.mjs'
 import {positionReader} from '../../src/data/storage/read.mjs'
@@ -781,6 +781,12 @@ test('retired members are skipped, out-of-range neighbors do not hide one valid 
     assert.equal(blocked.screen, 'open')
     assert.equal(blocked.error, true)
   }
+  const stamped = takeArchive(await inspectSelection(dualZip, {registry: dualRegistry, system: 'dual'}))
+  const injected = await directSelection(dualZip, {root: dir, registry: dualRegistry,
+    archive: {...stamped, system: 'dual'}})
+  assert.equal(injected.screen, 'open')
+  assert.equal(injected.error, true)
+  assert.equal(injected.identity, undefined)
 
   // Tampered bytes under the same stamp reject with EIDENTITY; file replacement rejects with ESTALE.
   const tamperedZipChooser = await inspectSelection(dualZip, {registry: dualRegistry, interactive: true})

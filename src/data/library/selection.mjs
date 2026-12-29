@@ -175,11 +175,11 @@ export function takeArchive(ready) {
   return Object.freeze({path:ready.path,index,stamp:archiveStamp(stamp)})
 }
 
-export async function readArchive({path,index,stamp,system}, {registry = defaultRegistry,signal} = {}) {
+export async function readArchive({path,index,stamp}, {registry = defaultRegistry,signal} = {}) {
   try {
     return await withSource(path, source => {
       if (archiveStamp(source.stamp) !== stamp) throw error('ESTALE')
-      return readZipGame(source,index,{registry,system,signal})
+      return readZipGame(source,index,{registry,signal})
     },undefined,{signal})
   } catch (cause) { throw failure(cause,signal) }
 }
