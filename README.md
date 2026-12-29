@@ -99,7 +99,7 @@ Seeing blocks instead of graphics? Try a window outside tmux. For a text-only se
 
 ## Menu appearance
 
-Choose **Settings → Appearance** to preview nine menu themes. Use the arrows or <kbd>1</kbd> through <kbd>9</kbd>. Press <kbd>Enter</kbd> to apply or <kbd>Esc</kbd> to cancel. To restore Amber, press <kbd>Backspace</kbd> and then <kbd>Enter</kbd>. The theme applies to every console. Game and save images keep their original colors.
+Choose **Settings → Appearance** to preview nine menu themes. Use the arrows or <kbd>1</kbd> through <kbd>9</kbd>. Press <kbd>Enter</kbd> to apply or <kbd>Esc</kbd> to cancel. To restore Riptide, press <kbd>Backspace</kbd> and then <kbd>Enter</kbd>. The theme applies to every console. Game and save images keep their original colors.
 
 Turn on **Settings → Reduced motion** for instant menus, console changes and save lists. This applies to all games. To try it for one session, run `TAMES_REDUCED_MOTION=1 tames --menu`.
 

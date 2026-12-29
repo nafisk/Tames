@@ -1,7 +1,7 @@
 import {gba} from '../systems/profile.mjs'
 import {gb, gbc} from '../systems/gb-profile.mjs'
 import {v2Registry} from '../systems/registry.mjs'
-import {themes} from '../contracts/themes.mjs'
+import {defaultTheme, themes} from '../contracts/themes.mjs'
 import {bindingKey, invalidSetting as invalid} from '../contracts/bindings.mjs'
 export {bindingKey, menuKeys, fixedExitKeys} from '../contracts/bindings.mjs'
 import fs from 'node:fs'
@@ -124,7 +124,7 @@ function controlLayouts(registry) {
   return layouts
 }
 
-const globalDefaults = Object.freeze({menuAudio: true, menuMusic: true, reducedMotion: false, theme: 'amber'})
+const globalDefaults = Object.freeze({menuAudio: true, menuMusic: true, reducedMotion: false, theme: defaultTheme})
 
 function userParts(user) {
   if (!plain(user)) invalid('settings', 'user')
@@ -231,10 +231,18 @@ export function convertUserSettingsV1(values) {
 
 // Game bindings were already flat. Leave them in that game and validate
 // against the selected user's controls when resolving the layers.
+// Map a valid retired Amber preference to the built-in default after
+// record and checksum checks, without rewriting the file on startup.
 export function decodeSettingsV2(bytes, scope, backup = false) {
   if (scope !== 'user' && scope !== 'game') invalid('settings', scope)
   const {version, overrides} = decodePreferenceRecord(bytes, backup)
-  return version === 1 && scope === 'user' ? convertUserSettingsV1(overrides) : overrides
+  if (version === 1 && scope === 'user') return convertUserSettingsV1(overrides)
+  if (version === 2 && scope === 'user' && plain(overrides) &&
+      Object.hasOwn(overrides, 'theme') && overrides.theme === 'amber') {
+    const {theme, ...rest} = overrides
+    return rest
+  }
+  return overrides
 }
 
 // Return just the changed file's sparse overrides. User controls target

@@ -1,3 +1,4 @@
+import {defaultTheme} from '../contracts/themes.mjs'
 import {freshRoot, home} from '../data/root.mjs'
 import {openSettingsV2} from '../data/settings-writer.mjs'
 import {openCurrentWriter} from '../data/upgrade/replay.mjs'
@@ -49,7 +50,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
   const timer=frameTimer(frame,problem)
   let waitingForPane,lastHold,feedback
   const motion = menuMotion(() => redraw(true))
-  let theme = 'amber', reducedMotion = false
+  let theme = defaultTheme, reducedMotion = false
   const reduce = () => reducedMotion || process.env.TAMES_REDUCED_MOTION === '1'
   function appearance(actual) {
     theme = actual?.theme ?? theme

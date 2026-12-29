@@ -3,8 +3,9 @@ function gallery(name, base, active, detail, white, muted, shade, deep, error) {
   return Object.freeze({name, base, active, detail, white, muted, shade, deep, error})
 }
 
+export const defaultTheme = 'riptide'
+
 export const themes = Object.freeze({
-  amber: {name:'Amber'},
   'moonrise': gallery('Moonrise', '#110E2C', '#C598FF', '#64EDE2', '#F7F4FF', '#B3B0D7', '#8950E0', '#472376', '#FF93AA'),
   'riptide': gallery('Riptide', '#001C34', '#47DFFF', '#61FFB6', '#EDFCFF', '#99C3DF', '#148FD9', '#164580', '#FF959D'),
   'cherry-rush': gallery('Cherry Rush', '#160F1B', '#FF5675', '#81CCFF', '#FFF5F8', '#C7ADBF', '#B81B4E', '#631C42', '#FFADBC'),
@@ -15,3 +16,16 @@ export const themes = Object.freeze({
   'bubblegum': gallery('Bubblegum', '#180E24', '#FF78C5', '#65E6FF', '#FFF4FE', '#BEA9CA', '#C12D83', '#661D52', '#FF9D91'),
   'laser-lime': gallery('Laser Lime', '#0B151B', '#B3FA54', '#99ADFF', '#F3FAFE', '#A0B5BE', '#6BA629', '#344F26', '#FF909A')
 })
+
+function buildPalette({base, active, detail, white, muted, shade, deep, error}) {
+  return Object.freeze({
+    base, title:white, brandT:active, brandRest:white, tagMain:white, tagGold:active,
+    selected:active, text:white, quiet:muted, muted, rule:deep, hint:muted, keycap:white,
+    detail, error, barFill:active, barEmpty:shade, pillInk:base, pillBg:active, pillSub:base,
+    inputBg:base, inputText:white, inputCursor:detail, inputMuted:muted, shade, deep
+  })
+}
+
+const palettes = new Map(Object.entries(themes).map(([id, colors]) => [id, buildPalette(colors)]))
+export const defaultPalette = palettes.get(defaultTheme)
+export const themePalette = id => palettes.get(id) ?? defaultPalette

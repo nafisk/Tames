@@ -1,5 +1,5 @@
 import {ImageRenderable, NativeImagePool} from '@opentui/core'
-import {palette as amber} from '../../ui/layouts/layout.mjs'
+import {palette as defaultPalette} from '../../ui/layouts/layout.mjs'
 import {rasterPlan} from '../raster.mjs'
 import {imageBudget, imageBytes} from '../video.mjs'
 
@@ -109,7 +109,7 @@ export function illustrations(renderer) {
     current = []
   }
   async function place(page, pane, frame) {
-    const palette = page.palette ?? amber
+    const palette = page.palette ?? defaultPalette
     const art = Object.entries(page.art ?? {})
     const budget = imageBudget(pane)
     if ((art.length || page.labels) && (!budget || budget.available <= 0)) return false
@@ -167,7 +167,7 @@ export function illustrations(renderer) {
           height:Math.round(bounds.height * pane.pixels.height / pane.rows)}
         bytes += imageBytes(protocol, size.width, size.height)
         if (bytes > budget.available) break
-        const image = catalog.homeLine(page.lines[row], size, footer, palette === amber ? undefined : palette)
+        const image = catalog.homeLine(page.lines[row], size, footer, palette)
         if (!image) break
         labels.push({image, size, bounds, content:JSON.stringify([image.id, size, protocol])})
       }

@@ -20,7 +20,8 @@ import {videoCounters} from '../../src/contracts/metrics.mjs'
 import {pictures} from '../../src/terminal/view/picture.mjs'
 import {illustrations} from '../../src/terminal/view/illustrations.mjs'
 import {screenRows} from '../../src/terminal/view/view.mjs'
-import {themes} from '../../src/contracts/themes.mjs'
+import {defaultPalette, defaultTheme, themes} from '../../src/contracts/themes.mjs'
+import {homeArt, menuArt} from '../../src/ui/home-art.mjs'
 import {layout,menuPage,screenText} from '../../src/ui/layouts/layout.mjs'
 import {homeMenu,homeShortcuts} from '../../src/ui/screens/home.mjs'
 import {consoleMenu} from '../../src/ui/screens/console.mjs'
@@ -474,32 +475,58 @@ test('gallery palettes repaint text, zoomed menus and warnings without tinting s
   })})
   const models = [homeMenu({art:true},homeShortcuts).model,
     consoleMenu({pane,profiles:new Map([['gba',{count:1}]])}).model,library.model,
+    {mode:'picker',top:0,itemOffset:0,prompt:true,title:'Add game',extensions:['.gb','.zip'],directory:'~/Downloads',items:[],
+      field:{before:'Lake.gb',after:''},shortcuts:{full:[{key:'Enter',label:'Preview'}],short:[]}},
     candidatePauseMenu({title:'Lake',warning:'Save failed'}).model,saves.model]
   library.close()
-  for (const [theme, values] of Object.entries(themes)) {
+  // Default banner uses Riptide; built-in sprites still key 0xff0e171e into the active base.
+  const riptideBase = 0xff001c34
+  assert.equal(defaultTheme, 'riptide')
+  assert.equal(Object.hasOwn(themes, 'amber'), false)
+  assert.ok(homeArt.banner.pixels.includes(riptideBase) && !homeArt.banner.pixels.includes(0xff0e171e))
+  for (const sprite of ['gba', 'gamecube']) {
+    assert.ok(homeArt[sprite].pixels.includes(0xff0e171e))
+    const recolored = menuArt(sprite, defaultPalette)
+    assert.ok(recolored.pixels.includes(riptideBase) && !recolored.pixels.includes(0xff0e171e))
+  }
+  const cases = [
+    ...Object.entries(themes),
+    [undefined, themes.riptide],
+    ['amber', themes.riptide],
+    ['unknown', themes.riptide]
+  ]
+  for (const [theme, values] of cases) {
     for (const model of models) {
       art.clear()
-      const page = layout({...model,theme},{columns:80,rows:24,protocol:'blocks'})
+      const themed = theme === undefined ? model : {...model,theme}
+      const page = layout(themed,{columns:80,rows:24,protocol:'blocks'})
       assert.ok(page.accepts)
-      assert.equal(screenText(page,false),layout({...model,color:false},{columns:80,rows:24}).plain.join('\n'))
+      assert.equal(screenText(page,false),layout({...themed,color:false},{columns:80,rows:24}).plain.join('\n'))
       menu.draw(page,true)
       await view.renderOnce()
       const lines = view.captureSpans().lines
-      const base = (values.base ?? '#0e171e').toLowerCase()
-      const active = (values.active ?? '#ffc269').toLowerCase()
+      const base = values.base.toLowerCase()
+      const active = values.active.toLowerCase()
       assert.equal(rgbToHex(lines[0].spans[0].bg),base)
-      const focus = lines[page.selectedRow].spans.find(span=>span.text.includes('▸'))
-      assert.ok(focus,model.title)
-      if (rgbToHex(focus.bg) === base) assert.equal(rgbToHex(focus.fg),active)
-      else {
-        assert.equal(rgbToHex(focus.bg),theme === 'amber' ? '#ffbf6b' : active)
-        assert.equal(rgbToHex(focus.fg),base)
+      if (model.mode === 'picker') {
+        const cursor = lines.flatMap(line=>line.spans).find(span=>span.text === '|')
+        assert.ok(cursor)
+        assert.equal(rgbToHex(cursor.bg),base)
+        assert.equal(rgbToHex(cursor.fg),values.detail.toLowerCase())
+      } else {
+        const focus = lines[page.selectedRow].spans.find(span=>span.text.includes('▸'))
+        assert.ok(focus,model.title)
+        if (rgbToHex(focus.bg) === base) assert.equal(rgbToHex(focus.fg),active)
+        else {
+          assert.equal(rgbToHex(focus.bg),active)
+          assert.equal(rgbToHex(focus.fg),base)
+        }
       }
       if (model.warning) {
         const error = lines.flatMap(line=>line.spans).find(span=>span.text.includes('Save failed'))
-        assert.equal(rgbToHex(error.fg),(values.error ?? '#ff9f80').toLowerCase())
+        assert.equal(rgbToHex(error.fg),values.error.toLowerCase())
       }
-      const zoom = menuPage({...model,theme},pane)
+      const zoom = menuPage(themed,pane)
       assert.ok(zoom.lettering || zoom.labels?.length)
       assert.ok(await art.place(zoom,pane,model.aside?.frame))
       await view.renderOnce()

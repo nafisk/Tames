@@ -170,12 +170,12 @@ test('Home enlarges the glyphs, focus and shortcuts together while keeping the k
           assert.ok(homeLine(xbox.lines[box.row], size, true))
         }
         const active = box.row === page.selectedRow
-        assert.equal(pixels.includes(0xffffbf6b), active)
+        assert.equal(pixels.includes(0xff47dfff), active)
         // Count actual letter rows, independently of the surrounding button.
         if (!active && (box.footer || box.row === page.first)) {
           const ink = new Set()
           pixels.forEach((c, i) => {
-            if (c === 0xfffff6e5) ink.add(Math.floor(i / width))
+            if (c === 0xffedfcff) ink.add(Math.floor(i / width))
           })
           assert.equal(ink.size, box.footer ? hint : button)
         }
@@ -388,7 +388,7 @@ test('the same zoom reaches menus, paths, previews and Pause without hiding acti
         assert.ok(left>=0 && left+width<=columns && top>=0 && top+height<=rows)
         const image = menuLine(runs,palette)
         assert.ok(image,runs.map(r=>r.text).join(''))
-        assert.ok(image.pixels.some(pixel=>pixel!==0xff0e171e))
+        assert.ok(image.pixels.some(pixel=>pixel!==0xff001c34))
         for (const art of Object.values(page.art ?? {}))
           assert.ok(left+width<=art.x || art.x+art.width<=left ||
             top+height<=art.y || art.y+art.height<=top,model.title)
