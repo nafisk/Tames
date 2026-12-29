@@ -255,10 +255,11 @@ async function check(request) {
   const {ticket,rom,input} = request
   checkTrialTicket(ticket)
   const {kind,identity} = ticket
-  const {profile} = registry.verifyBoundary(identity,{rom})
+  const {profile,descriptor} = registry.verifyBoundary(identity,{rom})
   checkTrialRequest(request,registry)
   if (kind === 'migrate' && identity.system !== 'gba') throw Error('Expected a GBA legacy save.')
-  const {openTrialAdapter} = await import('../systems/mgba/load.mjs')
+  const {openTrialAdapter} = descriptor.libretro
+    ? await import('../systems/libretro.mjs') : await import('../systems/mgba/load.mjs')
   if (kind === 'adopt') {
     const open = () => openTrialAdapter(identity,rom)
     return {ticket,result:inspectCartridge({profile,open},rom,input)}
@@ -290,7 +291,7 @@ export function restoreTrial(player, ticket, input) {
 }
 
 export function serveTrial(verify) {
-  const validArgs = process.argv.length === 3 && /^[a-f0-9]{32}:[a-f0-9]{64}(:\d+){4}:[a-f0-9]{64}$/.test(process.argv[2])
+  const validArgs = process.argv.length === 3 && /^[a-f0-9]{32}:[a-f0-9]{64}((:\d+){4}:[a-f0-9]{64}){1,2}$/.test(process.argv[2])
   if (!process.send || !validArgs || !process.permission ||
       ['fs.read','fs.write','child','worker','net'].some(scope => process.permission.has(scope)))
     throw Error('Private read-only trial required.')

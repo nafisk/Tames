@@ -142,22 +142,23 @@ test('operation policy requires a matching ready build and limits offline and in
 const trace = `
   import {syncBuiltinESMExports} from 'node:module'
   import {basename,dirname,join} from 'node:path'
-  import {lstatSync} from 'node:fs'
+  import {lstatSync as traceStat} from 'node:fs'
   import assert from 'node:assert/strict'
+  if (import.meta.main) {
   const ffi = process.getBuiltinModule('node:ffi'), open = ffi.dlopen
   const seen = new Set()
   ffi.dlopen = function(path, symbols) {
     if (path.endsWith('bridge.dylib')) {
       const stamp = process.permission ? process.argv[2] : process.env.TAMES_CORE_STAMP
       assert.equal(basename(dirname(path)),'tames-core-'+stamp.split(':')[0])
-      assert.equal(lstatSync(path).mode & 0o777,0o400)
+      assert.equal(traceStat(path).mode & 0o777,0o400)
       if (process.permission) {
         assert.equal(process.ppid,${process.pid})
         const library = join(import.meta.dirname,'../../data')
         assert.equal(process.permission.has('fs.write',library),false)
         assert.equal(process.permission.has('fs.read',library),false)
         assert.equal(process.permission.has('fs.read',join(import.meta.dirname,'../../.native',basename(path))),false)
-      } else assert.equal(lstatSync(dirname(path)).mode & 0o777,0o700)
+      } else assert.equal(traceStat(dirname(path)).mode & 0o777,0o700)
       if (process.argv0 === 'tames-core-probe')
         assert.equal(basename(path),${JSON.stringify(bridges)}[process.argv[2]])
       seen.add(path)
@@ -184,6 +185,7 @@ const trace = `
     }
     return send.apply(this,arguments)
   }
+  }
 `
 
 async function install(t) {
@@ -195,10 +197,9 @@ async function install(t) {
   const remove = name => unlinkSync(join(native,name))
   for (const name of new Set(['legacy-owner','audio.dylib',...enabled.map(id => bridges[id])])) add(name)
   cpSync(join(project,'src'),join(root,'src'),{recursive:true})
-  writeFileSync(join(root,'src/systems/trace.mjs'),trace)
   for (const entry of ['runtime/runner-entry','runtime/trial','app/probe']) {
     const file = join(root,'src',entry+'.mjs')
-    writeFileSync(file,"import '../systems/trace.mjs'\n" + readFileSync(file,'utf8'))
+    writeFileSync(file,trace + readFileSync(file,'utf8'))
   }
   const load = file => import(join(root,'src',file+'.mjs'))
   const {doctor} = await load('app/doctor')

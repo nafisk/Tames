@@ -2,7 +2,7 @@ import {spawn} from 'node:child_process'
 import {lstatSync} from 'node:fs'
 import {fileURLToPath} from 'node:url'
 import {expectedAudioBuild} from '../systems/audio-compat.mjs'
-import {checkedProbe, spawnWithBridge} from '../systems/adapter.mjs'
+import {bridgeEnvironment, checkedProbe, spawnWithBridge} from '../systems/adapter.mjs'
 import {v2Registry} from '../systems/registry.mjs'
 
 const now = () => Number(process.hrtime.bigint()) / 1e6
@@ -14,7 +14,7 @@ export function capture(command, args, timeout = 10000, descriptor, parent = Inf
   const deadline = Math.min(parent,now()+Math.min(timeout,10000))
   return new Promise(resolve => {
     const launch = stage => spawn(command, args, {stdio: ['ignore', 'pipe', 'ignore'],
-      ...(stage && {argv0:'tames-core-probe',env:{...process.env,TAMES_CORE_STAMP:stage.stamp}})})
+      ...(stage && {argv0:'tames-core-probe',...bridgeEnvironment(stage)})})
     const child = descriptor ? spawnWithBridge(descriptor,launch) : launch()
     let output = '', failure
     function stop(status) {
@@ -88,11 +88,16 @@ export async function operationBuild(registry, system, operation, inspect = insp
 }
 
 function menuRevision(system) {
-  const {bridge} = v2Registry.verifyProbeRequest(system)
+  const {bridge,libretro} = v2Registry.verifyProbeRequest(system)
   const dir = lstatSync(local('../../.native'), {bigint:true})
-  const file = lstatSync(local('../../.native/' + bridge), {bigint:true})
-  if (!dir.isDirectory() || !file.isFile()) return
-  return [dir.dev,dir.ino,dir.ctimeNs,file.dev,file.ino,file.ctimeNs].join('/')
+  if (!dir.isDirectory()) return
+  const stamp = [dir.dev,dir.ino,dir.ctimeNs]
+  for (const name of libretro ? [bridge,libretro.core] : [bridge]) {
+    const file = lstatSync(local('../../.native/' + name), {bigint:true})
+    if (!file.isFile()) return
+    stamp.push(file.dev,file.ino,file.ctimeNs)
+  }
+  return stamp.join('/')
 }
 
 // One controller's display hints only. Launch and doctor always probe independently.
@@ -135,9 +140,9 @@ export async function inspectAudioStage(name) {
 if (import.meta.main) {
   try {
     if (process.argv.length !== 3) throw Error('Expected one system ID.')
-    const {system} = v2Registry.verifyProbeRequest(process.argv[2])
+    const {system,libretro} = v2Registry.verifyProbeRequest(process.argv[2])
     if (!v2Registry.authorize(system,'probe').allowed) throw Error('Probe unavailable.')
-    const {probeCandidateBuild} = await import('../systems/mgba/load.mjs')
+    const {probeCandidateBuild} = libretro ? await import('../systems/libretro.mjs') : await import('../systems/mgba/load.mjs')
     process.stdout.write(JSON.stringify(probeCandidateBuild(system).build))
   } catch (error) {
     process.exitCode = process.argv0 === 'tames-core-probe' ? 3 : error.code === 'ENOENT' ? 2 : 1

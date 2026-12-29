@@ -6,7 +6,7 @@ import {checksum, fingerprintId} from '../src/contracts/records.mjs'
 import {bridgeFlags, bridgeFrameworks, candidateBuild, candidateFlags, candidateFrameworks, cmakeOptions,
   expectedBuild, patchBattery, patchCandidateRestore, patchRestore} from '../src/systems/mgba/compat.mjs'
 import {gamepadImage} from '../src/app/supervisor.mjs'
-import {gamepadFlags, gamepadInput, audioInputs, stageCandidateInputs, stageNativeInputs, verifyCandidateInputs,
+import {hostFlags, hostInputs, gamepadFlags, gamepadInput, audioInputs, stageCandidateInputs, stageNativeInputs, verifyCandidateInputs,
   verifyNativeInputs, verifyStagedCandidateInputs, verifyStagedInputs} from './inputs.mjs'
 
 const linux = process.platform === 'linux'
@@ -117,6 +117,19 @@ export function prepareCandidateCore(source, stage, native) {
     throw Error('Unexpected candidate bridge exports.')
 }
 
+// Build in a new private directory. Never install a host or look for a core.
+function prepareLibretroHost(header, stage) {
+  if (process.platform !== 'darwin' || process.arch !== 'arm64' || process.argv.length !== 5)
+    throw Error('Expected a local libretro header and a new arm64 Mac build directory.')
+  const inputs = hostInputs(header)
+  fs.mkdirSync(stage,{mode:0o700})
+  for (const [name,bytes] of Object.entries(inputs))
+    fs.writeFileSync(join(stage,name),bytes,{flag:'wx',mode:0o400})
+  hostInputs(header,stage)
+  execFileSync('/usr/bin/clang',[...hostFlags,'host.c','-o','libretro-host.dylib'],
+    {cwd:stage,stdio:'inherit',env:{PATH:'/usr/bin:/bin',HOME:process.env.HOME,TMPDIR:process.env.TMPDIR}})
+}
+
 function stageGamepad(stage) {
   fs.writeFileSync(join(stage, 'main.swift'), gamepadInput(), {flag:'wx'})
   gamepadInput(stage)
@@ -192,7 +205,8 @@ export function prepareAudio() {
 
 if (import.meta.main) {
   const [source, stage, native] = process.argv.slice(2)
-  if (source === '--audio') prepareAudio()
+  if (source === '--libretro-host') prepareLibretroHost(stage,native)
+  else if (source === '--audio') prepareAudio()
   else if (source === '--legacy') prepareCore(...process.argv.slice(3))
   else {
     stageAudio(stage)

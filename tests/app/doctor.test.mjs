@@ -6,8 +6,10 @@ import childProcess, {spawnSync} from 'node:child_process'
 import {syncBuiltinESMExports} from 'node:module'
 import {runPlayerTrial} from '../../src/app/controller.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
-import {checkedProbe, spawnWithBridge, stageBridge} from '../../src/systems/adapter.mjs'
-import {createRegistry,v2Registry} from '../../src/systems/registry.mjs'
+import {bridgeFiles, checkedProbe, spawnWithBridge, stageBridge} from '../../src/systems/adapter.mjs'
+import {createRegistry,systemDescriptor,v2Registry} from '../../src/systems/registry.mjs'
+import {systemProfile} from '../../src/systems/profile.mjs'
+import {checksum} from '../../src/contracts/records.mjs'
 import {doctor} from '../../src/app/doctor.mjs'
 import {capture, inspectBuild} from '../../src/app/probe.mjs'
 import {expectedAudioBuild} from '../../src/systems/audio-compat.mjs'
@@ -134,6 +136,33 @@ test('a build probe only sends a built-in system ID to the subprocess', async ()
   }
 })
 
+test('a shared libretro host requires two distinct pins and a local registration', () => {
+  const options = {mode:'fixed'}
+  const build = {...expectedBuild,abi:1,adapter:'fixture',options:checksum(JSON.stringify(options))}
+  const profile = id => systemProfile({...v2Registry.profile('gba'),id})
+  const libretro = {platform:'darwin',arch:'arm64',library:'Fixture',version:'1',options,
+    core:'first.dylib',coreDigest:checksum('first'),hostDigest:checksum('host')}
+  const entry = {profile:profile('first'),factory:'libretro',bridge:'libretro-host.dylib',builds:[build],libretro}
+  for (const change of [{hostDigest:undefined},{coreDigest:undefined},{coreDigest:libretro.hostDigest},
+    {core:entry.bridge},{core:'../first.dylib'},{options:{mode:'other'}},{arch:'x64'},{path:'other'}])
+    assert.throws(() => systemDescriptor({...entry,libretro:{...libretro,...change}}))
+  assert.throws(() => systemDescriptor({...entry,libretro:undefined}))
+  const second = {...entry,profile:profile('second'),builds:[{...build,revision:'second'}],
+    libretro:{...libretro,core:'second.dylib',coreDigest:checksum('second')}}
+  const local = createRegistry([entry,second])
+  assert.deepEqual(local.ids,['first','second'])
+  assert.throws(() => createRegistry([entry,{...second,libretro}]),/Conflicting/)
+  assert.throws(() => createRegistry([entry,{...second,libretro:{...second.libretro,hostDigest:checksum('other')}}]),
+    /Conflicting/)
+  options.mode = 'changed'
+  assert.equal(local.resolve('first').libretro.options.mode,'fixed')
+  const injected = bridgeFiles(entry => entry)
+  for (const id of local.ids) {
+    assert.throws(() => stageBridge(local.resolve(id)),/Unsupported native/)
+    assert.throws(() => injected.stageBridge(local.resolve(id)),/Unsupported native/)
+  }
+})
+
 test('a probe requires one complete reply and clean exit',async () => {
   const reply = JSON.stringify(expectedBuild)
   for (const output of ['',reply+reply,reply+'\n'+reply])
@@ -181,7 +210,10 @@ test('aborting a trial removes the only native file granted to its child',async 
   const {fork} = childProcess
   let file
   const stub = t.mock.method(childProcess,'fork',(entry,args,options) => {
-    const bridges = options.execArgv.filter(arg => arg.endsWith('bridge.dylib'))
+    const reads = options.execArgv.filter(arg => arg.startsWith('--allow-fs-read='))
+    assert.ok(reads.every(arg => arg.endsWith('.mjs') || arg.endsWith('.dylib')))
+    assert.ok(!reads.some(arg => /libretro|frame\.mjs/.test(arg)))
+    const bridges = reads.filter(arg => arg.endsWith('.dylib'))
     assert.equal(bridges.length,1)
     file = bridges[0].slice('--allow-fs-read='.length)
     assert.ok(existsSync(file))

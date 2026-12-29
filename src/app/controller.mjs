@@ -3,8 +3,8 @@ import {checkTrialRequest, checkTrialTicket, receiveTrial, trialOwner} from '../
 import {fork} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
 import {checkBoundary, checkGame, checkId, checkRunnerFields, fields} from '../contracts/records.mjs'
-import {spawnWithBridge} from '../systems/adapter.mjs'
-import {registry} from '../systems/registry.mjs'
+import {bridgeEnvironment, spawnWithBridge} from '../systems/adapter.mjs'
+import {profileModules, registry} from '../systems/registry.mjs'
 
 const local = path => fileURLToPath(new URL(path,import.meta.url))
 
@@ -35,14 +35,17 @@ export function runPlayerTrial(request,signal,deadline = monotonic()+10000) {
   const {descriptor} = registry.verifyBoundary(request.ticket.identity, {rom:request.rom})
   checkTrialRequest(request,registry)
   checkOwner(request.ticket.identity)
-  const child = spawnWithBridge(descriptor,({stamp,path}) => {
-    const files = [path]
+  const child = spawnWithBridge(descriptor,({stamp,paths}) => {
+    const binding = descriptor.libretro ? ['libretro'] :
+      ['mgba/load','mgba/candidate','mgba/mgba','mgba/state','mgba/gb-clock','mgba/mgba-input']
+    const files = [...paths, local('../runtime/trial.mjs'),
+      ...['bindings','records','snapshot'].map(name => local('../contracts/'+name+'.mjs')),
+      ...['adapter','registry','cartridge',...profileModules,...binding].map(name => local('../systems/'+name+'.mjs'))]
     if (request.ticket.kind === 'reset') files.push(local('../runtime/frame.mjs'))
     return fork(fileURLToPath(new URL('../runtime/trial.mjs',import.meta.url)), [stamp], {
       env:{}, cwd:local('../systems/'), serialization:'advanced', stdio:['ignore','ignore','ignore','ipc'],
       execArgv:['--permission','--experimental-ffi','--allow-ffi',
-        '--allow-fs-read='+local('../runtime/trial.mjs'), '--allow-fs-read='+local('../contracts/'),
-        '--allow-fs-read='+local('../systems/'), ...files.map(path=>'--allow-fs-read='+path)]
+        ...files.map(path=>'--allow-fs-read='+path)]
     })
   })
   // A runner may die long before the trial's own cutoff. Block a new
@@ -169,7 +172,7 @@ async function connect(systems, spawn, {purpose = 'play', scripted = false, onSa
   const origin = scripted ? 0 : monotonic()
   const now = () => monotonic() - origin
   const launch = stage => spawn(['runner', session, branch], {
-    env:{...process.env,TAMES_CORE_STAMP:stage?.stamp},
+    ...bridgeEnvironment(stage),
     execArgv: ['--experimental-ffi'], stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
     serialization: 'advanced'
   })
