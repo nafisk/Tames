@@ -8,17 +8,22 @@ const textWordmark = [
   ['  █  ', ' █▄▄█  █ █ █ █▄▄█ ▀▄▄ '],
   ['  █  ', ' ▀▄▄▀▄ █ █ █ ▀▄▄  ▄▄▀ ']
 ]
-const textWordmarkWidth = 27
+
+function putWordmark({put, width}, left, y) {
+  for (const [initial, rest] of textWordmark) {
+    put(left, y, initial, 'brandT')
+    put(left + width(initial), y, rest, 'brandRest')
+    y++
+  }
+}
 
 function blocksLogoSize(columns, rows, tier) {
-  // The logo bitmap is 42x11 pixels (half-block cell multiples: 42x6, 84x11, 126x17).
-  const multiples = [
-    {scale:3, width:126, height:17, minCols:tier === 'large' ? 200 : 220, minRows:52},
-    {scale:2, width:84, height:11, minCols:140, minRows:36},
-    {scale:1, width:42, height:6, minCols:96, minRows:28}
-  ]
-  const maxScale = tier === 'compact' ? 1 : tier === 'standard' ? 2 : 3
-  return multiples.find(m => m.scale <= maxScale && columns >= m.minCols && rows >= m.minRows) ?? null
+  if (columns < 96 || rows < 28) return
+  // Use whole multiples of the 42 by 11 logo. Each cell holds two pixel rows.
+  let scale = 1
+  if (tier !== 'compact' && columns >= 140 && rows >= 36) scale = 2
+  if ((tier === 'large' || tier === 'auto') && columns >= 200 && rows >= 52) scale = 3
+  return {width:42 * scale, height:Math.ceil(11 * scale / 2)}
 }
 
 export function compactHome(model, surface) {
@@ -68,9 +73,7 @@ export function compactHome(model, surface) {
   const gap = tier === 'compact'
     ? (roomy ? 1 : 0)
     : !roomy ? (room >= header + (tier === 'large' ? 6 : 8) ? 2 : 0)
-    : blocks
-      ? (tier === 'large' ? (rows >= 42 ? 4 : rows >= 30 ? 3 : 2)
-        : rows >= 42 ? 3 : 2)
+    : blocks && tier !== 'large' ? (rows >= 42 ? 3 : 2)
     : rows >= 42 ? 4 : rows >= 30 ? 3 : 2
   const before = header + (header ? gap : 0) + notes.length + (gap && notes.length ? 1 : 0)
   const maxList = rows - 1 - before - gap
@@ -115,12 +118,7 @@ export function compactHome(model, surface) {
     art = {banner:{image:'logo', x:center(blocksLogo.width), y, width:blocksLogo.width, height:blocksLogo.height, align:'center'}}
     putSubtitle(y + blocksLogo.height + 1)
   } else if (useWordmark) {
-    const wx = center(textWordmarkWidth)
-    for (let i = 0; i < textWordmark.length; i++) {
-      const [tPart, restPart] = textWordmark[i]
-      put(wx, y + i, tPart, 'brandT')
-      put(wx + width(tPart), y + i, restPart, 'brandRest')
-    }
+    putWordmark(surface, center(width(textWordmark[0].join(''))), y)
     putSubtitle(y + textWordmark.length + 1)
   } else if (header) {
     const x = center(width(title))
@@ -131,13 +129,13 @@ export function compactHome(model, surface) {
   notes.forEach((line, i) => put(center(width(line)), y + header + (header ? gap : 0) + i, line, 'error'))
   const labelW = Math.max(0, ...items.map(item => width(item.label)))
   const pill = roomy && color
-  const pillBase = graphics ? Math.round(bannerW * 0.5)
-    : blocks
-      ? (tier === 'compact' ? 24 : tier === 'large' ? Math.max(44, Math.round(headerW * 0.45))
-        : Math.max(32, Math.round(headerW * 0.45)))
-    : 32
+  let pillWidth = graphics ? Math.round(bannerW * 0.5) : 32
+  if (blocks) {
+    const minimum = tier === 'compact' ? 24 : tier === 'large' ? 44 : 32
+    pillWidth = Math.max(minimum, Math.round(headerW * 0.45))
+  }
   const size = pill
-    ? Math.min(usable, Math.max(labelW + (tier === 'compact' ? 6 : tier === 'large' && blocks ? 14 : 10), pillBase))
+    ? Math.min(usable, Math.max(labelW + (tier === 'compact' ? 6 : 10), pillWidth))
     : Math.min(usable, 2 + labelW)
   const left = center(size)
   // Reserve extra space for the controls at larger zooms. The original
@@ -238,12 +236,8 @@ export function homeLayout(model, {columns, rows, width, wrap, put, finish, sele
   const topY = Math.max(1, Math.floor((rows - totalH) / 2))
   let y = topY
   if (bigBanner) {
-    for (const [tPart, restPart] of textWordmark) {
-      put(left, y, tPart, 'brandT', stageW)
-      put(left + width(tPart), y, restPart, 'brandRest', stageW - width(tPart))
-      y++
-    }
-    y++ // 1 clean blank row below wordmark
+    putWordmark({put, width}, left, y)
+    y += textWordmark.length + 1
   } else {
     put(left, y, 'T', 'brandT', 1)
     put(left + 1, y, 'ames', 'brandRest', stageW - 1)

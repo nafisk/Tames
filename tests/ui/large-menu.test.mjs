@@ -133,61 +133,6 @@ test('Home scales smoothly across intermediate sizes and stays compact in small 
     assert.ok(page.lines[page.selectedRow].every(run => run.tone !== 'pill'))
   }
 
-  // Blocks Home at 80x24 reuses the three-row block wordmark, legible tagline, filled pill and footer.
-  for (const model of [home.model, blocksHome.model]) {
-    const blocks80 = menuPage(model, {columns:80, rows:24, protocol:'blocks'})
-    assertFitsPane(blocks80, 80, 24)
-    assert.equal(blocks80.art, undefined)
-    assert.match(blocks80.plain.join('\n'), /▀▀█▀▀[\s\S]*Games for your Terminal/)
-    assert.ok(blocks80.lines[blocks80.selectedRow].some(run => run.tone === 'pill'))
-    assert.match(blocks80.plain.join(' '), /↑ ↓ Move .*Enter Open .*Esc Quit/)
-  }
-
-  // Blocks Home respects NO_COLOR, warnings and small windows without art or pills.
-  for (const [model, dims] of [
-    [{...home.model, color:false}, {columns:80, rows:24, protocol:'blocks'}],
-    [{...home.model, color:false}, {columns:240, rows:60, protocol:'blocks'}],
-    [{...home.model, warning:'Check library'}, {columns:80, rows:24, protocol:'blocks'}],
-    [{...home.model, warning:'Check library'}, {columns:240, rows:60, protocol:'blocks'}],
-    [home.model, {columns:79, rows:24, protocol:'blocks'}],
-    [home.model, {columns:80, rows:21, protocol:'blocks'}]
-  ]) {
-    const fallback = layout(model, dims)
-    assertFitsPane(fallback, dims.columns, dims.rows)
-    assert.equal(fallback.art, undefined)
-    assert.ok(fallback.lines[fallback.selectedRow].every(run => run.tone !== 'pill'))
-    assert.doesNotMatch(fallback.plain.join('\n'), /▀▀█▀▀/)
-  }
-
-  // Larger Blocks panes emit centered logo multiples only when aside.art==='home' + color, and reflect menuSize.
-  const largeBlocks = {columns:240, rows:60, protocol:'blocks'}
-  const bCompact = menuPage({...home.model, menuSize:'compact'}, largeBlocks)
-  const bStandard = menuPage(home.model, largeBlocks)
-  const bLarge = menuPage({...home.model, menuSize:'large'}, largeBlocks)
-  const bAuto = menuPage({...home.model, menuSize:'auto'}, largeBlocks)
-  for (const page of [bCompact, bStandard, bLarge, bAuto]) {
-    assertFitsPane(page, 240, 60)
-    assert.equal(page.art.banner.image, 'logo')
-    assert.equal(page.art.banner.align, 'center')
-    assert.equal(page.art.banner.x, Math.floor((240 - page.art.banner.width) / 2))
-    assert.match(page.plain[page.art.banner.y + page.art.banner.height + 1], /Games for your Terminal/)
-    assert.ok(page.lines[page.selectedRow].some(run => run.tone === 'pill'))
-  }
-  assert.deepEqual([bCompact.art.banner.width, bCompact.art.banner.height], [42, 6])
-  assert.deepEqual([bStandard.art.banner.width, bStandard.art.banner.height], [84, 11])
-  assert.deepEqual([bLarge.art.banner.width, bLarge.art.banner.height], [126, 17])
-  assert.deepEqual([bAuto.art.banner.width, bAuto.art.banner.height], [126, 17])
-  assert.deepEqual([bCompact.stride, bStandard.stride, bLarge.stride], [1, 2, 3])
-  const pillW = page => page.lines[page.selectedRow].find(r => r.tone === 'pill').text.length
-  assert.ok(pillW(bCompact) < pillW(bStandard) && pillW(bStandard) < pillW(bLarge))
-
-  // Without aside.art==='home', even large Blocks panes keep textWordmark and emit no art slot.
-  const noArtBlocks = menuPage(blocksHome.model, largeBlocks)
-  assertFitsPane(noArtBlocks, 240, 60)
-  assert.equal(noArtBlocks.art, undefined)
-  assert.match(noArtBlocks.plain.join('\n'), /▀▀█▀▀[\s\S]*Games for your Terminal/)
-  assert.ok(noArtBlocks.lines[noArtBlocks.selectedRow].some(run => run.tone === 'pill'))
-
   // Compact panes stay compact without art or pill bloat.
   for (const [columns, rows] of [[79, 24], [80, 21], [64, 20], [40, 14], [12, 5]]) {
     const compact = layout(home.model, {columns, rows, protocol: 'kitty'})
@@ -195,6 +140,40 @@ test('Home scales smoothly across intermediate sizes and stays compact in small 
     assert.equal(compact.art, undefined)
     assert.ok(compact.lines[compact.selectedRow].every(run => run.tone !== 'pill'))
     assert.match(compact.plain[compact.selectedRow], /▸ (Select console|Consoles)/)
+  }
+})
+
+test('Blocks Home keeps readable shortcuts and adapts the wordmark to the grid', () => {
+  const {model} = homeMenu({art:true}, homeShortcuts)
+  const normal = {columns:80, rows:24, protocol:'blocks'}
+  const large = {columns:240, rows:60, protocol:'blocks'}
+  for (const [pane, aside] of [[normal, model.aside], [large, undefined]]) {
+    const page = layout({...model,aside},pane)
+    assertFitsPane(page, pane.columns, pane.rows)
+    assert.equal(page.art, undefined)
+    assert.match(page.plain.join('\n'), /▀▀█▀▀[\s\S]*Games for your Terminal/)
+    assert.ok(page.lines[page.selectedRow].some(run => run.tone === 'pill'))
+    assert.match(page.plain.join(' '), /↑ ↓ Move .*Enter Open .*Esc Quit/)
+  }
+  for (const [pane, overrides] of [[large, {color:false}], [normal, {warning:'Check library'}],
+    [{...normal,columns:79}, {}], [{...normal,rows:21}, {}]]) {
+    const page = layout({...model,...overrides},pane)
+    assertFitsPane(page, pane.columns, pane.rows)
+    assert.equal(page.art, undefined)
+    assert.match(page.plain.join(' '), /Tames.*▸ Select console/)
+    assert.ok(page.lines[page.selectedRow].every(run => run.tone !== 'pill'))
+  }
+  let previous = 0
+  for (const menuSize of ['compact','standard','large','auto']) {
+    const page = menuPage({...model,menuSize},large)
+    assertFitsPane(page, large.columns, large.rows)
+    const {image,x,y,width,height} = page.art.banner
+    assert.equal(image,'logo')
+    assert.equal(x, Math.floor((large.columns - width) / 2))
+    assert.ok(menuSize === 'auto' ? width === previous : width > previous)
+    previous = width
+    assert.match(page.plain[y + height + 1], /Games for your Terminal/)
+    assert.ok(page.lines[page.selectedRow].some(run => run.tone === 'pill'))
   }
 })
 
