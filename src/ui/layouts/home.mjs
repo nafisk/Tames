@@ -2,6 +2,25 @@ import {clean, menuSizePlan} from './width.mjs'
 import {renderFooter} from './footer.mjs'
 import {listWindow} from './library.mjs'
 
+// Compact panes draw the wordmark as terminal cells.
+const textWordmark = [
+  ['▀▀█▀▀', '  ▄▄▄  ▄▄ ▄▄  ▄▄▄  ▄▄▄'],
+  ['  █  ', ' █▄▄█  █ █ █ █▄▄█ ▀▄▄ '],
+  ['  █  ', ' ▀▄▄▀▄ █ █ █ ▀▄▄  ▄▄▀ ']
+]
+const textWordmarkWidth = 27
+
+function blocksLogoSize(columns, rows, tier) {
+  // The logo bitmap is 42x11 pixels (half-block cell multiples: 42x6, 84x11, 126x17).
+  const multiples = [
+    {scale:3, width:126, height:17, minCols:tier === 'large' ? 200 : 220, minRows:52},
+    {scale:2, width:84, height:11, minCols:140, minRows:36},
+    {scale:1, width:42, height:6, minCols:96, minRows:28}
+  ]
+  const maxScale = tier === 'compact' ? 1 : tier === 'standard' ? 2 : 3
+  return multiples.find(m => m.scale <= maxScale && columns >= m.minCols && rows >= m.minRows) ?? null
+}
+
 export function compactHome(model, surface) {
   const {columns, rows, width, wrap, put, putPill, finish, selected} = surface
   const {items, subtitle, title} = model
@@ -16,10 +35,15 @@ export function compactHome(model, surface) {
   const center = cells => Math.floor((columns - cells) / 2)
   const notes = (wrap(clean(model.warning), Math.min(columns - 2, 54)) ?? []).slice(0, rows - 2)
   const room = rows - notes.length - 1
-  const hasArt = model.aside?.art === 'home' && model.color !== false
-  const minColumns = hasArt && ['kitty','sixel'].includes(surface.protocol) ? 80 : 94
+  const color = model.color !== false
+  const hasArt = model.aside?.art === 'home' && color
+  const blocks = surface.protocol === 'blocks'
+  const graphicsProtocol = ['kitty', 'sixel'].includes(surface.protocol)
+  const minColumns = (hasArt && graphicsProtocol) || (blocks && color) ? 80 : 94
   const roomy = !notes.length && columns >= minColumns && rows >= 22
-  const graphics = roomy && hasArt
+  const graphics = roomy && hasArt && graphicsProtocol
+  const blocksLogo = blocks && roomy && hasArt ? blocksLogoSize(columns, rows, tier) : null
+  const useWordmark = blocks && color && roomy && !blocksLogo
   // Share the global menu size policy across Home banner, row stride, and lettering.
   const baseLimit = tier === 'compact' ? 7
     : tier === 'standard' ? 14
@@ -34,12 +58,19 @@ export function compactHome(model, surface) {
     ? Math.max(7, Math.min(limit, Math.floor(columns * 0.48 * 7 / 36), Math.floor(rows * heightRatio)))
     : 0
   const bannerW = Math.round(bannerH * 36 / 7)
-  const usable = Math.min(columns - 2, Math.max(54, bannerW))
+  const headerW = graphics ? bannerW : blocksLogo ? blocksLogo.width : 0
+  const usable = Math.min(columns - 2, Math.max(54, headerW))
   // Never split the wordmark from its subtitle. Give focus and Esc priority.
-  const header = graphics ? bannerH : room >= 3 && width(subtitle) <= usable ? 2 : 0
+  const header = graphics ? bannerH
+    : blocksLogo ? blocksLogo.height + 2
+    : useWordmark ? textWordmark.length + 2
+    : room >= 3 && width(subtitle) <= usable ? 2 : 0
   const gap = tier === 'compact'
     ? (roomy ? 1 : 0)
     : !roomy ? (room >= header + (tier === 'large' ? 6 : 8) ? 2 : 0)
+    : blocks
+      ? (tier === 'large' ? (rows >= 42 ? 4 : rows >= 30 ? 3 : 2)
+        : rows >= 42 ? 3 : 2)
     : rows >= 42 ? 4 : rows >= 30 ? 3 : 2
   const before = header + (header ? gap : 0) + notes.length + (gap && notes.length ? 1 : 0)
   const maxList = rows - 1 - before - gap
@@ -58,7 +89,7 @@ export function compactHome(model, surface) {
         break
       }
     }
-  } else if (roomy && count === items.length && count > 1 && stride === 2 && rows >= 34 && (count - 1) * 3 + 1 <= maxList) {
+  } else if (roomy && !blocks && count === items.length && count > 1 && stride === 2 && rows >= 34 && (count - 1) * 3 + 1 <= maxList) {
     stride = tier === 'standard' ? 3 : Math.max(3, Math.ceil(bannerH / 5))
     itemsSpan = (count - 1) * stride + 1
   }
@@ -69,24 +100,44 @@ export function compactHome(model, surface) {
   const tail = canLetter ? Math.ceil(stride / 2) : 1
   const y = Math.max(0, Math.floor((rows - before - itemsSpan - gap - tail) / 2))
   const first = y + before
+  function putSubtitle(row) {
+    const sx = center(width(subtitle))
+    const split = subtitle.lastIndexOf(' ') + 1
+    put(sx, row, subtitle.slice(0, split), 'tagMain')
+    put(sx + width(subtitle.slice(0, split)), row, subtitle.slice(split), 'tagGold')
+  }
   let art
   if (graphics) {
     // Allow Sixel to scale down to imageBudget instead of dropping the banner.
     const image = model.cursorHidden ? 'bannerNoCursor' : 'banner'
     art = {banner:{image, x:center(bannerW), y, width:bannerW, height:bannerH, align:'center', card:true}}
+  } else if (blocksLogo) {
+    art = {banner:{image:'logo', x:center(blocksLogo.width), y, width:blocksLogo.width, height:blocksLogo.height, align:'center'}}
+    putSubtitle(y + blocksLogo.height + 1)
+  } else if (useWordmark) {
+    const wx = center(textWordmarkWidth)
+    for (let i = 0; i < textWordmark.length; i++) {
+      const [tPart, restPart] = textWordmark[i]
+      put(wx, y + i, tPart, 'brandT')
+      put(wx + width(tPart), y + i, restPart, 'brandRest')
+    }
+    putSubtitle(y + textWordmark.length + 1)
   } else if (header) {
-    const x = center(width(title)), sx = center(width(subtitle))
+    const x = center(width(title))
     put(x, y, title[0], 'brandT')
     put(x + 1, y, title.slice(1), 'brandRest')
-    const split = subtitle.lastIndexOf(' ') + 1
-    put(sx, y + 1, subtitle.slice(0, split), 'tagMain')
-    put(sx + width(subtitle.slice(0, split)), y + 1, subtitle.slice(split), 'tagGold')
+    putSubtitle(y + 1)
   }
   notes.forEach((line, i) => put(center(width(line)), y + header + (header ? gap : 0) + i, line, 'error'))
   const labelW = Math.max(0, ...items.map(item => width(item.label)))
-  const pill = roomy && model.color !== false
+  const pill = roomy && color
+  const pillBase = graphics ? Math.round(bannerW * 0.5)
+    : blocks
+      ? (tier === 'compact' ? 24 : tier === 'large' ? Math.max(44, Math.round(headerW * 0.45))
+        : Math.max(32, Math.round(headerW * 0.45)))
+    : 32
   const size = pill
-    ? Math.min(usable, Math.max(labelW + (tier === 'compact' ? 6 : 10), graphics ? Math.round(bannerW * 0.5) : 32))
+    ? Math.min(usable, Math.max(labelW + (tier === 'compact' ? 6 : tier === 'large' && blocks ? 14 : 10), pillBase))
     : Math.min(usable, 2 + labelW)
   const left = center(size)
   // Reserve extra space for the controls at larger zooms. The original
@@ -129,13 +180,6 @@ export function compactHome(model, surface) {
   const selectedRow = first + (selected - top) * stride
   return finish({wide:graphics, accepts:true, top, count, selected, selectedRow, left, first, stride, art, lettering})
 }
-
-// Compact panes draw the wordmark as terminal cells.
-const textWordmark = [
-  ['▀▀█▀▀', '  ▄▄▄  ▄▄ ▄▄  ▄▄▄  ▄▄▄'],
-  ['  █  ', ' █▄▄█  █ █ █ █▄▄█ ▀▄▄ '],
-  ['  █  ', ' ▀▄▄▀▄ █ █ █ ▀▄▄  ▄▄▀ ']
-]
 
 export function homeLayout(model, {columns, rows, width, wrap, put, finish, selected, menuSize = 'auto'}) {
   const {items} = model

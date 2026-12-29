@@ -126,12 +126,67 @@ test('Home scales smoothly across intermediate sizes and stays compact in small 
   assert.ok(regular.art.banner.y + regular.art.banner.height < regular.first)
   assert.ok(regular.lines[regular.selectedRow].some(run => run.tone === 'pill'))
   assert.match(regular.plain.join(' '), /↑ ↓ Move .*Enter Open .*Esc Quit/)
-  for (const page of [layout(home.model, {...pane, protocol:'blocks'}), layout(blocksHome.model, pane),
+  for (const page of [layout(blocksHome.model, pane),
     layout({...home.model, color:false}, pane), layout({...home.model, warning:'Check library'}, pane)]) {
     assert.equal(page.art, undefined)
     assert.match(page.plain.join(' '), /Tames/)
     assert.ok(page.lines[page.selectedRow].every(run => run.tone !== 'pill'))
   }
+
+  // Blocks Home at 80x24 reuses the three-row block wordmark, legible tagline, filled pill and footer.
+  for (const model of [home.model, blocksHome.model]) {
+    const blocks80 = menuPage(model, {columns:80, rows:24, protocol:'blocks'})
+    assertFitsPane(blocks80, 80, 24)
+    assert.equal(blocks80.art, undefined)
+    assert.match(blocks80.plain.join('\n'), /▀▀█▀▀[\s\S]*Games for your Terminal/)
+    assert.ok(blocks80.lines[blocks80.selectedRow].some(run => run.tone === 'pill'))
+    assert.match(blocks80.plain.join(' '), /↑ ↓ Move .*Enter Open .*Esc Quit/)
+  }
+
+  // Blocks Home respects NO_COLOR, warnings and small windows without art or pills.
+  for (const [model, dims] of [
+    [{...home.model, color:false}, {columns:80, rows:24, protocol:'blocks'}],
+    [{...home.model, color:false}, {columns:240, rows:60, protocol:'blocks'}],
+    [{...home.model, warning:'Check library'}, {columns:80, rows:24, protocol:'blocks'}],
+    [{...home.model, warning:'Check library'}, {columns:240, rows:60, protocol:'blocks'}],
+    [home.model, {columns:79, rows:24, protocol:'blocks'}],
+    [home.model, {columns:80, rows:21, protocol:'blocks'}]
+  ]) {
+    const fallback = layout(model, dims)
+    assertFitsPane(fallback, dims.columns, dims.rows)
+    assert.equal(fallback.art, undefined)
+    assert.ok(fallback.lines[fallback.selectedRow].every(run => run.tone !== 'pill'))
+    assert.doesNotMatch(fallback.plain.join('\n'), /▀▀█▀▀/)
+  }
+
+  // Larger Blocks panes emit centered logo multiples only when aside.art==='home' + color, and reflect menuSize.
+  const largeBlocks = {columns:240, rows:60, protocol:'blocks'}
+  const bCompact = menuPage({...home.model, menuSize:'compact'}, largeBlocks)
+  const bStandard = menuPage(home.model, largeBlocks)
+  const bLarge = menuPage({...home.model, menuSize:'large'}, largeBlocks)
+  const bAuto = menuPage({...home.model, menuSize:'auto'}, largeBlocks)
+  for (const page of [bCompact, bStandard, bLarge, bAuto]) {
+    assertFitsPane(page, 240, 60)
+    assert.equal(page.art.banner.image, 'logo')
+    assert.equal(page.art.banner.align, 'center')
+    assert.equal(page.art.banner.x, Math.floor((240 - page.art.banner.width) / 2))
+    assert.match(page.plain[page.art.banner.y + page.art.banner.height + 1], /Games for your Terminal/)
+    assert.ok(page.lines[page.selectedRow].some(run => run.tone === 'pill'))
+  }
+  assert.deepEqual([bCompact.art.banner.width, bCompact.art.banner.height], [42, 6])
+  assert.deepEqual([bStandard.art.banner.width, bStandard.art.banner.height], [84, 11])
+  assert.deepEqual([bLarge.art.banner.width, bLarge.art.banner.height], [126, 17])
+  assert.deepEqual([bAuto.art.banner.width, bAuto.art.banner.height], [126, 17])
+  assert.deepEqual([bCompact.stride, bStandard.stride, bLarge.stride], [1, 2, 3])
+  const pillW = page => page.lines[page.selectedRow].find(r => r.tone === 'pill').text.length
+  assert.ok(pillW(bCompact) < pillW(bStandard) && pillW(bStandard) < pillW(bLarge))
+
+  // Without aside.art==='home', even large Blocks panes keep textWordmark and emit no art slot.
+  const noArtBlocks = menuPage(blocksHome.model, largeBlocks)
+  assertFitsPane(noArtBlocks, 240, 60)
+  assert.equal(noArtBlocks.art, undefined)
+  assert.match(noArtBlocks.plain.join('\n'), /▀▀█▀▀[\s\S]*Games for your Terminal/)
+  assert.ok(noArtBlocks.lines[noArtBlocks.selectedRow].some(run => run.tone === 'pill'))
 
   // Compact panes stay compact without art or pill bloat.
   for (const [columns, rows] of [[79, 24], [80, 21], [64, 20], [40, 14], [12, 5]]) {
