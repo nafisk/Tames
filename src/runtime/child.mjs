@@ -1,5 +1,6 @@
 import {lockGame} from '../data/lock.mjs'
-import {checkRunnerFields} from '../contracts/records.mjs'
+import {checkRunnerFields, fingerprintId} from '../contracts/records.mjs'
+import {recoveryFailure} from '../data/storage/recovery.mjs'
 import {inputTimeline} from './playback.mjs'
 import {gameRunner} from './runner.mjs'
 import {lifecycle} from './lifecycle.mjs'
@@ -8,7 +9,8 @@ import {checkpointService, slotCommandsV2} from './checkpoints.mjs'
 import {measurements} from './metrics.mjs'
 import {acceptsPresentation, firstPresentation, isPackedPicture} from '../contracts/receipt.mjs'
 import {requireCapability, sameMode} from '../systems/adapter.mjs'
-import {sealSnapshot} from '../systems/mgba/compat.mjs'
+import {sealSnapshot} from '../contracts/snapshot.mjs'
+import {saveProfile} from '../systems/mgba/compat.mjs'
 import {captureMoment} from './snapshot.mjs'
 import {trialChannel} from './trial.mjs'
 
@@ -112,7 +114,11 @@ async function open(data) {
   if (ended) return
   const openPlayer = () => adapter.open(data.rom, {boundary:data.identity})
   if (data.measure) metrics = measurements()
-  const storage = {session, root: data.root, game, metrics, trials, onFailure() {
+  // Match the worker's active serializer. Historical GBA sources still
+  // need the compatibility reader and the driver's explicit route check.
+  const lookup = (system, build) => system === game.system && fingerprintId(build) === data.identity.buildId
+    ? systems.saveProfile(system, build) : saveProfile(system, build)
+  const storage = {session, root: data.root, game, metrics, trials, lookup, onFailure() {
     // Slot failures have their own retry and confirmed exit while parked.
     if (!life || ended || slotPending?.v2) return
     life.event('saveFailed')
@@ -183,7 +189,7 @@ async function open(data) {
     } else if (action!=='retry') return {status:'uncertain'}
 
     if (saves.transition) {
-      commands ??= slotCommandsV2(saves, {rom:data.rom, present:presentSlot,
+      commands ??= slotCommandsV2(saves, {rom:data.rom, present:presentSlot, lookup,
         paused:() => ({player, timing:life.status()}), park:parkCore,
         reopen:position => reopen(position, life.status().reasons)})
       slotPending = {v2:true}
@@ -199,9 +205,9 @@ async function open(data) {
       await saves.drain()
       const at={frameNumber:timing.frameNumber,activeMs:timing.activeMs,capturedAt:Date.now()}
       const capture=transfer || ['save','replace','export'].includes(action)?
-        captureMoment(player,at):undefined
+        captureMoment(player,at,lookup):undefined
       request={...request,timing:at,rom:transfer?data.rom:undefined,
-        snapshot:capture && sealSnapshot(capture)}
+        snapshot:capture && sealSnapshot(capture,lookup)}
       if (transfer) {
         // The worker keeps the lock during a read-only trial. Keep the
         // sealed source until the trial exits and publication is certain.
@@ -236,7 +242,15 @@ function start(data, adapter, game, resume) {
   if (data.route?.launchSlot && !resume) throw Error('Missing manual save.')
   if (resume) {
     restored = true
-    frame = player.restore(resume.snapshot)
+    try {
+      frame = player.restore(resume.snapshot)
+      if (!isPackedPicture(frame)) throw Error('Missing restored picture.')
+    } catch (cause) {
+      const reason = {EINCOMPATIBLE:'incompatible', EIDENTITY:'wrong-game', EMEMORY:'memory-mismatch',
+        ECLOCK:'memory-mismatch'}[cause.code] ?? 'damaged-checkpoint'
+      throw Object.assign(Error('Could not restore this position.', {cause}),
+        {code:'ERECOVERY', report:recoveryFailure(reason,{operation:'resume'})})
+    }
   }
   const settings = saves?.preparation?.settings.actual
   input = inputTimeline(adapter.profile, {controllerOrigin: data.origin,
@@ -250,7 +264,7 @@ function start(data, adapter, game, resume) {
   } catch (error) { output?.close(); throw error }
   position = sequence
   progress = undefined
-  runner = gameRunner(player, {input, now, paused: true, canStep: audio.canStep, metrics,
+  runner = gameRunner(player, {input, now, paused: true, resumed: !!resume, canStep: audio.canStep, metrics,
     frameNumber: resume?.frameNumber, activeMs: resume?.activeMs,
     onSpeed: audio.speed, onSleep: audio.reset, onFrame(value, {frameNumber}) {
       progress = {type:'progress', session, branch, position, frameNumber, completedAt:monotonic()}
@@ -507,7 +521,7 @@ async function shortcut(action) {
 // replace them or name a file to import.
 export function runChild(registry, load, sound, stats, storageWorker) {
   if (systems) throw Error('Runner already started.')
-  trials = trialChannel(session,branch,() => sequence,process,() => deadline)
+  trials = trialChannel(session,branch,() => sequence,process,() => deadline,registry)
   systems = registry
   loadAdapter = load
   bindSound = sound

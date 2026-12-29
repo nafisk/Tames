@@ -3,7 +3,7 @@ import {inflateRawSync} from 'node:zlib'
 import {join} from 'node:path'
 import {ownedGame} from '../lock.mjs'
 import {checkPrivateDirectory, readPrivate} from '../files.mjs'
-import {checkGame, checkRef, checksum, filenames, fingerprintId, limits, manifestPart} from '../../contracts/records.mjs'
+import {checkCapture, checkGame, checkRef, checksum, filenames, fingerprintId, limits, manifestPart} from '../../contracts/records.mjs'
 import {saveProfile, compatibleSources} from '../../systems/mgba/compat.mjs'
 import {v2Registry} from '../../systems/registry.mjs'
 import {validatePosition} from '../../systems/mgba/state.mjs'
@@ -131,15 +131,20 @@ export function positionReader(build, sources = compatibleSources, lookup = save
     const source = fingerprintId(manifest.build)
     const {system} = index.game
     if (!fingerprint || source === fingerprint) {
-      if (system === 'gba' && manifest.build.serialization === 11) {
+      if (system === 'gba') {
         const matches = sources(system,destination).filter(item => item.fingerprint === source)
-        if (matches.length === 1 && matches[0].loader === 'gba-v11')
+        if (manifest.build.serialization === 11 && matches.length === 1 && matches[0].loader === 'gba-v11')
           return {source,destination,loader:'gba-v11'}
+      } else if (system === 'gb' || system === 'gbc') {
+        if (manifest.build.serialization === 3 && source === destination &&
+            v2Registry.has(system) && v2Registry.resolve(system).defaultBuildId === source)
+          return {source,destination,loader:'gb-v3'}
+      } else if (source === destination) {
+        // A registered layout can read that exact build only. Execution
+        // still requires independent approval from the local registry.
+        const rules = lookup(system, build)
+        if (rules.system === system && rules.accepts(build)) return {source,destination,loader:'exact'}
       }
-      // No cross-build conversion is approved for either GB profile.
-      if ((system === 'gb' || system === 'gbc') && manifest.build.serialization === 3 &&
-          source === destination && v2Registry.has(system) && v2Registry.resolve(system).defaultBuildId === source)
-        return {source,destination,loader:'gb-v3'}
     }
     throw Object.assign(Error('Unsupported save build.'), {code:'EINCOMPATIBLE'})
   }
@@ -153,7 +158,8 @@ export function positionReader(build, sources = compatibleSources, lookup = save
 
   function check(index, {manifest, payloads}, fingerprint) {
     const path = route(index, manifest, fingerprint)
-    validatePosition(manifest,payloads)
+    if (path.loader === 'exact') checkCapture({...manifest,payloads}, index.game, lookup)
+    else validatePosition(manifest,payloads)
     return path
   }
 
@@ -166,7 +172,8 @@ export function positionReader(build, sources = compatibleSources, lookup = save
     checkPrivateDirectory(folder)
     const data = verifyGeneration(join(folder, ref.id), index.game, ref, lookup)
     // verifyGeneration already checked the GB model and clock.
-    const path = index.game.system === 'gba' ? check(index,data,fingerprint) : route(index,data.manifest,fingerprint)
+    const path = index.game.system === 'gb' || index.game.system === 'gbc'
+      ? route(index,data.manifest,fingerprint) : check(index,data,fingerprint)
     return {...data, ...path, ref: {...ref}, revision: index.revision}
   }
 

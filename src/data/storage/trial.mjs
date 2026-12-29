@@ -1,6 +1,7 @@
 import {randomUUID} from 'node:crypto'
-import {checkBoundary, checkGame, checksum, fields, fingerprintId, limits} from '../../contracts/records.mjs'
-import {generationSnapshot, timedCapture, verifySnapshot} from '../../systems/mgba/compat.mjs'
+import {checkBoundary, checkGame, checksum, fields, fingerprintId, limits, modeFields} from '../../contracts/records.mjs'
+import {generationSnapshot, timedCapture} from '../../systems/mgba/compat.mjs'
+import {verifySnapshot} from '../../contracts/snapshot.mjs'
 import {acceptsPresentation, isPackedPicture} from '../../contracts/receipt.mjs'
 import {registry} from '../../systems/registry.mjs'
 import {adoptionPrompt, canTravel} from '../../systems/cartridge.mjs'
@@ -49,7 +50,7 @@ export function trialService(run, session = randomUUID(), branch = () => 0, syst
     const expected = adopt ? input.manifest : input
     checkGame(expected.game,game)
     verifySnapshot(snapshot,game,{width:profile.width,height:profile.height,build:descriptor.defaultBuild,
-      clock:expected.clock !== 'none',maxStateBytes:limits.state})
+      clock:expected.clock !== 'none',maxStateBytes:limits.state},systems.saveProfile)
     if (snapshot.cartridge !== expected.cartridge || snapshot.clock !== expected.clock) stale()
     if (kind === 'reset') {
       fields(result,['verified','source','seeded','frames','picture','snapshot'])
@@ -77,7 +78,9 @@ export function trialService(run, session = randomUUID(), branch = () => 0, syst
       return {verified:true,game,cartridge:expected.cartridge,capturedAt:expected.capturedAt,
         clock:'none',size,frames,snapshot,seeded,...adoptionPrompt()}
     }
-    if (result.restored !== checksum(input.payloads.state)) stale()
+    if (result.restored !== checksum(input.payloads.state) ||
+        (profile.save.modes && snapshot.hashes.state !== result.restored) ||
+        ['width','height',...modeFields].some(key => snapshot[key] !== input[key])) stale()
     for (const key of ['frame','battery','clock']) {
       const a = input.payloads[key], b = snapshot.payloads[key]
       if (a ? !b || !Buffer.from(a).equals(b) : b) throw Error('Trial memory differs.')

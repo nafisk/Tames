@@ -4,7 +4,8 @@ import {randomBytes} from 'node:crypto'
 import {dirname, join} from 'node:path'
 import {bridgeRecord} from './registry.mjs'
 import {bridgeFrameworks, candidateFrameworks} from './mgba/compat.mjs'
-import {checksum, fingerprintId, limits, withinTolerance} from '../contracts/records.mjs'
+import {checkGame, checksum, fields, fingerprintId, limits, modeFields, withinTolerance} from '../contracts/records.mjs'
+import {sealSnapshot, verifySnapshot} from '../contracts/snapshot.mjs'
 export {avTolerance} from '../contracts/records.mjs'
 
 const checkpointActions = ['autosave', 'detach', 'slots', 'save-slot', 'load-slot', 'undo',
@@ -67,6 +68,8 @@ function checkFrame(profile, modes, info, frame, previous) {
   const {width, height, aspect} = frame
   const mode = verifyAv(profile, legacy ? {width, height, aspect, fps, sampleRate, channels} : frame,
     {modes, allowAspectChange: legacy})
+  if (frame.duplicate && frame.pixels === null && previous?.pixels && sameMode(previous,mode))
+    frame = {...frame,pixels:previous.pixels}
   if (frame.duplicate && (!previous || !frame.pixels ||
       (!(legacy && previous.legacy) && !sameMode(previous, mode))))
     throw Object.assign(Error('Duplicate frame without a prior picture in this mode.'), {code: 'EFIRSTREPEAT'})
@@ -159,16 +162,29 @@ export function adapterFor(profile, driver) {
       for (const method of ['describe', 'step', 'resetAudio', 'reset', 'close'])
         if (typeof core[method] !== 'function') throw TypeError('Missing adapter method ' + method)
       let info = describe(profile, core, modes), previous
+      const variable = profile.save?.modes
+      const game = variable && profile.identify(rom)
+      const buildId = variable && fingerprintId(info.build)
+      function refresh() {
+        const current = describe(profile, core, modes, true)
+        if (variable && fingerprintId(current.build) !== buildId)
+          throw Object.assign(Error('Emulator build changed.'), {code:'EINCOMPATIBLE'})
+        // The core may still describe its power-on display after unserializing.
+        // Refresh cartridge capabilities without losing the last video callback.
+        info = variable && previous ? Object.freeze({...current,...timing(previous)}) : current
+        return info
+      }
       function picture(frame) {
         const result = checkFrame(profile, modes, info, frame, previous)
         previous = result.previous
+        if (variable && previous) previous.pixels = result.frame.pixels.slice()
         return result.frame
       }
       function current(action) {
         live()
         // Cartridge detection can finish after the first step.
         if (action === 'import-memory' || action === 'export-memory' || (profile.save && action === 'read-memory'))
-          info = describe(profile, core, modes, true)
+          refresh()
         return info
       }
       function perform(action, fn) {
@@ -184,12 +200,67 @@ export function adapterFor(profile, driver) {
         }
         return snapshot
       }
+      function capture() {
+        const shot = boundedSnapshot(core.capture())
+        if (!variable) return shot
+        if (!previous) throw Object.assign(Error('Waiting for a complete picture.'), {code:'ENOFRAME'})
+        checkGame(shot.game,game)
+        if (fingerprintId(shot.build) !== buildId)
+          throw Object.assign(Error('Checkpoint build changed.'), {code:'EINCOMPATIBLE'})
+        const mode = timing(previous)
+        if ((modeFields.some(key => Object.hasOwn(shot,key)) && !sameMode(shot,mode)) ||
+            (shot.payloads.frame != null && (shot.width !== mode.width || shot.height !== mode.height ||
+              !(shot.payloads.frame instanceof Uint8Array) || shot.payloads.frame.buffer instanceof SharedArrayBuffer ||
+              !Buffer.from(previous.pixels.buffer).equals(shot.payloads.frame))))
+          throw Object.assign(Error('Checkpoint picture changed.'), {code:'ECHECKPOINT'})
+        const payloads = {...shot.payloads,frame:Buffer.copyBytesFrom(previous.pixels)}
+        return sealSnapshot({...shot,...mode,payloads}, () => profile.save)
+      }
+      function readMemory() {
+        const bytes = core.readMemory()
+        if (profile.save && (!(bytes instanceof Uint8Array) || bytes.buffer instanceof SharedArrayBuffer ||
+            !profile.save.memorySizes[info.memory].includes(bytes.byteLength)))
+          throw Object.assign(Error('Invalid cartridge memory.'), {code:'EMEMORY'})
+        return bytes
+      }
+      function restoreMode(state) {
+        verifySnapshot(state,game,info,() => profile.save)
+        fields(state.hashes,Object.keys(state.payloads))
+        const mode = verifyAv(profile,state,{modes})
+        const pixels = new Uint32Array(mode.width * mode.height)
+        new Uint8Array(pixels.buffer).set(state.payloads.frame)
+        if (pixels.some(pixel => pixel >>> 24 !== 255))
+          throw Object.assign(Error('Invalid saved picture.'), {code:'ECHECKPOINT'})
+        const {cartridge,clock} = state
+        const expected = {...state.hashes}
+        const frame = core.restore(state)
+        previous = undefined
+        refresh()
+        if (info.memory !== cartridge || info.clock !== (clock !== 'none') ||
+            (expected.battery && checksum(readMemory()) !== expected.battery))
+          throw Object.assign(Error('Restored cartridge differs.'), {code:'EMEMORY'})
+        // No step is allowed here. Seed an owned picture before checking
+        // an optional callback, including a repeat of this exact mode.
+        previous = {...mode,pixels}
+        if (frame != null) {
+          const supplied = checkFrame(profile,modes,info,frame,previous).frame
+          if (!sameMode(supplied,mode) || !supplied.pixels || supplied.samples.length ||
+              checksum(supplied.pixels) !== expected.frame)
+            throw Object.assign(Error('Restored picture differs.'), {code:'ECHECKPOINT'})
+        }
+        const readback = capture()
+        if (readback.cartridge !== cartridge || readback.clock !== clock ||
+            readback.hashes.battery !== expected.battery || readback.hashes.clock !== expected.clock)
+          throw Object.assign(Error('Restored memory or clock differs.'), {code:'EMEMORY'})
+        if (readback.hashes.state !== expected.state)
+          throw Object.assign(Error('Restored state differs.'), {code:'ECHECKPOINT'})
+        return {...mode,pixels:pixels.slice(),duplicate:false,samples:new Int16Array()}
+      }
       return Object.freeze({
         close, modes,
         describe() {
           live()
-          info = describe(profile, core, modes, true)
-          return info
+          return refresh()
         },
         capability(action) { return capability(current(action), action) },
         perform,
@@ -202,22 +273,26 @@ export function adapterFor(profile, driver) {
         },
         resetAudio() { live(); return core.resetAudio() },
         reset() { live(); previous = undefined; return core.reset() },
-        capture() { return perform('capture', () => boundedSnapshot(core.capture())) },
+        capture() { return perform('capture', capture) },
         restore(state) {
-          const frame = perform('restore', () => core.restore(boundedSnapshot(state)))
-          info = describe(profile, core, modes)
-          previous = undefined
-          return frame?.pixels === undefined ? frame : picture(frame)
+          requireCapability(current('restore'), 'restore')
+          if (profile.save && !state?.hashes)
+            throw Object.assign(Error('Expected a sealed checkpoint.'), {code:'ECHECKPOINT'})
+          // A failed restore must never leave a cold machine available for
+          // play or autosave, even when the host rejects it before loading.
+          try {
+            boundedSnapshot(state)
+            if (variable) return restoreMode(state)
+            const frame = core.restore(state)
+            info = describe(profile, core, modes)
+            previous = undefined
+            return frame?.pixels === undefined ? frame : picture(frame)
+          } catch (error) {
+            close()
+            throw error
+          }
         },
-        readMemory() {
-          return perform('read-memory', () => {
-            const bytes = core.readMemory()
-            if (profile.save && (!(bytes instanceof Uint8Array) || bytes.buffer instanceof SharedArrayBuffer ||
-                !profile.save.memorySizes[info.memory].includes(bytes.byteLength)))
-              throw Object.assign(Error('Invalid cartridge memory.'), {code: 'EMEMORY'})
-            return bytes
-          })
-        },
+        readMemory() { return perform('read-memory', readMemory) },
         // A snapshot-free driver confirms only after durable write and readback.
         // It can recheck ownership but cannot release the host's lock.
         async flushMemory({dir, assertHeld}) {

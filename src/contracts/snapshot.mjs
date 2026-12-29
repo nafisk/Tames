@@ -29,7 +29,9 @@ export function verifySnapshot(snapshot, game, info, lookup) {
     throw Object.assign(Error('Checkpoint requires a different build.'),
       {code: 'EINCOMPATIBLE', requiredBuild: snapshot.build})
   const rules = lookup(game.system, info.build)
-  if (snapshot.width !== info.width || snapshot.height !== info.height ||
+  // A variable save names its own complete mode. checkCapture matches it
+  // against one declared mode, independently of the power-on display.
+  if ((!rules.modes && (snapshot.width !== info.width || snapshot.height !== info.height)) ||
       typeof info.clock !== 'boolean' ||
       snapshot.clock !== (info.clock ? rules.clockFormat : 'none') ||
       snapshot.payloads?.state?.length > info.maxStateBytes)
