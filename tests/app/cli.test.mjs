@@ -689,7 +689,7 @@ test('candidate Library rechecks Play and the exact verified automatic reference
   assert.equal((await f.resolve(verified)).error,true)
 })
 
-test('both aliases accept only enabled game suffixes and ZIP', () => {
+test('Windows CLI accepts local Explorer paths and rejects unsafe inputs for both aliases', () => {
   for (const launcher of ['tames','termgba']) {
     const windows = (...args) => parseCommand(args, 'C:\\bin\\' + launcher, 'win32')
     const path = 'C:\\Games\\Forest Quest\\森.gba'
@@ -703,6 +703,11 @@ test('both aliases accept only enabled game suffixes and ZIP', () => {
       for (const args of [[input], ['--', input], ['recover', input, 'D:\\copy'], ['recover', path, input]])
         assert.throws(() => windows(...args), {code:'EUSAGE', message:/local drive path/})
     }
+  }
+})
+
+test('both aliases accept only enabled game suffixes and ZIP', () => {
+  for (const launcher of ['tames','termgba']) {
     const parse = (...args) => parseCandidateCommand(args, launcher, registry)
     assert.deepEqual(parse('--video','blocks','--','-A Game.ZIP'),
       {kind:'open',path:'-A Game.ZIP',flags:{video:'blocks'}})
