@@ -490,7 +490,7 @@ function lettering(text, draw) {
   let x = 0
   for (const ch of text) {
     if (ch === ' ') { x += 4; continue }
-    const rows = glyphs[ch]
+    const rows = menuGlyphs[ch]
     if (!rows) return Infinity
     const width = Math.max(...rows).toString(2).length
     if (draw) rows.forEach((bits, y) => {
