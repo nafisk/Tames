@@ -166,7 +166,7 @@ export function navigation({root = home, flags, context, open, changed, refresh,
         if (guidance) return guidance.launch(result.report, pending?.kind === 'play' ? 'library' : parent())
         return checkSetup({...options(), back: setupBack = parent()})
       case 'locate': return findGame(result.entry, root, changed)
-      case 'home': return openMenu({kind:'home'}, {...options(),initial:result})
+      case 'home': return openMenu({kind:'home'}, {...options(),initial:result.error ? undefined : result})
       case 'recovery': return recovery(result.entry, result.report)
       default: throw Error('Unknown launch destination.')
     }
