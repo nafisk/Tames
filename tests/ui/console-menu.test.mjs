@@ -235,7 +235,7 @@ test('the live picker follows the registry and one card has no arrows or edge mo
   assert.deepEqual(hit(page,'return'),{kind:'library',system:'gba'})
 })
 
-test('regular graphics panes keep the GBA and GBA plus NES catalogs navigable', async () => {
+test('color panes keep the GBA and GBA plus NES catalogs navigable', async () => {
   const gba = v2Registry.resolve('gba')
   for (const registry of [createRegistry([gba]), createRegistry([gba, nesTrial])]) {
     const page = await candidatePicker(undefined, {}, registry)
@@ -243,7 +243,7 @@ test('regular graphics panes keep the GBA and GBA plus NES catalogs navigable', 
     const model = page.model
     const item = model.items.at(-1)
     model.shortcuts = menuShortcuts('console', model)
-    for (const protocol of ['kitty','sixel']) for (const rows of [22,24]) {
+    for (const protocol of ['kitty','sixel','blocks']) for (const rows of [22,24]) {
       const pane = {columns:80,rows,protocol}
       const view = menuPage(model,pane)
       assert.deepEqual(Object.values(view.art).map(card => card.image),registry.ids)
@@ -416,7 +416,14 @@ test('the console window wraps and keeps count and focus across resize',async ()
     assert.deepEqual(Object.values(window.art).map(card => card.image),
       page.model.items.slice(start,start+3).map(item => item.id))
     assert.ok(layout(page.model,{...wide,protocol:'sixel'}).art)
-    for (const [columns,rows,protocol='kitty'] of [[79,22],[94,21],[120,36,'blocks'],[80,24,'blocks'],[64,20]]) {
+    for (const [columns,rows] of [[120,36],[80,24]]) {
+      const deck = layout(page.model,{columns,rows,protocol:'blocks'})
+      assert.deepEqual(Object.values(deck.art).map(card => card.image),
+        page.model.items.slice(start,start+3).map(item => item.id))
+      assert.equal(deck.displaySelected,i)
+      page.painted({...deck,visible:true})
+    }
+    for (const [columns,rows,protocol='kitty'] of [[79,22],[94,21],[79,24,'blocks'],[80,21,'blocks'],[64,20]]) {
       const list = layout(page.model,{columns,rows,protocol})
       assert.equal(list.art,undefined)
       assert.ok(list.plain[list.selectedRow].includes('▸ '+catalogLabels[i]))
