@@ -128,7 +128,7 @@ if (process.execArgv.includes('--experimental-ffi')) {
   const {adapterFor} = await import('../../src/systems/adapter.mjs')
   const {openGb} = await import('../../src/systems/mgba/gb.mjs')
   const {gameRunner} = await import('../../src/runtime/runner.mjs')
-  const {generationSnapshot, sealSnapshot, timedCapture} = await import('../../src/contracts/snapshot.mjs')
+  const {generationSnapshot, sealSnapshot, timedCapture} = await import('../../src/systems/mgba/compat.mjs')
   const {describeGeneration} = await import('../../src/data/storage/generation.mjs')
   const {decodeRecord, encodeRecord, readGenerationPart} = await import('../../src/data/storage/schema.mjs')
   const {verifyGeneration} = await import('../../src/data/storage/read.mjs')

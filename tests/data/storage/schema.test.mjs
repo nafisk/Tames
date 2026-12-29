@@ -5,7 +5,8 @@ import {execFileSync} from 'node:child_process'
 import {join} from 'node:path'
 import {pathToFileURL} from 'node:url'
 import {writerHistory} from '../../../scripts/history.mjs'
-import {generationSnapshot, sealSnapshot, timedCapture, verifySnapshot} from '../../../src/contracts/snapshot.mjs'
+import {generationSnapshot, sealSnapshot, timedCapture, verifySnapshot, expectedBuild, gbaSave}
+  from '../../../src/systems/mgba/compat.mjs'
 import {game, build, capture, manifest, populatedIndex, savedMoment} from '../../fixtures/records.mjs'
 import {storageFixture} from '../../fixtures/storage.mjs'
 import {deflateRawSync} from 'node:zlib'
@@ -17,11 +18,10 @@ import {activityForVisibility, checkpointIndex, convertIndexesV1, decodeIndexesV
 import {decodeTransitionV2} from '../../../src/data/storage/transition.mjs'
 import {decodePart, positionReader, readGeneration, verifyGeneration} from '../../../src/data/storage/read.mjs'
 import {saveWriter} from '../../../src/data/storage/writer.mjs'
-import {expectedBuild} from '../../../src/systems/mgba/compat.mjs'
 import {decodeCheckpoint, maxStateBytes} from '../../../src/systems/mgba/state.mjs'
 import {gbaDescriptor, prepareBoundary} from '../../../src/systems/registry.mjs'
 import {lockGame, privateDirectory, publicationPending} from '../../../src/data/lock.mjs'
-import {checkPayloadSize, checksum, filenames, fingerprintId, gbaSave, limits} from '../../../src/contracts/records.mjs'
+import {checkPayloadSize, checksum, filenames, fingerprintId, limits} from '../../../src/contracts/records.mjs'
 import {decodeRecord, emptyIndex, emptyIndexV2, encodeRecord, indexV1Codec, indexV2Codec,
   readGenerationPart} from '../../../src/data/storage/schema.mjs'
 

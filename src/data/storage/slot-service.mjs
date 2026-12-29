@@ -11,7 +11,7 @@ import {syncDirectory} from '../files.mjs'
 import {resetSlotsV2,resolveTransition} from './transition.mjs'
 import {ownedGame,publicationPending} from '../lock.mjs'
 import {ownCapture,prepareGenerationV2,readGeneration} from './generation.mjs'
-import {generationSnapshot,timedCapture} from '../../contracts/snapshot.mjs'
+import {generationSnapshot,timedCapture} from '../../systems/mgba/compat.mjs'
 import {checkGame, checksum, fingerprintId} from '../../contracts/records.mjs'
 
 export function recoverSlotV2(lock, positions, {number, revision, ref}) {

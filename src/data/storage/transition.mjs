@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import {isDeepStrictEqual} from 'node:util'
 import {acceptsPresentation, isPackedPicture} from '../../contracts/receipt.mjs'
-import {generationSnapshot} from '../../contracts/snapshot.mjs'
+import {generationSnapshot} from '../../systems/mgba/compat.mjs'
 import {decodePart, readGeneration, retirementName} from './read.mjs'
 import {randomBytes, randomUUID} from 'node:crypto'
 import {join} from 'node:path'

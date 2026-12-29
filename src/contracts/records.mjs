@@ -7,22 +7,6 @@ export const limits = Object.freeze({
 export const filenames = Object.freeze({
   state: 'state.bin', frame: 'frame.bin', battery: 'battery.srm', clock: 'clock.bin'
 })
-// Keep the released callers' default layout and lookup until cutover.
-// Only the local composition root supplies rules, never a record or IPC field.
-let legacySave, defaultLookup
-export {legacySave as gbaSave}
-
-export function bindSaveProfiles(legacy, lookup) {
-  if (defaultLookup || !legacy || typeof lookup !== 'function') throw Error('Invalid save profiles')
-  legacySave = legacy
-  defaultLookup = lookup
-}
-
-export function saveProfile(system, build) {
-  const rules = defaultLookup?.(system, build)
-  if (!rules) throw Object.assign(Error('Invalid save system'), {code: 'EUNSUPPORTED'})
-  return rules
-}
 
 export const checksum = bytes => createHash('sha256').update(bytes).digest('hex')
 
@@ -201,7 +185,7 @@ function payloadLayout(system, {build, width, height, format, cartridge, clock, 
 
 // Validate every view before copying, hashing or compressing the first.
 // A capture without an identity needs the game supplied by its lock owner.
-export function checkCapture(snapshot, game = snapshot.game, lookup = saveProfile) {
+export function checkCapture(snapshot, game = snapshot.game, lookup) {
   checkGame(game)
   if (Object.hasOwn(snapshot, 'game')) checkGame(snapshot.game, game)
   const {payloads} = snapshot
@@ -249,7 +233,7 @@ function checkPart(part, p, expected) {
 
 // Partial reads (salvage, replay and export) need the same bounds even
 // when the other generation files are missing.
-export function manifestPart(m, part, lookup = saveProfile) {
+export function manifestPart(m, part, lookup) {
   const lengths = payloadLayout(m.game.system, m, 'decoded', lookup)
   expect(Object.hasOwn(lengths, part), 'payload name')
   return checkPart(part, m.payloads[part], lengths[part])
@@ -302,5 +286,3 @@ export function recordCodec(kind, validate, version = 1) {
 export function manifestCodecFor(lookup) {
   return recordCodec('manifest', (m, id) => validateManifest(m, id, lookup))
 }
-
-export const manifestCodec = manifestCodecFor(saveProfile)

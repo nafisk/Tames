@@ -1,18 +1,30 @@
-import {bindSaveProfiles, checksum, fingerprintId} from '../../contracts/records.mjs'
+import {checkGenerationCapture as checkGeneration, checksum, fingerprintId, manifestCodecFor,
+  manifestPart as checkPart} from '../../contracts/records.mjs'
+import {generationSnapshot as generation, sealSnapshot as seal, verifySnapshot as verify}
+  from '../../contracts/snapshot.mjs'
 import {gba} from '../profile.mjs'
 import {gb, gbc} from '../gb-profile.mjs'
-export {saveProfile} from '../../contracts/records.mjs'
-export {gbClockBytes, gbClockFormat} from '../gb-profile.mjs'
+export {timedCapture} from '../../contracts/snapshot.mjs'
 
-// The released v1 reader can inspect a foreign GBA history without claiming
-// it is restorable. Restore still requires an exact directed build route.
-const layouts = new Map([gba, gb, gbc].map(profile => [profile.id, profile.save]))
-bindSaveProfiles(gba.save, (system, build) => {
-  const rules = layouts.get(system)
-  if (rules === gba.save && (!build || (build.adapter !== 'mgba' && build.adapter !== 'mgba-gb')))
-    return rules
-  if (build && rules?.accepts(build)) return rules
-})
+export const gbaSave = gba.save
+
+// Historical v1 GBA manifests can describe other serializers. Only a directed
+// restore route can authorize their build. A legacy writer has no GB build.
+export function saveProfile(system, build) {
+  if (system === gba.id && build?.adapter !== 'mgba-gb') return gbaSave
+  const rules = system === gb.id ? gb.save : system === gbc.id ? gbc.save : null
+  if (rules && build && rules.accepts(build)) return rules
+  if ((rules || system === gba.id) && (build?.adapter === 'mgba' || build?.adapter === 'mgba-gb'))
+    throw Object.assign(Error('Invalid save build'), {code:'EINCOMPATIBLE'})
+  throw Object.assign(Error('Invalid save system'), {code:'EUNSUPPORTED'})
+}
+
+export const manifestCodec = manifestCodecFor(saveProfile)
+export const manifestPart = (manifest, part) => checkPart(manifest, part, saveProfile)
+export const checkGenerationCapture = (snapshot, game) => checkGeneration(snapshot, game, saveProfile)
+export const generationSnapshot = (data, ref) => generation(data, ref, saveProfile)
+export const sealSnapshot = snapshot => seal(snapshot, saveProfile)
+export const verifySnapshot = (snapshot, game, info) => verify(snapshot, game, info, saveProfile)
 
 const linux = process.platform === 'linux'
 export const cmakeOptions = Object.freeze([

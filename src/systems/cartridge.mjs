@@ -1,5 +1,5 @@
-import {checkGame, checkRef, checksum, manifestCodec} from '../contracts/records.mjs'
-import {saveProfile} from './mgba/compat.mjs'
+import {checkGame, checkRef, checksum} from '../contracts/records.mjs'
+import {manifestCodec, saveProfile} from './mgba/compat.mjs'
 
 const unavailable = (reason, details = {}) => ({
   verified: false, reason, actions: ['copy', 'cancel'], ...details

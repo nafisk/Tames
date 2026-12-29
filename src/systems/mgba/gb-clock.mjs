@@ -1,5 +1,5 @@
-import {gbClockBytes} from './compat.mjs'
-export {gbClockBytes, gbClockFormat} from './compat.mjs'
+import {gbClockBytes} from '../gb-profile.mjs'
+export {gbClockBytes, gbClockFormat} from '../gb-profile.mjs'
 
 // M3C1: model, latch level, fractional milliseconds, civil high-water mark,
 // then live and latched registers in cartridge order ($08 through $0c).

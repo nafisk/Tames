@@ -617,7 +617,7 @@ import {candidateBridgePath, loadCandidateAdapter, openCandidateAdapter,
   probeCandidateBuild} from '../../src/systems/mgba/load.mjs'
 import {inspectCandidateBuild} from '../../src/app/probe.mjs'
 import {coldPicture} from '../../src/runtime/frame.mjs'
-import {gbaSave} from '../../src/contracts/records.mjs'
+import {gbaSave} from '../../src/systems/mgba/compat.mjs'
 
 function ensureCandidateStaged() {
   const repoRoot = fileURLToPath(new URL('../..', import.meta.url))

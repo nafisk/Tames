@@ -4,8 +4,7 @@ import {join} from 'node:path'
 import {test} from 'node:test'
 import {MessageChannel} from 'node:worker_threads'
 import {expectedSystems} from '../../../scripts/verify-release.mjs'
-import {checksum, filenames, fingerprintId, limits, manifestCodec, manifestCodecFor, saveProfile}
-  from '../../../src/contracts/records.mjs'
+import {checksum, filenames, fingerprintId, limits, manifestCodecFor} from '../../../src/contracts/records.mjs'
 import {generationSnapshot, sealSnapshot, timedCapture, verifySnapshot} from '../../../src/contracts/snapshot.mjs'
 import {lockGame} from '../../../src/data/lock.mjs'
 import {ownedIndexesV2, publishIndexV2} from '../../../src/data/storage/index.mjs'
@@ -15,6 +14,7 @@ import {inspectRecoveryV2} from '../../../src/data/storage/recovery.mjs'
 import {runStorageWorkerV2} from '../../../src/data/storage/worker.mjs'
 import {saveWriterV2} from '../../../src/data/storage/writer.mjs'
 import {checkpointService} from '../../../src/runtime/checkpoints.mjs'
+import {manifestCodec, saveProfile} from '../../../src/systems/mgba/compat.mjs'
 import {createRegistry, gbaDescriptor, v2Registry} from '../../../src/systems/registry.mjs'
 import {capture, manifest as fixedManifest} from '../../fixtures/records.mjs'
 import {cartridges, cartridgeRom, clockRom} from '../../fixtures/cartridges.mjs'
@@ -55,10 +55,19 @@ test('a retired v1 capture is readable offline only with its registered build an
   const {payloads} = capture()
   const shot = generationSnapshot({manifest, payloads}, {id, hash:checksum(bytes)}, retired.saveProfile)
   const info = {width, height, clock:true, build, maxStateBytes:gbaMax.state}
-  verifySnapshot(shot, game, info, retired.saveProfile)
   const wrong = {...build, options:checksum('other')}
   assert.throws(() => codec.decode(envelope({...record, build:wrong}), game, id), {code:'EINCOMPATIBLE'})
-  assert.throws(() => verifySnapshot({...shot, build:wrong}, game, info), {code:'EINCOMPATIBLE'})
+  assert.throws(() => verifySnapshot({...shot, build:wrong}, game, info, retired.saveProfile), {code:'EINCOMPATIBLE'})
+  const foreign = {...record, build:{...build, serialization:build.serialization + 1}}
+  assert.deepEqual(manifestCodec.decode(envelope(foreign), game, id), foreign)
+  assert.throws(() => positionReader(build).route({game}, foreign), {code:'EINCOMPATIBLE'})
+  const {clock: omitted, ...withoutClock} = payloads
+  for (const clock of [true, false]) {
+    const source = clock ? shot : sealSnapshot({...shot, clock:'none', payloads:withoutClock}, retired.saveProfile)
+    verifySnapshot(source, game, {...info, clock}, retired.saveProfile)
+    assert.throws(() => verifySnapshot({...source, build:wrong}, game, {...info, clock, build:wrong},
+      retired.saveProfile), {code:'EINCOMPATIBLE'})
+  }
   assert.throws(() => codec.decode(envelope({...record, cartridge:'sram'}), game, id), /cartridge/)
   assert.throws(() => sealSnapshot({...shot, cartridge:'sram'}, retired.saveProfile), {code:'ECHECKPOINT'})
 })
@@ -226,7 +235,7 @@ for (const system of expectedSystems) test(system + ' v2 commit, retained histor
         const seed = core.capture()
         seed.payloads.clock[16] = 37
         seed.payloads.clock[20] = 0xc0 // Halt and carry. The next guest latch observes both.
-        core.restore(sealSnapshot(seed))
+        core.restore(sealSnapshot(seed, v2Registry.saveProfile))
       }
       for (let n = 0; n <= count; n++) {
         if (n === count) {

@@ -6,7 +6,7 @@ import {encodeRecord} from './schema.mjs'
 import {prepareGenerationV2, readGeneration, stageGeneration} from './generation.mjs'
 import {fingerprintId} from '../../contracts/records.mjs'
 import {commitTransition, resolveTransition} from './transition.mjs'
-import {generationSnapshot, timedCapture} from '../../contracts/snapshot.mjs'
+import {generationSnapshot, timedCapture} from '../../systems/mgba/compat.mjs'
 import {publicationPending} from '../lock.mjs'
 
 function slotAt(index, number, revision) {
