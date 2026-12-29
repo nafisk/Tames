@@ -16,7 +16,7 @@ function storageError(code) {
 // Private paused-runner composition. The host closes the parked core and
 // opens a restored one without stepping. Only this owner supplies ROM,
 // captures and presentation callbacks, never a menu request.
-export function slotCommandsV2(saves, {rom, paused, park, reopen, present}) {
+export function slotCommandsV2(saves, {rom, paused, park, reopen, present, lookup}) {
   if (!saves.transition || ![paused, park, reopen, present].every(fn => typeof fn === 'function'))
     throw Error('Missing slot owner.')
   const uncertain = {status:'uncertain'}, unavailable = {status:'unavailable'}
@@ -90,7 +90,7 @@ export function slotCommandsV2(saves, {rom, paused, park, reopen, present}) {
         return await change(action, stamp, timing)
       }
       if (action === 'save' || action === 'replace')
-        command.snapshot = captureMoment(player, {...timing, capturedAt:Date.now()})
+        command.snapshot = captureMoment(player, {...timing, capturedAt:Date.now()}, lookup)
       return await saves.slots(command)
     } catch {
       return pending || saves.status().failed ? uncertain : unavailable

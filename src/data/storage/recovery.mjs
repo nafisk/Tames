@@ -142,7 +142,7 @@ export function historyRecoveryV2(lock, options) {
     if (!state.writable) throw Error('Save history unavailable.')
     const item = source(state,choice.ref)
     if (!isDeepStrictEqual(item.choice,choice)) throw Error('Review the changed save.')
-    verifyPositionsV2(lock,state)
+    verifyPositionsV2(lock,{...state,lookup:positions.saveProfile})
     return {...item,state}
   }
   function inspect() {
@@ -159,9 +159,9 @@ export function historyRecoveryV2(lock, options) {
     if (saves && !portable && report.reason === 'ready')
       report = recoveryFailure('damaged-checkpoint')
     try {
-      verifyPositionsV2(lock,state)
+      verifyPositionsV2(lock,{...state,lookup:positions.saveProfile})
       if (report.reason === 'incompatible' && index.automatic.ref) {
-        const {manifest} = readGeneration(lock,index.automatic.ref)
+        const {manifest} = readGeneration(lock,index.automatic.ref,positions.saveProfile)
         report = Object.freeze({...report,requiredBuild:Object.freeze(manifest.build)})
       }
     } catch {
@@ -199,7 +199,8 @@ export function historyRecoveryV2(lock, options) {
       }
       let beforePublish
       const copy = backupGame(lock,destination,check => { beforePublish = check })
-      const outcome = await recoverHistoryV2(lock,positions,state,candidate,{aspect,present,beforePublish})
+      const outcome = await recoverHistoryV2(lock,positions,state,candidate,
+        {aspect:data.manifest.aspect ?? aspect,present,beforePublish})
       decision = {backup:copy.destination,retry:outcome.retry}
       return result(outcome.result)
     } finally { busy = false }

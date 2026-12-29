@@ -1,14 +1,30 @@
 import {isDeepStrictEqual} from 'node:util'
-import {boundaryIdentity, checkBoundary, checkGame, checkRef, checksum, fields, hash, limits, number, text} from '../contracts/records.mjs'
+import {boundaryIdentity, checkBoundary, checkGame, checkRef, checksum, fields, fingerprintId, hash,
+  limits, manifestCodecFor, modeFields, number, text} from '../contracts/records.mjs'
+import {verifySnapshot} from '../contracts/snapshot.mjs'
 import {registry, v2Registry} from '../systems/registry.mjs'
 import {decodeGbClock, gbClockFormat} from '../systems/mgba/gb-clock.mjs'
 import {inspectCartridge} from '../systems/cartridge.mjs'
-import {manifestCodec, verifySnapshot} from '../systems/mgba/compat.mjs'
+import {compatibleSources, saveProfile} from '../systems/mgba/compat.mjs'
 
 const failure = () => Object.assign(Error('Could not verify this save.'),{code:'ETRIAL'})
 
-function snapshotFields(snapshot, identity, timed = false) {
+function trialLookup(identity, systems) {
+  const {system,buildId} = identity
+  systems ??= v2Registry.has(system) && v2Registry.acceptsBuild(system,buildId) ? v2Registry : registry
+  systems.verifyBuild(system,buildId)
+  return (id, build) => {
+    const source = fingerprintId(build)
+    if (id === system && source === buildId) return systems.saveProfile(id,build)
+    if (id === system && compatibleSources(system,buildId).some(route => route.fingerprint === source))
+      return saveProfile(id,build)
+    throw failure()
+  }
+}
+
+function snapshotFields(snapshot, identity, lookup, timed = false) {
   const keys = ['game','build','width','height','format','cartridge','clock','hashes','payloads']
+  if (lookup(identity.system,snapshot.build).modes) keys.push(...modeFields)
   if (timed && Object.hasOwn(snapshot,'frameNumber')) {
     for (const key of ['frameNumber','activeMs','capturedAt']) {
       number(snapshot[key])
@@ -18,7 +34,7 @@ function snapshotFields(snapshot, identity, timed = false) {
   fields(snapshot,keys)
   fields(snapshot.hashes,Object.keys(snapshot.payloads))
   const {system,digest} = identity
-  verifySnapshot(snapshot,{system,digest},{...snapshot,clock:snapshot.clock !== 'none',maxStateBytes:limits.state})
+  verifySnapshot(snapshot,{system,digest},{...snapshot,clock:snapshot.clock !== 'none',maxStateBytes:limits.state},lookup)
 }
 
 export function checkTrialTicket(ticket) {
@@ -31,24 +47,25 @@ export function checkTrialTicket(ticket) {
   number(ticket.revision)
 }
 
-export function checkTrialRequest({ticket, input}) {
+export function checkTrialRequest({ticket, input}, systems) {
   checkTrialTicket(ticket)
   const {kind,identity} = ticket
+  const lookup = trialLookup(identity,systems)
   if (kind === 'adopt') {
     fields(input,['ref','manifest','battery'])
     checkRef(input.ref)
     const {manifest,battery} = input
     checkGame(manifest.game,identity)
-    if (checksum(manifestCodec.encode(manifest)) !== input.ref.hash || input.ref.id !== manifest.id ||
+    if (checksum(manifestCodecFor(lookup).encode(manifest)) !== input.ref.hash || input.ref.id !== manifest.id ||
         !(battery instanceof Uint8Array) || battery.buffer instanceof SharedArrayBuffer ||
         battery.length !== manifest.payloads.battery.decoded || battery.length > limits.battery) throw failure()
   } else {
     if (!['migrate','recover','source','load','undo','reset','upgrade','restore'].includes(kind)) throw failure()
-    snapshotFields(input,identity,true)
+    snapshotFields(input,identity,lookup,true)
   }
 }
 
-function checkedResult(reply, ticket) {
+function checkedResult(reply, ticket, systems) {
   fields(reply,['ticket','result'])
   if (!isDeepStrictEqual(reply.ticket,ticket)) throw failure()
   const {result} = reply
@@ -57,7 +74,7 @@ function checkedResult(reply, ticket) {
     return {ticket,result:{verified:false,reason:result.reason}}
   }
   if (result?.verified !== true) throw failure()
-  snapshotFields(result.snapshot,ticket.identity)
+  snapshotFields(result.snapshot,ticket.identity,trialLookup(ticket.identity,systems))
   checkBoundary(boundaryIdentity(result.snapshot.game,result.snapshot.build),ticket.identity)
   if (ticket.kind === 'adopt') {
     const {game,cartridge,capturedAt,clock,size,frames,seeded,snapshot} = result
@@ -88,7 +105,7 @@ const monotonic = () => Number(process.hrtime.bigint()) / 1e6
 
 // The command queue is waiting for the worker. Match this separate IPC
 // exchange against the exact ticket, including its fresh operation ID.
-export function trialChannel(session, branch, sequence, channel = process, deadline = () => monotonic()+10000) {
+export function trialChannel(session, branch, sequence, channel = process, deadline = () => monotonic()+10000, systems) {
   let pending, closed = false
   async function run({ticket,rom,input}) {
     if (closed || pending || !channel.connected || ticket.session !== session) throw failure()
@@ -121,7 +138,7 @@ export function trialChannel(session, branch, sequence, channel = process, deadl
     if (pending && message.session === session && message.branch === branch &&
         message.sequence === pending.sequence && isDeepStrictEqual(message.ticket,pending.ticket)) {
       if (pending.cancelled) { pending.reject(failure()); return true }
-      try { pending.resolve(checkedResult({ticket:message.ticket,result:message.result},pending.ticket)) }
+      try { pending.resolve(checkedResult({ticket:message.ticket,result:message.result},pending.ticket,systems)) }
       catch { pending.reject(failure()) }
     }
     return true
@@ -133,7 +150,7 @@ export function trialChannel(session, branch, sequence, channel = process, deadl
   return {run,receive,close}
 }
 
-export function receiveTrial(child, request, signal, deadline = monotonic()+10000) {
+export function receiveTrial(child, request, signal, deadline = monotonic()+10000, systems) {
   return new Promise((resolve,reject) => {
     let answer, failed = false
     function abort() {
@@ -159,7 +176,7 @@ export function receiveTrial(child, request, signal, deadline = monotonic()+1000
     child.on('error',() => child.pid ? abort() : finish())
     child.on('message',reply => {
       if (answer || failed) return abort()
-      try { answer = checkedResult(reply,request.ticket) }
+      try { answer = checkedResult(reply,request.ticket,systems) }
       catch { abort() }
     })
     child.once('close',finish)

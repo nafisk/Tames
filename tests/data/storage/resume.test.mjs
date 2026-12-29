@@ -4,6 +4,7 @@ import fs, {existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from '
 import {crc32} from 'node:zlib'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
+import {MessageChannel} from 'node:worker_threads'
 import {createTestRenderer} from '@opentui/core/testing'
 import {parseKeypress} from '@opentui/core'
 import {attach} from '../../fixtures/v1-attach.mjs'
@@ -31,6 +32,16 @@ import {slotPositionV2} from '../../../src/data/storage/slot-service.mjs'
 import {adoptionSourceV2} from '../../../src/data/storage/portable.mjs'
 import {libraryPreviewV2} from '../../../src/data/library/preview.mjs'
 import {savedMoment} from '../../fixtures/records.mjs'
+import {simulated, testRegistry} from '../../fixtures/console.mjs'
+import {adapterFor} from '../../../src/systems/adapter.mjs'
+import {systemProfile, timing} from '../../../src/systems/profile.mjs'
+import {createRegistry} from '../../../src/systems/registry.mjs'
+import {checkpointService} from '../../../src/runtime/checkpoints.mjs'
+import {gameRunner} from '../../../src/runtime/runner.mjs'
+import {gameAudio} from '../../../src/runtime/audio.mjs'
+import {checkTrialRequest, restoreTrial, trialChannel} from '../../../src/runtime/trial.mjs'
+import {runStorageWorkerV2} from '../../../src/data/storage/worker.mjs'
+import {trialService} from '../../../src/data/storage/trial.mjs'
 
 const space={source:'kitty', name:'space'}
 function temp(t){
@@ -309,6 +320,156 @@ test('a captured moment cannot be staged under another game or relabeled during 
     copy.manifest.frameNumber++
     assert.throws(() => generationSnapshot(copy, ref), {code: 'ECHECKPOINT'})
   } finally { lock.close() }
+})
+
+// This serializer has no handheld header. The core reports boot geometry
+// throughout, and never supplies a framebuffer on restore or capture.
+function variableConsole() {
+  const {defaultBuild:build} = testRegistry.resolve(simulated.id)
+  const mode = {width:256,height:144,aspect:4/3 + .00001,fps:50.001,sampleRate:48000,channels:2}
+  const profile = systemProfile({...simulated,clock:'required',memory:['sram'],
+    modes:[simulated,{...mode,aspect:4/3,fps:50}],save:{
+      stateBase:1,stateBytes:() => 1,clockFormat:'timer',maxima:{state:1,battery:1,clock:1},
+      memorySizes:{sram:[1]},portable:() => false,accepts:b => b.adapter === build.adapter,
+      layout(kind,clock,size) {
+        if (kind !== 'sram' || clock !== 'timer' || size !== 1) throw Error('Bad cartridge.')
+        return 1
+      }
+    }})
+  const systems = createRegistry([{profile,builds:[build],factory:profile.id,bridge:null}])
+  const {rom} = simulated.probe('memory.sim')
+  const game = profile.identify(rom)
+  const log = {steps:0,restores:0}
+  const adapter = adapterFor(profile,{open() {
+    let n = 0
+    return {
+      describe:() => ({...timing(simulated),build,memory:'sram',clock:true,maxStateBytes:1}),
+      readMemory:() => Buffer.of(n + 1 + Number(log.fault === 'memory')),
+      restore(snapshot) {
+        log.restores++
+        n = snapshot.payloads.state[0]
+        if (log.fault === 'repeat') return {...timing(simulated),duplicate:true,pixels:null,samples:new Int16Array()}
+      },
+      capture:() => ({game,build,format:'xrgb8888-le',cartridge:'sram',clock:'timer',
+        payloads:{state:Buffer.of(n),battery:Buffer.of(n+1),clock:Buffer.of(n+2 + Number(log.fault === 'clock'))}}),
+      step() {
+        log.steps++
+        const next = ++n === 3 ? timing(simulated) : mode
+        const pixels = n === 2 ? null : new Uint32Array(next.width * next.height).fill(0xff000000 + n)
+        return {...next,duplicate:!pixels,pixels,samples:new Int16Array()}
+      },
+      close() {},resetAudio() {},reset() { n = 0 }
+    }
+  }})
+  return {mode,profile,systems,game,rom,build,log,open:() => adapter.open(rom)}
+}
+
+test('registered resume restores picture, sound and timing before immediate detach, repeat and next mode', async t => {
+  const {dir:root} = storageFixture(t)
+  const {open,mode,game,systems,log,build} = variableConsole()
+  async function session() {
+    const player = open()
+    const saves = await checkpointService(player,{root,game,session:'resume',lookup:systems.saveProfile,
+      launch(options) {
+        const {port1,port2} = new MessageChannel()
+        port1.once('close',() => port1.emit('exit',0))
+        port1.terminate = () => port1.close()
+        void runStorageWorkerV2(port2,options,systems)
+        return port1
+      }})
+    t.after(() => saves.close({abandon:true}))
+    return {player,saves,resume:saves.takeResume()}
+  }
+  const first = await session()
+  assert.equal(first.resume,undefined)
+  const original = first.player.step()
+  const at = {frameNumber:1,activeMs:23}
+  await first.saves.detach(at)
+  await first.saves.close()
+  first.player.close()
+  const {player,saves,resume} = await session()
+  const shown = player.restore(resume.snapshot)
+  assert.deepEqual(shown.pixels,original.pixels)
+  assert.deepEqual(timing(shown),mode)
+  shown.pixels.fill(0)
+  assert.deepEqual(player.readMemory(),Buffer.of(2))
+  assert.deepEqual(timing(player.describe()),mode)
+  const rates = []
+  const audio = gameAudio(player,{output:{start:rate => rates.push(rate),stop() {},close() {},room:() => 8192}})
+  const runner = gameRunner(player,{...resume,paused:true,resumed:true,now:() => 0})
+  await assert.rejects(gameRunner(player,{paused:true,resumed:true}).boot(),/Cold boot/)
+  audio.pause(false)
+  audio.canStep()
+  assert.deepEqual(rates,[mode.sampleRate])
+  assert.equal(runner.resume(0).nextSample,1000 / mode.fps)
+  audio.close()
+  assert.equal((await saves.detach(runner.pause(0))).outcome,'committed')
+  await saves.close()
+  player.close()
+  const next = await session()
+  assert.deepEqual(next.resume,resume)
+  next.player.restore(next.resume.snapshot)
+  assert.equal(log.steps,1)
+  const repeat = next.player.step()
+  assert.equal(repeat.duplicate,true)
+  assert.deepEqual(repeat.pixels,original.pixels)
+  assert.deepEqual(timing(next.player.capture()),mode)
+  assert.deepEqual(timing(next.player.step()),timing(simulated))
+  assert.deepEqual(timing(next.player.describe()),timing(simulated))
+  await next.saves.close()
+  next.player.close()
+  const lock = lockGame(game,root)
+  try {
+    const before = readFileSync(join(lock.dir,'game.json'))
+    const positions = positionReader(build,undefined,systems.saveProfile)
+    const {manifest} = readResumeV2(lock,positions,inspectRecoveryV2(lock,positions))
+    assert.equal(manifest.version,2)
+    assert.deepEqual(timing(manifest),mode)
+    assert.equal(manifest.frameNumber,at.frameNumber)
+    assert.equal(manifest.activeMs,at.activeMs)
+    const incompatible = positionReader({...build,options:checksum('other')},undefined,systems.saveProfile)
+    const report = inspectRecoveryV2(lock,incompatible)
+    assert.equal(report.reason,'incompatible')
+    assert.deepEqual(report.actions,['check-setup','copy','cancel'])
+    assert.deepEqual(readFileSync(join(lock.dir,'game.json')),before)
+  } finally { lock.close() }
+})
+
+test('variable restore and trial reject mismatched identity, mode, memory and clock without booting', async t => {
+  const {dir} = storageFixture(t)
+  const {open,game,rom,systems,log,profile,build} = variableConsole()
+  const player = open()
+  player.step()
+  const input = player.capture()
+  player.close()
+  for (const change of [{game:{...game,digest:checksum('wrong')}},{build:{...build,options:checksum('wrong')}},
+    {fps:simulated.fps},{sampleRate:simulated.sampleRate},{aspect:1},{clock:'none'},{cartridge:'none'}])
+    assert.throws(() => open().restore({...input,...change}))
+  assert.equal(log.restores,0)
+  for (log.fault of ['memory','clock','repeat']) assert.throws(() => open().restore(input))
+  log.fault = undefined
+  const lock = lockGame(game,dir)
+  t.after(() => lock.close())
+  const disabled = createRegistry([{profile,builds:[build],status:'disabled'}])
+  const verify = trialService(request => {
+    const {ticket} = request
+    checkTrialRequest(request,systems)
+    assert.throws(() => checkTrialRequest(request,disabled),{code:'EUNSUPPORTED'})
+    assert.throws(() => checkTrialRequest({...request,input:{...input,version:2}},systems))
+    const channel = trialChannel(ticket.session,'runner',() => 1,{connected:true,send() {}},undefined,systems)
+    const pending = channel.run(request)
+    const reply = restoreTrial(open(),ticket,input)
+    if (log.fault === 'aspect') reply.result.snapshot.aspect = 4/3
+    if (log.fault === 'missing') delete reply.result.snapshot.channels
+    channel.receive({type:'trial-result',session:ticket.session,branch:'runner',sequence:1,...reply})
+    return pending
+  },'trial',() => 0,systems)
+  assert.equal((await verify(lock,rom,'restore',input)).verified,true)
+  log.fault = 'aspect'
+  await assert.rejects(verify(lock,rom,'restore',input),{code:'ESTALE'})
+  log.fault = 'missing'
+  await assert.rejects(verify(lock,rom,'restore',input),{code:'ETRIAL'})
+  assert.equal(log.steps,1)
 })
 
 // Synthetic v11 payloads let us check selection and source validation

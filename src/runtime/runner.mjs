@@ -11,7 +11,7 @@ function instant(value) {
 // Schedule samples from their ordinal, so rounding each tick cannot discard
 // a fraction of a frame or accumulate a bias at non-integer rates.
 export function gameRunner(player, {now = () => performance.now(), frameNumber = 0, activeMs = 0,
-  paused = false, sleepMs = 1000, onFrame = () => {}, onSpeed = () => {},
+  paused = false, resumed = false, sleepMs = 1000, onFrame = () => {}, onSpeed = () => {},
   yieldStep = yieldTurn, canStep = () => true, onSleep = () => {}, input, metrics} = {}) {
   let {fps} = timing(player.describe())
   if (![frameNumber, activeMs].every(n => Number.isSafeInteger(n) && n >= 0) ||
@@ -92,7 +92,7 @@ export function gameRunner(player, {now = () => performance.now(), frameNumber =
     } finally { advancing = false }
   }
   async function boot() {
-    if (attempted || !paused || advancing || frameNumber || active || gameMs)
+    if (resumed || attempted || !paused || advancing || frameNumber || active || gameMs)
       throw Error('Cold boot is unavailable.')
     attempted = true
     const {frame, steps} = await coldPicture(player)
