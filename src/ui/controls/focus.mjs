@@ -116,9 +116,12 @@ export function inputFocus(router = {}) {
     interrupt()
     return {type: 'event', data: {type: 'resize', columns, rows}}
   }
-  function cancel(owner) {
+  function cancel(owner, fromPad = false) {
     if (failed && stack.length===interruptedDepth) return {type:'cancel', owner}
-    if (stack.length > 1) back()
+    // A queued pad cancel can expire before the page handles it. Keep its
+    // owner until show() commits the destination. Pause itself sends Back directly.
+    if (stack.length > 1 && fromPad && owner !== 'pause') interrupt()
+    else if (stack.length > 1) back()
     else if (owner === 'pad') interrupt()
     if (owner === 'pause' && current() === 'play') return {type:'event', data:{type:'back'}}
     return {type:'cancel', owner}
@@ -153,13 +156,13 @@ export function inputFocus(router = {}) {
     const pressed = [...buttons].filter(name => !previous.has(name))
     const released = [...previous].filter(name => !buttons.has(name))
     if (owner === 'pad') {
-      if (pressed.includes('east')) return [cancel(owner)]
+      if (pressed.includes('east')) return [cancel(owner, true)]
       const test = name => ({type:'pad', owner, button:name, action:padBindings[name], down:buttons.has(name)})
       return [...released, ...pressed].map(test)
     }
     if (owner !== 'play') {
       const name = pressed.map(button => padNavigation[button]).find(Boolean)
-      if (name === 'escape') return [cancel(owner)]
+      if (name === 'escape') return [cancel(owner, true)]
       if (!name || owner === 'capture') return []
       return [{type:'ui', owner, key:{name}, repeated:false}]
     }

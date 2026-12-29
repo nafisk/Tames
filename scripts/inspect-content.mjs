@@ -24,7 +24,7 @@ const generators = new Map([
   ['tests/fixtures/keypad.mjs', '9daaa1e4b64b8754907c2cfccb0fc29a5182556541680073ecb0142d9b60084e'],
   ['tests/runtime/sound.test.mjs', '0db505b76f00951834e5c1f9a814792776bf2853323325f9735d80cc03136c7f'],
   ['tests/systems/clock.test.mjs', '50d9b91e53d403b430b5a5887a7d710f71d4f0ea81accef32ab4438ccb745090'],
-  ['tests/ui/controls.test.mjs', 'f0809a87413ceb1ff193dc7d682850019c06f3b656cb0fd2f3832108e7f818d4']
+  ['tests/ui/controls.test.mjs', '590753a49e00c599dc487d8a1e5c3349a3eb110ecd2a330f8a6aee6559ef89f3']
 ])
 
 // Also catch renamed copies of the six retired files.

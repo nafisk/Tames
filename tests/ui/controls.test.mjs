@@ -415,25 +415,43 @@ test('Controls explains fallback and the test screen keeps physical holds apart 
   equal(testPage.model.items[0].label, 'Press a button')
 })
 
+test('Test controls retains input ownership if disconnect invalidates a queued Back', () => {
+  const {focus, pane, sample, paint} = padFixture({paused:true})
+  pane(true)
+  focus.show('pad')
+  paint()
+  sample([])
+  deepEqual(sample(['east']), [{type:'cancel', owner:'pad'}])
+  const pending = focus.status().inputEpoch
+  sample(null)
+  paint()
+  equal(focus.status().inputEpoch > pending, true)
+  equal(focus.status().owner, 'pad')
+  deepEqual(focus.route({type:'key', key:{name:'escape'}}, 1), {type:'cancel', owner:'pad'})
+  equal(focus.status().owner, 'pause')
+})
+
 function terminalFixture(t) {
   const closed = Promise.withResolvers()
   t.after(() => closed.resolve({clean:true}))
-  let send, screen
+  let send, screen, refresh
   function openSession({onInput, pane}) {
     send = onInput
     const view = {request(type, message) {
       if (type === 'screen') screen = message.model
       return memoryPaint(message)
     }}
-    const measured = Promise.resolve().then(() => pane.report({epoch:1,source:'kitty',state:{columns:80,rows:24}}))
+    let epoch = 0
+    refresh = () => pane.report({epoch:++epoch,source:'kitty',state:{columns:80,rows:24}})
+    const measured = Promise.resolve().then(refresh)
     return {view, measured, setRunner(){}, closed:closed.promise, force:() => closed.resolve({clean:false})}
   }
-  return {openSession, close:() => closed.resolve({clean:true}), get screen() { return screen },
+  return {openSession, refresh:() => refresh(), close:() => closed.resolve({clean:true}), get screen() { return screen },
     focus:focused => send({type:'focus', focused}),
     key:(name,eventType='press') => send({type:'key',key:{name,eventType}})}
 }
 
-test('interactive helper loss freezes play and silences both sources without an observer', async t => {
+async function playFixture(t) {
   const terminal = terminalFixture(t)
   const pipe = Object.assign(new EventEmitter(), {setEncoding() { return this }, write(){}, destroy(){}})
   const child = Object.assign(new EventEmitter(), {stdio:[null,null,null,pipe]})
@@ -458,14 +476,60 @@ test('interactive helper loss freezes play and silences both sources without an 
     resolve:() => ({screen:'ready',settings:resolveSettings()}),
     openRunner:() => ({ready, request, now}), observe:playing.resolve})
   const {play} = await Promise.race([playing.promise,run])
+  return {terminal, pipe, child, frames, muted, life, play, run, advance:at => runner.advance(time = at)}
+}
+
+test('a pad Back interrupted by blur keeps Pause search in control until the next Back', async t => {
+  const {terminal, pipe, life, play, run} = await playFixture(t)
+  terminal.focus(true)
+  pipe.emit('data','ready\n1 1 \n1 2 leftStick\n1 3 \n')
+  await nextTurn()
+  terminal.key('/')
+  terminal.key('/','release')
+  await nextTurn()
+  equal(play.focus.status().owner, 'field')
+  pipe.emit('data','1 4 east\n')
+  terminal.focus(false)
+  await nextTurn()
+  pipe.emit('data','1 5 \n')
+  terminal.focus(true)
+  terminal.refresh()
+  await nextTurn()
+  equal(!!terminal.screen.field, true)
+  equal(play.focus.status().owner, 'field')
+  terminal.key('escape')
+  terminal.key('escape','release')
+  await nextTurn()
+  equal(terminal.screen.field, undefined)
+  equal(play.focus.status().owner, 'pause')
+  deepEqual(life.status().reasons, ['menu','wake'])
+
+  terminal.key('/')
+  await nextTurn()
+  equal(play.focus.status().owner, 'field')
+  pipe.emit('data','1 6 east\n1 7 \n')
+  await nextTurn()
+  equal(terminal.screen.field, undefined)
+  equal(play.focus.status().owner, 'pause')
+  deepEqual(life.status().reasons, ['menu','wake'])
+  pipe.emit('data','1 8 east\n')
+  await nextTurn()
+  equal(play.focus.status().owner, 'play')
+  deepEqual(life.status().reasons, ['wake'])
+  terminal.close()
+  await run
+})
+
+test('interactive helper loss freezes play and silences both sources without an observer', async t => {
+  const {terminal, pipe, child, frames, muted, life, play, run, advance} = await playFixture(t)
   pipe.emit('data','ready\n1 1 \n1 2 right\n')
   terminal.key('z')
-  await runner.advance(time = 20)
+  await advance(20)
   deepEqual(frames.at(-1), ['a'])
   terminal.focus(true)
   pipe.emit('data','1 3 \n1 4 right\n')
   terminal.key('space')
-  await runner.advance(time = 200)
+  await advance(200)
   deepEqual(frames.at(-1), ['right','a'])
   equal(life.status().speed, 4)
   child.emit('error', Error('Pipe lost'))
@@ -479,7 +543,7 @@ test('interactive helper loss freezes play and silences both sources without an 
   await nextTurn()
   equal(life.status().paused, false)
   terminal.key('z','repeat')
-  await runner.advance(time = 240)
+  await advance(240)
   deepEqual(frames.at(-1), [])
   terminal.close()
   await run
