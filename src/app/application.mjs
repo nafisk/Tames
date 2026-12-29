@@ -429,12 +429,15 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     if (event.type==='focus') return terminal(event)
     if (event.key?.ctrl && event.key.name==='c' && event.key.eventType!=='release') return owner.force('SIGINT')
     if (game?.runner.stopping) return
-    // Ghostty can report focus-in and a drop in one read. Wait for the
-    // same Add field's receipt. Never queue keys or cross a page change.
+    // Finder can deliver the path before or alongside focus-in. Only the
+    // same visible Add field may receive it. Never queue key presses.
     if ((event.type === 'text' || event.type === 'paste') && literalText() && pathTarget === page) {
       const state = focus.status()
-      if (!state.visible && state.focused && !state.tiny && !checking && state.owner === 'field') {
-        if (event.type === 'paste' || !pendingText) pendingText = {page,event:{...event}}
+      if (!state.visible && !state.tiny && !checking && state.owner === 'field') {
+        if (event.type === 'paste' || !pendingText) {
+          if (!state.focused && !/^['"]?(?:\/|file:\/\/)/i.test(event.text)) return
+          pendingText = {page,event:{...event}}
+        }
         else if (pendingText.event.text.length <= 16384) pendingText.event.text += event.text
         return
       }
