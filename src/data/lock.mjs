@@ -3,9 +3,13 @@ import {closeSync, constants, fstatSync, fsyncSync, ftruncateSync, lstatSync, mk
 import {join} from 'node:path'
 import {home} from './root.mjs'
 import {sessionParts} from './session.mjs'
-import {openPrivate} from './files.mjs'
+import {checkPrivateDirectory, createPrivateDirectory, openPrivate, readPrivate} from './files.mjs'
+import {openWindowsFile} from '../systems/identity.mjs'
+
+const windows = process.platform === 'win32'
 
 function checkDirectory(path, privateDir) {
+  if (windows) return checkPrivateDirectory(path)
   const stat = lstatSync(path)
   if (!stat.isDirectory() || stat.uid !== process.getuid() ||
       (stat.mode & (privateDir ? 0o077 : 0o022)))
@@ -13,15 +17,16 @@ function checkDirectory(path, privateDir) {
 }
 
 export function privateDirectory(root, ...parts) {
-  if (!lstatSync(root, {throwIfNoEntry: false})) mkdirSync(root, {mode: 0o700, recursive: true})
+  if (!windows && !lstatSync(root, {throwIfNoEntry: false})) mkdirSync(root, {mode: 0o700, recursive: true})
   checkDirectory(root, false)
   // Resolve system aliases such as /var before forbidding symlinks inside.
-  let dir = realpathSync(root)
+  let dir = windows ? root : realpathSync(root)
   for (const part of parts) {
     if (!/^[a-z0-9-]{1,64}$/.test(part)) throw Error('Invalid directory name')
     dir = join(dir, part)
     try {
-      if (!lstatSync(dir, {throwIfNoEntry: false})) mkdirSync(dir, {mode: 0o700})
+      if (windows) createPrivateDirectory(dir)
+      else if (!lstatSync(dir, {throwIfNoEntry: false})) mkdirSync(dir, {mode: 0o700})
     }
     catch (error) { if (error.code !== 'EEXIST') throw error }
     checkDirectory(dir, true)
@@ -41,10 +46,14 @@ function checkFile(fd, path) {
 function advisoryOwner(path) {
   let fd
   try {
-    fd = openPrivate(path, constants.O_RDONLY)
-    checkFile(fd, path)
-    const bytes = Buffer.alloc(16)
-    const text = bytes.toString('utf8', 0, readSync(fd, bytes))
+    let text
+    if (windows) text = readPrivate(path,16).toString()
+    else {
+      fd = openPrivate(path, constants.O_RDONLY)
+      checkFile(fd, path)
+      const bytes = Buffer.alloc(16)
+      text = bytes.toString('utf8', 0, readSync(fd, bytes))
+    }
     if (/^[1-9][0-9]{0,9}\n$/.test(text)) return Number(text)
   } catch {
     // A missing or unreadable PID never permits a takeover.
@@ -53,25 +62,67 @@ function advisoryOwner(path) {
   }
 }
 
+function posixLock(path, existing, options) {
+  const flags = options.readOnly ? constants.O_RDONLY : constants.O_RDWR
+  const fd = openPrivate(path, flags | (existing ? 0 : constants.O_CREAT), 0o600,
+    options.shared ? 'shared' : 'exclusive')
+  return {
+    fd,
+    check:() => checkFile(fd, path),
+    close:() => closeSync(fd),
+    flush:() => fsyncSync(fd),
+    stat:() => fstatSync(fd,{bigint:true}),
+    initialized:() => fstatSync(fd).size !== 0,
+    mark(text) {
+      if (text !== '1') ftruncateSync(fd)
+      if (writeSync(fd, text) !== text.length) throw Error('Incomplete lock record')
+    }
+  }
+}
+
+function windowsLock(path, existing, options) {
+  const mode = options.shared ? (existing ? 'shared' : 'ensureShared') :
+    (existing ? 'exclusive' : 'ensureExclusive')
+  const file = openWindowsFile(path, mode)
+  let marked = false
+  return {
+    check:file.check, close:file.close,
+    flush:() => file.check(true),
+    stat:() => file.info,
+    initialized() {
+      if (marked || !file.info.size) return marked
+      if (file.info.size !== 1n || file.read(Buffer.alloc(1)).toString() !== '1')
+        throw Error('Invalid catalog marker.')
+      return true
+    },
+    mark(text) {
+      file.mark(text)
+      marked = true
+    }
+  }
+}
+
 function acquire(dir, name, inspect = false, options = {}) {
   const path = join(dir, name)
   const populated = () => name === 'session.lock' && readdirSync(dir).some(entry => entry !== name)
-  const existing = inspect || populated() || (name === 'catalog.lock' &&
+  // Windows checks for a populated store relative to the pinned parent
+  // before attempting creation. POSIX keeps its existing admission rules.
+  let existing = inspect
+  if (!windows && !existing) existing = populated() || (name === 'catalog.lock' &&
     ['library.json', 'library.backup.json', 'catalog.pending.json'].some(file =>
       lstatSync(join(dir, file), {throwIfNoEntry: false})))
-  let fd
+  let file
   try {
-    // A missing stable lock in a populated store could still be held on
-    // another inode. Do not fabricate a replacement or touch the saves.
-    const flags = options.readOnly ? constants.O_RDONLY : constants.O_RDWR
-    fd = openPrivate(path, flags | (existing ? 0 : constants.O_CREAT), 0o600,
-      options.shared ? 'shared' : 'exclusive')
+    file = windows ? windowsLock(path,existing,options) : posixLock(path,existing,options)
   } catch (error) {
-    if (existing && error.code === 'ENOENT')
-      throw name === 'catalog.lock'
-        ? Object.assign(Error('Missing library lock. Keep both copies.'), {code: 'ECATALOG'})
-        : Object.assign(Error('Missing game lock. Inspect or copy the game elsewhere.'), {code: 'ERECOVERY'})
-    if (error.code !== 'EAGAIN' && error.code !== 'EWOULDBLOCK') throw error
+    if ((windows || existing) && error.code === 'ENOENT') {
+      if (name === 'catalog.lock')
+        throw Object.assign(Error('Missing library lock. Keep both copies.'), {code: 'ECATALOG'})
+      if (windows && name !== 'session.lock')
+        throw Object.assign(Error('Missing writer guard. Keep the store intact.'), {code:'ERECOVERY'})
+      throw Object.assign(Error('Missing game lock. Inspect or copy the game elsewhere.'), {code: 'ERECOVERY'})
+    }
+    if (error.code !== 'EAGAIN' && error.code !== 'EWOULDBLOCK' && !(windows && error.code === 'EBUSY')) throw error
     if (options.silent) throw Object.assign(Error('Another writer holds a required lock.'), {code:'EBUSY'})
     const owner = advisoryOwner(path)
     throw Object.assign(Error('Session already open' + (owner ? ' (reported PID ' + owner + ')' : '') +
@@ -80,17 +131,17 @@ function acquire(dir, name, inspect = false, options = {}) {
   let published = false
   function writeOwner() {
     if (published) return
-    ftruncateSync(fd)
-    const pid = process.pid + '\n'
-    if (writeSync(fd, pid) !== pid.length) throw Error('Incomplete lock record')
+    file.mark(process.pid + '\n')
     published = true
   }
   try {
-    checkFile(fd, path)
+    file.check()
+    if (windows && name === 'catalog.lock' && !file.initialized() && options.readOnly)
+      throw Error('Guarded library marker is empty.')
     // An inspection-only restart must leave even the PID bytes untouched.
     if (!inspect && !options.silent && name !== 'catalog.lock' && !populated()) writeOwner()
   } catch (error) {
-    closeSync(fd)
+    file.close()
     throw error
   }
   let closed = false
@@ -98,24 +149,24 @@ function acquire(dir, name, inspect = false, options = {}) {
     dir,
     ...(options.upgrade && {identity() {
       this.assertHeld()
-      const stat = fstatSync(fd,{bigint:true})
+      const stat = file.stat()
       return stat.dev + ':' + stat.ino
     }}),
-    ...(options.prepare && {descriptor() { this.assertHeld(); return fd }}),
+    ...(options.prepare && !windows && {descriptor() { this.assertHeld(); return file.fd }}),
     // A permanent mark distinguishes a brand new library from loss of
     // both copies, without consulting any private game folders.
     ...(name === 'catalog.lock' && {
-      initialized() { this.assertHeld(); return fstatSync(fd).size !== 0 },
+      initialized() { this.assertHeld(); return file.initialized() },
       initialize() {
         this.assertHeld()
         if (options.readOnly) throw Error('Guarded catalog marker is read-only.')
-        if (!fstatSync(fd).size && writeSync(fd, '1') !== 1) throw Error('Incomplete catalog marker')
-        fsyncSync(fd)
+        if (!file.initialized()) file.mark('1')
+        file.flush()
       },
       confirmMarker() {
         if (!options.readOnly) return this.initialize()
         if (!this.initialized()) throw Error('Missing guarded catalog marker.')
-        fsyncSync(fd)
+        file.flush()
       }
     }),
     recordOwner() {
@@ -128,13 +179,13 @@ function acquire(dir, name, inspect = false, options = {}) {
     assertHeld() {
       if (closed) throw Error('Lock already closed')
       options.check?.()
-      checkFile(fd, path)
+      file.check()
     },
     close() {
       if (closed) return
       closed = true
       // Never unlink or replace the lock. The kernel also closes it on death.
-      closeSync(fd)
+      file.close()
     }
   }
 }
@@ -154,6 +205,8 @@ export function lockSettings(root = home) {
 // The old launchers never open upgrade.lock. The v2 owner holds it from
 // admission through the last directory sync, independently in each process.
 export function lockUpgrade(root, exclusive, reopening = false) {
+  if (windows) return acquire(privateDirectory(root), 'upgrade.lock', reopening,
+    {shared:!exclusive, silent:true, upgrade:true})
   // Reopening must never replace a vanished root, even before the lock open.
   if (reopening) checkDirectory(root,false)
   const dir = reopening ? realpathSync(root) : privateDirectory(root)
@@ -166,6 +219,8 @@ export function lockGuard(lease, name, existing = false) {
   lease.assertHeld()
   if (!['migration','settings','catalog'].includes(name)) throw Error('Unknown writer lock.')
   const file = name + '.lock'
+  if (windows) return acquire(lease.dir,file,existing || !lease.exclusive,
+    {readOnly:!lease.exclusive, silent:true, check:lease.assertHeld})
   const stat = lstatSync(join(lease.dir,file), {throwIfNoEntry:false})
   const mode = stat && (stat.mode & 0o7777)
   if ((!lease.exclusive || stat || existing) && mode !== 0o400 && !(lease.exclusive && mode === 0o600))
@@ -218,6 +273,20 @@ export function ownedGame(lock) {
 // A preview can report contention, but only the eventual writer can
 // authorize launch. Never create a directory, marker or PID while browsing.
 export function sessionBusy(game, root) {
+  if (windows) {
+    const dir = join(root,...sessionParts(game))
+    let folder
+    try {
+      folder = openWindowsFile(dir,'directory')
+      if (!readdirSync(dir).length) return false
+      acquire(dir,'session.lock',true,{readOnly:true,shared:true,silent:true}).close()
+      return false
+    } catch (error) {
+      if (error.code === 'ENOENT') return false
+      if (error.code === 'EBUSY') return true
+      throw error
+    } finally { folder?.close() }
+  }
   if (!lstatSync(root,{throwIfNoEntry:false})) return false
   let dir = realpathSync(root)
   for (const part of sessionParts(game)) {
