@@ -506,23 +506,25 @@ function lettering(text, draw) {
 
 // Use whole device pixels per stroke. Leave the terminal row intact if the
 // text is unknown or the measured cells cannot fit a larger face.
-export function homeLine(runs, {width, height}, footer, palette = defaultPalette) {
+export function homeLine(runs, {width, height, blocks}, centered, palette = defaultPalette) {
   const parts = runs.map(({text, tone}) => ({text:text.trim(), tone})).filter(r => r.text)
   const active = parts[0]?.tone === 'pill'
   const pillRun = active ? runs.find(r => r.tone === 'pill') : null
   const nudged = Boolean(pillRun && /^ {2,}▸/.test(pillRun.text) && parts[0].text.startsWith('▸'))
   const label = nudged ? parts[0].text.slice(1).trimStart() : ''
   const span = parts.reduce((sum, part, i) => sum + lettering(i === 0 && nudged ? '▸ ' + label : part.text) + 4, -4)
-  const scale = Math.floor(Math.min(height / (footer ? 18 : 13), width / (footer ? Math.max(225, span) : 104)))
-  if (scale < 2 || !parts.length || !Number.isFinite(span) || !footer && span > 90) return
+  // One source pixel maps directly to one half block.
+  const scale = blocks ? 1 : Math.floor(Math.min(height / (centered ? 18 : 13), width / (centered ? Math.max(225, span) : 104)))
+  if (!parts.length || !Number.isFinite(span) || !centered && span > 90) return
+  if (blocks && (width < (centered ? span : 104) || height < (centered ? 10 : 13))) return
+  if (!blocks && scale < 2) return
   const {canvas, rect} = drawing(width, height, undefined, palette.base)
   const start = Math.floor((width - 104 * scale) / 2)
   if (active) rect(start, Math.floor((height - 13 * scale) / 2), 104 * scale, 13 * scale, palette.pillBg)
-  let x = footer ? Math.floor((width - span * scale) / 2) : start + (active ? 5 : 14) * scale
+  let x = centered ? Math.floor((width - span * scale) / 2) : start + (active ? 5 : 14) * scale
   const top = Math.floor((height - 8 * scale) / 2)
   for (const [i, part] of parts.entries()) {
-    const ink = active ? palette.pillInk : part.tone === 'hint' ? palette.hint
-      : part.tone === 'muted' ? palette.muted : palette.title
+    const ink = active ? palette.pillInk : palette[part.tone] ?? palette.title
     if (i === 0 && nudged) {
       const caretX = start + 8 * scale
       lettering('▸', (dx, dy) => rect(caretX + dx * scale, top + dy * scale, scale, scale, ink))
@@ -534,7 +536,7 @@ export function homeLine(runs, {width, height}, footer, palette = defaultPalette
     const advance = lettering(part.text, (dx, dy) => rect(x + dx * scale, top + dy * scale, scale, scale, ink))
     x += (advance + 4) * scale
   }
-  return {...canvas, id:JSON.stringify(nudged ? ['home', palette.base, footer, 'nudge', parts] : ['home', palette.base, footer, parts])}
+  return {...canvas, id:JSON.stringify(nudged ? ['home', palette.base, centered, 'nudge', parts] : ['home', palette.base, centered, parts])}
 }
 
 function subtitleArt(palette = defaultPalette, cursorHidden = false){

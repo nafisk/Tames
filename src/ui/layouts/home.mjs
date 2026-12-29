@@ -73,12 +73,24 @@ export function compactHome(model, surface) {
   const gap = tier === 'compact'
     ? (roomy ? 1 : 0)
     : !roomy ? (room >= header + (tier === 'large' ? 6 : 8) ? 2 : 0)
-    : blocks && tier !== 'large' ? (rows >= 42 ? 3 : 2)
+    : blocks && (tier !== 'large' || blocksLogo) ? (rows >= 42 ? 3 : 2)
     : rows >= 42 ? 4 : rows >= 30 ? 3 : 2
-  const before = header + (header ? gap : 0) + notes.length + (gap && notes.length ? 1 : 0)
+  let before = header + (header ? gap : 0) + notes.length + (gap && notes.length ? 1 : 0)
   const maxList = rows - 1 - before - gap
   let {top, count, stride, itemsSpan} = listWindow(model, surface, maxList)
-  if (tier === 'compact') {
+  // Half blocks fit two pixel rows per cell. Reserve five rows for the
+  // subtitle and seven per button before enlarging any of the choices.
+  const buttonRows = 7
+  const footerWidth = 240
+  const remaining = maxList - count * buttonRows - 4
+  const blockLetters = blocksLogo && tier !== 'compact' && surface.maxScale !== 1 &&
+    columns >= 140 && count === items.length && remaining >= 0
+  const blockFooter = blockLetters && columns >= footerWidth && remaining >= 4
+  if (blockLetters) {
+    before += 4
+    stride = buttonRows
+    itemsSpan = count * stride
+  } else if (tier === 'compact') {
     stride = 1
     itemsSpan = count > 0 ? count : 0
   } else if (tier === 'large' && count === items.length && count > 1) {
@@ -100,9 +112,10 @@ export function compactHome(model, surface) {
     (tier === 'large' ? plan.scale >= 2 && bannerH >= 10 && stride >= 3
       : tier === 'standard' ? plan.scale >= 2 && bannerH >= 11 && stride >= 3
       : bannerH >= 11 && stride >= 3)
-  const tail = canLetter ? Math.ceil(stride / 2) : 1
+  const tail = canLetter ? Math.ceil(stride / 2) : blockFooter ? 5 : 1
   const y = Math.max(0, Math.floor((rows - before - itemsSpan - gap - tail) / 2))
-  const first = y + before
+  const first = y + before + (blockLetters ? 3 : 0)
+  const lettering = canLetter || blockLetters ? [] : null
   function putSubtitle(row) {
     const sx = center(width(subtitle))
     const split = subtitle.lastIndexOf(' ') + 1
@@ -116,7 +129,9 @@ export function compactHome(model, surface) {
     art = {banner:{image, x:center(bannerW), y, width:bannerW, height:bannerH, align:'center', card:true}}
   } else if (blocksLogo) {
     art = {banner:{image:'logo', x:center(blocksLogo.width), y, width:blocksLogo.width, height:blocksLogo.height, align:'center'}}
-    putSubtitle(y + blocksLogo.height + 1)
+    const row = y + blocksLogo.height + 1
+    putSubtitle(row)
+    if (blockLetters) lettering.push({row, subtitle:true, left:center(126), top:row, width:126, height:5})
   } else if (useWordmark) {
     putWordmark(surface, center(width(textWordmark[0].join(''))), y)
     putSubtitle(y + textWordmark.length + 1)
@@ -140,9 +155,13 @@ export function compactHome(model, surface) {
   const left = center(size)
   // Reserve extra space for the controls at larger zooms. The original
   // rows remain available when a terminal cannot fit the graphics.
-  const lettering = canLetter ? [] : null
   function largeText(row, footer = false) {
     if (!lettering) return
+    if (blockLetters) {
+      if (!footer) lettering.push({row, left:center(104), top:row - 3, width:104, height:stride})
+      else if (blockFooter) lettering.push({row, footer, left:center(footerWidth), top:row, width:footerWidth, height:5})
+      return
+    }
     // A 104-pixel button at 3x needs 39 eight-pixel cells; 4x needs 52.
     const buttonMin = tier === 'large' && stride >= 4 ? 52 : 39
     const footerMin = tier === 'large' && stride >= 4 ? 88 : 64
@@ -172,7 +191,7 @@ export function compactHome(model, surface) {
     }
     largeText(row)
   }
-  const footer = first + itemsSpan + gap
+  const footer = y + before + itemsSpan + gap
   renderFooter(put, width, center(usable), footer, usable, model)
   largeText(footer, true)
   const selectedRow = first + (selected - top) * stride
