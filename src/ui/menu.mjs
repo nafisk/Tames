@@ -38,7 +38,7 @@ function shortcuts(screen, model, xbox) {
   if ((model.mode === 'picker' || model.libraryPreview) && model.shortcuts) return model.shortcuts
   let full = model.footer
   if (!full) {
-    const back = esc(['confirm','swap','restart','slot-name','path','recovery'].includes(screen) ? 'Cancel' : 'Back')
+    const back = esc(['confirm','swap','capture','restart','slot-name','path','recovery'].includes(screen) ? 'Cancel' : 'Back')
     if (screen === 'pad') full = [esc('Exit test')]
     else if (screen === 'setup') full = [menuAction('move','Details'), enter('Retry checks'), back]
     else if (screen === 'capture') full = [back]
