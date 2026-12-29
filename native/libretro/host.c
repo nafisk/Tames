@@ -351,6 +351,60 @@ int host_step(unsigned buttons, uint32_t *pixels, unsigned capacity, int16_t *sa
     return (int)out.frames;
 }
 
+// Check size_t before narrowing for FFI. The binding pins the loaded game's
+// exact lengths and passes them back on each operation.
+unsigned host_state_size(unsigned limit) {
+    if (!core.loaded || core.rejected || core.out) return 0;
+    size_t size = core.serialize_size();
+    return !core.rejected && size <= limit ? (unsigned)size : 0;
+}
+
+int host_save(void *state, unsigned size) {
+    return state && size && host_state_size(size) == size &&
+           core.serialize(state, size) && !core.rejected;
+}
+
+int host_restore(const void *state, unsigned size, const double *mode) {
+    if (!state || !size || !mode || host_state_size(size) != size ||
+        !core.unserialize(state, size) || core.rejected) return 0;
+    // The adapter verified this saved mode. The next callback may be a
+    // duplicate with no new geometry or timing announcement.
+    struct retro_game_geometry *g = &core.av.geometry;
+    g->base_width = (unsigned)mode[0];
+    g->base_height = (unsigned)mode[1];
+    if (g->base_width > g->max_width) g->max_width = g->base_width;
+    if (g->base_height > g->max_height) g->max_height = g->base_height;
+    g->aspect_ratio = (float)mode[2];
+    core.av.timing.fps = mode[3];
+    core.av.timing.sample_rate = mode[4];
+    return 1;
+}
+
+// Never retain a core pointer across an unserialize or another callback.
+static int memory_region(unsigned id, unsigned limit, void **live) {
+    if (!core.loaded || core.rejected || core.out ||
+        (id != RETRO_MEMORY_SAVE_RAM && id != RETRO_MEMORY_RTC)) return -1;
+    size_t size = core.get_memory_size(id);
+    if (size > limit || size > INT32_MAX || core.rejected) return -1;
+    if (!size) return 0;
+    *live = core.get_memory_data(id);
+    if (!*live || core.rejected || (uintptr_t)*live > UINTPTR_MAX - size) return -1;
+    return (int)size;
+}
+
+int host_memory_size(unsigned id, unsigned limit) {
+    void *live;
+    return memory_region(id, limit, &live);
+}
+
+int host_memory(unsigned id, void *bytes, unsigned size, unsigned write) {
+    void *live;
+    if (!bytes || !size || size > INT32_MAX || memory_region(id, size, &live) != (int)size) return 0;
+    if (write) memcpy(live, bytes, size);
+    else memcpy(bytes, live, size);
+    return 1;
+}
+
 int host_reset(void) {
     if (!core.loaded || core.rejected || core.out) return 0;
     core.reset();

@@ -8,7 +8,8 @@ static retro_audio_sample_t sample;
 static retro_input_poll_t poll_input;
 static retro_input_state_t input;
 static unsigned step;
-static bool xrgb;
+static uint8_t cartridge, banks[2][2];
+static unsigned live;
 
 void retro_set_environment(retro_environment_t cb) { environment = cb; }
 void retro_set_video_refresh(retro_video_refresh_t cb) { video = cb; }
@@ -30,8 +31,10 @@ void retro_get_system_av_info(struct retro_system_av_info *info) {
 }
 bool retro_load_game(const struct retro_game_info *game) {
     if (!game || !game->data || game->size != 1) return false;
-    xrgb = *(const uint8_t *)game->data != 0;
-    enum retro_pixel_format format = xrgb ? RETRO_PIXEL_FORMAT_XRGB8888 : RETRO_PIXEL_FORMAT_RGB565;
+    cartridge = *(const uint8_t *)game->data;
+    live = 0;
+    memset(banks, 0, sizeof banks);
+    enum retro_pixel_format format = cartridge ? RETRO_PIXEL_FORMAT_XRGB8888 : RETRO_PIXEL_FORMAT_RGB565;
     bool dupe = false;
     const char *dir = NULL;
     retro_reset();
@@ -52,8 +55,18 @@ void retro_run(void) {
     struct retro_system_av_info next = {{2, 1, 2, 2, 2.0f}, {50.0, 32000.0}};
     ++step;
     poll_input();
-    if (xrgb) {
-        if (button_a(0)) sample(1, 2); // Old timing must not mix with the new video.
+    if (cartridge) {
+        if (step == 2 && !button_a(0)) {
+            // No mode announcement after restore. Repeat the saved wide frame.
+            video(NULL, 2, 1, sizeof wide);
+            sample(-2, 2);
+            return;
+        }
+        if (step == 1) {
+            banks[live][0] = 0xa5;
+            banks[live][1] = 0x5a;
+        }
+        if (step == 1 && button_a(0)) sample(1, 2); // Old timing must not mix with the new video.
         environment(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO, &next);
         wide[0] = 0x123456;
         wide[1] = 0x789abc;
@@ -94,12 +107,44 @@ void retro_run(void) {
     memset(pixels, 0, sizeof pixels);
 }
 
-/* No persistent state until the restore fixture is added. */
-size_t retro_serialize_size(void) { return 0; }
-bool retro_serialize(void *p, size_t n) { (void)p; (void)n; return false; }
-bool retro_unserialize(const void *p, size_t n) { (void)p; (void)n; return false; }
-void *retro_get_memory_data(unsigned id) { (void)id; return NULL; }
-size_t retro_get_memory_size(unsigned id) { (void)id; return 0; }
+void *retro_get_memory_data(unsigned id) {
+    if (id == RETRO_MEMORY_SAVE_RAM) return &banks[live][0];
+    if (id == RETRO_MEMORY_RTC) return &banks[live][1];
+    return NULL;
+}
+size_t retro_get_memory_size(unsigned id) {
+    if (!cartridge) return 0;
+    if (cartridge == 3 && id == RETRO_MEMORY_SAVE_RAM) return 2;
+    if (cartridge == 4 && id == RETRO_MEMORY_RTC) return SIZE_MAX;
+    return retro_get_memory_data(id) ? 1 : 0;
+}
+
+size_t retro_serialize_size(void) {
+    if (cartridge == 2) return SIZE_MAX;
+    return cartridge ? 2 : 1;
+}
+bool retro_serialize(void *p, size_t n) {
+    if (!p || n != retro_serialize_size() || step > UINT8_MAX) return false;
+    memset(p, (uint8_t)step, n);
+    return true;
+}
+bool retro_unserialize(const void *p, size_t n) {
+    if (!p || n != retro_serialize_size() ||
+        (cartridge && (banks[live][0] != 0xa5 || banks[live][1] != 0x5a)))
+        return false;
+    step = *(const uint8_t *)p;
+    unsigned old = live;
+    live ^= 1;
+    memcpy(banks[live], banks[old], sizeof banks[old]);
+    /* State 1 poisons stale reads. Faults leave stale bytes looking valid. */
+    switch (step) {
+        case 1: memset(banks[old], 0, sizeof banks[old]); break;
+        case 2: banks[live][0] ^= 1; break;
+        case 3: banks[live][1] ^= 1; break;
+        case 4: ++step; break;
+    }
+    return true;
+}
 
 unsigned retro_get_region(void) { return RETRO_REGION_NTSC; }
 void retro_set_controller_port_device(unsigned port, unsigned device) {

@@ -64,7 +64,7 @@ export function hostInputs(header, stage) {
   const files = {'host.c':readSource(stage ? join(stage,'host.c') : join(root,'native/libretro/host.c')),
     'libretro.h':readSource(stage ? join(stage,'libretro.h') : header)}
   if (inputDigest({...files,'host.options':JSON.stringify(hostFlags)}) !==
-      '8df9bbc46a16186d65b3f5d5f087a51b6e34ce044fc3742099d5d7a1a783ff04') throw Error('Unexpected libretro host source, header or flags.')
+      'b681dc168c9b2be1b97325238425983f32246b59263e0c1ca0a8e1115c791aca') throw Error('Unexpected libretro host source, header or flags.')
   return files
 }
 
