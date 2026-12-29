@@ -68,7 +68,8 @@ for (const program of ['Apple_Terminal','xterm']) {
   })
 }
 
-test('resize storms cannot publish stale measurements and stale views get only one retry', async () => {
+test('resize storms cannot publish stale measurements and stale views get only one retry', async t => {
+  terminalEnvironment(t)
   const start = Promise.withResolvers(), busy = Promise.withResolvers()
   const events = new EventEmitter(), published = [], invalidated = []
   let count = 0, reset = 0, pending = 0, peak = 0, sound = 0

@@ -5,7 +5,7 @@ import {presentFirst} from '../../src/app/startup.mjs'
 
 // The forked renderer must see the same terminal as the in-process probe.
 export function terminalEnvironment(t, program = 'xterm') {
-  for (const key of ['TERM_PROGRAM','TERM','TMUX','STY','ZELLIJ','OPENTUI_GRAPHICS']) {
+  for (const key of ['TERM_PROGRAM','TERM','TMUX','STY','ZELLIJ','OPENTUI_GRAPHICS','NO_COLOR']) {
     const previous = process.env[key]
     t.after(() => {
       if (previous === undefined) delete process.env[key]
