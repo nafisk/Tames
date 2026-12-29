@@ -185,9 +185,8 @@ def controls(home, system='gba'):
     with Player(env, [path], size=(80,36)) as p:
         p.expect('Detach')
         p.step('esc', 'Saves', 'Restart…', 'Settings')
-        p.choose('Settings', 'Apply to', 'This game', 'Menu audio', 'Controls')
-        p.step('end', '▸ Controls')
-        p.step('enter', '▸ Test controls')
+        p.choose('Settings', 'Apply to', 'This game', 'Menu sounds', 'Controls')
+        p.choose('Controls', '▸ Test controls')
         p.step('enter', 'Press a button')
         shoulders = ('L (a)','R (s)') if system=='gba' else ('Unassigned (a)','Unassigned (s)')
         p.send(b'\x1b[122;1:1u\x1b[97;1:1u\x1b[115;1:1u')

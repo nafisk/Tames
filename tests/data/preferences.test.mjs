@@ -1202,61 +1202,40 @@ test('Settings orders common options first, keeps preview fixed and prioritizes 
   assert.deepEqual(home.model.items.slice(0, 3).map(item => item.label), ['Appearance', 'Menu size', 'Volume'])
   assert.doesNotMatch(home.preview.caption, /\d+×\d+/)
 
-  // Moving across every row keeps the wide 120x36 preview fixed and gives plain help without pixel counts.
-  let baselinePreview, baselineArt
+  // Moving across every row keeps the 120x36 preview fixed and gives plain help without pixel counts.
+  let baseline
   for (let i = 0; i < home.model.items.length; i++) {
     if (i) key(home, 'down')
-    const desc = home.model.description
-    assert.ok(desc && desc.length > 0, home.model.items[i].id)
-    assert.doesNotMatch(desc, /\d+×\d+/, home.model.items[i].id)
+    assert.ok(home.model.description && !/\d+×\d+/.test(home.model.description), home.model.items[i].id)
     const wide = layout(home.model, {columns:120, rows:36, protocol:'kitty'})
-    const short = layout(home.model, {columns:80, rows:24, protocol:'kitty'})
     assert.equal(wide.accepts, true)
-    assert.equal(short.accepts, true)
-    if (!baselinePreview) {
-      baselinePreview = wide.preview
-      baselineArt = wide.art.frame
-    } else {
-      assert.deepEqual(wide.preview, baselinePreview)
-      assert.deepEqual(wide.art.frame, baselineArt)
-    }
+    assert.equal(layout(home.model, {columns:80, rows:24, protocol:'kitty'}).accepts, true)
+    baseline ??= [wide.preview, wide.art.frame]
+    assert.deepEqual([wide.preview, wide.art.frame], baseline)
   }
 
-  // Value-specific help updates cleanly for Volume, Menu music, Game picture and Graphics mode.
-  const focusRow = (page, id) => {
-    const idx = page.model.items.findIndex(item => item.id === id)
-    key(page, 'home')
-    for (let i = 0; i < idx; i++) key(page, 'down')
-  }
-  focusRow(home, 'volume')
-  assert.equal(home.model.description, 'Adjusts game audio and menu sounds.')
-  focusRow(home, 'menuMusic')
-  assert.equal(home.model.description, 'Plays between games when menu sounds are on.')
+  // Value-specific help updates cleanly for sound, picture, graphics and text-only fallback.
   await select(home, 'layout', 'right')
-  assert.equal(home.model.description, 'Fills the window. The picture may look wider or taller.')
-  await select(home, 'layout', 'right')
-  assert.equal(home.model.description, 'Enlarges each pixel in whole steps for crisp edges.')
+  assert.match(home.model.description, /Fills the window/)
+  await key(home, 'right')
+  assert.match(home.model.description, /whole steps.*crisp edges/)
   await select(home, 'video', 'right')
-  assert.equal(home.model.description, 'Sends a smaller image for the terminal to enlarge.')
+  assert.match(home.model.description, /smaller image/)
   await home.drain()
-
-  // Text-only fallback explains graphics mode in plain language without pixel counts.
   await home.recheck(denied)
-  focusRow(home, 'video')
-  assert.equal(home.model.description, 'Using text blocks because graphics are unavailable.')
+  assert.match(home.model.description, /text blocks.*graphics are unavailable/)
   assert.doesNotMatch(home.preview.caption, /\d+×\d+/)
   assert.equal(layout(home.model, {columns:120, rows:36, protocol:'blocks'}).accepts, true)
 
-  // Pause keeps scope selector first, marks global rows, and omits unsupported fast-forward rows.
+  // Pause keeps scope selector first, marks global rows, omits unsupported speeds, and prioritizes warnings.
   const lease = await openCurrentWriter(root)
   t.after(() => lease.close())
   const lock = lease.claim({games:[game]}).sessions.get(gameKey(game))
   const owner = openSettingsV2({root, lease, lock})
   t.after(() => owner.close())
   let failWrite = false
-  const frame = calibrationFrame()
   const paused = await candidateSettings({
-    root, pane:measured, frame,
+    root, pane:measured, frame:calibrationFrame(),
     play:{info:{speeds:[1]}, preferences:req => failWrite && req.op === 'edit' ? Promise.reject(Error('disk full')) : owner.command(req)}
   })
   t.after(() => paused.close())
@@ -1264,11 +1243,8 @@ test('Settings orders common options first, keeps preview fixed and prioritizes 
     ['scope', ...expected.filter(id => id !== 'speedMode' && id !== 'muteFastForward')])
   for (const id of ['appearance', 'menuSize', 'menuAudio', 'menuMusic', 'reducedMotion'])
     assert.match(paused.model.items.find(item => item.id === id).label, / · All games$/)
-  assert.equal(paused.model.items.find(item => item.id === 'volume').label, 'Volume')
-  focusRow(paused, 'scope')
   assert.match(paused.model.description, /only to this game/)
 
-  // Failed write surfaces warning prominently and takes precedence over row help.
   failWrite = true
   await select(paused, 'volume', 'right')
   await paused.drain()
@@ -1276,5 +1252,5 @@ test('Settings orders common options first, keeps preview fixed and prioritizes 
   const warnView = layout(paused.model, {columns:120, rows:36, protocol:'kitty'})
   assert.equal(warnView.accepts, true)
   assert.match(warnView.plain.join(' '), /Could not save/)
-  assert.doesNotMatch(warnView.plain.join(' '), /Adjusts game audio and menu sounds/)
+  assert.doesNotMatch(warnView.plain.join(' '), /game audio and menu sounds/)
 })

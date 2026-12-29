@@ -190,7 +190,7 @@ def screen(p, *labels, key=None):
 def selector(p):
     screen(p,'▸ Select console')
     p.step('down','▸ Settings')
-    screen(p,'Menu audio','Controls',key='enter')
+    screen(p,'Menu sounds','Controls',key='enter')
     screen(p,'▸ Select console',key='esc')
     screen(p,'Game Boy Advance','Ready · 0 games','1 / 1','━',key='enter')
     p.resize(40,18)
