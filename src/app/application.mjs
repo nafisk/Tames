@@ -46,7 +46,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     writer.close()
   }
   let owner,game,play,pane,page,interrupted,question,closing=false,checking=true,returningHome=false
-  let searchDraft, usingPad=false
+  let searchDraft, usingPad=false, lastPadDisconnect=0
   let failed=explicit && !!initial.error,padTimer,fatal,queue=Promise.resolve()
   const timer=frameTimer(frame,problem)
   let waitingForPane,lastHold,feedback
@@ -415,7 +415,10 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     const accepted=performance.now()
     const commands=focus.gamepad(snapshot)
     // A valid disconnect opens Pause during play and clears the current page elsewhere.
-    if (commands.length && !snapshot.held) usingPad=false
+    if (commands.length && !snapshot.held) {
+      lastPadDisconnect=focus.status().inputEpoch
+      usingPad=false
+    }
     onGamepad?.(snapshot)
     if (game?.runner.stopping) return
     for (const command of commands) {
@@ -428,7 +431,8 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
   function updateSource(command,padEpoch) {
     const edge=command.data ?? command
     if (edge.down===false || edge.repeated || command.key?.repeated || command.key?.eventType==='repeat') return
-    if (padEpoch!==undefined && padEpoch!==focus.status().inputEpoch) return
+    // A successful action can change focus itself, for example by closing Pause search.
+    if (padEpoch!==undefined && padEpoch<lastPadDisconnect) return
     usingPad=padEpoch!==undefined
   }
   function dispatch(command,accepted,padEpoch) {

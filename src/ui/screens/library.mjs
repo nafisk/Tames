@@ -669,7 +669,7 @@ export function libraryV2({system, consoleName, extensions, available = true, bl
     sampleOpen()
     if (prompt) {
       const model = prompt.model
-      return prompt.screen === 'confirm' ? {...model,shortcuts:menuShortcuts(prompt.screen,model)} : model
+      return {...model,shortcuts:menuShortcuts(prompt.screen,model)}
     }
     if (choices) return choices.model
     const radius = Math.max(64, count)
