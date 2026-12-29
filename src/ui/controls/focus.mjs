@@ -15,6 +15,7 @@ export function inputFocus(router = {}) {
   let epoch = 1, inputEpoch = 1, painted = 0, tiny = false, failed = false, accepts = true
   let device = 0, sequence = 0, buttons, armed = false
   let interruptedDepth, acknowledged, exiting = false
+  let direction, repeatTimer
   const current = () => failed && stack.length===interruptedDepth ? 'recovery' : stack.at(-1)
   const playing = () => stack[0] === 'play'
   if (playing() && router.paused) stack.push('pause')
@@ -25,7 +26,34 @@ export function inputFocus(router = {}) {
   const visible = () => paneFocus !== false && !tiny && painted === epoch
   const status = () => ({epoch, inputEpoch, owner: current(), visible: visible(), paused: paused(), wake,
     paneFocus, focused: paneFocus !== false, tiny, failed})
+  // A release can overtake a queued press or repeat, even a second press
+  // of the same direction. Only the current command can arm the next step.
+  const holding = command => !!direction && direction === command
+  function stopRepeat() {
+    if (!direction) return
+    clearTimeout(repeatTimer)
+    repeatTimer = direction = undefined
+  }
+  function repeat(command, page, send) {
+    if (!holding(command) || repeatTimer !== undefined) return
+    const {name} = command.key
+    if ((name === 'left' || name === 'right') && page.screen !== 'console') return
+    const model = page.model
+    if ('consequence' in model || ['add-confirm', 'mismatch'].includes(page.screen)) return
+    if (command.owner === 'field' && !model.listing && !['library', 'pause'].includes(page.screen)) return
+    if (!Number.isInteger(model.selected)) return
+    const last = (model.total ?? model.items.length) - 1
+    const backward = name === 'left' || name === 'up'
+    if (backward ? model.selected <= 0 : model.selected >= last) return
+    repeatTimer = setTimeout(() => {
+      repeatTimer = undefined
+      if (!visible() || !accepts || !armed || !holding(command)) return
+      direction = {...command, repeated:true}
+      send(direction)
+    }, command.repeated ? 90 : 280)
+  }
   function interrupt() {
+    stopRepeat()
     inputEpoch = ++epoch
     if (buttons?.size) armed = false
     for (const entry of held.values()) entry.blocked = true
@@ -56,6 +84,7 @@ export function inputFocus(router = {}) {
     if (token !== epoch || token === acknowledged || tiny || paneFocus === false) return false
     acknowledged = token
     painted = token
+    if (!allow) stopRepeat()
     accepts = allow
     return true
   }
@@ -147,6 +176,7 @@ export function inputFocus(router = {}) {
       return [{type:'disconnect'}]
     }
     buttons = new Set(sample)
+    if (direction && (buttons.size !== 1 || !buttons.has(direction.key.name))) stopRepeat()
     const ready = armed && paneFocus === true && visible() && accepts && !exiting
     if (!buttons.size) armed = true
     else if (!ready) armed = false
@@ -164,7 +194,10 @@ export function inputFocus(router = {}) {
       const name = pressed.map(button => padNavigation[button]).find(Boolean)
       if (name === 'escape') return [cancel(owner, true)]
       if (!name || owner === 'capture') return []
-      return [{type:'ui', owner, key:{name}, repeated:false}]
+      const command = {type:'ui', owner, key:{name}, repeated:false}
+      if (buttons.size === 1 && ['up','down','left','right'].includes(name) &&
+          ['menu','pause','recovery','field'].includes(owner)) direction = command
+      return [command]
     }
     const edge = (action, down) => ({type:'key', data:{action, down, repeated:false, source:'pad'}})
     if (pressed.includes('leftStick')) {
@@ -187,6 +220,7 @@ export function inputFocus(router = {}) {
     if (event.type === 'focus' || event.type === 'resize') return terminal(event)
     const owner = current()
     if (event.type === 'paste') {
+      stopRepeat()
       if (visible() && accepts && owner === 'field') return {type: 'paste', owner, text: event.text}
       return
     }
@@ -206,6 +240,7 @@ export function inputFocus(router = {}) {
       held.set(id, entry)
     } else held.delete(id)
     if (entry.blocked || exiting) return
+    if (down) stopRepeat()
     const {action} = entry
     const send = action => ({type: 'key', data: {action, down, repeated, source: entry.source}})
     if (!visible()) {
@@ -264,5 +299,5 @@ export function inputFocus(router = {}) {
     return {type: 'event', data: {type: 'resume'}}
   }
   return Object.freeze({status, presented, beginPaint, interrupt, replace, push, show, back, failure, keyboard, route, gamepad, resume, canDetach,
-    cancelExit() { exiting = false }})
+    repeat, holding, stopRepeat, cancelExit() { exiting = false }})
 }
