@@ -6,39 +6,101 @@ import {defaultMenuSize, defaultTheme, menuSizes, themes} from '../../contracts/
 const activeTheme = report => Object.hasOwn(themes, report.actual.theme) ? report.actual.theme : defaultTheme
 const activeMenuSize = report => menuSizes.includes(report.actual?.menuSize) ? report.actual.menuSize : defaultMenuSize
 const menuSizeNotes = {
-  auto: 'Fits the window.',
-  compact: 'Native text and closer rows.',
-  standard: 'Moderate menu enlargement.',
-  large: 'Largest readable menu text and roomier rows.'
+  auto: 'Fits menus to the window. Games stay the same size.',
+  compact: 'Uses smaller text and closer rows. Games stay the same size.',
+  standard: 'Uses moderate menu text. Games stay the same size.',
+  large: 'Makes menus easier to read. Games stay the same size.'
 }
 
 const fields = {
+  volume: 'Volume',
+  muted: 'Mute',
+  menuAudio: 'Menu sounds',
+  menuMusic: 'Menu music',
+  reducedMotion: 'Reduced motion',
+  speedMode: 'Fast-forward',
+  muteFastForward: 'Mute at 4×',
+  layout: 'Game picture',
+  video: 'Graphics mode',
+  smooth: 'Edge smoothing',
+  statusRow: 'Status bar'
+}
+const legacyFields = {
   layout: 'Screen size',
   video: 'Renderer',
   smooth: 'Edge smoothing',
   statusRow: 'Status bar',
   volume: 'Game volume',
   muted: 'Mute',
-  menuAudio: 'Menu audio',
-  menuMusic: 'Menu music',
   speedMode: 'Fast-forward',
-  muteFastForward: 'Mute at 4×',
-  reducedMotion: 'Reduced motion'
+  muteFastForward: 'Mute at 4×'
 }
-const groupStarts = new Set(['volume', 'speedMode', 'reducedMotion', 'controls'])
+const candidateOrder = [
+  'appearance', 'menuSize', 'volume', 'muted', 'menuAudio', 'menuMusic',
+  'reducedMotion', 'controls', 'speedMode', 'muteFastForward',
+  'layout', 'video', 'smooth', 'statusRow'
+]
+const groupStarts = new Set(['volume', 'controls', 'layout'])
+const legacyGroupStarts = new Set(['volume', 'speedMode', 'controls'])
 const options = {layout:['fit', 'fill', 'integer'], video:['sharp', 'fast', 'blocks'], speedMode:['hold', 'toggle']}
 const capitalize = s => s[0].toUpperCase() + s.slice(1)
 const scopeLabel = scope => scope === 'user' ? 'All games' : 'This game'
 
-function outputNote(report, preview, id) {
-  const value = preview.actual[id]
+function rowHelp(report, preview, id, scope) {
+  if (id === 'scope') {
+    return scope === 'game' ? 'Changes apply only to this game.' : 'Changes apply to all games by default.'
+  }
+  if (id === 'appearance') return 'Choose menu colors for all games.'
+  if (id === 'menuSize') {
+    const current = activeMenuSize(report)
+    const active = preview.actual?.menuSize
+    const reason = preview.reasons?.menuSize
+    if (reason) return active && active !== current ? 'Active: ' + capitalize(active) + ' · ' + reason : reason
+    return menuSizeNotes[current]
+  }
+  if (id === 'controls') return 'View and remap keyboard controls for this system.'
+  if (id === 'older-games') return 'Export GB and GBC games and saves to a separate folder.'
+  if (id === 'setup') return 'Check terminal graphics, audio and installed emulators.'
+  if (id === 'reload') return 'Reload saved settings from disk.'
+  if (id?.startsWith('reset-')) {
+    return 'Back up overrides and restore defaults for ' + scopeLabel(id.slice(6)) + '.'
+  }
+  const value = preview.actual?.[id]
   const active = typeof value === 'boolean' ? (value ? 'On' : 'Off') : capitalize(String(value))
-  const source = {'built-in':'Default', user:'All games', game:'This game', temporary:'Temporary',
-    flags:'Command line'}[report.source[id]] ?? report.source[id]
-  const reason = preview.reasons[id]
-  const notice = reason ? 'Active: ' + active + ' · ' + reason.split(' · ')[0] : ''
-  const tip = id === 'layout' && !reason && preview.integerAvailable && 'Integer keeps movement crisp.'
-  return [notice, preview.size, source, tip].filter(Boolean).join(' · ')
+  const reason = preview.reasons?.[id]
+  const flag = report.source?.[id] === 'flags' ? 'Command line · ' : ''
+  if (reason) {
+    if (id === 'video' && value === 'blocks' && reason === 'Graphics unavailable')
+      return flag + 'Using text blocks because graphics are unavailable.'
+    return flag + 'Active: ' + active + ' · ' + reason.split(' · ')[0]
+  }
+  switch (id) {
+    case 'volume': return flag + 'Adjusts game audio and menu sounds.'
+    case 'muted': return flag + (value ? 'Silences game audio and menu sounds.' : 'Plays game audio and menu sounds.')
+    case 'menuAudio': return value ? 'Plays subtle clicks as you move through menus.' : 'Silences menu clicks and menu music.'
+    case 'menuMusic': return value ? 'Plays between games when menu sounds are on.' : 'Keeps menus quiet between games.'
+    case 'reducedMotion': return value ? 'Skips menu animations and slide transitions.' : 'Uses subtle menu motion and slide transitions.'
+    case 'speedMode': return flag + (value === 'hold'
+      ? 'Hold the fast-forward key to run at 4× speed.'
+      : 'Press once to toggle 4× speed on or off.')
+    case 'muteFastForward': return flag + (value
+      ? 'Silences game audio while fast-forwarding.'
+      : 'Keeps game audio playing while fast-forwarding.')
+    case 'layout':
+      if (value === 'fill') return flag + 'Fills the window. The picture may look wider or taller.'
+      if (value === 'integer') return flag + 'Enlarges each pixel in whole steps for crisp edges.'
+      return flag + (preview.integerAvailable
+        ? 'Shows the whole picture without stretching it. Integer keeps edges crisp.'
+        : 'Shows the whole picture without stretching it.')
+    case 'video':
+      if (value === 'fast') return flag + 'Sends a smaller image for the terminal to enlarge.'
+      if (value === 'blocks') return flag + 'Draws the picture using colored text blocks.'
+      return flag + 'Renders a crisp image at the window size.'
+    case 'smooth': return flag + (value ? 'Softens sharp pixel corners when enlarged.' : 'Keeps raw, unsmoothed pixel edges.')
+    case 'statusRow': return flag + (value
+      ? 'Shows controls and notices along the bottom during play.'
+      : 'Hides the bottom bar unless a notice needs attention.')
+  }
 }
 
 function volumeMeter(percent) {
@@ -131,35 +193,51 @@ export async function settingsMenu({playing, olderGames, speeds, frame, access, 
     if (report.needsChoice) return settingsChoice(report, {back, speeds, olderGames, apply:choice =>
       change(typeof choice === 'string' ? {op:'choose', value:choice} : choice)})
     const preview = previewFor(report)
+    const theme = activeTheme(report)
+    const menuSize = activeMenuSize(report)
     const items = report.choices.game ? [{id:'scope', label:'Apply to', action:'< ' + scopeLabel(scope) + ' >'}] : []
-    for (const [id, title] of Object.entries(fields)) {
-      if (!project && menuSetting(id)) continue
-      if (!fastForward && (id === 'speedMode' || id === 'muteFastForward')) continue
+    function addField(id, title, groupBreak) {
+      if (!fastForward && (id === 'speedMode' || id === 'muteFastForward')) return
       const label = fieldScope(id) === scope ? title : title + ' · All games'
       const value = project ? report.requested[id] : preview.actual[id]
       const active = preview.actual[id]
       const changed = value !== active && ['layout','video','smooth','statusRow'].includes(id)
       const now = changed && (typeof active === 'boolean' ? (active ? 'On' : 'Off') : capitalize(active))
       items.push({id, label:changed ? label + ' · now ' + now : label, shortLabel:label,
-        groupBreak:groupStarts.has(id), ...formatField(id, value)})
+        groupBreak, ...formatField(id, value)})
     }
-    const theme = activeTheme(report)
-    const menuSize = activeMenuSize(report)
-    if (project) items.push({id:'appearance', label:scope === 'game' ? 'Appearance · All games' : 'Appearance',
-      action:themes[theme].name + ' ↵'})
     if (project) {
-      const label = scope === 'game' ? 'Menu size · All games' : 'Menu size'
-      const active = preview.actual?.menuSize
-      const changed = active && active !== menuSize
-      items.push({id:'menuSize', label:changed ? label + ' · now ' + capitalize(active) : label,
-        shortLabel:label, action:capitalize(menuSize) + ' ↵'})
+      for (const id of candidateOrder) {
+        if (id === 'appearance') {
+          items.push({id:'appearance', label:scope === 'game' ? 'Appearance · All games' : 'Appearance',
+            action:themes[theme].name + ' ↵'})
+        } else if (id === 'menuSize') {
+          const label = scope === 'game' ? 'Menu size · All games' : 'Menu size'
+          const active = preview.actual?.menuSize
+          const changed = active && active !== menuSize
+          items.push({id:'menuSize', label:changed ? label + ' · now ' + capitalize(active) : label,
+            shortLabel:label, action:capitalize(menuSize) + ' ↵'})
+        } else if (id === 'controls') {
+          items.push({id:'controls', label:'Controls', groupBreak:groupStarts.has(id), action:'↵'})
+        } else {
+          addField(id, fields[id], groupStarts.has(id))
+        }
+      }
+    } else {
+      for (const [id, title] of Object.entries(legacyFields)) addField(id, title, legacyGroupStarts.has(id))
+      items.push({id:'controls', label:'Controls', groupBreak:true, action:'↵'})
     }
-    items.push({id:'controls', label:'Controls', groupBreak:!project, action:'↵'})
-    if (olderGames) items.push({id:'older-games', label:'Back up older games', action:'↵'})
+    let maintenance = false
+    if (olderGames) {
+      items.push({id:'older-games', label:'Back up older games', groupBreak:!!project, action:'↵'})
+      maintenance = true
+    }
     if (!project) items.push({id:'setup', label:'Check setup', action:'↵'})
     if (!project) items.push({id:'reload', label:'Reload settings'})
-    for (const name of new Set(report.errors.map(error => error.scope)))
-      items.push({id:'reset-' + name, label:'Back up and reset ' + scopeLabel(name)})
+    for (const name of new Set(report.errors.map(error => error.scope))) {
+      items.push({id:'reset-' + name, label:'Back up and reset ' + scopeLabel(name), groupBreak:!!project && !maintenance})
+      maintenance = true
+    }
     const error = report.errors[0]
     const message = problem || (error && scopeLabel(error.scope) + ' · ' + error.field + ' ' + error.code + '. Temporary changes only.')
 
@@ -198,18 +276,8 @@ export async function settingsMenu({playing, olderGames, speeds, frame, access, 
         const footer = [menuAction('move','Move'), shortFooter[0]]
         if (Object.hasOwn(fields, id) || id === 'menuSize') footer.push(menuAction('reset','Reset'))
         footer.push(shortFooter[1])
-        if (id === 'menuSize') {
-          const current = activeMenuSize(report)
-          const active = page.preview.actual?.menuSize
-          const reason = page.preview.reasons?.menuSize
-          const source = {'built-in':'Default', user:'All games'}[report.source?.menuSize] ?? report.source?.menuSize
-          const detail = reason
-            ? (active && active !== current ? 'Active: ' + capitalize(active) + ' · ' : '') + reason
-            : menuSizeNotes[current]
-          return {footer, shortFooter, description:[detail, source].filter(Boolean).join(' · ')}
-        }
+        if (project) return {footer, shortFooter, description:rowHelp(report, page.preview, id, page.scope)}
         if (!Object.hasOwn(fields, id)) return {footer, shortFooter}
-        if (project) return {footer, shortFooter, description:outputNote(report,page.preview,id)}
         const notes = [preview.reasons[id],
           id === 'speedMode' && legacy && 'Legacy terminal repeat active · Toggle available.'
         ].filter(Boolean)

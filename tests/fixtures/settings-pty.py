@@ -309,6 +309,7 @@ class Screen:
             # The Blocks preview caption can share a row without the help divider.
             if size:
                 line = line.removesuffix(f"240×160 → {size} · Blocks")
+                line = re.sub(r"(?:Fit|Fill|Integer) · (?:Sharp|Fast|Blocks)(?: · Smooth)?$", "", line)
             return line.partition("┆")[0].strip().removeprefix("▸").split() == expected
 
         for when, lines, visible in self.frames(data, writes):
@@ -658,19 +659,23 @@ def measured_settings(home, graphics):
     args = ["--experimental-ffi", "tests/fixtures/presentation.mjs", env["TAMES_HOME"], "candidate"]
     size = (120, 36)
     mode = "kitty" if graphics else "blocks"
-    fields = [
-        ("layout", "fit", "fill"),
-        ("video", "sharp", "fast"),
-        ("smooth", False, True),
-        ("statusRow", True, False),
+    rows = [
+        ("appearance", None, None),
+        ("menuSize", None, None),
         ("volume", 60, 70),
         ("muted", False, True),
         ("menuAudio", True, False),
         ("menuMusic", True, False),
+        ("reducedMotion", False, True),
+        ("controls", None, None),
         ("speedMode", "hold", "toggle"),
         ("muteFastForward", False, True),
-        ("reducedMotion", False, True),
+        ("layout", "fit", "fill"),
+        ("video", "sharp", "fast"),
+        ("smooth", False, True),
+        ("statusRow", True, False),
     ]
+    editable = sum(1 for _, default, _ in rows if default is not None)
     with Terminal(env, args, executable="node", graphics=graphics, size=size) as tty:
         screen = Screen(*size)
         first = capture(tty, screen, None)
@@ -679,63 +684,68 @@ def measured_settings(home, graphics):
         edits, moves = [], []
         # The 46-column menu starts at column 11 in this pane. The preview
         # caption may share a row with the reserved two-line note.
-        note_row = next(i for i, line in enumerate(screen.lines()) if first["size"] in line[10:56])
-        for index, (field, default, changed) in enumerate(fields):
-            for key in ["down" if index else "open"] + ["right", "left"] * 5:
+        note_row = next(i for i, line in enumerate(screen.lines()) if first["note"] in line[10:56])
+        for index, (field, default, changed) in enumerate(rows):
+            keys = ["down" if index else "open"] + ([] if default is None else ["right", "left"] * 5)
+            for key in keys:
                 sample = first if key == "open" else capture(tty, screen, key)
                 assert (sample["mode"], sample["key"], sample["field"]) == (mode, key, field)
                 assert screen.images == images and (graphics or key == "open" or not sample["kitty"])
-                requested = changed if key == "right" else default
-                assert sample["requested"] == requested, (field, key, sample["requested"])
-                if field == "volume":
-                    value = f"{requested}%"
-                elif isinstance(requested, bool):
-                    value = "On" if requested else "Off"
-                else:
-                    value = f"< {requested.capitalize()} >"
-                assert sample["value"] == value, (field, key, sample["value"])
                 if key in ("open", "down"):
                     row = sample["row"]
                     if key == "down":
                         moves.append(sample)
-                else:
-                    assert sample["row"] == row, (field, row, sample["row"])
-                    assert sample["stallMs"] == (0 if edits else 100)
-                    if not edits:
-                        # A single blocked paint can slip below the mode's p95.
-                        assert sample["latencyMs"] < sample["stallMs"], sample["latencyMs"]
-                    edits.append(sample)
+                if default is not None:
+                    requested = changed if key == "right" else default
+                    assert sample["requested"] == requested, (field, key, sample["requested"])
+                    if field == "volume":
+                        value = f"{requested}%"
+                    elif isinstance(requested, bool):
+                        value = "On" if requested else "Off"
+                    else:
+                        value = f"< {requested.capitalize()} >"
+                    assert sample["value"] == value, (field, key, sample["value"])
+                    if key not in ("open", "down"):
+                        assert sample["row"] == row, (field, row, sample["row"])
+                        assert sample["stallMs"] == (0 if edits else 100)
+                        if not edits:
+                            # A single blocked paint can slip below the mode's p95.
+                            assert sample["latencyMs"] < sample["stallMs"], sample["latencyMs"]
+                        edits.append(sample)
 
                 lines = screen.lines()
                 assert not any("Reload settings" in line for line in lines)
                 note = " ".join(" ".join(line[10:56] for line in lines[note_row:note_row + 2]).split())
                 assert note == sample["note"], (field, note, sample["note"])
-                source = {"built-in": "Default", "user": "All games"}.get(sample["source"], sample["source"])
-                assert source and sample["size"] and sample["size"] + " · " + source in note, (field, note)
+                assert sample["size"] and sample["size"] not in note, (field, note)
                 if field == "layout":
                     # 8 x 16 pixels per cell with one status row reserved.
                     sizes = ("840×560", "960×560") if graphics else ("105×35 cells", "120×35 cells")
                     assert sample["size"] == sizes[requested == "fill"], (mode, requested, sample["size"])
-                renderer = requested if field == "video" else "sharp"
-                assert sample["requestedRenderer"] == renderer
-                assert sample["renderer"] == (renderer.capitalize() if graphics else "Blocks")
-                effective = requested
-                if not graphics and field == "video":
-                    effective = "blocks"
-                if not graphics and field == "smooth":
-                    effective = False
-                if field != "statusRow":
-                    assert sample["effective"] == effective, (field, sample["effective"], effective)
-                if sample["effective"] != requested:
-                    active = {"blocks": "Blocks", False: "Off", True: "On"}[sample["effective"]]
-                    reason = sample["reason"].split(" · ")[0]
-                    assert reason and note.startswith(f"Active: {active} · {reason}"), (field, note)
+                if default is not None:
+                    renderer = requested if field == "video" else "sharp"
+                    assert sample["requestedRenderer"] == renderer
+                    assert sample["renderer"] == (renderer.capitalize() if graphics else "Blocks")
+                    effective = requested
+                    if not graphics and field == "video":
+                        effective = "blocks"
+                    if not graphics and field == "smooth":
+                        effective = False
+                    if field != "statusRow":
+                        assert sample["effective"] == effective, (field, sample["effective"], effective)
+                    if sample["effective"] != requested:
+                        active = {"blocks": "Blocks", False: "Off", True: "On"}[sample["effective"]]
+                        reason = sample["reason"].split(" · ")[0]
+                        if field == "video" and sample["effective"] == "blocks" and reason == "Graphics unavailable":
+                            assert "text blocks" in note and "graphics are unavailable" in note, (field, note)
+                        else:
+                            assert reason and note.startswith(f"Active: {active} · {reason}"), (field, note)
         tty.key("q")
         tty.exit()
         saved = json.loads((Path(env["TAMES_HOME"]) / "config.json").read_text())
         assert saved["version"] == 2 and saved["overrides"].get("video", "sharp") == "sharp"
         assert not {"menuAudio", "menuMusic", "reducedMotion"}.intersection(saved["overrides"])
-        assert len(edits) == 10 * len(fields)
+        assert len(edits) == 10 * editable
         failures = violations(edits)
         print(json.dumps(dict(settings=mode, samples=len(edits), p95Ms=p95(edits),
                               maxBytes=max(s["countedBytes"] for s in edits),
@@ -752,7 +762,8 @@ def installed(home, graphics):
     for name, key, before, after in (("tames", "right", "Fit", "Fill"),
                                      ("termgba", "left", "Fill", "Fit")):
         with Player(env, ["--menu"], name=name, graphics=graphics, size=(120, 36)) as p:
-            p.choose("Settings", "Screen size", f"< {before} >", "Menu audio", "Controls")
+            p.choose("Settings", "Game picture", f"< {before} >", "Menu sounds", "Controls")
+            p.focus("Game picture")
             p.step(key, f"< {after} >", gone=f"< {before} >")
             p.step("esc", "Select console")
             p.quit_home()
@@ -763,19 +774,19 @@ def installed(home, graphics):
         assert backup["version"] == 2 and backup["overrides"] == saved["overrides"]
     with Player(env, ["--menu"], graphics=graphics, size=(90, 36)) as p:
         for system in expected_systems():
-            label = "▸ " + CONSOLES[system]
-            p.choose("Select console", "1 / 1", label, "Ready · 0 games")
+            console = ("1 / 1", CONSOLES[system], "━" if graphics else "▸ " + CONSOLES[system], "Ready · 0 games")
+            p.choose("Select console", *console)
             p.step("enter", "▸ + Add game", f"Choose a .{system} file.")
-            p.step("esc", "1 / 1", label, "Ready · 0 games")
+            p.step("esc", *console)
             p.step("esc", "▸ Select console", "Settings")
             p.choose("Settings", "Controls")
-            p.step("end", "▸ Controls")
+            p.focus("Controls")
             rows = p.step("enter", "All games on " + system.upper(), "▸ Test controls", "Mute M")
             assert all(key in rows for key in ("Up Up", "Down Down", "Left Left", "Right Right",
                                                "A Z", "B X", "Start Enter", "Select Backspace"))
             shoulders = [row for row in rows if row.startswith(("L ", "R "))]
             assert shoulders == (["L A", "R S"] if system == "gba" else []), rows
-            p.step("esc", "Menu audio")
+            p.step("esc", "Menu sounds")
             p.step("esc", "▸ Select console")
         p.quit_home()
     print(json.dumps(dict(installed="kitty" if graphics else "blocks", field="layout")))

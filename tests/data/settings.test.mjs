@@ -244,7 +244,8 @@ function pick(page,id,name='return') {
 test('Home settings explain downgrades and reset only the selected value',async t=>{
   const {dir}=storageFixture(t)
   let page=await settingsMenu({root:dir})
-  assert.match(page.preview.caption,/240×160.*cells/)
+  assert.equal(page.preview.caption,'Fit · Blocks')
+  assert.doesNotMatch(page.preview.caption,/\d+×\d+/)
   assert.equal(page.preview.actual.video,'blocks')
   assert.equal(page.report.requested.video,'sharp')
   assert.ok(page.preview.reasons.video)

@@ -65,8 +65,8 @@ export function previewSettings(settings, pane = {}, frame = {width:240, height:
     ? box.contentWidth + '×' + box.contentHeight : box.width + '×' + box.height + ' cells'
   const integerAvailable = video === 'Sharp' &&
     (layout === 'Integer' ? box : measure(hideHud, 'Integer').box).layout === 'Integer'
-  return {box, plan, actual, reasons, size, integerAvailable,
-    caption:frame.width + '×' + frame.height + ' → ' + size + ' · ' + plan.video}
+  const caption = [box.layout, plan.video, actual.smooth && 'Smooth'].filter(Boolean).join(' · ')
+  return {box, plan, actual, reasons, size, integerAvailable, caption}
 }
 
 function graphicsReason(reason) {

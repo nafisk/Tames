@@ -93,12 +93,12 @@ def add(p, system, again=False):
 
 def controls(p, system, swapped):
     if system == 'gba':
-        p.choose('Settings', 'Menu audio')
+        p.choose('Settings', 'Menu sounds')
     else:
         p.step('esc', 'Saves')
         p.choose('Settings', 'Apply to', 'This game')
         p.step('right', 'Apply to < All games >')
-    p.step('end', '▸ Controls')
+    p.focus('Controls')
     rows = p.step('enter', '▸ Test controls', 'All games on ' + system.upper(), 'A Z', 'Mute M')
     shoulders = [row for row in rows if re.match(r'^[LR] ', row)]
     assert shoulders == (['L A', 'R S'] if system == 'gba' else []), rows
@@ -113,7 +113,7 @@ def controls(p, system, swapped):
     elif system == 'gb':
         p.choose('Mute M', 'Bind Mute')
         p.step('a', '▸ Mute A', 'A Z')
-    p.step('esc', 'Menu audio')
+    p.step('esc', 'Menu sounds')
     if system == 'gba':
         p.step('esc', '▸ Select console')
     else:
