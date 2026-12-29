@@ -319,6 +319,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
   async function close({discard=false,leaveWithoutSaving=false}={}) {
     if (closing) return
     feedback?.cancel()
+    focus.stopRepeat()
     closing=true
     if (discard) owner.setRunner(undefined)
     const result=await owner.close({leaveWithoutSaving})
@@ -472,6 +473,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     enqueue(async()=>{
       if (source!==page || active!==play) return
       if (padEpoch!==undefined && padEpoch!==focus.status().inputEpoch) return
+      if (padEpoch!==undefined && command.repeated && !focus.holding(command)) return
       const cue=feedback?.begin(source,command,accepted)
       const switched=updateSource(command,padEpoch)
       const moving = pages.systems && !reduce() && !command.repeated &&
@@ -479,6 +481,11 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
         ['up', 'down'].includes(command.key?.name)
       const before = moving && source.model.selected
       const intent=await source.handle(command)
+      if (padEpoch!==undefined && intent?.kind==='paint') {
+        focus.repeat(command,source,next=>{
+          if (!closing && !game?.runner.stopping) dispatch(next,performance.now(),focus.status().inputEpoch)
+        })
+      }
       if (moving && intent?.kind === 'paint' && before !== source.model.selected && source === page)
         motion.begin('nudge')
       if (intent) await action(intent)
@@ -540,6 +547,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     throw error
   } finally {
     closing=true
+    focus.stopRepeat()
     timer.stop()
     motion.stop()
     clearInterval(padTimer)

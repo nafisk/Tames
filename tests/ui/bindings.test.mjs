@@ -7,6 +7,7 @@ import {runApplication} from '../../src/app/application.mjs'
 import {memoryPaint} from '../fixtures/presentation.mjs'
 import {menuShortcuts, xboxMenu} from '../../src/ui/menu.mjs'
 import {layout} from '../../src/ui/layouts/layout.mjs'
+import {consoleMenu} from '../../src/ui/screens/console.mjs'
 import {homeMenu, homeShortcuts} from '../../src/ui/screens/home.mjs'
 import {candidatePauseMenu} from '../../src/ui/screens/pause.mjs'
 import {settingsMenu} from '../../src/ui/screens/settings.mjs'
@@ -155,12 +156,12 @@ test('discrete settings wrap in both directions and zero volume stays at zero', 
   assert.deepEqual(edits,[['layout','integer'],['layout','fit']])
 })
 
-test('Xbox hints follow accepted presses, ignore idle samples and reset on disconnect', async t => {
+async function menuSession(t, openMenu) {
   const closed = Promise.withResolvers()
   const screens = []
   let input, receive, sequence = 0
   const run = runApplication({kind:'home'}, {
-    resolve:() => ({screen:'home'}), pages:{openMenu:() => homeMenu({}, homeShortcuts)},
+    pages:{resolve:() => ({screen:'home'}), openMenu},
     openPad:callback => { receive = callback },
     openSession({onInput, pane}) {
       input = onInput
@@ -174,6 +175,126 @@ test('Xbox hints follow accepted presses, ignore idle samples and reset on disco
   t.after(() => { closed.resolve({clean:true}); return run })
   await nextTurn()
   const sample = held => receive({device:1, sequence:++sequence, held})
+  const staleDisconnect = () => receive({device:1, sequence, held:null})
+  return {input, sample, screens, staleDisconnect}
+}
+
+test('a held deck direction repeats after 280 ms then every 90 ms and opens only the final system', async t => {
+  t.mock.timers.enable({apis:['setTimeout']})
+  const profiles = new Map(['gba','nes','gb','gbc','snes'].map(id => [id,{count:1}]))
+  const deck = consoleMenu({profiles, reducedMotion:true})
+  const opened = []
+  const {input,sample,screens} = await menuSession(t, request => {
+    if (request.kind === 'home') return deck
+    opened.push(request.system)
+    return homeMenu({},homeShortcuts)
+  })
+  const check = async (ms, index) => {
+    t.mock.timers.tick(ms)
+    await nextTurn()
+    assert.equal(screens.at(-1).selected,index)
+  }
+  input({type:'focus',focused:true})
+  sample([])
+  sample(['right'])
+  await check(0,1)
+  await check(279,1)
+  await check(1,2)
+  await check(89,2)
+  await check(1,3)
+  sample(['left'])
+  await check(0,2)
+  await check(279,2)
+  await check(1,1)
+  // Release before an already queued repeat reaches the page.
+  t.mock.timers.tick(90)
+  sample([])
+  await check(500,1)
+  sample(['south'])
+  await check(0,0)
+  await check(1000,0)
+  assert.deepEqual(opened,['nes'])
+})
+
+test('list repeat stops at the edge and only a fresh press wraps', async t => {
+  t.mock.timers.enable({apis:['setTimeout']})
+  const {input,sample,screens} = await menuSession(t, () => homeMenu({},homeShortcuts))
+  input({type:'focus',focused:true})
+  sample([])
+  sample(['down'])
+  await nextTurn()
+  t.mock.timers.tick(280)
+  await nextTurn()
+  assert.equal(screens.at(-1).selected,2)
+  const paints = screens.length
+  t.mock.timers.tick(500)
+  await nextTurn()
+  assert.equal(screens.length,paints)
+  sample([])
+  sample(['down'])
+  await nextTurn()
+  assert.equal(screens.at(-1).selected,0)
+  input({type:'key',key:{name:'down'}})
+  await nextTurn()
+  t.mock.timers.tick(500)
+  await nextTurn()
+  assert.equal(screens.at(-1).selected,1)
+  assert.equal(screens.at(-1).xbox,undefined)
+})
+
+function focusedPad(owner) {
+  const focus = inputFocus({owner})
+  let sequence = 0
+  const sample = held => focus.gamepad({device:1, sequence:++sequence, held})
+  focus.route({type:'focus',focused:true})
+  focus.presented(focus.beginPaint())
+  sample([])
+  return {focus,sample}
+}
+
+test('pad repeat excludes activation, edits, confirmations, controller tests and play', t => {
+  t.mock.timers.enable({apis:['setTimeout']})
+  for (const [owner,screen,button] of [
+    ['menu','home','south'], ['menu','settings','right'], ['field','path','left'],
+    ['field','slot-name','down'], ['confirm','confirm','down'], ['menu','add-confirm','down'],
+    ['pad','pad','down'], ['play','play','down']
+  ]) {
+    const {focus,sample} = focusedPad(owner)
+    const [command] = sample([button])
+    const page = {screen, model:{selected:1,total:3}}
+    focus.repeat(command,page,() => assert.fail(screen))
+    t.mock.timers.tick(500)
+  }
+})
+
+test('pad repeat cannot follow a release, conflict, interruption or change of owner', t => {
+  t.mock.timers.enable({apis:['setTimeout']})
+  for (const stop of [
+    ({sample}) => sample([]),
+    ({sample}) => { sample(['down','up']); sample(['down']) },
+    ({sample}) => sample(null),
+    ({focus}) => focus.route({type:'focus',focused:false}),
+    ({focus}) => focus.show('menu'),
+    ({focus}) => focus.replace({owner:'play'}),
+    ({focus}) => focus.interrupt(),
+    ({focus}) => focus.stopRepeat()
+  ]) {
+    const {focus,sample} = focusedPad('menu')
+    const page = homeMenu({},homeShortcuts)
+    const [command] = sample(['down'])
+    page.handle(command)
+    focus.repeat(command,page,() => assert.fail('stale repeat'))
+    t.mock.timers.tick(279)
+    stop({focus,sample})
+    assert.equal(focus.holding(command),false)
+    focus.route({type:'focus',focused:true})
+    focus.presented(focus.beginPaint())
+    t.mock.timers.tick(500)
+  }
+})
+
+test('Xbox hints follow accepted presses, ignore idle samples and reset on disconnect', async t => {
+  const {input,sample,screens,staleDisconnect} = await menuSession(t, () => homeMenu({}, homeShortcuts))
   const footer = () => layout(screens.at(-1), {columns:64, rows:20}).plain.join('\n')
   sample([])
   sample(['down'])
@@ -197,7 +318,7 @@ test('Xbox hints follow accepted presses, ignore idle samples and reset on disco
   sample(['left']) // Accepted direction, no selection change.
   await nextTurn()
   input({type:'key', key:{name:'up', eventType:'release'}})
-  receive({device:1, sequence, held:null})
+  staleDisconnect()
   await nextTurn()
   assert.equal(screens.length, 4)
   assert.match(footer(), /A Open.*B Quit/)
