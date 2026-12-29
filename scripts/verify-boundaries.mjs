@@ -8,9 +8,12 @@ import {isBuiltin} from 'node:module'
 const root = resolve(import.meta.dirname,'..')
 const audioLoader = 'src/systems/audio.mjs'
 const loader = 'src/systems/mgba/load.mjs'
+const retroLoader = 'src/systems/libretro.mjs'
+const nativeLoaders = new Set([loader,retroLoader,audioLoader])
 const stagedRunner = 'tests/fixtures/slot-launch.mjs'
 const stagedTrial = 'tests/fixtures/compatibility-trial.mjs'
-const callers = new Set([stagedRunner, stagedTrial, 'src/runtime/runner-entry.mjs','src/runtime/trial.mjs','src/app/probe.mjs'])
+const children = new Set(['src/runtime/runner-entry.mjs','src/runtime/trial.mjs','src/app/probe.mjs'])
+const callers = new Set([stagedRunner, stagedTrial, ...children])
 const runnerCallers = new Set(['src/app/controller.mjs','tools/checks/measure.mjs'])
 const forbidden = {
   ui:['app','terminal','runtime','data','systems'],
@@ -55,7 +58,7 @@ function dependencies(file, code) {
     if (isBuiltin(spec) || spec.startsWith('node:')) {
       if (owner(file) === 'contracts' && builtin(spec) !== 'crypto') fail('Impure contract')
       if (owner(file) === 'ui') fail('UI uses a process or file service')
-      if (builtin(spec) === 'ffi' && file !== loader && file !== audioLoader) fail('Native binding outside loader')
+      if (builtin(spec) === 'ffi' && !nativeLoaders.has(file)) fail('Native binding outside loader')
       return
     }
     if (['@opentui/core','@opentui/core/testing'].includes(spec)) return
@@ -64,6 +67,7 @@ function dependencies(file, code) {
     if (to.startsWith('../')) fail('Module outside source')
     if (to === audioLoader && (![stagedRunner,'src/runtime/runner-entry.mjs','src/app/probe.mjs','src/app/menu-audio.mjs'].includes(file) || kind !== 'dynamic'))
       fail('Unauthorized sound loader caller')
+    if (to === retroLoader && (!children.has(file) || kind !== 'dynamic')) fail('Unauthorized libretro loader caller')
     if (to === loader && (!callers.has(file) || kind !== 'dynamic')) fail('Unauthorized loader caller')
     if (to === 'src/runtime/runner-entry.mjs' && (!runnerCallers.has(file) ||
         (file === 'src/app/controller.mjs' && kind !== 'fork')))
@@ -103,8 +107,11 @@ function dependencies(file, code) {
       if (roles.has(name)) processTarget(arg,roles.get(name))
       if (name === 'URL' && file === 'terminal.mjs' && literal(arg)?.endsWith('.mjs'))
         processTarget(node,'exec')
-      if (file === loader && name === 'dlopen' && (!ts.isCallExpression(arg) ||
-          arg.expression.getText() !== 'checkedBridge')) fail('Unverified native load')
+      if ((file === loader || file === retroLoader) && name === 'dlopen' && (!arg || !ts.isCallExpression(arg) ||
+          arg.expression.getText() !== (file === loader ? 'checkedBridge' : 'checkedHost'))) fail('Unverified native load')
+      if (file === retroLoader && name === 'host_open' && (!arg || !ts.isCallExpression(arg) ||
+          arg.expression.getText() !== 'cString' || !arg.arguments[0] || !ts.isCallExpression(arg.arguments[0]) ||
+          arg.arguments[0].expression.getText() !== 'checkedCore')) fail('Unverified native core')
       // Only the fixed storage bindings are permitted outside the system loaders.
       if (file === 'src/data/files.mjs' && name === 'dlopen' &&
           callee.expression?.getText() === "process.getBuiltinModule('node:ffi')" &&
@@ -118,7 +125,7 @@ function dependencies(file, code) {
       if (name === 'getBuiltinModule' && (!literal(arg) || builtin(literal(arg)) === 'ffi'))
         fail('Unapproved native lookup')
     }
-    if (file !== loader && file !== audioLoader && (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) &&
+    if (!nativeLoaders.has(file) && (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) &&
         (node.text === 'dlopen' || node.text === 'node:ffi')) fail('Raw native load')
     ts.forEachChild(node,visit)
   }
@@ -172,7 +179,7 @@ export function checkProject() {
   const graph = verifyBoundaries(new Map(paths.map(file => [file,readFileSync(join(root,file),'utf8')])))
   const shell = readFileSync(join(root,'build-core.sh'),'utf8')
   if (!shell.includes('import {inspectStage} from "./src/app/probe.mjs"') ||
-      /node:ffi|dlopen|inspectGbStage|mgba\/(?:load|mgba)\.mjs|systems\/audio\.mjs/.test(shell)) throw Error('Build must use the staged probe')
+      /node:ffi|dlopen|inspectGbStage|systems\/libretro\.mjs|mgba\/(?:load|mgba)\.mjs|systems\/audio\.mjs/.test(shell)) throw Error('Build must use the staged probe')
   return graph
 }
 

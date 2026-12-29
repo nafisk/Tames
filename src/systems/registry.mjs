@@ -1,14 +1,17 @@
 import {extname} from 'node:path'
-import {boundaryIdentity, checkBoundary, checkBuildId, checkSystem, fields,
+import {boundaryIdentity, checkBoundary, checkBuildId, checksum, checkSystem, fields,
   fingerprintId, hash} from '../contracts/records.mjs'
 import {candidateBuild, gbBuild} from './mgba/compat.mjs'
 import {gb, gbc} from './gb-profile.mjs'
 import {checkLabel, gba, isSystemProfile} from './profile.mjs'
 
+// Static profile imports required by every read-only trial.
+export const profileModules = Object.freeze(['profile','gb-profile','identity','audio-compat','mgba/compat'])
+
 const bridgeBasename = /^[a-z0-9][a-z0-9-]{0,63}\.dylib$/
 const systemToken = /^[a-z][a-z0-9-]{0,31}$/
 const descriptorKeys = new Set(['system', 'label', 'order', 'status', 'profile', 'model', 'factory',
-  'bridge', 'builds', 'clockFormat', 'memorySizes'])
+  'bridge', 'libretro', 'builds', 'clockFormat', 'memorySizes'])
 const readyOperations = new Set(['import', 'play', 'resume', 'demo', 'test-rom', 'recover', 'repair',
   'migrate', 'reset', 'load', 'undo', 'save', 'adopt', 'start-fresh', 'settings'])
 const boundaryInputKeys = new Set(['system', 'rom', 'digest', 'build', 'buildId'])
@@ -53,6 +56,25 @@ function freezeMemorySizes(memory, sizes) {
   return Object.freeze(frozen)
 }
 
+function libretroRecord(record, bridge, build) {
+  fields(record,['platform','arch','hostDigest','core','coreDigest','library','version','options'])
+  const {platform,arch,hostDigest,core,coreDigest,library,version} = record
+  hash(hostDigest)
+  hash(coreDigest)
+  checkBridgeName(core)
+  checkLabel(library)
+  requireDescriptor(typeof version === 'string' && /^[ -~]{1,128}$/.test(version),'core version')
+  requireDescriptor(platform === 'darwin' && arch === 'arm64' && build.abi === 1 &&
+    bridge === 'libretro-host.dylib' && bridge !== core && hostDigest !== coreDigest,'libretro images')
+  checkPlain(record.options,'Invalid core options')
+  const options = Object.freeze({...record.options})
+  const entries = Object.entries(options)
+  requireDescriptor(entries.length <= 64 && entries.every(([key,value]) =>
+    /^[a-zA-Z0-9_-]{1,64}$/.test(key) && typeof value === 'string' && /^[a-zA-Z0-9_ .+-]{1,128}$/.test(value)) &&
+    build.options === checksum(JSON.stringify(options)),'libretro options')
+  return Object.freeze({platform,arch,hostDigest,core,coreDigest,library,version,options})
+}
+
 // A descriptor is pure metadata plus pure header and identity checks.
 // It never imports or binds a native core library.
 export function systemDescriptor(spec) {
@@ -85,6 +107,8 @@ export function systemDescriptor(spec) {
     frozenBuilds.push(build)
     buildIds.push(id)
   }
+  const paired = factory === 'libretro'
+  requireDescriptor(paired ? frozenBuilds.length === 1 : spec.libretro === undefined,'libretro registration')
   const save = profile?.save
   const clockCodec = clockFormat ?? save?.clockFormat ?? 'none'
   checkSystem(clockCodec)
@@ -101,6 +125,7 @@ export function systemDescriptor(spec) {
     model,
     factory,
     bridge: bridge ?? null,
+    ...(paired && {libretro:libretroRecord(spec.libretro,bridge,frozenBuilds[0])}),
     builds: Object.freeze(frozenBuilds),
     buildIds: frozenIds,
     defaultBuild: frozenBuilds[0],
@@ -122,12 +147,23 @@ export function createRegistry(entries) {
   const byId = new Map()
   const factories = new Map()
   const bridges = new Map()
+  const pairedBuilds = new Set()
   for (const entry of entries) {
     const desc = validDescriptors.has(entry) ? entry : systemDescriptor(entry)
     if (byId.has(desc.system)) throw TypeError('Duplicate system in registry: ' + desc.system)
     byId.set(desc.system, desc)
     if (desc.status !== 'enabled') continue
-    // A shared binding (GB and GBC) must select the same executable build.
+    // The shared host has one pin. Each core has its own image and save identity.
+    if (desc.libretro) {
+      const prior = bridges.get(desc.bridge)
+      if ((prior && prior.libretro?.hostDigest !== desc.libretro.hostDigest) ||
+          bridges.has(desc.libretro.core) || pairedBuilds.has(desc.defaultBuildId))
+        throw TypeError('Conflicting build registration for ' + desc.system)
+      bridges.set(desc.bridge,desc)
+      bridges.set(desc.libretro.core,desc)
+      pairedBuilds.add(desc.defaultBuildId)
+      continue
+    }
     const prior = factories.get(desc.factory) ?? bridges.get(desc.bridge)
     if (prior && (prior.factory !== desc.factory || prior.bridge !== desc.bridge ||
         prior.defaultBuildId !== desc.defaultBuildId))
@@ -291,6 +327,9 @@ export {registry as v2Registry}
 
 // Only a descriptor from this installation can authorize a native load.
 export function bridgeRecord(descriptor) {
+  if (descriptor?.libretro && registry.has(descriptor.system) && registry.resolve(descriptor.system) === descriptor &&
+      registry.authorize(descriptor.system,'probe').allowed && descriptor.libretro.platform === process.platform &&
+      descriptor.libretro.arch === process.arch) return descriptor
   const mac = process.platform === 'darwin' && process.arch === 'arm64'
   const linux = process.platform === 'linux' && process.arch === 'x64'
   if (!(mac || linux) || descriptor !== gbaDescriptor || !registry.authorize(descriptor.system,'probe').allowed ||

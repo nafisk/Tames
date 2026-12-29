@@ -56,6 +56,18 @@ function readSource(path) {
   return readFileSync(path)
 }
 
+// Only the explicit private host build needs a local copy of the approved API header.
+export const hostFlags = Object.freeze(['-std=c11', '-target', 'arm64-apple-macosx13.0',
+  '-dynamiclib', '-O2', '-Wall', '-Wextra', '-Werror', '-Wl,-install_name,@rpath/libretro-host.dylib'])
+
+export function hostInputs(header, stage) {
+  const files = {'host.c':readSource(stage ? join(stage,'host.c') : join(root,'native/libretro/host.c')),
+    'libretro.h':readSource(stage ? join(stage,'libretro.h') : header)}
+  if (inputDigest({...files,'host.options':JSON.stringify(hostFlags)}) !==
+      '8541bde3f61d49cb18b9d5ec7e5ea35572db5f4ce612fff3e5f9d70dba957db4') throw Error('Unexpected libretro host source, header or flags.')
+  return files
+}
+
 export const gamepadFlags = Object.freeze(['-target', 'arm64-apple-macosx13.0', '-module-name', 'TamesGamepad',
   '-O', '-warnings-as-errors', '-framework', 'GameController'])
 

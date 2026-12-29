@@ -443,6 +443,10 @@ function readBridge(path, sealed) {
 }
 
 function checkImage(descriptor, {bytes,digest}, frameworks, pin) {
+  if (descriptor.libretro) {
+    compatible(pin === digest)
+    return checkMachO(bytes,[])
+  }
   if (pin && digest !== pin) throw Error('Unexpected GB bridge fingerprint.')
   compatible(bytes.includes(JSON.stringify(descriptor.defaultBuild)+'\0'))
   if (process.platform === 'darwin') checkMachO(bytes,frameworks)
@@ -454,53 +458,91 @@ function copyDirectory(token) {
   return join(scratch,'tames-core-'+token)
 }
 
-function stageImage(descriptor, source, frameworks, pin) {
+function imageRecords({bridge,libretro}, pin) {
+  return libretro ? [[bridge,libretro.hostDigest],[libretro.core,libretro.coreDigest]] : [[bridge,pin]]
+}
+
+function stageImages(descriptor, source, frameworks, pin) {
   privateDirectory(native)
   if (dirname(source) !== native) privateDirectory(dirname(source))
-  const image = readBridge(source,false)
-  checkImage(descriptor,image,frameworks,pin)
+  const images = imageRecords(descriptor,pin).map(([name,digest]) => {
+    const image = readBridge(join(dirname(source),name),false)
+    checkImage(descriptor,image,frameworks,digest)
+    return {name,...image}
+  })
   const token = randomBytes(16).toString('hex')
-  const dir = copyDirectory(token), path = join(dir,descriptor.bridge)
+  const dir = copyDirectory(token), paths = images.map(image => join(dir,image.name))
   fs.mkdirSync(dir,{mode:0o700})
   const owner = fs.lstatSync(dir,{bigint:true})
   function close() {
     try {
       const current = fs.lstatSync(dir,{bigint:true})
       if (current.dev !== owner.dev || current.ino !== owner.ino) return
-      fs.rmSync(path,{force:true})
+      for (const path of paths) fs.rmSync(path,{force:true})
       fs.rmdirSync(dir)
     } catch { /* Never follow a replacement or throw from a child exit listener. */ }
   }
   try {
-    fs.writeFileSync(path,image.bytes,{flag:'wx',mode:0o400})
-    const {id,digest} = readBridge(path,true)
-    compatible(digest === image.digest)
-    const stamp = [token,descriptor.defaultBuildId,id,digest].join(':')
-    return {path,stamp,close}
+    const stamp = [token,descriptor.defaultBuildId]
+    for (const [i,path] of paths.entries()) {
+      fs.writeFileSync(path,images[i].bytes,{flag:'wx',mode:0o400})
+      const {id,digest} = readBridge(path,true)
+      compatible(digest === images[i].digest)
+      stamp.push(id,digest)
+    }
+    return {path:paths[0],paths:Object.freeze(paths),stamp:stamp.join(':'),close}
   } catch (error) { close(); throw error }
 }
 
-function checkedImage(descriptor, stamp, frameworks, pin) {
+function checkedImages(descriptor, stamp, frameworks, pin) {
   compatible(typeof stamp === 'string')
   const token = stamp.split(':',1)[0]
-  const path = join(copyDirectory(token),descriptor.bridge)
-  if (!process.permission) privateDirectory(dirname(path))
-  const image = readBridge(path,true)
-  compatible(stamp === [token,descriptor.defaultBuildId,image.id,image.digest].join(':'))
-  checkImage(descriptor,image,frameworks,pin)
-  return path
+  const dir = copyDirectory(token)
+  if (!process.permission) privateDirectory(dir)
+  const expected = [token,descriptor.defaultBuildId]
+  const paths = imageRecords(descriptor,pin).map(([name,digest]) => {
+    const path = join(dir,name)
+    const image = readBridge(path,true)
+    checkImage(descriptor,image,frameworks,digest)
+    expected.push(image.id,image.digest)
+    return path
+  })
+  compatible(stamp === expected.join(':'))
+  return paths
+}
+
+// Validate the whole pair before either open. No caller supplies a pathname.
+export function checkedHost(descriptor, stamp) {
+  compatible(bridgeRecord(descriptor).libretro)
+  return checkedImages(descriptor,stamp)[0]
+}
+
+export function checkedCore(descriptor, stamp) {
+  compatible(bridgeRecord(descriptor).libretro)
+  return checkedImages(descriptor,stamp)[1]
 }
 
 // A binding owns its policy. Only the installed binding is used by player processes.
 export function bridgeFiles(resolve, {folder = '', frameworks = candidateFrameworks, pin} = {}) {
+  function sourcePath(record, stage) {
+    // The ABI 3 fixture resolver cannot confer authority over a pair.
+    if (record.libretro) {
+      bridgeRecord(record)
+      compatible(stage === undefined && !folder)
+    }
+    return imagePath(record,stage,folder)
+  }
   function bridgePath(descriptor, stage) {
-    return imagePath(resolve(descriptor),stage,folder)
+    return sourcePath(resolve(descriptor),stage)
   }
   function stageBridge(descriptor, stage) {
-    return stageImage(descriptor,bridgePath(descriptor,stage),frameworks,pin)
+    const record = resolve(descriptor)
+    return stageImages(record,sourcePath(record,stage),frameworks,pin)
   }
   function checkedBridge(descriptor, stamp) {
-    return checkedImage(resolve(descriptor),stamp,frameworks,pin)
+    const record = resolve(descriptor)
+    compatible(!record.libretro)
+    return checkedImages(record,stamp,frameworks,pin)[0]
   }
   function spawnWithBridge(descriptor, launch) {
     const stage = stageBridge(descriptor)
@@ -514,6 +556,7 @@ export function bridgeFiles(resolve, {folder = '', frameworks = candidateFramewo
   // Direct opens share one verified image until the final handle closes.
   const localCopies = new Map()
   function bindLocal(descriptor, buildStage, open) {
+    compatible(!resolve(descriptor).libretro)
     const key = buildStage === undefined ? descriptor.factory : bridgePath(descriptor,buildStage)
     let stage = localCopies.get(key)
     if (!stage) {
@@ -542,6 +585,11 @@ export function bridgeFiles(resolve, {folder = '', frameworks = candidateFramewo
 
 export const {bridgePath,stageBridge,checkedBridge,spawnWithBridge,bindLocal} = bridgeFiles(bridgeRecord)
 
+export function bridgeEnvironment(stage) {
+  if (stage?.paths?.length === 2) return {cwd:dirname(stage.path),env:{TAMES_CORE_STAMP:stage.stamp}}
+  return {env:{...process.env,TAMES_CORE_STAMP:stage?.stamp}}
+}
+
 export function checkedProbe(system, output) {
   const build = JSON.parse(output)
   if (JSON.stringify(build) !== output) throw Error('Invalid probe reply.')
@@ -559,7 +607,7 @@ export function probeImport(system) {
   try {
     const result = spawnSync(process.execPath,
       ['--experimental-ffi',join(import.meta.dirname,'../app/probe.mjs'),system], {
-        argv0:'tames-core-probe', env:{...process.env,TAMES_CORE_STAMP:stage.stamp},
+        argv0:'tames-core-probe', ...bridgeEnvironment(stage),
         stdio:['ignore','pipe','ignore'], encoding:'utf8', maxBuffer:2048, timeout:3000, killSignal:'SIGKILL'
       })
     if (result.error || result.status !== 0) throw Error('Import probe failed.')

@@ -8,6 +8,7 @@ import {storageFixture} from '../fixtures/storage.mjs'
 
 const root = resolve(import.meta.dirname,'../..')
 const loader = 'src/systems/mgba/load.mjs'
+const retroLoader = 'src/systems/libretro.mjs'
 
 test('the product has exactly three core entry points and an independent sound loader', () => {
   const graph = checkProject()
@@ -15,6 +16,11 @@ test('the product has exactly three core entry points and an independent sound l
   assert.deepEqual(callers.map(([file]) => file).sort(),
     ['src/app/probe.mjs','src/runtime/runner-entry.mjs','src/runtime/trial.mjs',
       'tests/fixtures/compatibility-trial.mjs','tests/fixtures/slot-launch.mjs'])
+  assert.deepEqual([...graph].filter(([,edges]) => edges.some(e => e.to === retroLoader))
+    .map(([file]) => file).sort(), ['src/app/probe.mjs','src/runtime/runner-entry.mjs','src/runtime/trial.mjs'])
+  assert.throws(() => check({'src/app/probe.mjs':"import '../systems/libretro.mjs'",[retroLoader]:''}),/loader/)
+  assert.throws(() => check({[retroLoader]:"dlopen(path,symbols)"}),/Unverified native/)
+  assert.throws(() => check({[retroLoader]:"host.host_open(cString(path))"}),/Unverified native/)
   const trial = 'src/runtime/trial.mjs'
   assert.deepEqual([...graph].filter(([,edges]) => edges.some(edge =>
     edge.kind === 'fork' && edge.to === trial)).map(([file]) => file),['src/app/controller.mjs'])
@@ -111,6 +117,7 @@ test('a fourth loader, a raw binding and new starter callers fail closed', () =>
     const prefix = file.startsWith('scripts/') ? '../src/' : file.startsWith('tools/') ? '../../src/' : '../'
     for (const line of [
       "await import('"+prefix+"systems/mgba/load.mjs')",
+      "await import('"+prefix+"systems/libretro.mjs')",
       "import {dlopen as bind} from 'node:ffi'",
       "process.getBuiltinModule('node:ffi').dlopen('./bridge.dylib',{})",
       "api['dlopen'](path,symbols)", "dlopen(path,{})"

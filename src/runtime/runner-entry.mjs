@@ -4,9 +4,12 @@ import {registry} from '../systems/registry.mjs'
 if (import.meta.main) {
   if (!process.send || !process.env.TAMES_CORE_STAMP) throw Error('Private game channel required.')
   const {runChild} = await import('./child.mjs')
-  const {loadCandidateAdapter} = await import('../systems/mgba/load.mjs')
   const {loadCandidateAudio} = await import('../systems/audio.mjs')
-  runChild(registry, system => checkedAdapter(registry,system,loadCandidateAdapter), loadCandidateAudio, undefined,
+  runChild(registry, async system => {
+    const {loadCandidateAdapter} = registry.resolve(system).libretro
+      ? await import('../systems/libretro.mjs') : await import('../systems/mgba/load.mjs')
+    return checkedAdapter(registry,system,loadCandidateAdapter)
+  }, loadCandidateAudio, undefined,
     workerData => new Worker(new URL('../data/player-worker.mjs',import.meta.url),{workerData}))
 }
 
