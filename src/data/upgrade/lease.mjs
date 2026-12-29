@@ -1,6 +1,7 @@
-import {lstatSync} from 'node:fs'
+import {lstatSync, realpathSync} from 'node:fs'
 import {join} from 'node:path'
 import {lockGame, lockGuard, lockUpgrade, publicationPending} from '../lock.mjs'
+import {checkPrivateDirectory} from '../files.mjs'
 import {preparedRoot} from '../root.mjs'
 import {sessionParts} from '../session.mjs'
 import {requireOlderPlayersStopped} from './legacy.mjs'
@@ -60,6 +61,13 @@ function own(owner, exclusive, identity, verify) {
     close()
     throw error
   }
+}
+
+export function copyLease(root) {
+  if (!lstatSync(root).isDirectory()) throw Error('Expected an existing storage directory.')
+  const dir = realpathSync(root)
+  checkPrivateDirectory(dir)
+  return own(lockUpgrade(dir,true,true),true)
 }
 
 export function preparationLease(root) {

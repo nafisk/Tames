@@ -154,7 +154,9 @@ export function lockSettings(root = home) {
 // The old launchers never open upgrade.lock. The v2 owner holds it from
 // admission through the last directory sync, independently in each process.
 export function lockUpgrade(root, exclusive, reopening = false) {
-  const dir = privateDirectory(root)
+  // Reopening must never replace a vanished root, even before the lock open.
+  if (reopening) checkDirectory(root,false)
+  const dir = reopening ? realpathSync(root) : privateDirectory(root)
   const established = ['format.json','upgrade.json','.upgrade-next'].some(name =>
     lstatSync(join(dir,name), {throwIfNoEntry:false}))
   return acquire(dir, 'upgrade.lock', established || reopening, {shared:!exclusive, silent:true, upgrade:true})

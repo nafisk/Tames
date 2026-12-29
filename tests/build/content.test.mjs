@@ -271,6 +271,13 @@ test('GB bridge and archive must match their independent reviewed bytes', () => 
   }
 })
 
+test('the writable home helper enters the source layout after step 229', () => {
+  const file = 'src/data/upgrade/copy-home.mjs'
+  assert.ok(!layoutAt(229).added.includes(file))
+  assert.ok(layoutAt(recordedStep).added.includes(file))
+  inspectFile('source',file,source(file))
+})
+
 test('only the pinned gamepad source and helper belong at their exact paths', () => {
   const swift = 'native/gamepad/main.swift', helper = '.native/gamepad'
   const bytes = source(swift), image = source(helper)

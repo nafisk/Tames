@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import {fork, spawnSync} from 'node:child_process'
+import {execFileSync, fork, spawnSync} from 'node:child_process'
 import {once} from 'node:events'
 import fs from 'node:fs'
 import {dirname, join} from 'node:path'
@@ -10,13 +10,22 @@ import {createV1Homes, reopenV1} from '../../fixtures/v1-homes.mjs'
 import {storageFixture, snapshot} from '../../fixtures/storage.mjs'
 import {game, savedMoment} from '../../fixtures/records.mjs'
 import {mgba, nativeBuild} from '../../fixtures/mgba.mjs'
-import {generationSnapshot} from '../../../src/systems/mgba/compat.mjs'
+import {boundaryIdentity} from '../../../src/contracts/records.mjs'
+import {testRom} from '../../../src/diagnostics/test-rom.mjs'
+import {gba} from '../../../src/systems/profile.mjs'
+import {openCandidateAdapter} from '../../../src/systems/mgba/load.mjs'
+import {candidateBuild, generationSnapshot} from '../../../src/systems/mgba/compat.mjs'
 import {captureMoment} from '../../../src/runtime/snapshot.mjs'
-import {gameKey, peekCatalogV2} from '../../../src/data/library/catalog.mjs'
-import {lockGame} from '../../../src/data/lock.mjs'
+import {hashPrivateFile} from '../../../src/data/files.mjs'
+import {libraryEntryV2} from '../../../src/data/library/catalog-records.mjs'
+import {gameKey, guardedCatalogV2, peekCatalogV2} from '../../../src/data/library/catalog.mjs'
+import {lockGame, lockUpgrade} from '../../../src/data/lock.mjs'
+import {recordOpenV2} from '../../../src/data/storage/activity.mjs'
 import {initializeIndex, ownedIndexesV2} from '../../../src/data/storage/index.mjs'
 import {positionReader} from '../../../src/data/storage/read.mjs'
 import {saveWriter, saveWriterV2} from '../../../src/data/storage/writer.mjs'
+import {copyHome} from '../../../src/data/upgrade/copy-home.mjs'
+import {inventoryTree} from '../../../src/data/upgrade/inventory.mjs'
 import {openWriter} from '../../../src/data/upgrade/replay.mjs'
 
 const root = join(import.meta.dirname,'../../..')
@@ -267,4 +276,176 @@ test('a paused importer survives an in-place update without an upgrade touching 
   const [row] = peekCatalog(f.dir).entries
   assert.deepEqual(fs.readFileSync(row.path),fs.readFileSync(file))
   assert.equal(fs.existsSync(join(f.dir,'format.json')),false)
+})
+
+// Keep the archived writer, reader and their private lock registry together.
+function releasedModules(f) {
+  const cwd = join(f.root,'release')
+  fs.mkdirSync(cwd,{mode:0o700})
+  const input = execFileSync('git',['archive','3f4094f2e31160a23d034f3746cfc1efcc037aff',
+    'src/data','src/contracts','src/systems'],{cwd:root,maxBuffer:32<<20,
+    env:{...f.env,GIT_CONFIG_GLOBAL:'/dev/null',GIT_CONFIG_NOSYSTEM:'1',
+      GIT_NO_LAZY_FETCH:'1',GIT_NO_REPLACE_OBJECTS:'1',GIT_ALLOW_PROTOCOL:'file'}})
+  execFileSync('tar',['-xf','-'],{cwd,input,env:f.env})
+  return name => import(pathToFileURL(join(cwd,'src/data',name+'.mjs')))
+}
+
+test('a writable home opens a managed game and saves independently with the v0.1.0 writer',
+  {skip:process.platform !== 'darwin' && 'The archived writer requires Mac storage'}, async t => {
+    const f = storageFixture(t)
+    fs.chmodSync(f.dir,0o700)
+    const bytes = testRom()
+    const id = gba.identify(bytes)
+    const key = gameKey(id)
+    const identity = boundaryIdentity(id,candidateBuild)
+    const writer = await openWriter(f.dir)
+    const source = writer.dir
+    const external = join(f.root,'missing.gba')
+    const path = join(source,'roms',key+'.gba')
+    const player = openCandidateAdapter(identity,bytes)
+    let saved
+    try {
+      const {guards,sessions} = writer.claim({games:[game,id],locks:['catalog']})
+      fs.writeFileSync(path,bytes,{mode:0o600})
+      guardedCatalogV2(guards.catalog,catalog => {
+        catalog.entries.push(libraryEntryV2(id,path,2,{ordinal:1,managedCopy:hashPrivateFile(path,gba.maxBytes)}),
+          libraryEntryV2({system:'gba',digest:'b'.repeat(64)},external,2,{ordinal:2}))
+        catalog.nextOrder = 2
+      })
+      const lock = sessions.get(key)
+      const positions = positionReader(candidateBuild)
+      for (let i=0;i<5;i++) player.step([])
+      recordOpenV2(lock,{key,order:1,visibility:2},{path,playedAt:10,initial:captureMoment(player,timing(5))},positions)
+      player.step([])
+      saved = captureMoment(player,timing(6))
+      await save(saveWriterV2(lock,{positions}),'detach',saved)
+    } finally {
+      player.close()
+      writer.close({abandon:true})
+    }
+    const upgraded = await openWriter(source,{version:3})
+    upgraded.close()
+    const before = inventoryTree(source)
+    assert.ok(before.some(item => item.name.startsWith('rollback/pre-m2-')))
+    const space = t.mock.method(fs,'statfsSync',() => assert.fail('Copy must not reserve source space'))
+    const dest = copyHome(source,join(f.root,'writable home'))
+    space.mock.restore()
+    const copy = inventoryTree(dest)
+    const original = new Set(before.filter(item => !item.dir).map(item => item.dev+':'+item.ino))
+    for (const item of copy) if (!item.dir) assert.ok(!original.has(item.dev+':'+item.ino))
+    assert.equal(fs.existsSync(join(dest,'rollback')),false)
+    assert.equal(fs.statSync(join(dest,'games',gameKey(game),'session.lock')).size,0)
+    const load = releasedModules(f)
+    const {openWriter:openOld} = await load('upgrade/replay')
+    const {peekCatalogV2:readCatalog} = await load('library/catalog')
+    const {verifyManagedOwnership} = await load('library/managed')
+    const {ownedIndexesV2:readIndexes} = await load('storage/index')
+    const {positionReader:reader} = await load('storage/read')
+    const {saveWriterV2:saveOld} = await load('storage/writer')
+    const old = await openOld(dest)
+    try {
+      const [row,link] = readCatalog(dest).entries
+      assert.equal(row.path,join(dest,'roms',key+'.gba'))
+      assert.equal(link.path,external)
+      assert.equal(verifyManagedOwnership(dest,row).verified,true)
+      const lock = old.claim({games:[id],existing:true}).sessions.get(key)
+      const positions = reader(candidateBuild)
+      const {current,previous} = readIndexes(lock)
+      for (const index of [current,previous]) assert.equal(index.activity.path,row.path)
+      const start = positions.read(lock.dir,current)
+      assert.deepEqual(start.payloads,saved.payloads)
+      const session = openCandidateAdapter(identity,fs.readFileSync(row.path))
+      try {
+        session.restore(generationSnapshot(start,start.ref))
+        session.step([])
+        const next = captureMoment(session,timing(7))
+        await save(saveOld(lock,{positions}),'detach',next)
+        assert.deepEqual(positions.read(lock.dir,readIndexes(lock).current).payloads,next.payloads)
+      } finally { session.close() }
+    } finally { old.close({abandon:true}) }
+    assert.deepEqual(inventoryTree(source),before)
+  })
+
+test('a writable home refuses busy, missing or pending sources and protected destinations', async t => {
+  const f = storageFixture(t)
+  fs.chmodSync(f.dir,0o700)
+  const source = fs.realpathSync(f.dir)
+  const dest = join(f.root,'copy')
+  const missing = join(f.root,'missing')
+  assert.throws(() => copyHome(missing,dest),{code:'ENOENT'})
+  assert.throws(() => lockUpgrade(missing,true,true),{code:'ENOENT'})
+  assert.equal(fs.existsSync(missing),false)
+  assert.throws(() => copyHome(source,dest),{code:'ERECOVERY'})
+  assert.deepEqual(fs.readdirSync(source),[])
+  const writer = await openWriter(source)
+  const session = writer.claim({games:[game]}).sessions.get(gameKey(game))
+  try { assert.throws(() => copyHome(source,dest),{code:'EBUSY'}) }
+  finally { writer.close() }
+  const lock = lockGame(game,source,undefined,true)
+  try { assert.throws(() => copyHome(source,dest),{code:'EBUSY'}) }
+  finally { lock.close() }
+  const alias = join(f.root,'alias')
+  fs.symlinkSync(source,alias)
+  assert.throws(() => copyHome(alias,dest),/existing storage/)
+  assert.throws(() => copyHome(source,join(alias,'games','copy')),/outside protected/)
+  assert.throws(() => copyHome(source,dest,{protectedRoots:[f.root]}),/outside protected/)
+  for (const path of [join(source,'upgrade.json'),join(source,'catalog.pending.json'),
+    join(session.dir,'import.json'),join(session.dir,'transition.json')]) {
+    fs.writeFileSync(path,'pending',{mode:0o600})
+    const before = inventoryTree(source)
+    assert.throws(() => copyHome(source,dest),/pending/)
+    assert.deepEqual(inventoryTree(source),before)
+    fs.unlinkSync(path)
+  }
+  for (const path of [join(session.dir,'session.lock'),join(source,'migration.lock'),join(source,'upgrade.lock')]) {
+    fs.renameSync(path,path+'.held')
+    const before = inventoryTree(source)
+    assert.throws(() => copyHome(source,dest))
+    assert.deepEqual(inventoryTree(source),before)
+    fs.renameSync(path+'.held',path)
+  }
+  assert.equal(fs.existsSync(dest),false)
+  const before = inventoryTree(source)
+  const make = fs.mkdtempSync
+  t.mock.method(fs,'mkdtempSync',prefix => {
+    const stage = make(prefix)
+    fs.mkdirSync(dest,{mode:0o700})
+    return stage
+  })
+  assert.throws(() => copyHome(source,dest),/exclusively/)
+  assert.throws(() => copyHome(source,dest),/new destination/)
+  assert.deepEqual(fs.readdirSync(dest),[])
+  assert.equal(fs.readdirSync(f.root).some(name => name.startsWith('.tames-copy-')),false)
+  assert.deepEqual(inventoryTree(source),before)
+})
+
+test('a writable home rejects late stage damage and leaves a substituted folder alone', async t => {
+  const f = storageFixture(t)
+  fs.chmodSync(f.dir,0o700)
+  const writer = await openWriter(f.dir)
+  writer.close()
+  const before = inventoryTree(writer.dir)
+  const dest = join(f.root,'copy')
+  const make = fs.mkdtempSync, sync = fs.fsyncSync
+  let stage, substitute, injected
+  t.mock.method(fs,'mkdtempSync',prefix => stage = make(prefix))
+  t.mock.method(fs,'fsyncSync',fd => {
+    sync(fd)
+    if (injected || !stage || !fs.fstatSync(fd).isDirectory() || !fs.existsSync(join(stage,'format.json'))) return
+    injected = true
+    if (substitute) {
+      fs.renameSync(stage,join(f.root,'moved'))
+      fs.mkdirSync(stage,{mode:0o700})
+    }
+    fs.writeFileSync(join(stage,'library.backup.json'),'changed',{mode:0o600})
+  })
+  for (substitute of [false,true]) {
+    injected = false
+    assert.throws(() => copyHome(writer.dir,dest))
+    assert.ok(injected)
+    assert.equal(fs.existsSync(dest),false)
+    assert.equal(fs.existsSync(stage),substitute)
+    assert.deepEqual(inventoryTree(writer.dir),before)
+  }
+  assert.equal(fs.readFileSync(join(stage,'library.backup.json'),'utf8'),'changed')
 })

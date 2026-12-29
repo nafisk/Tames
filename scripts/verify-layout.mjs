@@ -5,8 +5,8 @@ import {lstatSync} from 'node:fs'
 import {basename, join} from 'node:path'
 import {writerHistory} from './history.mjs'
 
-export const recordedStep = 229
-const steps = [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, 32, 37, 38, 39, 40, 41, 42, 43, 46, 47, 49, 50, 51, 55, 56, 57, 59, 61, 63, 65, 71, 75, 76, 80, 83, 86, 87, 89, 90, 91, 92, 93, 94, 97, 100, 101, 102, 103, 104, 105, 106, 116, 117, 118, 119, 120, 121, 122, 123, 125, 126, 140, 141, 142, 143, 144, 145, 229]
+export const recordedStep = 230
+const steps = [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, 32, 37, 38, 39, 40, 41, 42, 43, 46, 47, 49, 50, 51, 55, 56, 57, 59, 61, 63, 65, 71, 75, 76, 80, 83, 86, 87, 89, 90, 91, 92, 93, 94, 97, 100, 101, 102, 103, 104, 105, 106, 116, 117, 118, 119, 120, 121, 122, 123, 125, 126, 140, 141, 142, 143, 144, 145, 229, 230]
 
 // Step, destination directory, original paths. Zero keeps the entire path.
 const originals = [
@@ -209,7 +209,8 @@ const additions = [
   [0, '', 'scripts/distribution/source.mjs docs/DISTRIBUTION.md', 143],
   [0, '', 'scripts/distribution/formula.mjs', 144],
   [0, '', 'scripts/distribution/prepare.mjs', 145],
-  [0, '', 'native/gamepad/main.swift', 229]
+  [0, '', 'native/gamepad/main.swift', 229],
+  [0, '', 'src/data/upgrade/copy-home.mjs', 230]
 ]
 
 export function sourcePath(file) {
