@@ -56,7 +56,8 @@ export function viewport(cols, rows, resolution, layout='Fit', hideHud=false, so
   return {
     width, height, left: Math.floor((cols - width) / 2), top: Math.floor((available - height) / 2),
     pixelWidth, pixelHeight, contentWidth: pixelWidth - dx, contentHeight: pixelHeight - dy, padding,
-    layout: ideal.layout, reason: reason ?? ideal.reason, zoom: ideal.zoom,
+    layout: ideal.layout, reason: layout === 'Integer' && !integer ? 'Fit · ' + (reason ?? ideal.reason) : undefined,
+    zoom: ideal.zoom,
     gridAdjusted: measured && (pixelWidth !== Math.round(ideal.width) || pixelHeight !== Math.round(ideal.height))
   }
 }

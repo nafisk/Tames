@@ -1,4 +1,5 @@
 import {timing} from './profile.mjs'
+import {audioOptions} from './audio-compat.mjs'
 import fs from 'node:fs'
 import {randomBytes} from 'node:crypto'
 import {dirname, join} from 'node:path'
@@ -17,8 +18,15 @@ function withinTolerance(actual, expected) {
     Math.abs(actual - expected) <= expected * avTolerance
 }
 
-export function verifyAv(profile, details, {allowAspectChange = false} = {}) {
+export function verifyAv(profile, details, {allowAspectChange = false, modes} = {}) {
   const reported = timing(details)
+  if (modes) {
+    if (!modes.some(mode => reported.width === mode.width && reported.height === mode.height &&
+        reported.sampleRate === mode.sampleRate && reported.channels === mode.channels &&
+        withinTolerance(reported.fps, mode.fps) && withinTolerance(reported.aspect, mode.aspect)))
+      throw Object.assign(RangeError('Undeclared audiovisual mode.'), {code: 'EAV'})
+    return reported
+  }
   if (reported.width !== profile.width || reported.height !== profile.height)
     throw Object.assign(RangeError('Reported video dimensions do not match profile.'), {code: 'EAV', field: 'geometry'})
   if (reported.sampleRate !== profile.sampleRate || reported.channels !== profile.channels)
@@ -30,22 +38,53 @@ export function verifyAv(profile, details, {allowAspectChange = false} = {}) {
   return reported
 }
 
-function checkFrame(profile, frame, haveFrame) {
-  if (!frame || frame.width !== profile.width || frame.height !== profile.height)
-    throw Object.assign(RangeError('Step frame dimensions do not match profile.'), {code: 'EFRAME'})
-  if (!Number.isFinite(frame.aspect) || frame.aspect <= 0 || frame.aspect > 64)
-    throw Object.assign(RangeError('Step frame aspect ratio is invalid.'), {code: 'EFRAME'})
-  if (typeof frame.duplicate !== 'boolean')
-    throw Object.assign(TypeError('Step frame duplicate flag is invalid.'), {code: 'EFRAME'})
-  if (frame.duplicate && (!haveFrame || !frame.pixels))
-    throw Object.assign(Error('Duplicate frame without a prior picture.'), {code: 'EFIRSTREPEAT'})
-  if (frame.pixels !== null && (!(frame.pixels instanceof Uint32Array) || frame.pixels.buffer instanceof SharedArrayBuffer ||
-      frame.pixels.length !== profile.width * profile.height)) {
-    throw Object.assign(RangeError('Step frame pixel buffer length is invalid.'), {code: 'EFRAME'})
+export function sameMode(a, b) {
+  return a.width === b.width && a.height === b.height && a.aspect === b.aspect &&
+    a.fps === b.fps && a.sampleRate === b.sampleRate && a.channels === b.channels
+}
+
+// Pitch is in bytes, stride in pixels. Padding after the final row is optional.
+export function packPixels({width, height, aspect, pixels, pitch, stride = pitch === undefined ? width : pitch / 4,
+  format = 'xrgb8888-le'}) {
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0 ||
+      width > 4096 || height > 4096 || width * height > 4194304 ||
+      !Number.isFinite(aspect) || aspect <= 0 || aspect > 64)
+    throw Object.assign(RangeError('Invalid frame geometry.'), {code: 'EFRAME'})
+  if (format !== 'xrgb8888-le' || !Number.isSafeInteger(stride) || stride < width || stride > 262144 ||
+      (pitch !== undefined && pitch !== stride * 4) ||
+      (pixels !== null && (!(pixels instanceof Uint32Array) || pixels.buffer instanceof SharedArrayBuffer ||
+        pixels.length < (height - 1) * stride + width)))
+    throw Object.assign(RangeError('Invalid frame format, stride or buffer size.'), {code: 'EFRAME'})
+  if (pixels === null) return null
+  const owned = new Uint32Array(width * height)
+  for (let row = 0; row < height; row++) {
+    const start = row * stride
+    for (let x = 0; x < width; ++x)
+      owned[row * width + x] = pixels[start + x] | 0xff000000
   }
-  if (!(frame.samples instanceof Int16Array) || frame.samples.buffer instanceof SharedArrayBuffer ||
-      frame.samples.length % profile.channels !== 0)
+  return owned
+}
+
+function checkFrame(profile, modes, info, frame, previous) {
+  if (typeof frame?.duplicate !== 'boolean')
+    throw Object.assign(TypeError('Step frame duplicate flag is invalid.'), {code: 'EFRAME'})
+  // Fixed drivers predate per-step timing. A partial update cannot identify a batch.
+  const legacy = !modes && !('fps' in frame || 'sampleRate' in frame || 'channels' in frame)
+  const {fps, sampleRate, channels} = info
+  const {width, height, aspect} = frame
+  const mode = verifyAv(profile, legacy ? {width, height, aspect, fps, sampleRate, channels} : frame,
+    {modes, allowAspectChange: legacy})
+  if (frame.duplicate && (!previous || !frame.pixels ||
+      (!(legacy && previous.legacy) && !sameMode(previous, mode))))
+    throw Object.assign(Error('Duplicate frame without a prior picture in this mode.'), {code: 'EFIRSTREPEAT'})
+  const {samples} = frame
+  if (!(samples instanceof Int16Array) || samples.buffer instanceof SharedArrayBuffer ||
+      samples.length % mode.channels !== 0 || samples.length > audioOptions.capacity * mode.channels)
     throw Object.assign(RangeError('Step stereo sample buffer is invalid.'), {code: 'EAUDIO'})
+  const pixels = packPixels(frame)
+  const {pitch, stride, ...packed} = frame
+  return {frame: {...packed, ...mode, pixels, samples: new Int16Array(samples)},
+    previous: pixels ? {...mode, legacy} : undefined}
 }
 
 export function capability(info, action) {
@@ -69,7 +108,7 @@ export function requireCapability(info, action) {
   if (!result.enabled) throw Object.assign(Error(result.reason), {code: 'EUNSUPPORTED', action})
 }
 
-function describe(profile, core, allowAspectChange = false) {
+function describe(profile, core, modes, allowAspectChange = false) {
   const {save} = profile
   const details = core.describe()
   const {build, memory, clock, maxStateBytes} = details
@@ -85,7 +124,7 @@ function describe(profile, core, allowAspectChange = false) {
   const snapshots = maxStateBytes > 0 && typeof core.capture === 'function' &&
     typeof core.restore === 'function'
   const info = Object.freeze({system: profile.id, buttons:profile.buttons, build: Object.freeze({...build}),
-    ...verifyAv(profile, details, {allowAspectChange}),
+    ...verifyAv(profile, details, {allowAspectChange, modes}),
     memory, clock, snapshots, maxStateBytes: snapshots ? maxStateBytes : 0,
     portableMemory: details.portableMemory === true && memory !== 'none' &&
       (save ? !clock && save.portable(memory) : memory !== 'undetected'),
@@ -105,6 +144,10 @@ function describe(profile, core, allowAspectChange = false) {
 // A driver owns native formats, button bits and teardown of partial opens.
 // After open succeeds the host owns exactly one close, even on validation failure.
 export function adapterFor(profile, driver) {
+  const declared = driver.modes === undefined ? profile.modes : driver.modes
+  if (declared !== undefined && (!Array.isArray(declared) || !declared.length))
+    throw TypeError('Expected declared audiovisual modes.')
+  const modes = declared && Array.from(declared, timing)
   return Object.freeze({profile, probe: profile.probe, open(rom, options) {
     const core = driver.open(rom, options)
     let closed = false
@@ -119,12 +162,17 @@ export function adapterFor(profile, driver) {
     try {
       for (const method of ['describe', 'step', 'resetAudio', 'reset', 'close'])
         if (typeof core[method] !== 'function') throw TypeError('Missing adapter method ' + method)
-      let info = describe(profile, core), haveFrame = false
+      let info = describe(profile, core, modes), previous
+      function picture(frame) {
+        const result = checkFrame(profile, modes, info, frame, previous)
+        previous = result.previous
+        return result.frame
+      }
       function current(action) {
         live()
         // Cartridge detection can finish after the first step.
         if (action === 'import-memory' || action === 'export-memory' || (profile.save && action === 'read-memory'))
-          info = describe(profile, core, true)
+          info = describe(profile, core, modes, true)
         return info
       }
       function perform(action, fn) {
@@ -144,7 +192,7 @@ export function adapterFor(profile, driver) {
         close,
         describe() {
           live()
-          info = describe(profile, core, true)
+          info = describe(profile, core, modes, true)
           return info
         },
         capability(action) { return capability(current(action), action) },
@@ -154,19 +202,16 @@ export function adapterFor(profile, driver) {
           const buttons = new Set(held)
           for (const button of buttons)
             if (!profile.buttons.includes(button)) throw RangeError('Unknown logical button')
-          const result = core.step(buttons)
-          checkFrame(profile, result, haveFrame)
-          if (result.pixels) haveFrame = true
-          return result
+          return picture(core.step(buttons))
         },
         resetAudio() { live(); return core.resetAudio() },
-        reset() { live(); haveFrame = false; return core.reset() },
+        reset() { live(); previous = undefined; return core.reset() },
         capture() { return perform('capture', () => boundedSnapshot(core.capture())) },
         restore(state) {
           const frame = perform('restore', () => core.restore(boundedSnapshot(state)))
-          info = describe(profile, core)
-          haveFrame = !!frame?.pixels
-          return frame
+          info = describe(profile, core, modes)
+          previous = undefined
+          return frame?.pixels === undefined ? frame : picture(frame)
         },
         readMemory() {
           return perform('read-memory', () => {
@@ -195,7 +240,7 @@ export function adapterFor(profile, driver) {
             live()
             try {
               const readback = core.seedCartridge(snapshot)
-              info = describe(profile, core)
+              info = describe(profile, core, modes)
               return readback
             } catch (error) {
               // Refusing to seed an already running game leaves it intact.

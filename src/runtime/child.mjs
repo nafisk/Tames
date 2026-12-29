@@ -7,7 +7,7 @@ import {gameAudio, stereoOutput} from './audio.mjs'
 import {checkpointService, slotCommandsV2} from './checkpoints.mjs'
 import {measurements} from './metrics.mjs'
 import {acceptsPresentation, isPackedPicture} from '../contracts/receipt.mjs'
-import {requireCapability} from '../systems/adapter.mjs'
+import {requireCapability, sameMode} from '../systems/adapter.mjs'
 import {sealSnapshot} from '../systems/mgba/compat.mjs'
 import {captureMoment} from './snapshot.mjs'
 import {trialOwner} from './trial.mjs'
@@ -19,6 +19,7 @@ if (import.meta.main || role !== 'runner' || !process.send || !session || !branc
 let systems, loadAdapter, bindSound, readStats, launchWorker
 let trials
 let player, lock, runner, life, timer, frame, audio, saves, input, memoryFlush
+let modeEpoch = 1
 let metrics, restored = false, pendingPicture, activity, finalReceipt
 let activate, reopen, parked, rollback = false
 let slotAction, slotPending, slotPicture
@@ -235,8 +236,10 @@ function start(data, adapter, game, resume) {
   runner = gameRunner(player, {input, now, paused: true, canStep: audio.canStep, metrics,
     frameNumber: resume?.frameNumber, activeMs: resume?.activeMs,
     onSpeed: audio.speed, onSleep: audio.reset, onFrame(value) {
+      if (frame && !sameMode(frame, value)) ++modeEpoch
       frame = value
-      audio.write(value.samples)
+      const {fps, sampleRate, channels} = value
+      audio.write(value.samples, {fps, sampleRate, channels})
     }})
   life = lifecycle(runner, {resumePaused: rollback || data.resumePaused || data.purpose === 'recovery',
     resetAudio: audio.pause, control:(edge,fresh) =>
@@ -346,7 +349,8 @@ async function dispatch(command) {
           pendingPicture = {action: 'frame', kind: 'first', session, branch, geometry: data.geometry,
             ticket: command.sequence, epoch, paneRevision, sequence}
         }
-        const result = {width: frame.width, height: frame.height, aspect: frame.aspect, pixels: frame.pixels}
+        const {width, height, aspect, pixels, fps, sampleRate, channels} = frame
+        const result = {width, height, aspect, pixels, fps, sampleRate, channels, modeEpoch}
         return reply(command, 'result', {result, geometry: data.geometry})
       }
       case 'metrics': result = metrics?.report(audio.status().metrics); break

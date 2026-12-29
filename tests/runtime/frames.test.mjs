@@ -1,5 +1,11 @@
 import {memoryPaint, presentToMemory} from '../fixtures/presentation.mjs'
-import test from 'node:test'
+import test, {mock} from 'node:test'
+import {fork} from 'node:child_process'
+import {once} from 'node:events'
+import {simulated, testRegistry} from '../fixtures/console.mjs'
+import {adapterFor} from '../../src/systems/adapter.mjs'
+import {playSession} from '../../src/app/routes.mjs'
+import {resolveSettings} from '../../src/data/settings.mjs'
 import assert from 'node:assert/strict'
 import {openSync, closeSync, readFileSync} from 'node:fs'
 import {join} from 'node:path'
@@ -9,9 +15,35 @@ import {viewport} from '../../src/terminal/geometry.mjs'
 import {frameDelivery, frameTimer} from '../../src/runtime/frames.mjs'
 import {measurements} from '../../src/runtime/metrics.mjs'
 import {openRunner} from '../fixtures/legacy-runner.mjs'
-import {openView} from '../../src/app/controller.mjs'
+import {openView, runnerFactory} from '../../src/app/controller.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
 import {keypadRom} from '../fixtures/keypad.mjs'
+
+const changed = {width:2, height:2, aspect:16/9, fps:50, sampleRate:48000, channels:2}
+
+// Run the real child dispatch with a scripted driver. Observe the audio
+// call before T220's device policy, without loading any sound library.
+if (process.send && process.argv[2] === 'runner') {
+  const audio = await import('../../src/runtime/audio.mjs')
+  let written, step = 0
+  mock.module('../../src/runtime/audio.mjs', {exports:{...audio, gameAudio(...args) {
+    return {...audio.gameAudio(...args), write(samples, rates) { written = {samples, rates} }}
+  }}})
+  const {runChild} = await import('../../src/runtime/child.mjs')
+  const driver = adapterFor(simulated, {modes:[simulated, changed], open: () => ({
+    describe: () => ({...(step < 2 ? simulated : changed), memory:'none', clock:false, maxStateBytes:0,
+      build:testRegistry.resolve(simulated.id).defaultBuild}),
+    step() {
+      const {width,height,aspect,fps,sampleRate,channels} = ++step === 1 ? simulated : changed
+      return {width,height,aspect,fps,sampleRate,channels,duplicate:false,
+        pixels:new Uint32Array(width*height).fill(step), samples:Int16Array.of(step,-step)}
+    },
+    close() {}, resetAudio() {}, reset() {}
+  })})
+  runChild(testRegistry, () => driver, assert.fail, () => written)
+  await once(process,'disconnect')
+  process.exit()
+}
 
 const identity = {session: 'one', branch: 'a', geometry: 1}
 function picture(n, epoch=1, color=n) {
@@ -259,7 +291,7 @@ test('malformed pictures cannot advance the queue or reach a preview observer', 
   const {queue, calls} = slow()
   const id = queue.bind(identity)
   const good = picture(1)
-  for (const invalid of [{width:2}, {width:-1,height:-1}, {aspect:NaN}, {aspect:0},
+  for (const invalid of [{pitch:5}, {fps:NaN}, {format:'rgb565'}, {width:2}, {width:-1,height:-1}, {aspect:NaN}, {aspect:0},
     {stride:2}, {pixels:new Uint32Array(new SharedArrayBuffer(4))}]) {
     const frame = {...good.frame,...invalid}
     assert.equal((await queue.offer(id,{...good,frame,frameNumber:99})).submitted,false)
@@ -307,10 +339,74 @@ test('padded adapter rows, aspect-only repeats and restored pictures cross real 
     const saved = serialize(wide)
     wide.pixels.fill(0)
     stream.reset()
-    const restored = stream.push(deserialize(saved))
+    const savedFrame = deserialize(saved)
+    assert.throws(() => stream.push(savedFrame), /repeat/)
+    const restored = stream.push({...savedFrame, duplicate:false})
     assert.deepEqual(restored.pixels,frame.pixels)
     assert.equal(restored.aspect,16/9)
     await send(restored,'first')
   }
   assert.equal((await view.close()).code,0)
+})
+
+test('a delayed view drops the old mode while the child changes pacing and both outputs together', async t => {
+  const {dir} = storageFixture(t)
+  const open = runnerFactory(testRegistry, (args, options) => fork(new URL(import.meta.url), args,
+    {...options, execArgv:[...options.execArgv, '--experimental-test-module-mocks']}))
+  const runner = await open({system:simulated.id, rom:simulated.probe('fixture.sim').rom,
+    root:dir, scripted:true, audioSink:'silent'})
+  t.after(() => runner.disconnect())
+  const first = await presentToMemory(runner)
+  assert.equal(first.picture.fps, simulated.fps)
+  const {queue, calls} = slow()
+  const token = queue.bind({...runner.ready, geometry:1})
+  const pane = {epoch:1, source:'kitty'}
+  const old = await runner.request('picture',{geometry:1})
+  const offer = reply => queue.offer(token, {pane, ticket:reply.sequence,
+    frameNumber:reply.status.frameNumber, frame:reply.result})
+  const held = offer(old), pending = offer(old)
+  const advance = await runner.request('advance',{}, 18)
+  assert.equal(advance.status.frameNumber, 2)
+  assert.equal(advance.status.nextSample, 1000 / 60 + 20)
+  const current = await runner.request('picture',{geometry:1})
+  const {fps, sampleRate, channels, modeEpoch} = current.result
+  assert.deepEqual({fps,sampleRate,channels}, {fps:50,sampleRate:48000,channels:2})
+  assert.equal(modeEpoch, old.result.modeEpoch + 1)
+  assert.deepEqual(advance.result.stats, {rates:{fps,sampleRate,channels},samples:Int16Array.of(2,-2)})
+  const replaced = offer(current)
+  assert.equal((await held).outcome, 'stale')
+  assert.equal((await pending).outcome, 'stale')
+  const later = await runner.request('advance',{}, 76.5)
+  assert.equal(later.status.frameNumber, 4)
+  assert.ok(Math.abs(later.status.nextSample - (1000 / 60 + 60)) < 1e-8)
+  const latest = offer(await runner.request('picture',{geometry:1}))
+  assert.equal((await replaced).outcome, 'replaced')
+  assert.equal((await offer({...old,status:{frameNumber:99}})).outcome, 'stale')
+  calls[0].finish()
+  await Promise.resolve()
+  assert.equal(calls[1].data.deliveryEpoch, calls[0].data.deliveryEpoch + 1)
+  assert.equal(calls[1].data.frame.pixels[0], 0xff000004)
+  assert.equal(calls[1].data.force, true)
+  calls[1].finish()
+  assert.ok(queue.isCurrentPicture(await latest))
+
+  const delivery = frameDelivery({request: async (_,data) => memoryPaint(data)})
+  delivery.bind({...runner.ready,geometry:1})
+  const play = playSession({runner, delivery, first, settings:resolveSettings({})}, {pane})
+  assert.equal((await play.draw()).fps, 50)
+  const repeat = await play.draw()
+  assert.equal(repeat.outcome, 'duplicate')
+  assert.equal(repeat.fps, 50)
+  assert.equal((await runner.close({leaveWithoutSaving:true})).code, 0)
+})
+
+test('Integer falls back to the same Fit aspect and remains requested for a larger pane', () => {
+  const frame = {width:160, height:144, aspect:20/9}
+  const preference = 'Integer', pixels = {width:800,height:480}
+  const fit = viewport(80,24,pixels,'Fit',false,frame)
+  const blocks = viewport(80,24,pixels,preference,false,frame,false)
+  assert.equal(blocks.layout, 'Fit')
+  assert.match(blocks.reason, /Fit.*Integer/)
+  assert.deepEqual([blocks.width,blocks.height], [fit.width,fit.height])
+  assert.equal(viewport(80,24,pixels,preference,false,frame).layout, 'Integer')
 })
