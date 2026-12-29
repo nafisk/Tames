@@ -1,5 +1,7 @@
 import {memoryPaint, presentToMemory} from '../fixtures/presentation.mjs'
 import {test} from 'node:test'
+import {PassThrough} from 'node:stream'
+import {openMeasuredTerminal} from '../../src/terminal/session.mjs'
 import assert from 'node:assert/strict'
 import {terminalInput} from '../../src/terminal/input.mjs'
 import {terminalProbes} from '../../src/terminal/probes.mjs'
@@ -153,6 +155,29 @@ function screen(options = {}) {
   }
   return {...f, send, tap, paint}
 }
+
+test('the first focus report confirms a live keyboard once without remeasuring on echoes', async t => {
+  const input = Object.assign(new PassThrough(), {isTTY:true, setRawMode() {}})
+  const exit = Promise.withResolvers(), commands = []
+  const focus = screen({owner:'menu'})
+  const owner = await openMeasuredTerminal({input,
+    createView: () => ({closed:exit.promise, close() { exit.resolve({code:0}); return exit.promise },
+      async request(type) {
+        if (type === 'start') input.write('\x1b[I\x1b[I')
+        if (type === 'info') return {columns:80, rows:24}
+      }}),
+    pane:{size:() => ({width:80,height:24}), waitMs:0},
+    onInput(event) { commands.push(focus.route(event,0)) }
+  })
+  t.after(() => owner.close())
+  const reading = await owner.measured
+  input.write('\x1b[I\x1b[I')
+  assert.equal(reading.epoch, 1)
+  assert.equal(owner.pane.current, reading)
+  assert.deepEqual(commands, [{type:'event', data:{type:'focus'}}])
+  assert.equal(focus.status().paneFocus, true)
+  assert.equal(focus.status().visible, true)
+})
 
 test('a live pad keeps releases through repaints but never through an interruption', () => {
   const f=screen()
@@ -407,7 +432,7 @@ test('Kitty modifier keys alone cannot wake play or finish a binding capture', (
 })
 
 // Hold an ordinary Play receipt after the first frame has made input visible.
-async function stalledPlay(t, rom, {source = 'kitty', speedMode = 'hold', bindings = {}} = {}) {
+async function stalledPlay(t, rom, {source = 'kitty', speedMode = 'hold', bindings = {}, focus} = {}) {
   const {dir} = storageFixture(t)
   const runner = await openRunner({root: dir, rom, scripted: true, audioSink: 'silent', speedMode})
   t.after(() => runner.disconnect())
@@ -422,7 +447,7 @@ async function stalledPlay(t, rom, {source = 'kitty', speedMode = 'hold', bindin
   }})
   const first = await presentFirst(runner, delivery, {pane})
   const settings = resolveSettings({user: {speedMode, bindings}})
-  const play = playSession({runner, delivery, first, settings}, {pane})
+  const play = playSession({runner, delivery, first, settings}, {pane, focus})
   const draw = play.draw()
   await started.promise
   const send = (at, bytes) => Promise.all(decode([bytes]).map(event => play.input(event, at)))
@@ -434,6 +459,54 @@ async function stalledPlay(t, rom, {source = 'kitty', speedMode = 'hold', bindin
   }
   return {runner, play, first, send, advance, release}
 }
+
+test('Enter stays suppressed across launch, switch and Home until released', async t => {
+  const focus = screen({owner:'menu'})
+  assert.equal(focus.status().paneFocus, undefined)
+  assert.equal(focus.send('return').owner, 'menu')
+  assert.equal(focus.route({type:'focus', focused:true}, 2).data.type, 'focus')
+  assert.equal(focus.route({type:'focus', focused:true}, 3), undefined)
+  for (const destination of ['launch', 'switch']) {
+    const old = focus.status().epoch
+    const {runner, play, send, advance, release} = await stalledPlay(t, keypadRom(), {focus})
+    assert.ok(play.focus.status().epoch > old)
+    assert.equal(play.focus.status().paneFocus, true)
+    assert.equal(play.focus.presented(old), false)
+    await send(5, '\x1b[13;1:2u\x1b[13;1:1u')
+    await advance(45)
+    const buttons = async () => keypadLog((await runner.request('memory')).result).samples.at(-1)
+    assert.equal(await buttons(), 0, destination)
+    await send(50, '\x1b[13;1:3u\x1b[13;1:1u')
+    await advance(90)
+    assert.equal(await buttons(), 8)
+    await release()
+    await runner.close()
+  }
+  focus.replace({owner:'menu'})
+  focus.paint()
+  assert.equal(focus.send('return'), undefined)
+  focus.send('return','release')
+  assert.equal(focus.send('return').owner, 'menu')
+})
+
+test('blur during manual Pause keeps play frozen until Resume at normal speed', async t => {
+  const {runner, play, send, advance, release} = await stalledPlay(t, testRom())
+  await send(1, '\x1b[32;1:1u')
+  assert.equal((await advance(20)).speed, 4)
+  await release()
+  await send(21, '\x1b[27;1:1u')
+  await send(22, '\x1b[O\x1b[I')
+  const {focus} = play
+  focus.replace({owner:'play', resolve:() => 'a'})
+  assert.equal(focus.status().wake, true)
+  focus.presented(focus.status().epoch)
+  assert.equal((await play.input(key('z'), 23)).owner, 'pause')
+  assert.deepEqual((await advance(30)).reasons, ['menu', 'wake'])
+  await play.resume()
+  assert.deepEqual(play.status.reasons, [])
+  assert.equal(play.status.speed, 1)
+  await runner.close()
+})
 
 test('paired 5 ms taps keep their gap beside held buttons during a stalled draw', {timeout: 10000}, async t => {
   const {runner, send, advance, release} = await stalledPlay(t, keypadRom(), {bindings: {b: 'shift+z'}})

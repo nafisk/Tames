@@ -9,21 +9,36 @@ const scroll = new Set(['up', 'down', 'pageup', 'pagedown'])
 // Kitty also reports the modifier itself before a chord, such as leftctrl before Ctrl+D.
 const modifier = /^(?:(?:left|right)?(?:shift|ctrl|control|alt|meta|super|hyper)|iso_level[35]_shift)$/
 
-export function inputFocus({owner = 'play', wake = false, source = 'legacy', resolve, profile,
-  emergencyDetach = true} = {}) {
-  const stack = [owner], held = new Map()
-  let epoch = 1, painted = 0, focused = true, tiny = false, failed = false, accepts = true
+export function inputFocus(router = {}) {
+  const stack = [router.owner ?? 'play'], held = new Map()
+  let source = router.source ?? 'legacy', wake = router.wake ?? false, paneFocus
+  let epoch = 1, painted = 0, tiny = false, failed = false, accepts = true
   let interruptedDepth, acknowledged, exiting = false
   const current = () => failed && stack.length===interruptedDepth ? 'recovery' : stack.at(-1)
   const playing = () => stack[0] === 'play'
-  const canDetach = () => emergencyDetach && focused && playing() && !failed && !exiting &&
+  const paused = () => playing() && stack[1] === 'pause'
+  const canDetach = () => router.emergencyDetach !== false && paneFocus !== false &&
+    playing() && !failed && !exiting &&
     (current() === 'play' || (tiny && current() === 'pause'))
-  const visible = () => focused && !tiny && painted === epoch
-  const status = () => ({epoch, owner: current(), visible: visible(), wake, focused, tiny, failed})
+  const visible = () => paneFocus !== false && !tiny && painted === epoch
+  const status = () => ({epoch, owner: current(), visible: visible(), paused: paused(), wake,
+    paneFocus, focused: paneFocus !== false, tiny, failed})
   function interrupt() {
     ++epoch
     for (const entry of held.values()) entry.blocked = true
     return epoch
+  }
+  // A new destination borrows the terminal's clock, focus and key holds.
+  // Only the game bindings and its screen stack belong to the router.
+  function replace(next) {
+    const manual = paused()
+    router = next
+    stack.splice(0, stack.length, next.owner ?? 'play')
+    if (playing() && manual) stack.push('pause')
+    interruptedDepth = undefined
+    failed = exiting = false
+    wake = playing() && (wake || !!next.wake || tiny || paneFocus === false)
+    return interrupt()
   }
   function beginPaint(keep = false) {
     // Live pad and carousel updates keep the same controls active between frames.
@@ -33,7 +48,7 @@ export function inputFocus({owner = 'play', wake = false, source = 'legacy', res
     return epoch
   }
   function presented(token, allow = true) {
-    if (token !== epoch || token === acknowledged || tiny || !focused) return false
+    if (token !== epoch || token === acknowledged || tiny || paneFocus === false) return false
     acknowledged = token
     painted = token
     accepts = allow
@@ -83,11 +98,12 @@ export function inputFocus({owner = 'play', wake = false, source = 'legacy', res
   }
   function terminal(event) {
     if (event.type === 'focus') {
-      if (focused === event.focused) return
-      focused = event.focused
-      if (!focused && playing()) wake = true
-      interrupt()
-      return {type: 'event', data: {type: focused ? 'focus' : 'blur'}}
+      if (paneFocus === event.focused) return
+      const initial = paneFocus === undefined && event.focused
+      paneFocus = event.focused
+      if (!paneFocus && playing()) wake = true
+      if (!initial) interrupt()
+      return {type: 'event', data: {type: paneFocus ? 'focus' : 'blur'}}
     }
     const {columns, rows} = event
     tiny = columns < 12 || rows < 5
@@ -109,7 +125,7 @@ export function inputFocus({owner = 'play', wake = false, source = 'legacy', res
     for (const [name, entry] of held) if (entry.until <= at) held.delete(name)
     const previous = held.get(id), down = key.eventType !== 'release'
     const repeated = down && (!!previous || !!key.repeated || key.eventType === 'repeat')
-    const entry = previous ?? {action: resolve(key), source}
+    const entry = previous ?? {action: router.resolve?.(key), source}
     // Legacy repeats can extend an existing hold. A repeat by itself can
     // never be the first key seen by a newly focused control.
     if (!previous && (!down || repeated)) return
@@ -156,7 +172,7 @@ export function inputFocus({owner = 'play', wake = false, source = 'legacy', res
       if (!down || repeated) return
       if (action === 'menu') push('pause')
       else {
-        if (emergencyDetach) exiting = true
+        if (router.emergencyDetach !== false) exiting = true
         interrupt()
       }
       return send(action)
@@ -169,7 +185,7 @@ export function inputFocus({owner = 'play', wake = false, source = 'legacy', res
     }
     if (!action) return
     if (repeated && (entry.source !== 'legacy' || !entry.hold)) return
-    entry.hold = action === 'fastForward' || (profile?.buttons ?? defaultButtons).includes(action)
+    entry.hold = action === 'fastForward' || (router.profile?.buttons ?? defaultButtons).includes(action)
     return send(action)
   }
   function resume() {
@@ -182,6 +198,6 @@ export function inputFocus({owner = 'play', wake = false, source = 'legacy', res
     back()
     return {type: 'event', data: {type: 'resume'}}
   }
-  return Object.freeze({status, presented, beginPaint, interrupt, push, show, back, failure, keyboard, route, resume, canDetach,
+  return Object.freeze({status, presented, beginPaint, interrupt, replace, push, show, back, failure, keyboard, route, resume, canDetach,
     cancelExit() { exiting = false }})
 }

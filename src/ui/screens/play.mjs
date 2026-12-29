@@ -3,15 +3,19 @@ import {inputFocus} from '../controls/focus.mjs'
 import {pauseMenu,leaveDecision} from './pause.mjs'
 
 export function playScreen({title, info, snapshots, resumed, first, warning:gameWarning,
-  settings:initial, pane, now, videoFor, changed, controls, frames, pauseMenu:openPause = pauseMenu}) {
+  settings:initial, pane, focus, now, videoFor, changed, controls, frames, pauseMenu:openPause = pauseMenu}) {
   let settings=initial
   let keys=bindings(settings),status=first.status,audio=first.audio,output=first.picture
   let note,until=0,latest=0,force=true
   const exit=snapshots?'Detach':'Leave'
-  const focus=inputFocus({source:pane.source,wake:status.reasons.includes('wake'),
-    profile:info,resolve:key=>keys.resolve(key),emergencyDetach:snapshots})
-  if (first.presented && output.geometry===pane.epoch && frames.isCurrentPicture(output))
-    focus.presented(output.epoch)
+  const router={source:pane.source,wake:status.reasons.includes('wake'),
+    profile:info,resolve:key=>keys.resolve(key),emergencyDetach:snapshots}
+  // The first frame has a runner-local ticket. Only a validated current
+  // picture can acknowledge the new controls in the terminal's epoch.
+  const epoch=focus ? focus.replace(router) : output?.epoch
+  focus ??= inputFocus(router)
+  if (first.presented && !focus.status().paused && output.geometry===pane.epoch && frames.isCurrentPicture(output))
+    focus.presented(epoch)
   function flash(text,duration=1400) { note=text; until=now()+duration }
   if (resumed) flash('Resumed')
   function warning() {
