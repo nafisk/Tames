@@ -294,6 +294,7 @@ export function inspectFile(scope, file, bytes) {
     throw Error('Retired GB native artifact')
   const archive = build && file.endsWith('.a')
   const {rawOffset, digest, text} = checkBytes(bytes, build, archive)
+  if (/\.ps1$/i.test(file) && (scope === 'native' || !sourcePath(file))) throw Error('Unexpected PowerShell script')
   if (file.endsWith('.swift')) {
     if (scope === 'native' || file !== 'native/gamepad/main.swift') throw Error('Unexpected Swift source')
     checkGamepadInput(bytes)
