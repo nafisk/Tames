@@ -598,8 +598,8 @@ test('Settings reuses the original chart and recovers Sharp after a new measurem
   const preview = previewSettings(report, {protocol:'kitty', state}, frame)
   assert.equal(preview.size, '960×640')
   assert.equal(preview.box.pixelHeight, 651)
-  assert.deepEqual(preview.actual, report.requested)
-  assert.deepEqual(preview.reasons, {})
+  assert.deepEqual(preview.actual, {...report.requested, menuSize:'compact'})
+  assert.deepEqual(Object.keys(preview.reasons), ['menuSize'])
   assert.equal(report.actual.video, 'blocks')
 })
 
@@ -638,16 +638,16 @@ test('smoothing needs enlargement on both axes and unmeasured output uses cells'
   assert.equal(unknown.size, '40×11 cells')
 })
 
-test('Menu size validates globally, omits Auto, preserves game picture and explains fallbacks', t => {
+test('Menu size validates globally, omits Standard, preserves game picture and explains fallbacks', t => {
   t.mock.property(process, 'env', {...process.env, NO_COLOR:''})
   const base = resolveSettingsV2()
-  assert.equal(base.actual.menuSize, 'auto')
+  assert.equal(base.actual.menuSize, 'standard')
   assert.equal(base.source.menuSize, 'built-in')
-  for (const menuSize of ['compact', 'standard', 'large']) {
+  for (const menuSize of ['auto', 'compact', 'large']) {
     const user = editSettingsV2({}, {scope:'user', changes:{menuSize}})
     assert.deepEqual(user, {menuSize})
     assert.equal(resolveSettingsV2({user}, {}, 'gb').actual.menuSize, menuSize)
-    assert.deepEqual(editSettingsV2({user}, {scope:'user', changes:{menuSize:'auto'}}), {})
+    assert.deepEqual(editSettingsV2({user}, {scope:'user', changes:{menuSize:'standard'}}), {})
   }
   for (const menuSize of ['huge', null, 2])
     assert.throws(() => resolveSettingsV2({user:{menuSize}}), {field:'menuSize', scope:'user'})
@@ -657,16 +657,26 @@ test('Menu size validates globally, omits Auto, preserves game picture and expla
 
   const frame = calibrationFrame()
   const roomy = {protocol:'kitty', state:{columns:200, rows:56, capacity:8323072, pixels:{width:1600, height:896}}}
-  const autoPreview = previewSettings(base, roomy, frame)
-  for (const menuSize of ['compact', 'standard', 'large']) {
+  const basePreview = previewSettings(base, roomy, frame)
+  assert.equal(basePreview.actual.menuSize, 'standard')
+  assert.equal(basePreview.reasons.menuSize, undefined)
+  for (const menuSize of ['auto', 'compact', 'large']) {
     const next = previewSettings(resolveSettingsV2({user:{menuSize}}), roomy, frame)
-    assert.deepEqual([next.box, next.plan, next.size, next.caption], [autoPreview.box, autoPreview.plan, autoPreview.size, autoPreview.caption])
+    assert.deepEqual([next.box, next.plan, next.size, next.caption], [basePreview.box, basePreview.plan, basePreview.size, basePreview.caption])
     assert.equal(next.actual.menuSize, menuSize)
     assert.equal(next.reasons.menuSize, undefined)
   }
 
+  const smallKitty = {protocol:'kitty', state:{columns:80, rows:24, capacity:8323072, pixels:{width:640, height:384}}}
+  const smallStandard = previewSettings(base, smallKitty, frame)
+  assert.equal(smallStandard.actual.menuSize, 'compact')
+  assert.match(smallStandard.reasons.menuSize, /smaller text until the window is larger/)
+  const blocksStandard = previewSettings(base, {protocol:'blocks', state:{columns:200, rows:56}}, frame)
+  assert.equal(blocksStandard.actual.menuSize, 'compact')
+  assert.match(blocksStandard.reasons.menuSize, /Text-only terminal cannot enlarge fonts.*standard spacing/)
+
   const large = resolveSettingsV2({user:{menuSize:'large'}})
-  assert.match(previewSettings(large, {protocol:'kitty', state:{columns:80, rows:24, capacity:8323072, pixels:{width:640, height:384}}}, frame).reasons.menuSize,
+  assert.match(previewSettings(large, smallKitty, frame).reasons.menuSize,
     /smaller text until the window is larger/)
   assert.match(previewSettings(large, {protocol:'blocks', state:{columns:200, rows:56}}, frame).reasons.menuSize,
     /Text-only terminal cannot enlarge fonts.*roomier spacing/)
