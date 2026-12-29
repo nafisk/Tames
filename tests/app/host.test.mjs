@@ -12,8 +12,9 @@ import {testRunner} from '../fixtures/runner.mjs'
 import {memoryPaint} from '../fixtures/presentation.mjs'
 import {saveFault, storageFixture} from '../fixtures/storage.mjs'
 import {gba} from '../../src/systems/profile.mjs'
-import {systems} from '../../src/systems/registry.mjs'
-import {openPlayerRunner,openVerified,openView} from '../../src/app/controller.mjs'
+import {systems,v2Registry} from '../../src/systems/registry.mjs'
+import {receiveTrial,trialChannel} from '../../src/runtime/trial.mjs'
+import {controllerTrials,openPlayerRunner,openVerified,openView} from '../../src/app/controller.mjs'
 import {runApplicationV2} from '../../src/app/application.mjs'
 import {playerServices} from '../../src/app/app.mjs'
 import {switchGame} from '../../src/app/switch.mjs'
@@ -30,6 +31,80 @@ import {checksum} from '../../src/contracts/records.mjs'
 const key=(name,down=true)=>({type:'key',key:{name,eventType:down?'press':'release'}})
 const bytes=data=>Buffer.from(data.buffer,data.byteOffset,data.byteLength)
 const hash=values=>checksum(bytes(values))
+
+test('trial requests stay with the issuing child, command and writer branch', async () => {
+  const {identity} = v2Registry.prepareBoundary({system:'gba',rom:keypadRom()})
+  const child = new EventEmitter(), replies = [], seen = []
+  child.connected = true
+  child.send = message => replies.push(message)
+  const trial = controllerTrials(child,'game','runner',identity,async ({ticket},signal) => {
+    seen.push(ticket.operation)
+    if (ticket.operation === 'slow') await new Promise((_,reject) =>
+      signal.addEventListener('abort',() => reject(Error('cancelled')),{once:true}))
+    return {ticket,result:{verified:true}}
+  })
+  const op = {request:{sequence:2},kinds:[['migrate']]}
+  const ticket = {session:'game',branch:0,revision:1,kind:'migrate',identity,operation:'first'}
+  const request = {type:'trial-request',session:'game',branch:'runner',sequence:2,ticket}
+  await trial.relay(new EventEmitter(),op,request,0)
+  for (const change of [{session:'old'},{branch:'old'},{sequence:1},{ticket:{...ticket,session:'old'}}])
+    await trial.relay(child,op,{...request,...change},0)
+  assert.deepEqual(replies,[])
+  for (const change of [{branch:1},{kind:'source'},{identity:{...identity,digest:'0'.repeat(64)}}])
+    await trial.relay(child,op,{...request,ticket:{...ticket,...change}},0)
+  assert.ok(replies.every(reply => !reply.result))
+  await trial.relay(child,op,request,0)
+  assert.equal(replies.at(-1).result.verified,true)
+  await trial.relay(child,op,request,0)
+  assert.equal(replies.at(-1).result,undefined)
+  assert.deepEqual(seen,['first'])
+  const next = {request:{sequence:3},kinds:[['source'],['load']]}
+  const load = (operation,kind) => trial.relay(child,next,
+    {...request,sequence:3,ticket:{...ticket,operation,kind,branch:1}},1)
+  await load('source','source')
+  await load('source','load')
+  assert.equal(replies.at(-1).result,undefined)
+  const slow = load('slow','load')
+  assert.equal(trial.busy,true)
+  child.emit('exit',1)
+  await slow
+  assert.equal(trial.busy,false)
+  assert.deepEqual(seen,['first','source','slow'])
+})
+
+test('a repeated result cannot complete a later trial on the same blocked command', async () => {
+  const channel = trialChannel('game','runner',() => 7,{connected:true,send() {}})
+  const request = operation => ({ticket:{session:'game',branch:2,kind:'adopt',operation}})
+  const result = operation => ({type:'trial-result',session:'game',branch:'runner',sequence:7,
+    ...request(operation),result:{verified:false,reason:operation}})
+  const first = channel.run(request('first'))
+  channel.receive(result('first'))
+  assert.equal((await first).result.reason,'first')
+  const second = channel.run(request('second'))
+  channel.receive(result('first'))
+  for (const change of [{session:'old'},{branch:'old'},{sequence:6},{ticket:{...request('second').ticket,branch:1}}])
+    channel.receive({...result('second'),...change,result:undefined})
+  channel.receive(result('second'))
+  assert.equal((await second).result.reason,'second')
+  const stopped = channel.run(request('third'))
+  channel.close()
+  await assert.rejects(stopped,{code:'ETRIAL'})
+})
+
+test('a trial requires one matching result and a clean exit', async () => {
+  const ticket = {kind:'adopt',operation:'check'}
+  const reply = {ticket,result:{verified:false,reason:'memory-mismatch'}}
+  for (const [messages,code] of [[[],0],[[reply,reply],0],[[reply],1],
+    [[{...reply,ticket:{...ticket,operation:'other'}}],0],[[{ticket,result:{verified:true}}],0],[[reply],0]]) {
+    const child = new EventEmitter()
+    child.send = () => {}
+    const pending = receiveTrial(child,{ticket})
+    for (const message of messages) child.emit('message',message)
+    child.emit('close',code)
+    if (messages.length === 1 && !code && messages[0] === reply) assert.deepEqual(await pending,reply)
+    else await assert.rejects(pending,{code:'ETRIAL'})
+  }
+})
 
 // Use one harmless descriptor for both simulated ends. The foreground
 // check also requires the controlling TTY and a known local parent chain.

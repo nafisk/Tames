@@ -2,7 +2,9 @@ import {fork} from 'node:child_process'
 import {realpathSync} from 'node:fs'
 import {dirname, join} from 'node:path'
 import {inspectCandidateBuild} from './probe.mjs'
-import {trialOwner} from '../runtime/trial.mjs'
+import {randomUUID} from 'node:crypto'
+import {controllerTrials, runTrial} from './controller.mjs'
+import {trialChannel} from '../runtime/trial.mjs'
 import {trialService} from '../data/storage/trial.mjs'
 import {generationSnapshot} from '../systems/mgba/compat.mjs'
 import {resolveSystem, verifyBoundary} from '../systems/registry.mjs'
@@ -157,17 +159,23 @@ export function recoveryOwner(root,entry,{inspectOnly=false}={}) {
   const identity=boundaryIdentity(entry.game,resolveSystem(entry.game.system).defaultBuildId)
   const child=fork(new URL('./app.mjs',import.meta.url),['recovery'],{execArgv:['--experimental-ffi'],
     stdio:['ignore','ignore','ignore','ipc'],serialization:'advanced'})
-  let pending,closed=false
+  const session=randomUUID(), branch=randomUUID()
+  const trials=controllerTrials(child,session,branch,identity,runTrial)
+  let pending,closed=false,sequence=0
   const exit=Promise.withResolvers()
   function lost() {
     closed=true
     pending?.reject(Error('Recovery stopped. Inspect the files before retrying.'))
     pending=undefined
-    exit.resolve()
+    void trials.close().then(exit.resolve)
   }
   child.once('error',lost)
   child.once('exit',lost)
-  child.on('message',reply=>{
+  child.on('message',function(reply) {
+    if (this !== child || !pending) return
+    if (reply?.type === 'trial-request') return void trials.relay(this,pending,reply,0)
+    if (trials.busy || reply?.session !== session || reply.branch !== branch ||
+        reply.sequence !== pending.request.sequence || reply.op !== pending.request.op) return
     const job=pending
     pending=undefined
     if (reply.error) job?.reject(Object.assign(Error('Recovery unavailable.'),reply.error))
@@ -178,12 +186,16 @@ export function recoveryOwner(root,entry,{inspectOnly=false}={}) {
   })
   function request(op,data={}) {
     if (closed || pending) throw Error('Finish the current recovery action first.')
-    pending=Promise.withResolvers()
-    child.send({op,data,identity},error=>{if(error) child.kill()})
+    const request={session,branch,sequence:++sequence,op}
+    const kinds=inspectOnly ? [] : op==='restore' ? [['recover']] : op==='trial' ? [['adopt']] : []
+    pending={...Promise.withResolvers(),request,kinds}
+    child.send({...request,data,identity},error=>{if(error) child.kill()})
     return pending.promise
   }
   async function close() {
-    if (!closed && child.connected) { closed=true; child.disconnect() }
+    closed=true
+    await trials.close()
+    if (child.connected) child.disconnect()
     await exit.promise
   }
   const ready=request('open',{root,path:entry.path,inspectOnly}).catch(async error=>{
@@ -195,8 +207,7 @@ export function recoveryOwner(root,entry,{inspectOnly=false}={}) {
 
 export function startRecovery() {
   let lock,game,path,details,trial,inspectOnly,identity,descriptor
-  const trials = trialOwner()
-  const verify = trialService(trials.run)
+  let trials,verify,session,branch,sequence=0
   function file() {
     const data=descriptor.profile.probe(path)
     checkGame(data.identity,game)
@@ -265,21 +276,30 @@ export function startRecovery() {
     }
     throw Error('Recovery action unavailable.')
   }
-  async function command({op,data,identity:received}) {
-    if (!process.connected) return
+  async function command({op,data,identity:received,...envelope}) {
+    if (!process.connected || envelope.sequence !== sequence+1) return
+    if (!trials && op === 'open') {
+      session=envelope.session
+      branch=envelope.branch
+      trials=trialChannel(session,branch,() => sequence)
+      verify=trialService(trials.run,session)
+    }
+    if (!trials || envelope.session !== session || envelope.branch !== branch) return
+    ++sequence
     try {
       const value=await run(op,data,received)
-      if (process.connected) process.send({value,identity})
+      if (process.connected) process.send({op,session,branch,sequence,value,identity})
     } catch(error) {
-      if (process.connected) process.send({error:{code:error.code??'ERECOVERY',owner:error.owner}})
+      if (process.connected) process.send({op,session,branch,sequence,error:{code:error.code??'ERECOVERY',owner:error.owner}})
     }
   }
   let pending = Promise.resolve()
   process.on('message',request => {
+    if (trials?.receive(request)) return
     pending = pending.then(() => command(request))
   })
   process.once('disconnect',async()=>{
-    await trials.close()
+    trials?.close()
     try { await pending }
     finally { lock?.close({abandon:true}) }
   })

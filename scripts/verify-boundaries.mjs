@@ -68,6 +68,8 @@ function dependencies(file, code) {
     if (to === 'src/runtime/runner-entry.mjs' && (!runnerCallers.has(file) ||
         (file === 'src/app/controller.mjs' && kind !== 'fork')))
       fail('Unauthorized runner entry caller')
+    if (to === 'src/runtime/trial.mjs' && ['fork','worker'].includes(kind) &&
+        (file !== 'src/app/controller.mjs' || kind !== 'fork')) fail('Unauthorized trial entry caller')
     if (to.startsWith('starters/')) fail('Unexpected starter dependency')
     if ((owner(file) || file === 'terminal.mjs') && !owner(to)) {
       fail('Product dependency outside src')
@@ -77,6 +79,9 @@ function dependencies(file, code) {
   }
 
   function processTarget(arg,kind) {
+    if (kind === 'fork' && owner(file) === 'runtime') fail('Forbidden runtime fork')
+    if (arg && ts.isCallExpression(arg) && arg.expression.getText() === 'fileURLToPath' &&
+        arg.arguments.length === 1 && ts.isNewExpression(arg.arguments[0])) arg = arg.arguments[0]
     if (arg?.getText() === 'fileURLToPath(import.meta.url)' || arg?.getText() === 'new URL(import.meta.url)') {
       edges.push({to:file,kind})
       return
@@ -124,8 +129,7 @@ function dependencies(file, code) {
 // These edges start a new process or worker on the same entry file. They
 // are still traversed for layer checks but cannot form an ESM import cycle.
 function reentry(from,{to,kind}) {
-  if (from === to) return (kind === 'worker' && [stagedRunner,'src/data/preview.mjs','src/app/menu-audio.mjs'].includes(from)) ||
-    (kind === 'fork' && from === 'src/runtime/trial.mjs')
+  if (from === to) return kind === 'worker' && [stagedRunner,'src/data/preview.mjs','src/app/menu-audio.mjs'].includes(from)
   return kind === 'fork' && to === 'src/app/app.mjs' &&
     ['src/app/recovery.mjs','src/app/reconcile.mjs'].includes(from)
 }

@@ -1,48 +1,130 @@
-import {fork} from 'node:child_process'
-import {spawnWithBridge} from '../systems/adapter.mjs'
-import {fileURLToPath} from 'node:url'
-import {boundaryIdentity, checkBoundary, checksum, fields, number, text} from '../contracts/records.mjs'
+import {isDeepStrictEqual} from 'node:util'
+import {boundaryIdentity, checkBoundary, checkGame, checkRef, checksum, fields, hash, limits, number, text} from '../contracts/records.mjs'
 import {registry, v2Registry} from '../systems/registry.mjs'
 import {decodeGbClock, gbClockFormat} from '../systems/mgba/gb-clock.mjs'
 import {inspectCartridge} from '../systems/cartridge.mjs'
+import {manifestCodec, verifySnapshot} from '../systems/mgba/compat.mjs'
 
-const local = path => fileURLToPath(new URL(path,import.meta.url))
+const failure = () => Object.assign(Error('Could not verify this save.'),{code:'ETRIAL'})
 
-// A single request per child. The caller must not resume on receipt of a
-// message alone. Both successful exit and a single complete reply are required.
-export function runTrial(request, signal) {
-  return startTrial(request,signal,registry)
+function snapshotFields(snapshot, identity, timed = false) {
+  const keys = ['game','build','width','height','format','cartridge','clock','hashes','payloads']
+  if (timed && Object.hasOwn(snapshot,'frameNumber')) {
+    for (const key of ['frameNumber','activeMs','capturedAt']) {
+      number(snapshot[key])
+      keys.push(key)
+    }
+  }
+  fields(snapshot,keys)
+  fields(snapshot.hashes,Object.keys(snapshot.payloads))
+  const {system,digest} = identity
+  verifySnapshot(snapshot,{system,digest},{...snapshot,clock:snapshot.clock !== 'none',maxStateBytes:limits.state})
 }
 
-export function runPlayerTrial(request,signal) {
-  return startTrial(request,signal,v2Registry)
+export function checkTrialTicket(ticket) {
+  fields(ticket,['session','branch','revision','operation','kind','identity'])
+  text(ticket.session,128)
+  text(ticket.operation,64)
+  text(ticket.kind,32)
+  checkBoundary(ticket.identity)
+  number(ticket.branch)
+  number(ticket.revision)
 }
 
-function startTrial(request,signal,systems) {
-  signal?.throwIfAborted()
-  const {descriptor} = systems.verifyBoundary(request?.ticket?.identity, {rom:request?.rom})
-  const child = spawnWithBridge(descriptor,({stamp,path}) => {
-    const files = [path]
-    if (systems === v2Registry && request.ticket.kind === 'reset') files.push(local('./frame.mjs'))
-    return fork(fileURLToPath(import.meta.url), [stamp], {
-      env:{}, cwd:local('../systems/'), serialization:'advanced', stdio:['ignore','ignore','ignore','ipc'],
-      execArgv:['--permission','--experimental-ffi','--allow-ffi',
-        '--allow-fs-read='+local('./trial.mjs'), '--allow-fs-read='+local('../contracts/'),
-        '--allow-fs-read='+local('../systems/'), ...files.map(path=>'--allow-fs-read='+path)]
-    })
-  })
-  return receiveTrial(child, request, signal)
+export function checkTrialRequest({ticket, input}) {
+  checkTrialTicket(ticket)
+  const {kind,identity} = ticket
+  if (kind === 'adopt') {
+    fields(input,['ref','manifest','battery'])
+    checkRef(input.ref)
+    const {manifest,battery} = input
+    checkGame(manifest.game,identity)
+    if (checksum(manifestCodec.encode(manifest)) !== input.ref.hash || input.ref.id !== manifest.id ||
+        !(battery instanceof Uint8Array) || battery.buffer instanceof SharedArrayBuffer ||
+        battery.length !== manifest.payloads.battery.decoded || battery.length > limits.battery) throw failure()
+  } else {
+    if (!['migrate','recover','source','load','undo','reset','upgrade','restore'].includes(kind)) throw failure()
+    snapshotFields(input,identity,true)
+  }
+}
+
+function checkedResult(reply, ticket) {
+  fields(reply,['ticket','result'])
+  if (!isDeepStrictEqual(reply.ticket,ticket)) throw failure()
+  const {result} = reply
+  if (ticket.kind === 'adopt' && result?.verified === false) {
+    text(result.reason,64)
+    return {ticket,result:{verified:false,reason:result.reason}}
+  }
+  if (result?.verified !== true) throw failure()
+  snapshotFields(result.snapshot,ticket.identity)
+  checkBoundary(boundaryIdentity(result.snapshot.game,result.snapshot.build),ticket.identity)
+  if (ticket.kind === 'adopt') {
+    const {game,cartridge,capturedAt,clock,size,frames,seeded,snapshot} = result
+    checkGame(game,ticket.identity)
+    text(cartridge,32)
+    text(clock,32)
+    number(capturedAt)
+    number(size,1,limits.battery)
+    number(frames)
+    hash(seeded)
+    return {ticket,result:{verified:true,game,cartridge,capturedAt,clock,size,frames,seeded,snapshot}}
+  }
+  if (ticket.kind === 'reset') {
+    fields(result,['verified','source','seeded','frames','picture','snapshot'])
+    fields(result.seeded,['battery','clock'].filter(key => result.snapshot.payloads[key]))
+    for (const value of Object.values(result.seeded)) hash(value)
+    hash(result.source)
+    hash(result.picture)
+    number(result.frames,1)
+  } else {
+    fields(result,['verified','restored','snapshot'])
+    hash(result.restored)
+  }
+  return reply
+}
+
+// The command queue is waiting for the worker. Match this separate IPC
+// exchange against the exact ticket, including its fresh operation ID.
+export function trialChannel(session, branch, sequence, channel = process) {
+  let pending, closed = false
+  async function run({ticket,rom,input}) {
+    if (closed || pending || !channel.connected || ticket.session !== session) throw failure()
+    const op = pending = {...Promise.withResolvers(),ticket,sequence:sequence()}
+    const timer = setTimeout(() => op.reject(failure()),10000)
+    try {
+      channel.send({type:'trial-request',session,branch,sequence:op.sequence,ticket,rom,input},
+        error => { if (error) op.reject(error) })
+      return await op.promise
+    } finally {
+      clearTimeout(timer)
+      pending = undefined
+    }
+  }
+  function receive(message) {
+    if (message?.type !== 'trial-result') return false
+    if (pending && message.session === session && message.branch === branch &&
+        message.sequence === pending.sequence && isDeepStrictEqual(message.ticket,pending.ticket)) {
+      try { pending.resolve(checkedResult({ticket:message.ticket,result:message.result},pending.ticket)) }
+      catch { pending.reject(failure()) }
+    }
+    return true
+  }
+  function close() {
+    closed = true
+    pending?.reject(failure())
+  }
+  return {run,receive,close}
 }
 
 export function receiveTrial(child, request, signal) {
   return new Promise((resolve,reject) => {
-    const failure = () => Object.assign(Error('Could not verify this save.'),{code:'ETRIAL'})
     let answer, failed = false
     function abort() {
       failed = true
       if (child.pid && child.exitCode === null && !child.signalCode) child.kill('SIGKILL')
     }
-    const timer = setTimeout(abort,15000)
+    const timer = setTimeout(abort,8000)
     signal?.addEventListener('abort',abort,{once:true})
     child.on('error',() => {
       if (child.pid) return abort()
@@ -51,13 +133,14 @@ export function receiveTrial(child, request, signal) {
       reject(failure())
     })
     child.on('message',reply => {
-      if (answer || !reply) abort()
-      else answer = reply
+      if (answer || failed) return abort()
+      try { answer = checkedResult(reply,request.ticket) }
+      catch { abort() }
     })
-    child.once('close',code => {
+    child.once('close',(code,exitSignal) => {
       clearTimeout(timer)
       signal?.removeEventListener('abort',abort)
-      if (failed || code !== 0 || !answer) reject(failure())
+      if (failed || code !== 0 || exitSignal || !answer) reject(failure())
       else resolve(answer)
     })
     try { child.send(request,error => { if (error) abort() }) }
@@ -67,7 +150,7 @@ export function receiveTrial(child, request, signal) {
 
 // The runner can lose its controller while the storage worker is still
 // starting. Own the trial before waiting for that worker's ready message.
-export function trialOwner(execute = runTrial) {
+export function trialOwner(execute) {
   const stop = new AbortController()
   let active
   async function run(request) {
@@ -127,11 +210,7 @@ export async function resetTrial(open, {ticket, rom, input}, options) {
 async function check(request) {
   fields(request,['ticket','rom','input'])
   const {ticket,rom,input} = request
-  fields(ticket,['session','branch','revision','operation','kind','identity'])
-  text(ticket.session,128)
-  text(ticket.operation,64)
-  number(ticket.branch)
-  number(ticket.revision)
+  checkTrialTicket(ticket)
   const {kind,identity} = ticket
   const current = v2Registry.acceptsBuild(identity.system,identity.buildId)
   const {profile} = (current ? v2Registry : registry).verifyBoundary(identity,{rom})

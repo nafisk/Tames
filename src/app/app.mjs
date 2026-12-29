@@ -6,7 +6,7 @@ async function recover({path,destination}) {
   const {readGba} = await import('../systems/identity.mjs')
   const {home} = await import('../data/root.mjs')
   const {trialService} = await import('../data/storage/trial.mjs')
-  const {runPlayerTrial} = await import('../runtime/trial.mjs')
+  const {runPlayerTrial} = await import('./controller.mjs')
   const {offlineChoice} = await import('./reconcile.mjs')
   const source = resolve(path)
   const {identity:game} = readGba(source,{noFollow:true})
@@ -38,11 +38,10 @@ async function main([launcher,...args]) {
 }
 
 export async function playerServices() {
-  const {runPlayerTrial}=await import('../runtime/trial.mjs')
   const {launchPagesV2}=await import('./library.mjs')
   const {candidateSettings}=await import('./graphics-settings.mjs')
   const {openCandidateTerminal}=await import('../terminal/session.mjs')
-  const {openPlayerRunner}=await import('./controller.mjs')
+  const {openPlayerRunner,runPlayerTrial}=await import('./controller.mjs')
   const {menuFeedback}=await import('./menu-audio.mjs')
   const pages=launchPagesV2({systems,settingsMenu:candidateSettings,positions:{systems,run:runPlayerTrial}})
   return {pages,openSession:openCandidateTerminal,openRunner:openPlayerRunner,openFeedback:menuFeedback}
@@ -64,6 +63,7 @@ if (import.meta.main) {
     startRecovery()
   } else if (process.send && !args.length && role==='reconcile') {
     const {startReconciliation}=await import('./reconcile.mjs')
-    startReconciliation()
+    const {runTrial}=await import('./controller.mjs')
+    startReconciliation(runTrial)
   } else throw Error('Private player channel required.')
 }

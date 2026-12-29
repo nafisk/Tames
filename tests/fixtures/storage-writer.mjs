@@ -60,7 +60,7 @@ try {
         .includes('"' + text + '"')
     }
     const {trialService} = await import('../../src/data/storage/trial.mjs')
-    const {runTrial} = await import('../../src/runtime/trial.mjs')
+    const {runTrial} = await import('../../src/app/controller.mjs')
     try { await convertLegacy(lock,file.rom,undefined,trialService(runTrial)) }
     finally { lock.close({abandon: true}) }
   } else if (scenario === 'catalog') {

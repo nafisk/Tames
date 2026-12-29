@@ -54,8 +54,8 @@ export async function reconcileLibrary(root, paths = []) {
   })
 }
 
-export function startReconciliation() {
-  const trials = trialOwner()
+export function startReconciliation(runTrial) {
+  const trials = trialOwner(runTrial)
   process.once('disconnect',trials.close)
   process.once('message', async ({root, paths}) => {
     try {

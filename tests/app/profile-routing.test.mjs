@@ -122,6 +122,10 @@ const trace = `
       assert.equal(basename(dirname(path)),'tames-core-'+stamp.split(':')[0])
       assert.equal(lstatSync(path).mode & 0o777,0o400)
       if (process.permission) {
+        assert.equal(process.ppid,${process.pid})
+        const library = join(import.meta.dirname,'../../data')
+        assert.equal(process.permission.has('fs.write',library),false)
+        assert.equal(process.permission.has('fs.read',library),false)
         assert.equal(process.permission.has('fs.read',join(import.meta.dirname,'../../.native',basename(path))),false)
       } else assert.equal(lstatSync(dirname(path)).mode & 0o777,0o700)
       if (process.argv0 === 'tames-core-probe')
@@ -132,8 +136,17 @@ const trace = `
     return open.apply(this,arguments)
   }
   syncBuiltinESMExports()
+  let migration
   const send = process.send
   if (send) process.send = function(message) {
+    if (message?.type === 'trial-request' && message.ticket.kind === 'migrate') {
+      assert.equal(message.ticket.branch,0)
+      assert.equal(message.ticket.session,message.session)
+      assert.equal(message.sequence,2)
+      assert.equal(migration,undefined)
+      migration = message.ticket.operation
+    }
+    if (message?.type === 'ready' && message.action === 'activate') assert.ok(migration)
     const identity = message?.ticket?.identity ?? (message?.type === 'ready' && message.identity)
     if (identity) {
       const bridge = ${JSON.stringify(bridges)}[identity.system]
@@ -145,6 +158,7 @@ const trace = `
 
 async function install(t) {
   const {root,dir:home} = storageFixture(t)
+  chmodSync(home,0o700)
   const native = join(root,'.native')
   mkdirSync(native,{mode:0o700})
   const add = name => copyFileSync(join(project,'.native',name),join(native,name))
@@ -159,8 +173,7 @@ async function install(t) {
   const load = file => import(join(root,'src',file+'.mjs'))
   const {doctor} = await load('app/doctor')
   const {resolveLaunchV2} = await load('app/launch')
-  const {openPlayerRunner} = await load('app/controller')
-  const {runPlayerTrial} = await load('runtime/trial')
+  const {openPlayerRunner,runPlayerTrial} = await load('app/controller')
   return {root,home,add,remove,load,openPlayerRunner,runPlayerTrial,
     doctor:() => doctor({root:home,liveAudio:{status:'available'}}),
     resolve:request => resolveLaunchV2(request,{root:home,interactive:false})}
@@ -362,7 +375,7 @@ async function exercise(t, system, portableMemory) {
       await assert.rejects(trial(lock,rom,'migrate',generationSnapshot(active,active.ref)))
     } else {
       const flat = join(f.root,'flat')
-      mkdirSync(flat)
+      mkdirSync(flat,{mode:0o700})
       const {state,battery,frame} = active.payloads
       const pack = bytes => deflateRawSync(bytes).toString('base64')
       const record = {version:1,id:game.digest,style:0,scene:0,frames:active.manifest.frameNumber,
@@ -373,6 +386,15 @@ async function exercise(t, system, portableMemory) {
         const {migration} = await reconcileGame(writer,game,entry.path,trial,defaultBuild)
         assert.equal(migration.index.game.system,'gba')
       } finally { writer.close() }
+      // Activation must relay migration while the worker still owns branch zero.
+      const runner = await f.openPlayerRunner({system,rom,root:flat,standby:true,scripted:true,
+        audioSink:'silent',route:{path:entry.path,direct:true}})
+      try {
+        assert.equal(runner.ready.reserved,true)
+        await runner.activate()
+        assert.equal(runner.ready.resumed,true)
+        assert.equal(runner.ready.saves.branch,0)
+      } finally { await runner.disconnect() }
     }
   } finally { lease.close() }
   f.remove(bridges[system])

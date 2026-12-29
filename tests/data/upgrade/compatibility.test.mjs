@@ -36,7 +36,7 @@ import {inventoryTree} from '../../../src/data/upgrade/inventory.mjs'
 import {preparationLease} from '../../../src/data/upgrade/lease.mjs'
 import {openWriter} from '../../../src/data/upgrade/replay.mjs'
 import {sealSnapshot, verifySealedHome} from '../../../src/data/upgrade/snapshot.mjs'
-import {runTrial} from '../../../src/runtime/trial.mjs'
+import {runTrial} from '../../../src/app/controller.mjs'
 
 for (const style of [0, 1, 2, 3]) {
   test(`archived flat style ${style} restores the saved and next frames`, async t => {
@@ -347,7 +347,9 @@ test('GBA upgrades keep the active picture across archived and current players',
 async function play(source, {dir, game, path}, prior, second) {
   const load = file => import(pathToFileURL(join(source, 'src', file)))
   const {checkpointService} = await load('runtime/checkpoints.mjs')
-  const {runPlayerTrial, trialOwner} = await load('runtime/trial.mjs')
+  const runtime = await load('runtime/trial.mjs')
+  const {trialOwner} = runtime
+  const {runPlayerTrial} = runtime.runPlayerTrial ? runtime : await load('app/controller.mjs')
   const {openCandidateAdapter, probeCandidateBuild} = await load('systems/mgba/load.mjs')
   const {build, buildId} = probeCandidateBuild('gba')
   assert.equal(buildId, phase0Id)

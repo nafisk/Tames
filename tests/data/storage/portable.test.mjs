@@ -1,5 +1,5 @@
 import {trialService} from '../../../src/data/storage/trial.mjs'
-import {runTrial} from '../../../src/runtime/trial.mjs'
+import {runTrial} from '../../../src/app/controller.mjs'
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import fs from 'node:fs'

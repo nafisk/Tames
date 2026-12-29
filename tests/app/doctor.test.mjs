@@ -4,15 +4,16 @@ import {dirname,join} from 'node:path'
 import {chmodSync, existsSync, readFileSync, symlinkSync, unlinkSync, writeFileSync} from 'node:fs'
 import childProcess, {spawnSync} from 'node:child_process'
 import {syncBuiltinESMExports} from 'node:module'
-import {runPlayerTrial} from '../../src/runtime/trial.mjs'
+import {runPlayerTrial} from '../../src/app/controller.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
 import {spawnWithBridge, stageBridge} from '../../src/systems/adapter.mjs'
 import {v2Registry} from '../../src/systems/registry.mjs'
 import {doctor} from '../../src/app/doctor.mjs'
 import {capture, inspectBuild} from '../../src/app/probe.mjs'
 import {expectedAudioBuild} from '../../src/systems/audio-compat.mjs'
-import {candidateBuild as expectedBuild, gbBuild} from '../../src/systems/mgba/compat.mjs'
+import {candidateBuild as expectedBuild, gbBuild, sealSnapshot} from '../../src/systems/mgba/compat.mjs'
 import {expectedSystems} from '../../scripts/verify-release.mjs'
+import {savedMoment} from '../fixtures/records.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
 
 const ok = output => ({status: 'ok', output})
@@ -176,9 +177,11 @@ test('aborting a trial removes the only native file granted to its child',async 
   syncBuiltinESMExports()
   try {
     const rom = testRom()
-    const {identity} = v2Registry.prepareBoundary({system:'gba',rom})
+    const {identity,game} = v2Registry.prepareBoundary({system:'gba',rom})
     const stop = new AbortController()
-    const pending = runPlayerTrial({ticket:{identity},rom},stop.signal)
+    const ticket = {identity,session:'doctor',branch:0,revision:0,operation:'abort',kind:'source'}
+    const input = sealSnapshot({...savedMoment(expectedBuild,1),game})
+    const pending = runPlayerTrial({ticket,rom,input},stop.signal)
     stop.abort()
     await assert.rejects(pending,{code:'ETRIAL'})
     assert.equal(existsSync(dirname(file)),false)

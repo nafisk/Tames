@@ -16,6 +16,11 @@ test('the product has exactly three core entry points and an independent sound l
   assert.deepEqual(callers.map(([file]) => file).sort(),
     ['src/app/probe.mjs','src/runtime/runner-entry.mjs','src/runtime/trial.mjs',
       'tests/fixtures/compatibility-trial.mjs','tests/fixtures/slot-launch.mjs'])
+  const trial = 'src/runtime/trial.mjs'
+  assert.deepEqual([...graph].filter(([,edges]) => edges.some(edge =>
+    edge.kind === 'fork' && edge.to === trial)).map(([file]) => file),['src/app/controller.mjs'])
+  for (const [file,edges] of graph) if (file.startsWith('src/runtime/'))
+    assert.ok(!edges.some(edge => edge.kind === 'fork'),file)
   assert.ok(graph.get('src/runtime/checkpoints.mjs').some(edge =>
     edge.kind === 'worker' && edge.to === 'src/data/worker-entry.mjs'))
   assert.ok(graph.get('src/app/view-channel.mjs').some(edge =>
@@ -36,6 +41,17 @@ test('the product has exactly three core entry points and an independent sound l
 })
 
 const check = files => verifyBoundaries(new Map(Object.entries(files)))
+
+test('only the controller can fork a trial, including aliases and self forks', () => {
+  const trial = 'src/runtime/trial.mjs'
+  const launch = "import {fork as start} from 'node:child_process'\nstart"
+  for (const file of ['src/app/recovery.mjs','src/runtime/child.mjs','src/diagnostics/tool.mjs'])
+    assert.throws(() => check({[trial]:'',[file]:launch+"(new URL('../runtime/trial.mjs',import.meta.url))"}),
+      /runtime fork|trial entry/)
+  assert.throws(() => check({[trial]:launch+'(fileURLToPath(import.meta.url))'}),/runtime fork/)
+  assert.throws(() => check({[trial]:'','src/app/controller.mjs':
+    "new Worker(new URL('../runtime/trial.mjs',import.meta.url))"}),/trial entry/)
+})
 
 test('parse imports, re-exports, indirect imports and worker targets without executing modules', () => {
   const helper = 'src/diagnostics/helper.mjs'
