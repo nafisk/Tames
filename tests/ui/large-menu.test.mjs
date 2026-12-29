@@ -312,6 +312,60 @@ for (const protocol of ['kitty', 'sixel']) {
   })
 }
 
+test('compact graphics keep Settings, library and save actions beside their previews', () => {
+  const {width} = cellTools()
+  const shortcuts = {full:[{key:'Enter',label:'Load'},{key:'Esc',label:'Back'}],short:[]}
+  const save = {title:'Load Slot 1?',items:[{label:'Cancel'},{label:'Load'}],selected:1,
+    consequence:'Undo Load keeps the position you leave.',aside:{art:'frame'},shortcuts}
+  const models = [
+    {title:'Settings',leftWidth:46,fixedNote:true,items:[{label:'Screen size',action:'< Fit >'}],aside:{art:'frame'},shortcuts},
+    {title:'Game Boy',libraryPreview:true,items:[{label:'Lake',action:'Play'}],aside:{art:'cartGB'},shortcuts},
+    save
+  ]
+  for (const protocol of ['kitty','sixel']) for (let columns = 80; columns < 96; columns++) {
+    for (const model of models) {
+      const page = menuPage(model,{columns,rows:22,protocol})
+      assertFitsPane(page,columns,22)
+      const area = page.art?.[model.aside.art]
+      assert.ok(area,model.title)
+      const item = model.items[model.selected ?? 0]
+      assert.ok(page.plain[page.selectedRow].includes(item.action ?? item.label))
+      assert.ok(width(page.plain[page.selectedRow]) <= area.x)
+    }
+  }
+  const pane = {columns:80,rows:22,protocol:'kitty'}
+  for (const model of [{...save,color:false},{...save,shortcuts:undefined}])
+    assert.equal(layout(model,pane).art,undefined)
+  for (const size of [{columns:79},{rows:21},{protocol:'blocks'}])
+    assert.equal(layout(save,{...pane,...size}).art,undefined)
+
+  const consequence = 'The previous backup will be replaced. '.repeat(10).trim()
+  const full = layout({...save,consequence},pane)
+  assert.equal(full.art,undefined)
+  assert.equal(full.accepts,true)
+  assert.ok(full.plain.join(' ').replace(/ +/g,' ').includes(consequence))
+  assert.match(full.plain[full.selectedRow],/▸ Load/)
+  assert.equal(layout({...save,consequence:consequence.repeat(4)},pane).accepts,false)
+})
+
+test('compact import gives the cartridge space only when the full review fits', () => {
+  const pane = {columns:80,rows:22,protocol:'sixel'}
+  const model = {mode:'confirm-game',title:'Lake.zip',member:'Lake.gb',items:[],aside:{art:'cartGB'},
+    description:'Tames keeps a copy. Your original stays in place.',
+    footer:[{key:'Enter',label:'Add game'},{key:'Esc',label:'Back'}]}
+  const page = layout(model,pane)
+  assertFitsPane(page,80,22)
+  const cart = page.art?.cartGB
+  assert.ok(cart && cart.x + cart.width < page.plain.find(row=>row.includes('Lake.gb')).indexOf('Lake.gb'))
+  const warning = 'Review this archive carefully. '.repeat(36).trim()
+  const full = layout({...model,warning},pane)
+  assert.equal(full.art,undefined)
+  assert.equal(full.accepts,true)
+  assert.ok(full.plain.join(' ').replace(/ +/g,' ').includes(warning))
+  assert.match(full.plain[full.selectedRow],/Enter Add game.*Esc Back/)
+  assert.equal(layout({...model,warning:warning.repeat(2)},pane).accepts,false)
+})
+
 test('the same zoom reaches menus, paths, previews and Pause without hiding actions', () => {
   const models = [
     makeCatalogDeck().model,

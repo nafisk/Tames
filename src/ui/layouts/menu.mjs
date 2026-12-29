@@ -77,7 +77,9 @@ export function menuLayout(model, surface, footer) {
   const {columns, rows, width, wrap, put, putPill, putInput, finish, selected, total} = surface
   const {items} = model
   const hasAside = !!model.aside && Boolean(model.aside.art || model.aside.lines?.length || model.aside.pairs?.length)
-  const wide = Boolean(columns >= 96 && rows >= 22 && hasAside)
+  const compactArt = columns >= 80 && columns < 96 && rows >= 22 && model.shortcuts && model.aside?.art &&
+    model.color !== false && ['kitty','sixel'].includes(surface.protocol)
+  const wide = Boolean(compactArt || (columns >= 96 && rows >= 22 && hasAside))
   const isForm = model.mode === 'form'
   const shortMenu = !model.libraryPreview && !wide && !isForm && items.length <= 6 && !model.field && !model.requireDescription
   const large = model.shortcuts && columns >= 140 && rows >= 36
@@ -94,6 +96,7 @@ export function menuLayout(model, surface, footer) {
     ? Math.min(usable - gutter - 34, model.leftWidth ?? Math.floor((usable - gutter) * 0.44))
     : usable
 
+  if (compactArt && model.consequence && width(clean(model.title)) > size) return enlarge()
   if (model.removal && width(clean(model.title)) > size) {
     const {name, idWhenClipped} = model.removal
     const title = 'Remove ' + fitTitle(clean(name), size - width('Remove ?'), width) + '?'
@@ -139,6 +142,7 @@ export function menuLayout(model, surface, footer) {
   const fieldRows = hasField ? 2 : 0
   const notice = model.notice && !fixedNoteRows ? wrap(clean(model.notice),size) : null
   const noticeRows = notice ? (model.catalog ? notice.length : 2) : 0
+  if (compactArt && notice?.length > noticeRows) return enlarge()
   const footerGap = rows >= 18 ? 3 : 2
   const maxContentRows = rows - 2 - footerGap - 1 - 1 - headerGap - details.length - fieldRows - fixedNoteRows - noticeRows
   if (maxContentRows < 1 || (model.consequence && maxContentRows < items.length)) return enlarge()
@@ -202,7 +206,7 @@ export function menuLayout(model, surface, footer) {
     const full = clean(item.label)
     const label = item.libraryTitle ? fitTitle(full, room, width)
       : width(full) > room && item.shortLabel && !model.consequence ? clean(item.shortLabel) : full
-    if (current && (room < 1 || (model.consequence && width(label) > room))) return enlarge()
+    if ((current || compactArt) && (room < 1 || (model.consequence && width(label) > room))) return enlarge()
     visible.push({label, action, meter, disabled:item.disabled, accent:item.accent, room, current,
       y:first + relOffsets[idx]})
   }
