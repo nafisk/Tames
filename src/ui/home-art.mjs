@@ -135,6 +135,81 @@ function handheld(){
   return canvas
 }
 
+// One pair of rows per terminal cell at native size.
+function gbaBlocks(){
+  const {canvas,rect,bevel,gleam,sprite}=drawing(48,32)
+  const ink='#11132e',shade='#554691',mid='#796ad1',shell='#a499ff',lit='#e9e4ff'
+  gleam(3,3,1,'#83f2d6');gleam(44,27,1,'#ffe59c')
+  for(const x of [6,34]){
+    bevel(x,3,8,5,1,ink);rect(x+1,4,6,2,lit)
+    bevel(x,22,8,7,2,ink);bevel(x+1,22,6,6,1,shade)
+  }
+  bevel(1,5,46,22,5,ink);bevel(2,6,44,20,4,shade)
+  bevel(2,6,44,18,4,lit);bevel(3,7,42,18,4,mid);bevel(3,7,42,16,4,shell)
+  rect(12,4,24,2,ink);rect(13,5,22,2,lit)
+  bevel(12,6,24,20,2,ink);bevel(13,7,22,18,1,'#302e55')
+  rect(14,8,20,14,'#70caff')
+  sprite(14,8,{
+    w:'#fffce0',h:'#90e7dc',g:'#91d957',G:'#4ba963',t:'#227664',l:'#42bb74',
+    b:'#693f49',r:'#ea5147',R:'#ae3549',y:'#ffe29a',p:'#ffca74'
+  },[
+    '....................',
+    '.......www..........',
+    '......wwwww.........',
+    '...lll.........b....',
+    '..lllll.....rrrb....',
+    '.llllltt...rrrrrr...',
+    '.llttttt..rrrrrrrr.h',
+    'h.ttttt..RRRRRRRRRRh',
+    'hhhbbhhhhhywwyyyyyhh',
+    'gggbbgggggywwybbyygg',
+    'gggbbgggggyyyybbyygg',
+    'ggggggggggggggppgggg',
+    'GGGGgggggggggpppgggg',
+    'GGGGGGGGGGGGppppGGGG'
+  ])
+  rect(22,23,4,1,lit)
+  rect(6,11,3,8,shade);rect(4,13,7,4,shade)
+  rect(6,10,3,7,ink);rect(4,12,7,3,ink)
+  rect(6,10,3,1,'#494469');rect(4,12,7,1,'#494469')
+  for(const y of [19,21])rect(8,y,3,1,shade)
+  rect(37,9,2,1,'#66ffd0')
+  for(const [x,y] of [[36,14],[41,11]]){
+    bevel(x,y,5,6,1,shade);bevel(x,y,5,5,1,ink)
+    rect(x+1,y+1,3,3,'#ff586f');rect(x+1,y+1,2,1,'#ffb59e')
+  }
+  for(const x of [38,40,42])rect(x,21-(x-38)/2,1,3,shade)
+  return canvas
+}
+
+function nesBlocks(){
+  const {canvas,rect,bevel}=drawing(48,32)
+  const ink='#101022',black='#252537',slate='#535467',gray='#9796a5',bone='#dedbd4',lit='#fff9ea'
+  // The vent strip widens toward the front and continues down to the ports.
+  rect(6,3,36,1,ink)
+  for(let i=0;i<10;i++){
+    const x=5-Math.floor(i/3),y=4+i
+    rect(x,y,48-2*x,1,ink);rect(x+1,y,46-2*x,1,lit)
+    if(i)rect(x+2,y,44-2*x,1,bone)
+    rect(46-x,y,1,1,gray)
+    rect(29+Math.floor(i/5),y,9+Math.floor(i/3),1,i%3===1?slate:black)
+  }
+  bevel(2,13,44,16,1,ink);rect(3,13,42,14,gray)
+  rect(3,13,42,7,bone);rect(3,13,42,1,lit)
+  rect(3,20,42,2,black);rect(30,13,12,14,black);rect(30,13,12,1,slate)
+  rect(5,13,23,7,slate);rect(6,14,21,5,lit);rect(6,18,21,1,'#bcb9bc')
+  bevel(12,17,9,4,1,black);rect(13,18,7,1,ink)
+  rect(5,23,4,3,slate);rect(6,23,2,2,'#ff393f')
+  for(const x of [10,17]){
+    rect(x,22,6,5,slate);rect(x+1,23,4,2,bone);rect(x+1,23,4,1,lit)
+  }
+  for(const x of [31,37]){
+    bevel(x,21,4,6,1,ink);rect(x+1,22,2,4,slate)
+    rect(x+1,23,2,1,ink);rect(x+1,25,2,1,ink)
+  }
+  return canvas
+}
+
 function village(){
   const {canvas,rect:box,dot,rnd,oval,line,sprite,bevel,gleam}=drawing(240,160,33712)
   const ink='#1c3349',dirt='#f6c479',sand='#ffe1a2',light='#fff2bf',grass='#95dc69',lime='#c6ee70',leaf='#54bd64',shadow='#379d67',deep='#19535b',wood='#8a4440',cream='#fff5cb',rock='#486587',teal='#3dd6c4',sea='#2199ba',foam='#deffea'
@@ -598,8 +673,11 @@ Object.freeze(homeArt)
 // Only built-in artwork has a replaceable canvas. Game and save frames
 // never enter this cache, even when a pixel exactly matches the old base.
 const themed = new WeakMap()
-export function menuArt(key, palette = defaultPalette, transparent = false) {
-  const original = homeArt[key]
+let smallGba, smallNes
+export function menuArt(key, palette = defaultPalette, transparent = false, blockConsole = false) {
+  const original = blockConsole && key === 'gba' ? smallGba ??= {...gbaBlocks(),id:'blocks-gba'}
+    : blockConsole && key === 'nes' ? smallNes ??= {...nesBlocks(),id:'blocks-nes'}
+    : homeArt[key]
   if (!original || !palette?.shade) return original
   const cached = themed.get(original)
   const base = transparent ? 'transparent' : palette.base
