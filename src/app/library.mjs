@@ -4,7 +4,7 @@ import {sessionParts} from '../data/session.mjs'
 import {inspectIndexesV2} from '../data/storage/index.mjs'
 import {directoryBrowser} from '../data/library/directory.mjs'
 import {home} from '../data/root.mjs'
-import {editCatalogV2, gameKey, peekCatalog as peek, previewCatalogV2} from '../data/library/catalog.mjs'
+import {editCatalogV2, gameKey, peekCatalog as peek, previewCatalogV2, retiredContent} from '../data/library/catalog.mjs'
 import {locateGameV2, removeGame, removeGameV2} from '../data/library/activity.mjs'
 import {displayNameForPath} from '../data/library/managed.mjs'
 import {browse, consoleQuery, locate as locateGame, rememberView, resolveLastPlayableSystem, saveConsoleView} from '../data/library/query.mjs'
@@ -222,7 +222,9 @@ export function candidatePages({settingsMenu:openSettings, positions, systems = 
 // Private player composition. Never run the installed catalog reconciler
 // while deciding what to show in a v2 menu.
 export function launchPagesV2({systems = v2Registry, inspectCore = inspectCandidateBuild, ...services}) {
-  const resolve = (request,options) => resolveLaunchV2(request,{systems,inspect:inspectCore,...options})
+  let notified
+  const resolve = (request,options) => resolveLaunchV2(request,{systems,inspect:inspectCore,
+    discovery:notified !== (options?.root ?? home),...options})
   const inspectMenu = menuBuildStatus(inspectCore)
   const pages = candidatePages({...services,systems,resolve,inspectCore:inspectMenu,
     positions:services.positions && {...services.positions,systems,inspect:inspectCore},
@@ -231,8 +233,9 @@ export function launchPagesV2({systems = v2Registry, inspectCore = inspectCandid
     const result = initial ?? await resolve(request,{root})
     if (result.screen === 'home') {
       // Start the slow child probe alongside first paint, before the selection key.
-      for (const system of systems.ids) void inspectMenu({system})
-      const page = homeMenu({damaged:result.damaged,
+      if (result.retirement) notified = root
+      else for (const system of systems.ids) void inspectMenu({system})
+      const page = homeMenu({damaged:result.damaged,retirement:result.retirement,
         warning:result.damaged ? pages.guidance.catalog : undefined,
         art:['kitty','sixel'].includes(pane?.protocol)},homeShortcuts)
       if (result.catalog) page.selectedSystem = resolveLastPlayableSystem(result.catalog,{registry:systems})
@@ -252,6 +255,15 @@ export function launchPagesV2({systems = v2Registry, inspectCore = inspectCandid
     return result
   }
   return {...pages,resolve,openMenu,
+    settingsMenu(options) {
+      const {root = home} = options
+      let olderGames = false
+      try {
+        const catalog = previewCatalogV2(root,{registry:systems})
+        olderGames = retiredContent(catalog,{root,registry:systems}).systems.length > 0
+      } catch { /* Keep Settings accessible while the library needs repair. */ }
+      return pages.settingsMenu({...options,olderGames})
+    },
     recoverHistory:options => candidateRecovery({systems,inspect:inspectCore,...options,...pages.positions}),
     recoveredPlay(root,{entry,ref},paused) {
       const {game} = entry

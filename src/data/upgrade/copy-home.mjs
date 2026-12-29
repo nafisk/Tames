@@ -4,6 +4,8 @@ import {isDeepStrictEqual} from 'node:util'
 import {checkGame, checksum} from '../../contracts/records.mjs'
 import {archivePrivate, createPrivate, hashPrivateFile, readPrivate, renameExclusive,
   syncDirectory} from '../files.mjs'
+import {decodeSettingsV2, resolveSettingsV2} from '../settings.mjs'
+import {encodePreferenceRecord} from '../preferences.mjs'
 import {lockGame} from '../lock.mjs'
 import {gameKey, peekCatalog, peekCatalogV2} from '../library/catalog.mjs'
 import {encodeCatalogV1, encodeCatalogV2} from '../library/catalog-records.mjs'
@@ -43,6 +45,90 @@ function localRom(source, game, path) {
   if (!releasedProfiles.has(game.system)) return
   const name = join('roms',game.system,game.digest+releasedProfiles.profile(game.system).extension)
   if (path === join(source,name)) return name
+}
+
+const older = system => system === 'gb' || system === 'gbc'
+
+function olderSource(root, live, version, missing) {
+  const catalog = live.catalog
+  catalog.entries = catalog.entries.filter(row => older(row.game.system))
+  for (const system of Object.keys(catalog.views)) if (!older(system)) delete catalog.views[system]
+  if (!older(catalog.lastPlayableSystem)) catalog.lastPlayableSystem = null
+  if (!catalog.entries.some(row => gameKey(row.game) === catalog.target?.key)) catalog.target = null
+  delete catalog.legacyPointer
+  const stores = live.stores.filter(({game}) => older(game.system))
+  const anchors = new Set(['','games','roms','games/gba','roms/gba','upgrade.lock',...guards])
+  const entries = live.entries.filter(({name,dir,hash}) => {
+    if (anchors.has(name) || /^games\/(gb|gbc)(\/|$)/.test(name)) return true
+    if (dir) return name === 'roms/gb' || name === 'roms/gbc'
+    // Unlisted cartridges have no row to verify during admission.
+    const match = /^roms\/(gb|gbc)\/([a-f0-9]{64})\.\1$/.exec(name)
+    if (!match) return false
+    const [,system,digest] = match
+    const profile = releasedProfiles.profile(system)
+    if (hash !== digest) changed()
+    checkGame(profile.identify(readPrivate(join(root,name),profile.maxBytes)),{system,digest})
+    return true
+  })
+  const missingLinks = new Set()
+  function checkLink(path) {
+    try { if (fs.lstatSync(path).isFile()) return } catch { /* Report inaccessible originals too. */ }
+    missingLinks.add(path)
+  }
+  for (const row of catalog.entries) {
+    const name = localRom(root,row.game,row.path)
+    if (!name) checkLink(row.path)
+    else if (missing.has(name)) row.managedCopy = null
+  }
+  const files = new Set(entries.map(item => item.name))
+  for (const {game,listed} of stores) if (!listed) {
+    const dir = join(root,'games',gameKey(game))
+    const path = inspectIndexesV2(dir,game)?.current.activity?.path
+    if (path && !localRom(root,game,path)) checkLink(path)
+    else {
+      const name = 'roms/'+gameKey(game)+releasedProfiles.profile(game.system).extension
+      if (!files.has(name)) missing.add(name)
+    }
+  }
+
+  // A later GBA edit or reset must not change the inherited controls.
+  const frozen = version === 3 && JSON.parse(readPrivate(join(root,'format.json'),16384)).snapshot
+    ? rollbackSource(root,live.entries,version) : live
+  const config = new Map()
+  const users = []
+  let invalidSettings = false
+  for (const {name,hash,size} of frozen.entries) {
+    if (!['config.json','config.last-good.json'].includes(name)) continue
+    if (size > 64*1024) { invalidSettings = true; continue }
+    const bytes = readPrivate(join(frozen.dir ?? root,name),size)
+    if (checksum(bytes) !== hash) changed()
+    const backup = name === 'config.last-good.json'
+    try {
+      const user = decodeSettingsV2(bytes,'user',backup)
+      for (const id of Object.keys(user.systems ?? {})) if (!older(id)) delete user.systems[id]
+      config.set(name,encodePreferenceRecord(user,backup,2))
+      // Removing a GBA override can expose a collision with a shared key.
+      const {inactiveErrors} = resolveSettingsV2({user},{},'gb')
+      if (inactiveErrors.some(error => releasedProfiles.has(error.system))) invalidSettings = true
+      users.push(user)
+    } catch { invalidSettings = true }
+  }
+  for (const {name,hash,size} of entries) {
+    const match = /^games\/(gb|gbc)\/[^/]+\/settings(\.last-good)?\.json$/.exec(name)
+    if (!match) continue
+    const partner = match[2] ? 'settings.json' : 'settings.last-good.json'
+    if (!files.has(join(dirname(name),partner))) invalidSettings = true
+    if (size > 64*1024) { invalidSettings = true; continue }
+    const bytes = readPrivate(join(root,name),size)
+    if (checksum(bytes) !== hash) changed()
+    try {
+      const game = decodeSettingsV2(bytes,'game',!!match[2])
+      for (const user of users.length ? users : [{}]) resolveSettingsV2({user,game},{},match[1])
+    } catch { invalidSettings = true }
+  }
+  const report = {missingLinks:[...missingLinks],missingRoms:[...missing],
+    verified:!missing.size && !missingLinks.size && !invalidSettings && config.size !== 1}
+  return {entries,stores,catalog,config,missing,report}
 }
 
 function stageHome(root, stage, target, source) {
@@ -106,6 +192,7 @@ function stageHome(root, stage, target, source) {
     return name
   }
 
+  for (const [name,bytes] of source.config ?? []) write(name,bytes)
   const marker = !legacy && copyMarker(inventoryTree(stage))
   for (const {name,size,hash} of files) {
     if (indexes.has(name)) {
@@ -137,7 +224,7 @@ function stageHome(root, stage, target, source) {
   return expected
 }
 
-function verifyStaged(stage, target, expected, {catalog,stores,legacy,dir:seal}) {
+function verifyStaged(stage, target, expected, {catalog,stores,legacy,dir:seal,missing}) {
   const staged = inventoryTree(stage)
   if (staged.length !== expected.size) changed()
   const verified = new Map()
@@ -152,6 +239,7 @@ function verifyStaged(stage, target, expected, {catalog,stores,legacy,dir:seal})
     const name = localRom(target,game,path)
     if (!name) continue
     const file = verified.get(name)
+    if (!file && !managedCopy && missing?.has(name)) continue
     if (file?.hash !== game.digest || managedCopy && (file.uid !== managedCopy.owner ||
         file.dev !== managedCopy.device || file.ino !== managedCopy.inode)) changed()
   }
@@ -183,13 +271,17 @@ export function copyHome(root, destination, options) {
   return materialize(root,destination,options)
 }
 
+export function copyOlderGames(root, destination, options) {
+  return materialize(root,destination,options,undefined,new Set())
+}
+
 export function copyRollbackHome(root, game, destination, options) {
   checkGame(game)
   if (game.system !== 'gba') throw Error('Expected a GBA game.')
   return materialize(root,destination,options,game)
 }
 
-function materialize(root, destination, {protectedRoots = [],originFormat} = {}, game) {
+function materialize(root, destination, {protectedRoots = [],originFormat} = {}, game, missing) {
   const lease = copyLease(root)
   try {
     const target = destinationPath(destination,[lease.dir,...protectedRoots])
@@ -197,8 +289,9 @@ function materialize(root, destination, {protectedRoots = [],originFormat} = {},
     const live = claimReleasedSource(lease,dir => {
       version = formatVersion(dir)
       return true
-    })
-    const source = game ? rollbackSource(lease.dir,live.entries,version,originFormat) : live
+    },missing)
+    const source = missing ? olderSource(lease.dir,live,version,missing) :
+      game ? rollbackSource(lease.dir,live.entries,version,originFormat) : live
     if (game && !source.entries.some(item => item.name === 'games/'+gameKey(game)+'/game.json'))
       throw Error('No sealed save for this game.')
     const parent = dirname(target)
@@ -220,7 +313,7 @@ function materialize(root, destination, {protectedRoots = [],originFormat} = {},
       published = true
       syncDirectory(parent)
       if (!source.legacy) verifyFormat(target)
-      return target
+      return missing ? {destination:target,...source.report} : target
     } catch (cause) {
       if (published) throw Object.assign(Error('Copy is unconfirmed. Inspect the new home.'),
         {code:'EUNCERTAIN',destination:target,cause})

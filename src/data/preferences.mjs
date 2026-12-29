@@ -57,6 +57,8 @@ function encode(overrides, backup, version) {
   return bytes
 }
 
+export {encode as encodePreferenceRecord}
+
 function decodeRecord(bytes, backup, versions) {
   if (!bytes) throw Error('No readable settings.')
   const data = JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(bytes))
