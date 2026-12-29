@@ -46,20 +46,69 @@ export function listWindow(model, {rows, total, selected, menuSize = 'auto', sca
       maxContentRows >= total * 2 && rows >= 20) {
     stride = 2
   }
+  const offset = model.itemOffset ?? 0
+  const hasTree = items.some(item => item.summary || item.treeChild)
+  if (hasTree && items.length) {
+    const at = i => items[i - offset]
+    const itemHeight = item => item?.summary && maxContentRows >= 2 ? 2 : 1
+    const gapBetween = (prev, curr) => {
+      if (curr?.treeChild) return 0
+      if (prev?.treeChild) return Math.max(1, stride - 1)
+      return (stride - 1) + (hasGroups && curr?.groupBreak ? 1 : 0)
+    }
+    const span = (from, to) => {
+      let used = 0
+      for (let i = from; i <= to; i++) {
+        if (i > from) used += gapBetween(at(i - 1), at(i))
+        used += itemHeight(at(i))
+      }
+      return used
+    }
+    const endIdx = offset + items.length - 1
+    const anchor = model.treeParent != null ? Math.max(offset, Math.min(selected, model.treeParent)) : selected
+    const reveal = Math.min(endIdx, Math.max(selected, model.revealThrough ?? selected))
+    let top = Math.max(offset, Math.min(anchor, model.top ?? 0))
+    while (top < anchor && span(top, reveal) > maxContentRows) top++
+    while (top < selected && span(top, selected) > maxContentRows) top++
+    let count = 0, used = 0
+    while (top + count <= endIdx) {
+      const i = top + count
+      const add = (count > 0 ? gapBetween(at(i - 1), at(i)) : 0) + itemHeight(at(i))
+      if (count > 0 && used + add > maxContentRows) break
+      used += add
+      count++
+    }
+    while (top > offset && top + count - 1 === endIdx) {
+      const add = itemHeight(at(top - 1)) + gapBetween(at(top - 1), at(top))
+      if (used + add > maxContentRows) break
+      top--
+      count++
+      used += add
+    }
+    const relOffsets = []
+    let cursorRel = 0
+    for (let i = top; i < top + count; i++) {
+      if (i > top) cursorRel += gapBetween(at(i - 1), at(i))
+      relOffsets.push(cursorRel)
+      cursorRel += itemHeight(at(i))
+    }
+    const itemsSpan = count ? cursorRel : 0
+    return {top, count, stride, itemsSpan, relOffsets}
+  }
   const capacity = hasGroups
     ? Math.max(1, Math.min(items.length, Math.floor((maxContentRows - groupGapCount - 1) / stride) + 1))
     : Math.max(1, Math.min(items.length, Math.floor((maxContentRows - 1) / stride) + 1))
   // Reveal the dropdown without scrolling its focused row off the top.
   const end = model.revealThrough ?? selected
-  const top = Math.max(model.itemOffset ?? 0, Math.min(Math.max(0, total - capacity), selected,
+  const top = Math.max(offset, Math.min(Math.max(0, total - capacity), selected,
     Math.max(model.top ?? 0, end - capacity + 1)))
-  const count = Math.min(capacity, items.length + (model.itemOffset ?? 0) - top)
+  const count = Math.min(capacity, items.length + offset - top)
 
   // Compute vertical span of the visible items (including group breaks)
   const relOffsets = []
   let cursorRel = 0
   for (let i = top; i < top + count; ++i) {
-    const item = items[i - (model.itemOffset ?? 0)]
+    const item = items[i - offset]
     if (i > top && hasGroups && item.groupBreak) cursorRel += 1
     relOffsets.push(cursorRel)
     cursorRel += stride
@@ -86,9 +135,12 @@ export function previewPanel(model, {put, width}, {left, size, gutter, usable, s
       const [k, v] = model.aside.pairs[i]
       const ry = py0 + i * pairStride
       if (ry >= bottom - 1) break
+      const kw = width(clean(k))
       const vw = width(clean(v))
-      put(x + 3, ry, k, 'quiet', Math.max(1, w - 4 - vw))
-      put(x + w - vw, ry, v, 'detail', vw)
+      const maxKey = Math.max(1, Math.min(kw, w - 5))
+      const valW = Math.min(vw, Math.max(1, w - 4 - maxKey))
+      put(x + 3, ry, k, 'quiet', Math.max(1, w - 4 - valW))
+      put(Math.max(x + 4 + maxKey, x + w - valW), ry, v, 'detail', valW)
     }
     if (model.aside.label) {
       const ly = Math.min(bottom - 2, ruleEnd + 2)

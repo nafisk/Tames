@@ -285,31 +285,46 @@ const sorts = [
   {id:'alphabetical', label:'A to Z'}
 ]
 
+const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec']
+
+function formatLocalTime(ms, reference = Date.now()) {
+  if (!Number.isFinite(ms)) return ''
+  const date = new Date(ms)
+  if (Number.isNaN(date.getTime())) return ''
+  const ref = new Date(reference)
+  const hours = date.getHours()
+  const clock = ((hours % 12) || 12) + ':' + String(date.getMinutes()).padStart(2, '0') + (hours < 12 ? ' AM' : ' PM')
+  const sameDay = (a, b) => a.getFullYear() === b.getFullYear() &&
+    a.getMonth() === b.getMonth() && a.getDate() === b.getDate()
+  const yesterday = new Date(ref.getFullYear(), ref.getMonth(), ref.getDate() - 1)
+  if (sameDay(date, ref)) return 'Today ' + clock
+  if (sameDay(date, yesterday)) return 'Yesterday ' + clock
+  const day = months[date.getMonth()] + ' ' + date.getDate()
+  return date.getFullYear() === ref.getFullYear()
+    ? day + ', ' + clock
+    : day + ', ' + date.getFullYear() + ', ' + clock
+}
+
 // The candidate controller supplies a snapshot query and a lease-backed writer.
 function positions(preview) {
   const {kind,verb} = libraryDecision(preview)
   if (verb !== 'Resume' && kind !== 'saves') return []
   const list = []
-  if (preview.ref) list.push({target:'automatic',label:'Automatic',verb:'Resume'})
   for (const [i,slot] of (preview.slots ?? []).slice(0,4).entries()) {
     if (!slot) continue
     const label = 'Slot '+(i+1)+(slot.locked ? ' (locked)' : '')+(slot.name ? ' · '+slot.name : '')
     list.push({target:i+1,label,verb:slot.damaged ? 'Recover' : slot.incompatible ? 'Details' : 'Load'})
   }
-  // These operations are separate from the five positions. A manual-only
+  // These operations are separate from manual slots. A manual-only
   // game must first load a slot to establish an automatic position.
-  if (preview.ref) {
-    if (preview.undo) list.push({target:'undo',label:'Undo Load',verb:preview.undo.incompatible ? 'Details' : 'Review'})
-    if (preview.preReset) list.push({target:'preReset',label:'Before Start fresh',verb:preview.preReset.incompatible ? 'Details' : 'Review'})
-    if (!preview.preReset?.incompatible) list.push({target:'reset',label:'Start fresh',verb:'Review'})
-  }
+  if (preview.ref) list.push({target:'backups',label:'Backups & reset',verb:'Review'})
   return list
 }
 
 export function libraryV2({system, consoleName, extensions, available = true, blocked, query, rememberView,
   selected, search, back = 'console',
   read, tagFor = row => row.key, changed, locate, remove, flags = {}, notice:initialNotice,
-  reducedMotion = false, now = () => performance.now(),
+  reducedMotion = false, now = () => performance.now(), clock = () => Date.now(),
   unavailable = 'The emulator is unavailable. Run npm run core and try again.'}) {
   // A save without a ROM cannot be attributed to a neighboring game.
   // The group remembers a real catalog key and never goes to the reader.
@@ -387,11 +402,10 @@ export function libraryV2({system, consoleName, extensions, available = true, bl
   }
   function expand(first = false) {
     const children = positions(preview)
-    if (!children.length || (field && !first)) return
-    if (field) {
-      field = undefined
-      count = anchor.count
-      refresh(sort,anchor.scroll)
+    if (!children.length) return
+    if (branch) {
+      if (first && branch.offset === 0) branch.offset = 1
+      return paint
     }
     settleOpen()
     branch = {children,offset:first ? 1 : 0,top:scroll}
@@ -451,7 +465,7 @@ export function libraryV2({system, consoleName, extensions, available = true, bl
     await remember()
     if (closed || request !== job || warning) return paint
     if (job.tag !== tagFor(row)) { inspect(true); return paint }
-    if (child && child.target !== 'automatic') {
+    if (child) {
       const {revision,ref:automatic,slots,undo,preReset} = preview
       const shown = {revision,automatic,slots,undo,preReset}
       const send = command => {
@@ -464,7 +478,7 @@ export function libraryV2({system, consoleName, extensions, available = true, bl
       prompt = libraryPositionMenu(shown,child.target,send,() => {
         prompt = undefined
         return paint
-      })
+      },preview.thumbnails)
       return paint
     }
     if (kind === 'saves') return expand(true)
@@ -575,16 +589,17 @@ export function libraryV2({system, consoleName, extensions, available = true, bl
     const enter = action.verb && menuAction('select',child?.verb ?? action.verb)
     const expanded = branch || unlinkedOpen
     const exit = menuAction('back',expanded ? 'Close' : field ? 'Clear search' : 'Back')
+    const canExpand = Boolean(positions(preview).length && (!field || !field.cursor.after))
     const toggle = expanded ? menuAction('left','Close')
       : row?.unlinked ? menuAction('right','Open')
-      : !field && positions(preview).length ? menuAction('right','Saves') : undefined
+      : canExpand ? menuAction('right','Saves') : undefined
     const backup = !field && action.kind === 'locate' && menuAction('saves','Saves')
     const add = available && !field && !child && menuAction('add','Add game')
     const sort = add && menuAction('sort','Sort')
     const search = !field && menuAction('search','Search')
     const removal = canRemove() && menuAction('remove','Remove')
     const recover = !field && !child && ['locate','recovery','retry'].includes(action.kind) && enter
-    const saves = toggle?.name === 'right' && !row.unlinked ? toggle : backup
+    const saves = !field && toggle?.name === 'right' && !row.unlinked ? toggle : backup
     const more = (add || saves || recover || removal) && menuAction('actions','Actions')
     const secondary = more ? [add,saves,row && sort,row && search,recover,removal].filter(Boolean) : []
     return {
@@ -639,14 +654,24 @@ export function libraryV2({system, consoleName, extensions, available = true, bl
       await remember()
       return paint
     }
-    if (field && !['up','down','pageup','pagedown','return'].includes(name) &&
-        field.handle(command) !== undefined) return refresh()
+    const treeArrow = (branch && name === 'left') || (!branch && name === 'right' && !field?.cursor.after && positions(preview).length)
+    if (field && !['up','down','pageup','pagedown','return'].includes(name) && !(command.type === 'ui' && !ctrl && !meta && treeArrow) &&
+        field.handle(command) !== undefined) {
+      collapse()
+      return refresh()
+    }
     if (command.type !== 'ui' || ctrl || meta) return
     if (branch) {
       const offset = branch.offset + (name === 'down' ? 1 : name === 'up' ? -1 : 0)
       if (offset !== branch.offset && offset >= 0 && offset <= branch.children.length) {
         warning = notice = undefined
         branch.offset = offset
+        return paint
+      }
+      if (rows.length === 1 && (name === 'down' || name === 'up')) {
+        if (command.repeated) return
+        warning = notice = undefined
+        branch.offset = name === 'down' ? 0 : branch.children.length
         return paint
       }
     }
@@ -718,24 +743,62 @@ export function libraryV2({system, consoleName, extensions, available = true, bl
     }))
     const row = rows[index]
     const action = primary(row)
-    if (row && !row.unlinked && !warning) items[index-start].action = branch ? '↓' : action.label
+    const expandable = Boolean(row && !row.unlinked && !warning && positions(preview).length)
+    if (row && !row.unlinked && !warning) {
+      const parentItem = items[index-start]
+      parentItem.action = action.label
+      if (expandable) parentItem.tree = branch ? 'expanded' : 'collapsed'
+      if (action.verb === 'Resume' && preview?.frame) {
+        const autoTime = formatLocalTime(preview.frame.capturedAt, clock())
+        parentItem.summary = autoTime ? 'Auto · ' + autoTime : 'Auto'
+      }
+    }
     if (!row && !field && available) items.push({label:'+ Add game', accent:true})
     const child = branch?.children[branch.offset-1]
     const visibleChildren = branch ? branch.children.slice(0, branch.revealed ?? branch.children.length) : []
     if (branch) {
-      const firstAction = visibleChildren.findIndex(({target}) => ['undo','preReset','reset'].includes(target))
-      const nested = visibleChildren.map(({target,label,verb},i) => ({
-        label:'  '+label,action:verb,target,groupBreak:i === firstAction
+      const nested = visibleChildren.map(({target,label,verb}) => ({
+        label,action:verb,target,treeChild:true
       }))
       items.splice(index-start+1,0,...nested)
     }
-    const frame = child && child.target !== 'automatic'
-      ? preview.thumbnails?.[child.target]
-      : (action.verb === 'Resume' || action.kind === 'saves') && preview.frame
+    function frameAside(frame) {
+      const saved = formatLocalTime(frame.capturedAt, clock())
+      return {
+        art:'frame', frame,
+        label:saved ? 'Saved ' + saved : 'Saved',
+        duration:frame.activeMs != null ? 'Played ' + formatPlayTime(frame.activeMs) : undefined
+      }
+    }
+    function childAside(entry) {
+      if (entry.target === 'backups') {
+        const statusFor = item => !item ? 'None'
+          : item.incompatible ? 'Unavailable'
+          : formatLocalTime(item.capturedAt, clock()) || 'Saved'
+        return {
+          pairs:[
+            ['Undo Load', statusFor(preview.undo)],
+            ['Before Start fresh', statusFor(preview.preReset)],
+            ['Start fresh', preview.preReset?.incompatible ? 'Blocked' : 'Available']
+          ],
+          label:'Review backups or start fresh'
+        }
+      }
+      const thumb = preview.thumbnails?.[entry.target]
+      if (thumb) return frameAside(thumb)
+      const slot = preview.slots?.[entry.target-1]
+      const position = 'Slot ' + entry.target + (slot?.locked ? ' (locked)' : '')
+      if (slot?.damaged) return {pairs:[['Position', position], ['Status', 'Damaged']], label:'Needs recovery'}
+      if (slot?.incompatible) return {pairs:[['Position', position], ['Status', 'Unavailable']], label:'Needs original emulator build'}
+      const saved = formatLocalTime(slot?.capturedAt, clock())
+      return {
+        pairs:[['Position', position], ...(saved ? [['Saved', saved]] : []), ['Status', 'No preview frame']],
+        label:'Ready to load'
+      }
+    }
     const pendingPreview = Boolean(row && !row.unlinked && request && !preview && !showingCart)
-    const aside = frame ? {art:'frame',frame,
-      label:'Saved '+new Date(frame.capturedAt).toISOString().slice(0,16).replace('T',' ')+' UTC',
-      duration:'Played '+formatPlayTime(frame.activeMs)}
+    const aside = child ? childAside(child)
+      : (action.verb === 'Resume' || action.kind === 'saves') && preview?.frame ? frameAside(preview.frame)
       : row ? {art:cartridgeArt(system),
         ...(pendingPreview && {pending:true}),
         label:available && (row.unlinked || action.kind === 'locate') ? 'Locate the matching game file' : undefined} : undefined
@@ -746,6 +809,7 @@ export function libraryV2({system, consoleName, extensions, available = true, bl
       kickerRight:sorts.find(item => item.id === sort).label, warning,
       items, itemOffset:start, total:(rows.length || items.length) + visibleChildren.length,
       selected:Math.max(0, index) + (branch?.offset ?? 0), top:branch?.top ?? scroll,
+      treeParent:branch ? index : undefined,
       revealThrough:branch && index + visibleChildren.length,
       subtitle:!rows.length ? (field ? 'No matching games' : available ? 'Choose a ' +
         (extensions?.join(' or ') ?? '.'+system)+' file.' : undefined) : undefined,

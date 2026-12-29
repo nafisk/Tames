@@ -42,7 +42,7 @@ In Finder, select the file and press <kbd>Option</kbd> + <kbd>Command</kbd> + <k
 
 **Add game** opens Downloads or the last folder you imported from on this console. Press <kbd>Enter</kbd> to review the highlighted game, then <kbd>Enter</kbd> again to add it. Use <kbd>P</kbd> for Places. Paste a path anywhere in the picker or press <kbd>/</kbd> to type one. Press <kbd>Tab</kbd> to complete a path or type `cd ~/Games` to change folders. Press <kbd>I</kbd> to review a highlighted folder before importing. On a file or `../`, this previews the current folder instead.
 
-In the library, press <kbd>/</kbd> to search, <kbd>S</kbd> to sort or <kbd>Right</kbd> to see a game's saves. Press <kbd>R</kbd> and confirm to remove the library copy. Add the same game again to reconnect its saves.
+In the library, press <kbd>/</kbd> to search, <kbd>S</kbd> to sort, <kbd>Enter</kbd> to resume the game's automatic position, or <kbd>Right</kbd> to expand its occupied manual slots and **Backups & reset** inline (<kbd>Left</kbd> or <kbd>Esc</kbd> collapses back to the game). Press <kbd>R</kbd> and confirm to remove the library copy. Add the same game again to reconnect its saves.
 
 </details>
 
