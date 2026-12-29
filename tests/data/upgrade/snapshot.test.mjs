@@ -5,7 +5,8 @@ import {join} from 'node:path'
 import {test} from 'node:test'
 import {crc32} from 'node:zlib'
 import {handheld} from '../../fixtures/handhelds.mjs'
-import {v2Registry} from '../../../src/systems/registry.mjs'
+import {gb as gbProfile, gbc as gbcProfile} from '../../../src/systems/gb-profile.mjs'
+import {gbBuild} from '../../../src/systems/mgba/compat.mjs'
 import {capture, game} from '../../fixtures/records.mjs'
 import {snapshot, storageFixture} from '../../fixtures/storage.mjs'
 import {libraryEntryV2} from '../../../src/data/library/catalog-records.mjs'
@@ -151,6 +152,7 @@ test('unexpected destination and late source changes are left for inspection', t
 })
 
 const released = {version:2,verify:verifyFormat}
+const mixedRelease = {skip:process.platform !== 'darwin' && 'Only the Mac release wrote mixed libraries'}
 
 async function mixedHome(t) {
   const f = fixture(t)
@@ -158,8 +160,8 @@ async function mixedHome(t) {
   const writer = await openWriter(f.dir)
   try {
     const rom = handheld({model:'dual',sound:'silent'})
-    const gb = v2Registry.profile('gb').identify(rom)
-    const gbc = v2Registry.profile('gbc').identify(rom)
+    const gb = gbProfile.identify(rom)
+    const gbc = gbcProfile.identify(rom)
     const {sessions,guards} = writer.claim({games:[gbc,gb],locks:['settings','catalog']})
     const managed = managedRomPath(writer.dir,gb)
     fs.mkdirSync(join(writer.dir,'roms/gb'),{mode:0o700})
@@ -174,21 +176,20 @@ async function mixedHome(t) {
     storePreferencesV2(preferenceFiles(writer.dir,'config'),{systems:{gb:{volume:37}}})
     const lock = sessions.get('gb/'+gb.digest)
     const base = initializeIndexV2(lock)
-    const build = v2Registry.resolve('gb').defaultBuild
     const state = Buffer.alloc(0x11800)
     state.writeUInt32LE(0x00400003)
     state.writeUInt32LE(crc32(rom),4)
-    const shot = {...capture(),build,width:160,height:144,clock:'none',cartridge:'none',
+    const shot = {...capture(),build:gbBuild,width:160,height:144,clock:'none',cartridge:'none',
       payloads:{state,frame:Buffer.alloc(160*144*4,255)}}
-    const ref = prepareGenerationV2(shot,false,gb,positionReader(build))(lock)
-    publishIndexV2(lock,base,checkpointIndex(base,build,ref))
+    const ref = prepareGenerationV2(shot,false,gb,positionReader(gbBuild))(lock)
+    publishIndexV2(lock,base,checkpointIndex(base,gbBuild,ref))
     storePreferencesV2(preferenceFiles(lock.dir,'settings'),{smooth:true})
     return {...f,gb,managed,linked,proof,frame:join(lock.dir,'generations',ref.id,'frame.bin')}
   } finally { writer.close() }
 }
 
 test('pre-M2 seals a released mixed home without changing its v1 rollback, marker or links',
-  {skip:!v2Registry.has('gb')}, async t => {
+  mixedRelease, async t => {
     const f = await mixedHome(t)
     const lease = f.acquire()
     const before = inventoryTree(lease.dir)
@@ -217,7 +218,7 @@ test('pre-M2 seals a released mixed home without changing its v1 rollback, marke
   })
 
 test('pre-M2 refuses busy and incomplete stores before publishing any intent',
-  {skip:!v2Registry.has('gb')}, async t => {
+  mixedRelease, async t => {
     const f = await mixedHome(t)
     function refuse(pattern) {
       const before = f.snapshot()
