@@ -98,7 +98,10 @@ export function openGamepad(snapshot, {platform = process.platform, env = proces
 
 const signals = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT']
 export function shortcutWarning(receipt) {
-  if (receipt?.outcome === 'committed' && receipt.shortcut?.status === 'library-failed')
+  if (receipt?.outcome !== 'committed') return
+  if (receipt.shortcut?.status === 'unconfirmed')
+    return 'Game saved. Shortcut update unconfirmed. Reopen from the library, by path or ID.'
+  if (receipt.shortcut?.status === 'library-failed')
     return 'Game saved. Shortcut update failed. Open by path or ID, or repair the library.'
 }
 // Used only after a failed view has exited. A stopped foreground TTY may

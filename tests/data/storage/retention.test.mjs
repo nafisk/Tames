@@ -353,7 +353,8 @@ import {checkpointService} from '../../../src/runtime/checkpoints.mjs'
 import {MessageChannel, Worker} from 'node:worker_threads'
 import {runStorageWorkerV2} from '../../../src/data/storage/worker.mjs'
 import {gameRunner} from '../../../src/runtime/runner.mjs'
-import {gba} from '../../../src/systems/profile.mjs'
+import {gba, systemProfile, timing} from '../../../src/systems/profile.mjs'
+import {createRegistry} from '../../../src/systems/registry.mjs'
 import {randomUUID} from 'node:crypto'
 
 // Exercise the shipping worker including structured clone, compression,
@@ -579,6 +580,73 @@ test('v2 rolls only after a verified sixth checkpoint and preserves every indepe
   await autosave(writer,fixedV2(13))
   assert.ok(!names().includes(oldest.id))
   for (const [key,value] of Object.entries(pins)) assert.deepEqual(current()[key],value)
+})
+
+test('v2 rechecks save permission and keeps the live mode through retry, pruning and reopen', async t => {
+  const {dir:root} = storageFixture(t)
+  const mode = {width:256,height:144,aspect:4/3,fps:50,sampleRate:48000,channels:2}
+  const profile = systemProfile({...gba,save:gba.save,modes:[gba,mode]})
+  const registry = createRegistry([{profile,builds:[expectedBuild],factory:'fixture',bridge:null}])
+  let allowed = true, frame = 1
+  const systems = {...registry, authorize(system, operation, evidence) {
+    assert.equal(operation,'save')
+    assert.equal(evidence.buildId,fingerprintId(expectedBuild))
+    return allowed ? registry.authorize(system,operation,evidence) : {allowed:false}
+  }}
+  const player = {describe:() => ({...mode,snapshots:true,build:expectedBuild}),capture() {
+    const shot = fixedV2(frame)
+    shot.payloads.frame = Buffer.alloc(mode.width * mode.height * 4,frame)
+    return {...shot,game,width:mode.width,height:mode.height}
+  }}
+  const open = () => checkpointService(player,{root,game,session:randomUUID(),lookup:registry.saveProfile,
+    launch(options) {
+      const {port1,port2} = new MessageChannel()
+      port1.once('close',() => port1.emit('exit',0))
+      port1.terminate = () => port1.close()
+      void runStorageWorkerV2(port2,options,systems)
+      return port1
+    }})
+  const service = await open()
+  t.after(() => service.close({abandon:true}))
+  const dir = join(root,'games',game.system,game.digest)
+  const folder = join(dir,'generations')
+  const names = () => fs.readdirSync(folder)
+  const save = () => service.save('manual',{frameNumber:frame,activeMs:frame * 16})
+  await save()
+  const {fsyncSync} = fs
+  let interrupted = false
+  const fault = t.mock.method(fs,'fsyncSync',fd => {
+    if (fs.fstatSync(fd).ino === fs.statSync(folder).ino && names().length === 2) {
+      if (!interrupted) {
+        interrupted = true
+        throw Object.assign(Error('Interrupted generation sync.'),{code:'EIO'})
+      }
+      allowed = false
+    }
+    fsyncSync(fd)
+  })
+  frame++
+  await assert.rejects(save(),{code:'EIO'})
+  const staged = names()
+  await assert.rejects(service.retry(),{code:'EUNSUPPORTED'})
+  fault.mock.restore()
+  assert.equal(staged.length,2)
+  assert.equal(service.status().revision,1)
+  await assert.rejects(service.retry(),{code:'EUNSUPPORTED'})
+  allowed = true
+  assert.equal((await service.retry()).revision,2)
+  assert.deepEqual(names(),staged)
+  for (frame = 3; frame <= 5; frame++) assert.equal((await save()).cleanup,'complete')
+  assert.equal(names().length,3)
+  assert.ok(staged.every(id => !names().includes(id)))
+  await service.close()
+  const next = await open()
+  try {
+    const {snapshot,frameNumber} = next.takeResume()
+    assert.equal(frameNumber,5)
+    assert.deepEqual(timing(snapshot),mode)
+    assert.deepEqual(snapshot.payloads.frame,Buffer.alloc(mode.width * mode.height * 4,5))
+  } finally { await next.close() }
 })
 
 test('v2 active time survives pause, blur, 4x, game switches and off-cycle detach', async t => {

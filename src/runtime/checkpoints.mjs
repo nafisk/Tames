@@ -1,7 +1,9 @@
 import {randomBytes} from 'node:crypto'
+import {isDeepStrictEqual} from 'node:util'
 import {isPackedPicture} from '../contracts/receipt.mjs'
 import {Worker, isMarkedAsUntransferable} from 'node:worker_threads'
-import {generationSnapshot, sealSnapshot, verifySnapshot} from '../systems/mgba/compat.mjs'
+import {generationSnapshot, sealSnapshot, verifySnapshot} from '../contracts/snapshot.mjs'
+import {saveProfile} from '../systems/mgba/compat.mjs'
 import {boundaryIdentity, checkBoundary, checkRef, checksum, limits} from '../contracts/records.mjs'
 import {captureMoment} from './snapshot.mjs'
 import {recoveryFailure} from '../data/storage/recovery.mjs'
@@ -99,15 +101,16 @@ export function slotCommandsV2(saves, {rom, paused, park, reopen, present}) {
 // Coalesce on the producing side. A worker blocked in fsync cannot drain
 // messages, so posting every snapshot there would create an unbounded queue.
 export async function checkpointService(player, {root, game, session, onFailure, metrics, route, build, standby = false,
-  trials,
+  trials, lookup = saveProfile,
   launch = workerData => new Worker(new URL('../data/worker-entry.mjs', import.meta.url), {workerData})}) {
   if (!route && !player.describe().snapshots) return null
   const native = route ? build : player.describe().build
   const identity = boundaryIdentity(game,native)
-  const worker = launch({root, game, identity, session, build:native, route, standby})
+  let worker = launch({root, game, identity, session, build:native, route, standby})
   let preparation, presented = !route, failedMoment, reserved = false
   const claim = standby && Promise.withResolvers()
-  const ready = Promise.withResolvers(), joined = Promise.withResolvers()
+  const ready = Promise.withResolvers()
+  let joined = Promise.withResolvers(), proof, failedKind, replacement
   let state, active, queued, failed, closing = false, exited = false
   let transitions, change, original
   let nextSave, rolling, sequence = 0, serial = 0
@@ -127,7 +130,10 @@ export async function checkpointService(player, {root, game, session, onFailure,
   function fail(error) {
     if (active) metrics?.save(0, 'failed')
     const first = !failed
-    if (active?.op === 'submit') failedMoment = active.moment
+    if (active?.op === 'submit') {
+      failedMoment = active.moment
+      failedKind = active.kind
+    }
     failed = error
     active?.reply.reject(error)
     queued?.reply.reject(error)
@@ -136,13 +142,20 @@ export async function checkpointService(player, {root, game, session, onFailure,
     else if (!state) ready.reject(error)
     else if (first && !closing) onFailure?.(error)
   }
-  worker.on('error', () => fail(storageError('EWORKER')))
-  worker.once('exit', async code => {
-    exited = true
-    await trials?.close()
-    if (!closing || active) fail(storageError('EWORKER'))
-    joined.resolve(code)
-  })
+  function watch() {
+    worker.on('message', receive)
+    worker.on('error', () => {
+      if (state) state = {...state, uncertain:true}
+      fail(storageError('EWORKER'))
+    })
+    worker.once('exit', async code => {
+      exited = true
+      if (closing || !proof) await trials?.close()
+      if (!closing || active) fail(storageError('EWORKER'))
+      joined.resolve(code)
+    })
+  }
+  watch()
 
   function send(job) {
     active = job
@@ -155,7 +168,9 @@ export async function checkpointService(player, {root, game, session, onFailure,
       if (buffer instanceof ArrayBuffer && buffer.byteLength === bytes.byteLength &&
           !isMarkedAsUntransferable(buffer)) transfer.add(buffer)
     }
-    try { worker.postMessage({op: job.op, id: job.id, request}, [...transfer]) }
+    if (job.op === 'submit') proof = failedKind = undefined
+    const observe = rolling && (job.op === 'submit' || job.op === 'retry')
+    try { worker.postMessage({op: job.op, id: job.id, request, ...(observe && {observe})}, [...transfer]) }
     catch {
       // A synchronous clone failure never sent the ticket. Keep the barrier usable.
       if (job.op === 'transition') {
@@ -244,9 +259,9 @@ export async function checkpointService(player, {root, game, session, onFailure,
       if (expected?.id !== result.ref.id || expected.hash !== result.ref.hash ||
           manifest.frameNumber !== frameNumber || manifest.activeMs !== activeMs ||
           !Number.isSafeInteger(activeMs + 5000)) return false
-      const verified = generationSnapshot({manifest, payloads:snapshot.payloads},result.ref)
+      const verified = generationSnapshot({manifest, payloads:snapshot.payloads},result.ref,lookup)
       verifySnapshot(verified, game, {build:committed ? native : manifest.build, width:manifest.width,
-        height:manifest.height, clock:manifest.clock !== 'none', maxStateBytes:limits.state})
+        height:manifest.height, clock:manifest.clock !== 'none', maxStateBytes:limits.state}, lookup)
       result.position.snapshot = verified
       return !committed || shown.frameNumber === frameNumber && shown.hash === verified.hashes.frame
     } catch { return false }
@@ -262,13 +277,19 @@ export async function checkpointService(player, {root, game, session, onFailure,
     const resume = job.op === 'resume' && !error
     if (next.branch !== state.branch + (resume ? 1 : 0)) return false
     if (job.op === 'return' && next.paused && !error) return false
+    if (error && ['submit','retry'].includes(job.op))
+      return next.revision === state.revision && (!next.failed ||
+        next.sequence === (job.op === 'submit' ? job.sequence : state.sequence))
     if (error || !['submit','retry','resume'].includes(job.op)) return true
     const order = job.op === 'submit' ? job.sequence : state.sequence
     if (result?.session !== session || result.branch !== next.branch ||
         result.sequence !== order || next.sequence !== order || result.revision !== next.revision)
       return false
     if (resume) return !next.paused
-    const barrier = job.op === 'retry' ? next.paused : job.kind === 'barrier'
+    const kind = job.op === 'retry' ? failedKind : job.kind
+    const barrier = kind === 'barrier'
+    if (rolling && (next.failed || next.uncertain || next.paused !== barrier ||
+        next.closed !== (kind === 'detach' || kind === 'switch'))) return false
     if (transitions && barrier) {
       if (!next.paused) return false
       try { checkRef(result.original) } catch { return false }
@@ -277,7 +298,16 @@ export async function checkpointService(player, {root, game, session, onFailure,
       result.outcome === (barrier ? 'drained' : 'committed')
   }
 
-  worker.on('message', message => {
+  function receive(message) {
+    if (message.op === 'publishing') {
+      const notice = message.proof
+      if (rolling && active && message.id === active.id && ['submit','retry'].includes(active.op) &&
+          notice?.session === session && notice.branch === state.branch && notice.revision === state.revision + 1 &&
+          notice.kind === (active.op === 'submit' ? active.kind : failedKind) &&
+          notice.sequence === (active.op === 'submit' ? active.sequence : state.sequence))
+        proof = notice
+      return
+    }
     if (message.op === 'trial') return void verify(message)
     if (transitions && message.op === 'transitionPicture') return void transitionPicture(message)
     if (!state) {
@@ -314,6 +344,7 @@ export async function checkpointService(player, {root, game, session, onFailure,
     }
     state = message.status
     if (message.error) return fail(storageError(message.error))
+    if (job.op === 'submit' || job.op === 'retry' || job.op === 'return') proof = failedKind = undefined
     if (transitions && message.result?.outcome === 'drained') original = {...message.result.original}
     if (job.op === 'transition' || job.op === 'retryTransition') {
       if (message.result.outcome !== 'uncertain') {
@@ -338,7 +369,7 @@ export async function checkpointService(player, {root, game, session, onFailure,
       queued = undefined
       send(next)
     }
-  })
+  }
 
   let resume
   async function initialize() {
@@ -372,7 +403,7 @@ export async function checkpointService(player, {root, game, session, onFailure,
     let snapshot
     try {
       if (preparation.initial) snapshot = captureMoment(player, {
-        frameNumber:timing.frameNumber, activeMs:timing.activeMs, capturedAt:Date.now()})
+        frameNumber:timing.frameNumber, activeMs:timing.activeMs, capturedAt:Date.now()}, lookup)
     } catch (error) { fail(error); throw error }
     const job = {op:'present', kind:'present', id:++serial, receipt:snapshot, reply:Promise.withResolvers()}
     send(job)
@@ -392,7 +423,7 @@ export async function checkpointService(player, {root, game, session, onFailure,
     let snapshot
     try {
       if (kind !== 'barrier') snapshot = captureMoment(player, {frameNumber: timing.frameNumber,
-        activeMs: timing.activeMs, capturedAt: Date.now()})
+        activeMs: timing.activeMs, capturedAt: Date.now()}, lookup)
     } catch (error) {
       // Do not invalidate a publication that is already in flight.
       failed = error
@@ -413,7 +444,7 @@ export async function checkpointService(player, {root, game, session, onFailure,
     return keep ? job.reply.promise.then(receipt => {
       if (receipt.outcome !== 'committed') throw storageError('EORDER')
       player = undefined
-      return {snapshot:sealSnapshot(snapshot), frameNumber:timing.frameNumber, activeMs:timing.activeMs}
+      return {snapshot:sealSnapshot(snapshot, lookup), frameNumber:timing.frameNumber, activeMs:timing.activeMs}
     }) : job.reply.promise
   }
 
@@ -511,14 +542,62 @@ export async function checkpointService(player, {root, game, session, onFailure,
     return job.reply.promise
   }
 
+  // A worker can die between publishing the index and sending its receipt.
+  // Reclaim the existing game only on Retry. Neither launch nor the save
+  // is submitted again. The replacement stays attached to the paused game.
+  async function confirmLost() {
+    const next = replacement = launch({root, game, identity, session, build:native, standby:true})
+    const reply = Promise.withResolvers()
+    const reject = () => reply.reject(storageError('EWORKER'))
+    const timer = setTimeout(reject, 10000)
+    next.once('error', reject)
+    next.once('exit', reject)
+    try {
+      next.once('message', message => {
+        try {
+          checkBoundary(message.identity, identity)
+          if (!message.reserved || message.session !== session || closing) return reject()
+          next.once('message', reply.resolve)
+          next.postMessage({op:'confirm', session, proof, flags:route?.flags})
+        } catch { reject() }
+      })
+      const result = await reply.promise
+      checkBoundary(result.identity, identity)
+      const {branch, sequence:order, revision, kind, shortcut} = proof
+      const closed = kind === 'detach' || kind === 'switch'
+      const status = result.status
+      if (closing || !isDeepStrictEqual(result.confirmed, proof) || status?.session !== session ||
+          status.branch !== branch || status.sequence !== order || status.revision !== revision ||
+          status.failed || status.paused || status.uncertain || status.closed !== closed)
+        throw storageError('ESTALE')
+      next.off('error', reject)
+      next.off('exit', reject)
+      worker = next
+      joined = Promise.withResolvers()
+      exited = false
+      watch()
+      state = status
+      proof = undefined
+      return {outcome:'committed', session, branch, sequence:order, revision,
+        ...(closed && shortcut && {shortcut:{status:'unconfirmed'}})}
+    } catch (error) {
+      await next.terminate()
+      throw error
+    } finally {
+      clearTimeout(timer)
+      replacement = undefined
+    }
+  }
+
   async function recover(action, timing, destination) {
-    if (change || !failed || active || closing || exited || !timing.paused ||
+    if (change || !failed || active || closing || replacement || !timing.paused ||
+        (exited && (action !== 'retry' || !proof)) ||
         (action === 'resume-1x' && state.paused) || !status().recovery.actions.includes(action))
       throw storageError('EORDER')
     if (action === 'copy' || action === 'resume-1x') {
       const copy = action === 'copy'
       const snapshot = copy ? captureMoment(player, {frameNumber:timing.frameNumber,
-        activeMs:timing.activeMs, capturedAt:Date.now()}) : undefined
+        activeMs:timing.activeMs, capturedAt:Date.now()}, lookup) : undefined
       const job = {op:copy ? 'copy' : 'return', id:++serial, kind:action, receipt:{snapshot, destination},
         reply:Promise.withResolvers()}
       send(job)
@@ -530,20 +609,28 @@ export async function checkpointService(player, {root, game, session, onFailure,
       return result
     }
     if (action !== 'retry') throw storageError('EORDER')
+    const sameFrame = failedMoment?.frameNumber === timing.frameNumber && failedMoment?.activeMs === timing.activeMs
+    if (presented && ((!exited && state.uncertain && !state.failed) ||
+        (!sameFrame && ['detach','switch'].includes(failedKind)))) throw storageError('ESTALE')
+    let result = exited && await confirmLost()
     failed = undefined
     if (!presented) return publish(timing)
     // A delayed failure can belong to an older autosave. Finish any
     // outstanding durability barriers, then commit the actual frozen frame.
-    let result
     if (state.failed) result = await operation('retry')
-    if (!result || failedMoment?.frameNumber !== timing.frameNumber || failedMoment?.activeMs !== timing.activeMs)
-      result = await save('manual', timing)
+    if (!result || !sameFrame) result = await save('manual', timing)
     failedMoment = undefined
     schedule(timing.activeMs)
     return result
   }
 
   async function close({abandon = false} = {}) {
+    if (exited && !closing) {
+      if (!abandon && failed) throw storageError('EORDER')
+      closing = true
+      await replacement?.terminate()
+      await trials?.close()
+    }
     if (closing || exited) return joined.promise
     if (!abandon && (active || failed || change && !change.done)) throw storageError('EORDER')
     closing = true

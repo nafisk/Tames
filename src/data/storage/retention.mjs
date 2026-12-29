@@ -35,7 +35,7 @@ function protectedIds(lock, state) {
 
 // A retirement rename records the ID and the exact manifest digest.
 // Delete that manifest last so a restart can check the surviving subset.
-function inspectCandidate(dir, name, game, v2) {
+function inspectCandidate(dir, name, game, v2, lookup) {
   checkPrivateDirectory(dir)
   const retired = /^\.retired-([a-f0-9]{32})-([a-f0-9]{64})$/.exec(name)
   const stage = /^\.stage-[A-Za-z0-9]{6}$/.test(name)
@@ -48,16 +48,16 @@ function inspectCandidate(dir, name, game, v2) {
   const bytes = readPrivate(join(dir, 'manifest.json'), limits.manifest)
   const id = stage ? JSON.parse(bytes).record.id : retired?.[1] ?? name
   const hash = checksum(bytes)
-  if (!retired) verifyGeneration(dir, game, {id, hash})
+  if (!retired) verifyGeneration(dir, game, {id, hash}, lookup)
   else {
     if (hash !== retired[2]) throw Error('Changed retirement record.')
-    const manifest = decodeRecord(bytes, 'manifest', game, id)
+    const manifest = decodeRecord(bytes, 'manifest', game, id, lookup)
     for (const file of files) {
       if (file === 'manifest.json') continue
       const key = Object.keys(manifest.payloads).find(part => filenames[part] === file)
       const meta = manifest.payloads[key]
       if (!meta) throw Error('Unknown retired file.')
-      decodePart(readPrivate(join(dir, file), meta.stored), manifest, key)
+      decodePart(readPrivate(join(dir, file), meta.stored), manifest, key, lookup)
     }
   }
   return {name, id, hash, retired: !!retired, files}
@@ -76,11 +76,11 @@ export function pruneGenerations(lock) {
   return prune(lock, classifyIndexes)
 }
 
-export function pruneGenerationsV2(lock) {
-  return prune(lock, classifyIndexesV2)
+export function pruneGenerationsV2(lock, lookup) {
+  return prune(lock, classifyIndexesV2, lookup)
 }
 
-function prune(lock, classify) {
+function prune(lock, classify, lookup) {
   const game = ownedGame(lock)
   const result = {status: 'paused', removed: 0, retained: 0, unknown: 0}
   const v2 = classify === classifyIndexesV2
@@ -98,13 +98,13 @@ function prune(lock, classify) {
     if (keep.has(name)) { ++result.retained; continue }
     const dir = join(root, name)
     try {
-      const candidate = inspectCandidate(dir, name, game, v2)
+      const candidate = inspectCandidate(dir, name, game, v2, lookup)
       if (keep.has(candidate.id)) ++result.retained
       else candidates.push(candidate)
     } catch { ++result.unknown }
   }
   if (v2 && result.unknown) return result
-  if (candidates.length && v2) verifyPositionsV2(lock, state)
+  if (candidates.length && v2) verifyPositionsV2(lock, {...state, lookup})
   else if (candidates.length) {
     verifyReferences(lock, state.current.index)
     if (state.previous.index) verifyReferences(lock, state.previous.index)
@@ -121,7 +121,7 @@ function prune(lock, classify) {
       dir = destination
     }
     syncDirectory(root)
-    const {files} = inspectCandidate(dir, proof, game, v2)
+    const {files} = inspectCandidate(dir, proof, game, v2, lookup)
     if (!unchanged(lock, state, classify) || protectedIds(lock, state).has(id)) return result
     if (files.length) {
       for (const file of files) if (file !== 'manifest.json') fs.unlinkSync(join(dir, file))

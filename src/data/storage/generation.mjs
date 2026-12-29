@@ -5,7 +5,7 @@ import {join} from 'node:path'
 import {ownedGame, privateDirectory} from '../lock.mjs'
 import {renameExclusive, syncDirectory, writeNew} from '../files.mjs'
 import {verifyGeneration} from './read.mjs'
-import {initializeIndex, initializeIndexV2, ownedIndexesV2} from './index.mjs'
+import {checkSaveOwner, initializeIndex, initializeIndexV2, ownedIndexesV2} from './index.mjs'
 import {checkGame, checkGenerationCapture, checksum, filenames} from '../../contracts/records.mjs'
 import {saveProfile} from '../../systems/mgba/compat.mjs'
 import {encodeRecord} from './schema.mjs'
@@ -98,6 +98,7 @@ function stageOwned(lock, capture, parent, renamed, compress, expected, initiali
   }
   const manifest = describeGeneration(game, id, parent, capture, encoded, lookup)
   const ref = Object.freeze({id, hash: checksum(manifest)})
+  checkSaveOwner(lock)
   initialize(lock)
   const dir = privateDirectory(lock.dir, 'generations')
   syncDirectory(lock.dir)
@@ -108,7 +109,7 @@ function stageOwned(lock, capture, parent, renamed, compress, expected, initiali
     writeNew(join(temp, 'manifest.json'), manifest)
     verifyGeneration(temp, game, ref, lookup)
     syncDirectory(temp)
-    lock.assertHeld()
+    checkSaveOwner(lock)
     renameExclusive(temp, join(dir, id))
   } catch (error) {
     fs.rmSync(temp, {force: true, recursive: true})

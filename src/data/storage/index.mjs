@@ -11,6 +11,20 @@ import {canTravel} from '../../systems/cartridge.mjs'
 import {stateRomId} from '../../systems/mgba/state.mjs'
 import {decodePart, inspectSlotEvidence, readerIds, readGeneration, slotEvidence} from './read.mjs'
 
+// A live worker binds its local registration to the game lease. Offline
+// conversions and archive readers retain their own compatibility rules.
+const owners = new WeakMap()
+export function bindSaveOwner(lock, owner) {
+  ownedGame(lock)
+  if (owners.has(lock)) throw Error('Save owner already registered.')
+  owners.set(lock, owner)
+}
+
+export function checkSaveOwner(lock) {
+  owners.get(lock)?.authorize()
+  lock.assertHeld()
+}
+
 const pending = new WeakMap()
 const primary = 'game.json'
 const fallback = 'game.previous.json'
@@ -429,6 +443,7 @@ function positionUses(indexes, orphan, checkOrphan) {
 }
 
 function verifyUses(lock, state, before, after, previous, expected, recovery, portable) {
+  const lookup = portable?.positions.saveProfile ?? state.lookup ?? owners.get(lock)?.lookup
   const leased = readerIds(lock)
   const uses = positionUses([previous, before, after], portable?.orphan, (index, ref, fingerprint) => {
     if (readerIds(lock).has(ref.id)) throw Error('The missing checkpoint is still protected.')
@@ -439,7 +454,7 @@ function verifyUses(lock, state, before, after, previous, expected, recovery, po
   for (const {ref, fingerprint, slot} of uses.values()) {
     let data
     try {
-      data = readGeneration(lock, ref)
+      data = readGeneration(lock, ref, lookup)
       if (fingerprint && fingerprintId(data.manifest.build) !== fingerprint)
         throw Error('Checkpoint belongs to another emulator build')
     } catch (error) {
@@ -490,7 +505,7 @@ function replace(lock, name, expected, bytes, codec) {
     writeNew(temp, bytes)
     if (!readPrivate(temp, limits.index).equals(bytes)) throw Error('Index staging verification failed')
     if (!matches(inspect(lock.dir, ownedGame(lock), name, codec), expected)) throw Error('Save index changed during publication')
-    lock.assertHeld()
+    checkSaveOwner(lock)
     if (expected) fs.renameSync(temp, dest)
     else renameExclusive(temp, dest)
   } finally {
@@ -505,7 +520,7 @@ export function publishIndex(lock, base, candidate) {
   return publish(lock, base, candidate, indexV1Codec)
 }
 
-export function publishIndexV2(lock, base, candidate) {
+export function publishIndexV2(lock, base, candidate, lookup = owners.get(lock)?.lookup) {
   if (base.automatic === 'unresolved' || candidate.migration?.phase === 'staged')
     throw Error('Resolve the pending save before publication.')
   if (base.migration && !isDeepStrictEqual(base.migration, candidate.migration))
@@ -514,9 +529,9 @@ export function publishIndexV2(lock, base, candidate) {
   const rotates = !isDeepStrictEqual(base.autosaves, candidate.autosaves)
   if (changed) {
     const {ref} = candidate.automatic
-    const {manifest} = readGeneration(lock, ref)
+    const {manifest} = readGeneration(lock, ref, lookup)
     const timing = rotates && {activeMs:manifest.activeMs, previousMs:base.automatic.ref
-      ? readGeneration(lock,base.automatic.ref).manifest.activeMs : 0}
+      ? readGeneration(lock,base.automatic.ref,lookup).manifest.activeMs : 0}
     const expected = checkpointIndex(base, manifest.build, ref, timing)
     if (manifest.parent !== (base.automatic?.ref?.id ?? null) ||
         !indexV2Codec.encode(expected).equals(indexV2Codec.encode(candidate)))
@@ -524,7 +539,7 @@ export function publishIndexV2(lock, base, candidate) {
   } else if (rotates || JSON.stringify(base.histories) !== JSON.stringify(candidate.histories) ||
       JSON.stringify(base.fallback) !== JSON.stringify(candidate.fallback))
     throw Error('Metadata edits must preserve the automatic save.')
-  return publish(lock, base, candidate, indexV2Codec)
+  return publish(lock, base, candidate, indexV2Codec, undefined, lookup)
 }
 
 // Construct the only combined checkpoint and activity change here.
@@ -533,7 +548,7 @@ export function publishSlotOpenV2(lock, base, slot, ref, ticket, launch) {
   const source = base.slots[slot-1]?.ref
   if (!source || base.automatic !== 'empty' || !base.revision || !Number.isInteger(slot))
     throw Error('Expected a manual-only save.')
-  const {manifest} = readGeneration(lock,ref)
+  const {manifest} = readGeneration(lock,ref,owners.get(lock)?.lookup)
   if (!isDeepStrictEqual(source,ref) && manifest.parent !== source.id)
     throw Error('Expected a copy of the selected slot.')
   const next = checkpointIndex(base,manifest.build,ref)
@@ -543,7 +558,7 @@ export function publishSlotOpenV2(lock, base, slot, ref, ticket, launch) {
 
 export function publishFirstOpenV2(lock, base, ref, ticket, launch) {
   if (base.revision !== 0) throw Error('Expected a first launch.')
-  const {manifest} = readGeneration(lock, ref)
+  const {manifest} = readGeneration(lock, ref, owners.get(lock)?.lookup)
   if (manifest.parent !== null) throw Error('Expected an original checkpoint.')
   const next = checkpointIndex(base, manifest.build, ref)
   next.activity = launchActivityV2(base.game, ticket, launch)
@@ -582,7 +597,7 @@ export function publishSlotRecovery(lock, base, number, archive) {
   return publish(lock,base,next,indexV2Codec,{slot,recheck:archive})
 }
 
-function publish(lock, base, candidate, codec, recovery) {
+function publish(lock, base, candidate, codec, recovery, lookup = owners.get(lock)?.lookup) {
   const state = classify(lock, codec)
   if (!state.writable || !state.current.bytes.equals(codec.encode(base)) ||
       candidate.revision !== base.revision + 1) throw Error('Pending or stale save revision')
@@ -590,17 +605,40 @@ function publish(lock, base, candidate, codec, recovery) {
   const decoded = codec.decode(next, ownedGame(lock))
   let damaged
   if (codec === indexV2Codec)
-    damaged = verifyPositionsV2(lock, state, state.current.index, decoded, state.previous.index, undefined, recovery)
+    damaged = verifyPositionsV2(lock, {...state, lookup}, state.current.index, decoded, state.previous.index, undefined, recovery)
   else {
     verifyReferences(lock, state.current.index)
     verifyReferences(lock, decoded)
   }
+  owners.get(lock)?.publishing?.(next, base.revision || state.previous.bytes ? state.current.bytes : null)
   pending.set(lock, {base: state.current.bytes, prior: state.previous.bytes, damaged, recovery,
-    next, codec, release: protectPublication(lock)})
+    next, codec, lookup, release: protectPublication(lock)})
   return retryPublication(lock)
 }
 
+// Receipt recovery is read-only. Never repair an unexpected pair from the
+// caller's evidence, or decide another operation's journal on its behalf.
+export function confirmPublication(lock, positions, proof) {
+  function inspect() {
+    checkSaveOwner(lock)
+    const state = classifyIndexesV2(lock)
+    if (!state.writable || state.current.index.revision !== proof.revision ||
+        checksum(state.current.bytes) !== proof.current ||
+        (state.previous.bytes ? checksum(state.previous.bytes) : null) !== proof.previous ||
+        state.current.index.automatic.fingerprint !== positions.destination)
+      throw Error('Unconfirmed save.')
+    verifyPositionsV2(lock, state)
+    positions.read(lock.dir, state.current.index)
+    lock.assertHeld()
+    return state.current.index
+  }
+  inspect()
+  syncDirectory(lock.dir)
+  return inspect()
+}
+
 export function retryPublication(lock, expected) {
+  checkSaveOwner(lock)
   const game = ownedGame(lock)
   const change = pending.get(lock)
   if (!change) throw Error('No pending save to retry')
@@ -616,7 +654,7 @@ export function retryPublication(lock, expected) {
     throw Error('Save index changed. Inspect both copies before continuing.')
   const verify = copies => {
     if (codec === indexV2Codec)
-      verifyPositionsV2(lock, copies, before, after, prior ? codec.decode(prior, game) : null,
+      verifyPositionsV2(lock, {...copies, lookup:change.lookup}, before, after, prior ? codec.decode(prior, game) : null,
         change.damaged, change.recovery)
     else {
       verifyReferences(lock, before)
