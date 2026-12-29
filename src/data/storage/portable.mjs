@@ -425,11 +425,15 @@ export function portableSavesV2(lock, {positions, readRom, trial, aspect, presen
   }
 
   function exportSave({choice, destination, kind, confirmed}) {
-    if (confirmed !== 'export' || !choice || choice.orphan || !['checkpoint','cartridge'].includes(kind))
-      throw Error('Confirm a complete save source.')
+    if (confirmed !== 'export' || !choice || !['checkpoint','cartridge'].includes(kind))
+      throw Error('Confirm a verified save source.')
     const shown = structuredClone(choice)
+    if (shown.orphan && kind !== 'cartridge') throw Error('No complete checkpoint.')
     const {data} = checked(shown)
-    const copy = exportCopy(lock,destination,kind,data.ref,data,() => checked(shown))
+    const recheck = () => checked(shown)
+    const copy = shown.orphan
+      ? publishBackup(lock,destination,kind,data.ref,data.manifest,{battery:data.battery},recheck)
+      : exportCopy(lock,destination,kind,data.ref,data,recheck)
     return {...copy,bytes:kind === 'checkpoint' ? shown.bytes : shown.size}
   }
 

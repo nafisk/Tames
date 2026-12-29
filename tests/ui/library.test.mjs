@@ -566,12 +566,14 @@ test('offline libraries allow confirmed removal only for the verified managed co
   }
 })
 
-test('recovery exports the active battery without a state, ROM or installed core',async t => {
+test('recovery exports the active battery without a state, even without a ROM or installed core',async t => {
   const io = storageFixture(t)
-  const {defaultBuild:build} = v2Registry.resolve('gba')
+  const {defaultBuild:build,profile} = v2Registry.resolve('gba')
+  const rom = testRom(), game = profile.identify(rom)
   const writer = await openWriter(io.dir)
-  const entry = {game,path:join(io.root,'Missing.gba')}
+  const entry = {game,path:join(io.root,'Game.gba')}
   const moment = savedMoment(build,7)
+  moment.payloads.frame.fill(255)
   try {
     const [lock] = writer.claim({games:[game]}).sessions.values()
     const ref = prepareGenerationV2(moment,true,game,positionReader(build))(lock)
@@ -580,15 +582,20 @@ test('recovery exports the active battery without a state, ROM or installed core
     unlinkSync(join(lock.dir,'generations',ref.id,'state.bin'))
   } finally { writer.close() }
   const before = io.snapshot()
-  for (const status of ['missing','ready']) {
+  for (const scenario of ['missing-core','missing-game','available']) {
+    const live = scenario === 'available'
+    if (live) writeFileSync(entry.path,rom)
+    const status = scenario === 'missing-core' ? 'missing' : 'ready'
     const page = await recoveryMenu({root:io.dir,entry,report:recoveryFailure('setup'),
       recoverHistory:options => candidateRecovery({...options,systems:v2Registry,
         run:assert.fail,present:assert.fail,inspect:() => ({status})})})
     try {
-      assert.deepEqual(page.model.items.map(item => item.id),['cancel','cartridge','inspect','copy'])
+      const actions = page.model.items.map(item => item.id)
+      assert.deepEqual(actions,['cancel',...(live ? ['adopt'] : []),'cartridge','inspect','copy'])
+      if (live) press(page,'down')
       press(page,'down')
       const field = press(page,'return')
-      const destination = join(io.root,status)
+      const destination = join(io.root,scenario)
       await field.handle({type:'paste',text:destination})
       const prompt = await press(field,'return')
       assert.match(prompt.model.consequence,/65536 bytes.*Clock none/)

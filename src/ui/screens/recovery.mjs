@@ -121,11 +121,13 @@ export function candidateRecoveryMenu({entry, owner, back = 'library', close:rel
         if (trusted && portable?.exportOnly === true && portable.canTravel === true &&
             !['disabled','busy'].includes(report.reason))
           items.push({id:'cartridge',label:'Export in-game save'})
-      } else if (trusted && portable?.orphan) items.push({id:'adopt',label:'Adopt save'})
-      else if (trusted && portable) {
-        items.push({id:'checkpoint',label:'Back up complete checkpoint'})
-        if (portable.canTravel) items.push({id:'cartridge',label:'Export in-game save'},
-          {id:'import',label:'Import in-game save'})
+      } else if (trusted && portable) {
+        items.push(portable.orphan ? {id:'adopt',label:'Adopt save'} :
+          {id:'checkpoint',label:'Back up complete checkpoint'})
+        if (portable.canTravel) {
+          items.push({id:'cartridge',label:'Export in-game save'})
+          if (!portable.orphan) items.push({id:'import',label:'Import in-game save'})
+        }
       }
       items.push({id:'inspect', label:labels.inspect}, {id:'copy', label:labels.copy})
     }
