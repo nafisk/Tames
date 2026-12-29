@@ -8,8 +8,8 @@ const legacy = new Map([
   ['gb',{label:'Game Boy',status:'planned'}]
 ])
 
-const TAP_MS = 215
-const REPEAT_MS = 122
+const TAP_MS = 150
+const REPEAT_MS = 90
 const FRAME_MS = 16
 
 const clamp = (n, low, high) => Math.max(low, Math.min(high, n))

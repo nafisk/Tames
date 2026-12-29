@@ -534,7 +534,7 @@ for (const protocol of ['kitty','sixel']) {
           const mark = zoom.labels.find(l=>l.runs.some(r=>r.text.includes('━')))
           assert.ok(menuLine(mark.runs,palette))
         }
-        time += 215
+        time += 150
       }
     } finally {
       page.close()
@@ -871,10 +871,13 @@ test('taps and holds slide from the visible position, reverse and stop without a
   const advance = ms => t.mock.timers.tick(ms)
   const start = frame()
   hit(page,'right')
+  assert.equal(page.model.selected,1)
   advance(40)
   const mid = frame()
   assert.ok(mid.plain[mid.markRow].indexOf('━') > start.plain[start.markRow].indexOf('━'))
-  advance(175)
+  advance(109)
+  assert.equal(page.animating,true)
+  advance(1)
   assert.equal(page.animating,false)
   assert.equal(frame().slot,1)
   hit(page,'right')
@@ -882,6 +885,7 @@ test('taps and holds slide from the visible position, reverse and stop without a
   const pos = frame().offset
   assert.ok(pos > .5 && pos < 1)
   hit(page,'left')
+  assert.equal(page.model.selected,1)
   assert.equal(frame().offset,pos)
   advance(50)
   assert.ok(frame().offset < pos)
@@ -892,9 +896,10 @@ test('taps and holds slide from the visible position, reverse and stop without a
   focus.beginPaint(true)
   page.handle(arrow('repeat'))
   assert.equal(page.model.selected,3)
-  advance(121)
+  advance(89)
   assert.equal(page.animating,true)
   advance(1)
+  assert.equal(page.animating,false)
   assert.equal(frame().offset,2)
   const settled = paints
   assert.ok(settled>0)
@@ -908,7 +913,7 @@ test('Enter uses the destination during a slide and never enables a disabled con
   const options = {now:()=>time,changed(){}}
   const page = await candidatePicker(undefined,options)
   hit(page,'right')
-  time += 215
+  time += 150
   hit(page,'left')
   time += 20
   assert.equal(page.animating,true)
@@ -939,6 +944,9 @@ test('resize ends motion and compact or reduced motion navigation is immediate',
   hit(reduced,'right')
   assert.equal(reduced.animating,false)
   assert.equal(reduced.model.selected,1)
+  reduced.handle({type:'ui',key:{name:'right'},repeated:true})
+  assert.equal(reduced.model.selected,2)
+  assert.deepEqual(reduced.model.carousel,{offset:1,slot:1,animating:false})
 })
 
 test('focused console art lifts by one row when vertical space allows and stays flat at 94x22', async () => {
