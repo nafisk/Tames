@@ -5,18 +5,12 @@ import {randomBytes} from 'node:crypto'
 import {dirname, join} from 'node:path'
 import {bridgeRecord} from './registry.mjs'
 import {bridgeFrameworks, candidateFrameworks} from './mgba/compat.mjs'
-import {checksum, fingerprintId, limits} from '../contracts/records.mjs'
+import {checksum, fingerprintId, limits, withinTolerance} from '../contracts/records.mjs'
+export {avTolerance} from '../contracts/records.mjs'
 
 const checkpointActions = ['autosave', 'detach', 'slots', 'save-slot', 'load-slot', 'undo',
   'switch-rollback', 'capture', 'restore']
 const ordinary = ['play', 'pause', 'reset', 'leave-without-saving']
-
-export const avTolerance = 0.0001
-
-function withinTolerance(actual, expected) {
-  return Number.isFinite(actual) && actual > 0 &&
-    Math.abs(actual - expected) <= expected * avTolerance
-}
 
 export function verifyAv(profile, details, {allowAspectChange = false, modes} = {}) {
   const reported = timing(details)

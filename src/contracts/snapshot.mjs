@@ -1,4 +1,4 @@
-import {checkCapture, checkGame, checkRef, checksum, fingerprintId, manifestCodecFor} from './records.mjs'
+import {checkCapture, checkGame, checkRef, checksum, fingerprintId, manifestCodecFor, modeMetadata} from './records.mjs'
 
 function damaged() {
   return Object.assign(Error('Damaged checkpoint. Keep the previous copy.'), {code: 'ECHECKPOINT'})
@@ -53,9 +53,10 @@ export function generationSnapshot({manifest, payloads}, ref, lookup) {
     throw damaged()
   const {game, build, width, height, format, cartridge, clock} = manifest
   const hashes = Object.fromEntries(Object.entries(manifest.payloads).map(([key, meta]) => [key, meta.hash]))
-  const snapshot = {game, build, width, height, format, cartridge, clock, hashes, payloads}
+  const snapshot = {game, build, width, height, ...(manifest.version === 2 && modeMetadata(manifest)),
+    format, cartridge, clock, hashes, payloads}
   for (const [part, bytes] of Object.entries(checkedPayloads(snapshot, lookup))) {
-    if (bytes.length !== manifest.payloads[part].decoded) throw damaged()
+    if (bytes.length !== manifest.payloads[part].decoded || checksum(bytes) !== hashes[part]) throw damaged()
   }
   return snapshot
 }

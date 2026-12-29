@@ -2,10 +2,10 @@ import fs from 'node:fs'
 import {join} from 'node:path'
 import {v2Registry} from '../../systems/registry.mjs'
 import {verifyStateRom} from '../../systems/mgba/state.mjs'
-import {expectedBuild} from '../../systems/mgba/compat.mjs'
+import {expectedBuild, saveProfile} from '../../systems/mgba/compat.mjs'
 import {checkPrivateDirectory} from '../files.mjs'
 import {sessionParts} from '../session.mjs'
-import {checkGame, filenames, fingerprintId} from '../../contracts/records.mjs'
+import {checkGame, filenames, fingerprintId, modeMetadata} from '../../contracts/records.mjs'
 import {gameKey} from './catalog-records.mjs'
 import {rowAction} from './query.mjs'
 
@@ -52,9 +52,10 @@ function pointer(inspectIndexes,root,row,build) {
   return {reason:'ready',dir,revision:index.revision,ref}
 }
 
-function picture({manifest,payloads}, ref) {
+function picture({manifest,payloads}, ref, profile) {
   const {width,height,capturedAt,activeMs} = manifest
-  return {width,height,capturedAt,activeMs,id:ref.hash,pixels:new Uint32Array(payloads.frame.buffer,
+  const mode = modeMetadata(manifest.version === 2 ? manifest : profile)
+  return {width,height,...mode,capturedAt,activeMs,id:ref.hash,pixels:new Uint32Array(payloads.frame.buffer,
     payloads.frame.byteOffset,payloads.frame.length/4)}
 }
 
@@ -82,7 +83,7 @@ export function libraryPreviewV2(inspectIndexes, positions, options = {}) {
     catch { return row.key + ':unreadable' }
   }
 
-  function saved({dir, index, previous}, row, rom, aspect) {
+  function saved({dir, index, previous}, row, rom, profile) {
     const {revision, automatic, undo, preReset} = index
     const ref = automatic.ref
     let frame
@@ -99,7 +100,7 @@ export function libraryPreviewV2(inspectIndexes, positions, options = {}) {
     } else {
       try {
         const data = readPosition('automatic')
-        frame = {...picture(data, ref), aspect}
+        frame = picture(data, ref, profile)
       } catch (error) {
         if (error.code === 'ENOENT' && !exists(join(dir, 'generations', ref.id, filenames.state)) &&
             options.inspectCartridge?.({dir, index, previous, row, positions}) === true)
@@ -114,7 +115,7 @@ export function libraryPreviewV2(inspectIndexes, positions, options = {}) {
       if (!entry) return null
       try {
         const data = readPosition(target)
-        thumbnails[target] = {...picture(data, entry.ref), aspect}
+        thumbnails[target] = picture(data, entry.ref, profile)
         if (!frame && Number.isInteger(target)) frame = thumbnails[target]
         return {...entry, capturedAt:data.manifest.capturedAt}
       } catch (error) {
@@ -146,7 +147,7 @@ export function libraryPreviewV2(inspectIndexes, positions, options = {}) {
       if (tag !== undefined && tag !== current.tag) return {action:'Recover'}
       if (current.index && !current.index.migration && (row.legacy || flatSave(root, row.game)))
         return {action:'Recover'}
-      result = current.index ? saved(current, row, file.rom, profile.aspect) :
+      result = current.index ? saved(current, row, file.rom, profile) :
         {action:current.reason === 'new' ? 'Play' : 'Recover'}
       if (tagFor(root, row) !== current.tag) return {action:'Recover'}
     } catch { return {action:'Recover'} }
@@ -176,7 +177,7 @@ export function readPreview({inspectIndexes,verifyGeneration},{root,row,availabl
       checkPrivateDirectory(join(dir,'generations'))
       const {manifest,payloads} = verifyGeneration(join(dir,'generations',ref.id),row.game,ref)
       if (fingerprintId(manifest.build)!==fingerprintId(build)) throw Error('Build mismatch')
-      frame = picture({manifest,payloads}, ref)
+      frame = picture({manifest,payloads}, ref, saveProfile(row.game.system, manifest.build))
     }
   } catch { recovery={reason:'damaged-checkpoint'} }
   return {action:rowAction(row,{available,recovery}),frame}

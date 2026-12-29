@@ -308,7 +308,7 @@ test('Saves shows the selected capture, counted tabs and safe actions through co
   const now = Date.UTC(2026,11,28,14,20)
   t.mock.method(Date,'now',()=>now)
   const autosaves = [1,2,3,4,5].map(n => ({number:'autosave:'+n, ref:{hash:'image'+n},
-    width:1, height:1, frame:Uint8Array.of(n,0,0,255), capturedAt:now-10000*n}))
+    width:1, height:1, aspect:4/3, frame:Uint8Array.of(n,0,0,255), capturedAt:now-10000*n}))
   const slots = [1,2,3,4].map(number => number%2 ? {...autosaves[0],number,locked:number===1}
     : {number,ref:null,locked:false})
   const play = {support:{enabled:true},slots({action}) {
@@ -325,6 +325,7 @@ test('Saves shows the selected capture, counted tabs and safe actions through co
   }
   assert.ok(draw(page,120,32).art.frame)
   assert.equal(page.model.aside.frame.pixels[0],0xff000005)
+  assert.equal(page.model.aside.frame.aspect,4/3)
   assert.equal(page.model.subtitle,new Date(now-50000).toLocaleString())
   for (const columns of [40,32]) {
     const pane = draw(page,columns,12)
@@ -344,6 +345,7 @@ test('Saves shows the selected capture, counted tabs and safe actions through co
   assert.deepEqual(copy.model.items.map(row=>row.id),[2,4,'cancel'])
   assert.equal(escape(copy).model.title,'Autosave')
   page = press(page,'right')
+  assert.equal(page.model.aside.frame.aspect,4/3)
   assert.match(compactMenu(page),/Autosaves 5\/5 \[Manual slots 2\/4\].*Slot 1 Locked.*Slot 2 Empty/)
   press(page,'down')
   assert.equal(page.model.aside,undefined)

@@ -6,23 +6,23 @@ import {ownedGame, privateDirectory} from '../lock.mjs'
 import {renameExclusive, syncDirectory, writeNew} from '../files.mjs'
 import {verifyGeneration} from './read.mjs'
 import {initializeIndex, initializeIndexV2, ownedIndexesV2} from './index.mjs'
-import {checkGame, checksum, filenames} from '../../contracts/records.mjs'
-import {checkGenerationCapture} from '../../systems/mgba/compat.mjs'
+import {checkGame, checkGenerationCapture, checksum, filenames} from '../../contracts/records.mjs'
+import {saveProfile} from '../../systems/mgba/compat.mjs'
 import {encodeRecord} from './schema.mjs'
 export {readGeneration} from './read.mjs'
 
 // Copy each view once at the frame boundary, before doing any file work.
 // Reject unbounded or shared backing storage rather than racing a producer.
-export function ownCapture(snapshot, game = snapshot.game) {
-  const views = checkGenerationCapture(snapshot, game)
+export function ownCapture(snapshot, game = snapshot.game, lookup = saveProfile) {
+  const views = checkGenerationCapture(snapshot, game, lookup)
   const {payloads, ...metadata} = snapshot
   const copy = {}
   for (const [part, bytes] of Object.entries(views)) copy[part] = Buffer.from(bytes)
   return {...structuredClone(metadata), payloads: copy}
 }
 
-export function describeGeneration(game, id, parent, capture, encoded = {}) {
-  const payloads = checkGenerationCapture(capture, game)
+export function describeGeneration(game, id, parent, capture, encoded = {}, lookup = saveProfile) {
+  const payloads = checkGenerationCapture(capture, game, lookup)
   const {payloads: _, ...metadata} = capture
   encoded = {...encoded}
   for (const [part, packed] of Object.entries(encoded)) {
@@ -37,7 +37,8 @@ export function describeGeneration(game, id, parent, capture, encoded = {}) {
       {encoding: 'deflate', stored: packed.length, storedHash: checksum(packed)} :
       {encoding: 'raw', stored: bytes.length})}
   }
-  return encodeRecord({...metadata, kind: 'manifest', version: 1, game, id, parent, payloads: parts})
+  const version = Object.hasOwn(metadata, 'aspect') ? 2 : 1
+  return encodeRecord({...metadata, kind: 'manifest', version, game, id, parent, payloads: parts}, lookup)
 }
 
 export function prepareGeneration(snapshot, compress = false, game = snapshot.game) {
@@ -64,7 +65,8 @@ export function stageHistoryV2(lock, snapshot, positions, source) {
 }
 
 function prepare(snapshot, compress, game, initialize, positions) {
-  const capture = ownCapture(snapshot, game)
+  const lookup = positions?.saveProfile ?? saveProfile
+  const capture = ownCapture(snapshot, game, lookup)
   const expected = capture.game ?? {...game}
   if (positions) {
     const {payloads, ...manifest} = capture
@@ -72,14 +74,14 @@ function prepare(snapshot, compress, game, initialize, positions) {
   }
   // No live buffer or mutable metadata escapes this closure. A retry
   // stages the same frame without re-reading the emulator.
-  return (lock, parent = null, renamed) => stageOwned(lock, capture, parent, renamed, compress, expected, initialize)
+  return (lock, parent = null, renamed) => stageOwned(lock, capture, parent, renamed, compress, expected, initialize, lookup)
 }
 
 export function stageGeneration(lock, snapshot, parent = null) {
   return prepareGeneration(snapshot, false, ownedGame(lock))(lock, parent)
 }
 
-function stageOwned(lock, capture, parent, renamed, compress, expected, initialize) {
+function stageOwned(lock, capture, parent, renamed, compress, expected, initialize, lookup) {
   const game = ownedGame(lock)
   checkGame(expected, game)
   const id = randomBytes(16).toString('hex')
@@ -94,7 +96,7 @@ function stageOwned(lock, capture, parent, renamed, compress, expected, initiali
       if (error.code !== 'ERR_BUFFER_TOO_LARGE') throw error
     }
   }
-  const manifest = describeGeneration(game, id, parent, capture, encoded)
+  const manifest = describeGeneration(game, id, parent, capture, encoded, lookup)
   const ref = Object.freeze({id, hash: checksum(manifest)})
   initialize(lock)
   const dir = privateDirectory(lock.dir, 'generations')
@@ -104,7 +106,7 @@ function stageOwned(lock, capture, parent, renamed, compress, expected, initiali
     for (const [part, bytes] of Object.entries(capture.payloads))
       writeNew(join(temp, filenames[part]), encoded[part] ?? bytes)
     writeNew(join(temp, 'manifest.json'), manifest)
-    verifyGeneration(temp, game, ref)
+    verifyGeneration(temp, game, ref, lookup)
     syncDirectory(temp)
     lock.assertHeld()
     renameExclusive(temp, join(dir, id))

@@ -16,8 +16,8 @@ function age(slot) {
 
 function picture(slot) {
   if (!slot?.frame) return
-  const {width,height,frame}=slot
-  return {art:'frame',label:time(slot),frame:{width,height,id:slot.ref.hash,
+  const {width,height,aspect,frame}=slot
+  return {art:'frame',label:time(slot),frame:{width,height,aspect,id:slot.ref.hash,
     pixels:new Uint32Array(Uint8Array.from(frame).buffer,0,width*height)}}
 }
 
