@@ -1111,6 +1111,8 @@ test('closed adapters reject calls without disturbing a new owner on either ABI'
 
 if (process.platform === 'win32') test('Windows private view pins images and rejects substitutions before attach', async () => {
   const {fork} = await import('node:child_process')
+  const {once} = await import('node:events')
+  const {text} = await import('node:stream/consumers')
   const {stageWindows} = await import('../../scripts/inputs.mjs')
   // WIN05 supplies a new, disposable protected directory and trusted receipts.
   const {Stage:stage,UcrtBin:bin,SystemRoot} = process.env
@@ -1142,19 +1144,18 @@ if (process.platform === 'win32') test('Windows private view pins images and rej
   async function run() {
     const child = fork(entry,[],{execPath:join(stage,'node.exe'),cwd,
       env:{SystemRoot,PATH:path+';'+game,OPENTUI_LIB_PATH:join(game,'opentui.dll')},
-      execArgv:['--experimental-ffi','--no-global-search-paths'],timeout:15000,
+      execArgv:['--experimental-ffi','--no-global-search-paths'],signal:AbortSignal.timeout(15000),
       stdio:['ignore','ignore','pipe','ipc'],serialization:'advanced'})
-    let error = '', reply
-    child.stderr.on('data',chunk => { error += chunk })
-    child.on('message',message => {
+    // A fork can exit after IPC disconnect without emitting close on Node 26.
+    const done = Promise.all([once(child,'exit'),text(child.stderr)])
+    let reply
+    child.once('message',message => {
       reply = message
       child.disconnect()
     })
-    const code = await new Promise((resolve,reject) => {
-      child.once('error',reject)
-      child.once('close',resolve)
-      child.send({sequence:1,type:'close'})
-    })
+    child.send({sequence:1,type:'close'})
+    const [[code,signal],error] = await done
+    assert.equal(signal,null,error)
     return {code,error,reply}
   }
   const clean = await run()
@@ -1165,6 +1166,7 @@ if (process.platform === 'win32') test('Windows private view pins images and rej
     const original = fs.readFileSync(file)
     fs.writeFileSync(file,inert)
     const refused = await run()
+    assert.notEqual(refused.code,0)
     assert.match(refused.error,/registered digest/)
     assert.equal(fs.existsSync(marker),false)
     fs.writeFileSync(file,original)
@@ -1194,6 +1196,7 @@ if (process.platform === 'win32') test('Windows private view pins images and rej
     unlinkSync('attached')
   `+fs.readFileSync(entry,'utf8'))
   const conflict = await run()
+  assert.notEqual(conflict.code,0)
   assert.match(conflict.error,/loaded module/)
   assert.equal(fs.existsSync(marker),false)
 })
