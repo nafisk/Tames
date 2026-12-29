@@ -39,7 +39,7 @@ import {createV1, inputs} from '../../fixtures/v1.mjs'
 import {archivedPhase0, archivedPlayer} from '../../fixtures/archived-v1.mjs'
 import {createV1Homes} from '../../fixtures/v1-homes.mjs'
 import {changeFromLibraryV2, reconcileGame} from '../../../src/data/launch.mjs'
-import {openSettings} from '../../../src/data/settings.mjs'
+import {openSettings, resolveSettingsV2} from '../../../src/data/settings.mjs'
 import {inspectIndexesV2, ownedIndexesV2} from '../../../src/data/storage/index.mjs'
 import {candidateRecovery} from '../../../src/app/recovery.mjs'
 import {trialService, upgradeAutomatic} from '../../../src/data/storage/trial.mjs'
@@ -595,6 +595,28 @@ test('older games resume at Home and export from Settings without a retired core
     }
   }
   assert.deepEqual(inventoryTree(root),absent)
+  // Restore the linked original so only the game preferences affect verification.
+  fs.writeFileSync(original,rom,{mode:0o600})
+  const dir = join('games',gameKey(games[0]))
+  const prefs = join(dest,dir)
+  const files = ['settings.json','settings.last-good.json']
+  const pair = files.map(name => readFileSync(join(prefs,name)))
+  assert.equal(copyOlderGames(dest,join(f.root,'complete')).verified,true)
+  for (const [i,name] of files.entries()) {
+    fs.unlinkSync(join(prefs,name))
+    const partial = copyOlderGames(dest,join(f.root,'partial-'+i))
+    assert.equal(partial.verified,false)
+    const folder = join(partial.destination,dir)
+    assert.deepEqual(readFileSync(join(folder,files[1-i])),pair[1-i])
+    assert.deepEqual(inspectIndexesV2(folder,games[0]).current.automatic,
+      inspectIndexesV2(prefs,games[0]).current.automatic)
+    fs.writeFileSync(join(prefs,name),pair[i],{mode:0o600})
+  }
+  fs.writeFileSync(join(prefs,files[0]),'broken')
+  assert.equal(copyOlderGames(dest,join(f.root,'malformed')).verified,false)
+  storePreferencesV2(preferenceFiles(prefs,'settings'),{volume:200})
+  assert.equal(copyOlderGames(dest,join(f.root,'invalid')).verified,false)
+
   const paused = navigation({root,pages,context:() => ({play:{}})})
   const blocked = await paused.route({kind:'older-games'})
   assert.match(blocked.model.warning,/return Home/)
@@ -603,6 +625,10 @@ test('older games resume at Home and export from Settings without a retired core
 test('older games discovery uses settings and unlisted stores independently of launch', async t => {
   const f = storageFixture(t)
   fs.chmodSync(f.dir,0o700)
+  const legacy = navigation({root:f.dir,context:() => ({inspect:() => ({status:'missing'})})})
+  const home = await legacy.route({screen:'home',error:true})
+  assert.equal(home.screen,'home')
+  assert.equal(typeof home.handle,'function')
   const writer = await openWriter(f.dir,{version:3})
   const root = writer.dir
   writer.close()
@@ -615,6 +641,18 @@ test('older games discovery uses settings and unlisted stores independently of l
   assert.equal(copyOlderGames(root,join(f.root,'good')).verified,true)
   storePreferencesV2(preferenceFiles(root,'config'),{systems:{gb:{volume:200}}})
   assert.equal(copyOlderGames(root,join(f.root,'bad')).verified,false)
+  const user = {bindings:{mute:'a'},systems:{gba:{bindings:{l:'q'}},gb:{bindings:{a:'j'}}}}
+  assert.deepEqual(resolveSettingsV2({user}).inactiveErrors,[])
+  storePreferencesV2(preferenceFiles(root,'config'),user)
+  const conflict = copyOlderGames(root,join(f.root,'conflict'))
+  assert.equal(conflict.verified,false)
+  const {overrides} = decodePreferenceRecord(readFileSync(join(conflict.destination,'config.json')))
+  assert.equal(overrides.systems.gba,undefined)
+  for (const id of ['gb','gbc']) {
+    const after = resolveSettingsV2({user:overrides},{},id)
+    assert.deepEqual(after.actual.bindings,resolveSettingsV2({user},{},id).actual.bindings)
+    assert.deepEqual(after.inactiveErrors.map(error => error.system),['gba'])
+  }
   storePreferencesV2(preferenceFiles(root,'config'),{volume:25})
   const game = {system:'gbc',digest:'b'.repeat(64)}
   const owner = await openWriter(root,{version:3})

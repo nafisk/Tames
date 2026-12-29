@@ -107,13 +107,17 @@ function olderSource(root, live, version, missing) {
       const user = decodeSettingsV2(bytes,'user',backup)
       for (const id of Object.keys(user.systems ?? {})) if (!older(id)) delete user.systems[id]
       config.set(name,encodePreferenceRecord(user,backup,2))
-      for (const system of ['gb','gbc']) resolveSettingsV2({user},{},system)
+      // Removing a GBA override can expose a collision with a shared key.
+      const {inactiveErrors} = resolveSettingsV2({user},{},'gb')
+      if (inactiveErrors.some(error => releasedProfiles.has(error.system))) invalidSettings = true
       users.push(user)
     } catch { invalidSettings = true }
   }
   for (const {name,hash,size} of entries) {
     const match = /^games\/(gb|gbc)\/[^/]+\/settings(\.last-good)?\.json$/.exec(name)
     if (!match) continue
+    const partner = match[2] ? 'settings.json' : 'settings.last-good.json'
+    if (!files.has(join(dirname(name),partner))) invalidSettings = true
     if (size > 64*1024) { invalidSettings = true; continue }
     const bytes = readPrivate(join(root,name),size)
     if (checksum(bytes) !== hash) changed()
