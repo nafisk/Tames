@@ -3,7 +3,7 @@ import {checkArchive, checkGame, checksum} from '../../contracts/records.mjs'
 import {v2Registry as defaultRegistry} from '../../systems/registry.mjs'
 import {cancelSource, chooseSource, confirmSource, inspectSource, withSource} from './source.mjs'
 import {zipCandidates} from './zip-names.mjs'
-import {fitsSize, readZipGame, readZipMatches} from './zip-stream.mjs'
+import {explainZipHeader, fitsSize, readZipGame, readZipMatches} from './zip-stream.mjs'
 
 const pending = new WeakMap()
 const messages = {
@@ -35,6 +35,31 @@ function failure(cause, signal, registry, system) {
     return error(code, 'No supported game found. Choose a ' + formats + ' file or a .zip containing one.')
   }
   return error(typeof code === 'string' && Object.hasOwn(messages, code) ? code : 'EIO')
+}
+
+// A hint for an unsuccessful Add check cannot create a selection token.
+export async function importProblem(path, code, {registry = defaultRegistry, system, signal, index}) {
+  if (!registry.has(system) || !['EUNSUPPORTED','EIO','ERANGE','EZIP'].includes(code)) return
+  const profile = registry.profile(system)
+  const suffix = extname(path).toLowerCase()
+  function otherConsole(profiles) {
+    const names = [...new Set(profiles.map(p => registry.resolve(p.id).label))]
+    if (names.length) return 'Different console. Try '+names.join(' or ')+' or choose a '+profile.extension+' game.'
+  }
+  if (suffix !== '.zip' && code === 'EUNSUPPORTED') return otherConsole(registry.candidates(suffix))
+  if (!profile.explainHeader && !(suffix === '.zip' && code === 'EUNSUPPORTED')) return
+  try {
+    return await withSource(path, async source => {
+      if (suffix !== '.zip') {
+        if (profile.extensions.includes(suffix) && source.size >= 16) return profile.explainHeader(source.read(0,16),source.size)
+        return
+      }
+      const files = zipCandidates(source,{registry})
+      const candidates = files.filter(file => file.system === system && (index == null || file.index === index))
+      if (!candidates.length) return otherConsole(files.map(file => registry.profile(file.system)))
+      if (profile.explainHeader && candidates.length === 1) return explainZipHeader(source,candidates[0].entry,profile,signal)
+    },undefined,{signal})
+  } catch { signal?.throwIfAborted() }
 }
 
 function remember(token, state) {

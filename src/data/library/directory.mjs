@@ -1,6 +1,7 @@
 import {homedir} from 'node:os'
 import {join} from 'node:path'
 import {Worker} from 'node:worker_threads'
+import {encodePath, parseFilePath} from './paths.mjs'
 
 function scan(request,signal) {
   return new Promise((resolve,reject) => {
@@ -48,6 +49,15 @@ export function directoryBrowser({cwd = callerDirectory(), home = homedir(), rec
   }
   return {
     get current() { return view },
+    directory:cwd ?? home,
+    filePath:input => parseFilePath(input,cwd ?? home,home),
+    fileInput:(directory,name) => encodePath(join(directory,name)),
+    get gameFolders() {
+      const downloads = join(home,'Downloads')
+      const folders = [{name:'Downloads',path:downloads}]
+      if (recent && recent !== downloads) folders.unshift({name:'Last import',path:recent})
+      return folders
+    },
     // These are destinations, not a scan of the user's home folders.
     get places() {
       const places = ['Downloads','Desktop','Documents'].map(name => ({name,path:join(home,name)}))

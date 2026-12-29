@@ -25,7 +25,7 @@ import {testRom} from '../../src/diagnostics/test-rom.mjs'
 import {candidateBuild} from '../../src/systems/mgba/compat.mjs'
 import {gb} from '../../src/systems/gb-profile.mjs'
 import {gba, systemProfile} from '../../src/systems/profile.mjs'
-import {createRegistry, gbaDescriptor} from '../../src/systems/registry.mjs'
+import {createRegistry, gbaDescriptor, nesTrial} from '../../src/systems/registry.mjs'
 import {expectedSystems} from '../../scripts/verify-release.mjs'
 import {archive} from '../fixtures/archive.mjs'
 import {simulated, testRegistry} from '../fixtures/console.mjs'
@@ -50,6 +50,34 @@ function fixture(t) {
   return {dir: fs.realpathSync(dir), env, put,
     zip: entries => put('games.ZiP', archive(entries).bytes), snapshot: () => snapshot(root)}
 }
+
+test('Add explains wrong consoles and unsupported NES mappers without accepting damaged files', async t => {
+  const {dir, put, zip} = fixture(t)
+  const registry = createRegistry([gbaDescriptor,nesTrial])
+  async function reject(path, pattern) {
+    const result = await previewFiles({root:dir,path,input:path,registry,system:'nes'})
+    assert.equal(result.kind,'edit')
+    assert.equal(result.value,path)
+    assert.match(result.warning,pattern)
+    assert.deepEqual(fs.readdirSync(dir),[])
+  }
+  await reject(put('Wrong.gba',rom), /Different console.*Game Boy Advance/)
+  await reject(zip([game]), /Different console.*Game Boy Advance/)
+  for (const banks of [1,16]) {
+    const data = Buffer.alloc(16+banks*16384)
+    data.set([0x4e,0x45,0x53,0x1a,banks,0,0x40])
+    const entry = {name:'Demo.nes',data,method:8}
+    for (const path of [put(entry.name,data),zip([entry])]) {
+      await reject(path,/mapper 4.*mapper 0/)
+      await assert.rejects(inspectSelection(path,{registry,system:'nes'}))
+    }
+    await reject(zip([{...entry,crc:0}]),/Invalid ZIP/)
+    await reject(zip([{...entry,size:32*1024*1024}]),/Invalid ZIP/)
+    data[4]++
+    for (const path of [put(entry.name,data),zip([entry])])
+      await reject(path,/valid header|Invalid ZIP/)
+  }
+})
 
 test('plain and single ZIP selections expose only immutable descriptions until confirmation', async t => {
   const {put, zip, snapshot} = fixture(t)

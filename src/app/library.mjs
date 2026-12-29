@@ -27,7 +27,7 @@ import {library as showLibrary, libraryV2, differentGame} from '../ui/screens/li
 import {addGameScreen as add} from '../ui/screens/add.mjs'
 import {previewFiles} from './selection.mjs'
 import {reviewAdd} from '../ui/screens/import.mjs'
-import {picker as pick, directoryPicker} from '../ui/screens/picker.mjs'
+import {picker as pick, directoryPicker, pathPicker} from '../ui/screens/picker.mjs'
 import {checkSetup} from './preferences.mjs'
 import {createMenuGuidance} from '../ui/screens/setup.mjs'
 
@@ -228,7 +228,9 @@ export function candidatePages({settingsMenu:openSettings, positions, systems = 
       const extensions = [...profile.extensions,'.zip']
       const last = recent.get(system)
       const browser = directoryBrowser({cwd,extensions,recent:last?.root === root ? last.directory : undefined})
-      return directoryPicker({...options,system,extensions,resolve:absolute,browser,display:browser.display,
+      // Only the separate folder action and its review restore a browser.
+      const picker = options.restore ? directoryPicker : pathPicker
+      return picker({...options,system,extensions,resolve:absolute,browser,display:browser.display,
         consoleName:label, preferred:!cwd,
         review:selection => previewAdd({...selection,root,changed:options.changed,registry:systems,display:browser.display,
           preview:(root,rows,config) => previewImports(root,rows.map(row => ({...row,consoleName:label})),config),
