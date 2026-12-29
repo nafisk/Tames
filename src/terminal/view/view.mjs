@@ -1,14 +1,21 @@
 import {PassThrough} from 'node:stream'
-import {BoxRenderable, createCliRenderer, FrameBufferRenderable, NativeSession, TextRenderable, resolveImageRenderProtocol} from '@opentui/core'
-import {videoCounters} from '../../contracts/metrics.mjs'
-import {directAppleTerminal} from '../probes.mjs'
-import {measureWriter} from './writer.mjs'
-import {pictures} from './picture.mjs'
-import {layout, menuPage, palette as defaultPalette, screenText} from '../../ui/layouts/layout.mjs'
-import {illustrations} from './illustrations.mjs'
-import {submitPicture} from '../video.mjs'
-import {fitCells} from '../fallback.mjs'
-import {paintCells} from '../renderer.mjs'
+
+// Every renderer dependency, including transitive layout imports, follows
+// the process-local Windows check. Static siblings would evaluate too soon.
+if (process.platform === 'win32') {
+  if (!import.meta.main) throw Error('Private Windows view required.')
+  await import('../../systems/windows.mjs')
+}
+const {BoxRenderable, createCliRenderer, FrameBufferRenderable, NativeSession, TextRenderable, resolveImageRenderProtocol} = await import('@opentui/core')
+const {videoCounters} = await import('../../contracts/metrics.mjs')
+const {directAppleTerminal} = await import('../probes.mjs')
+const {measureWriter} = await import('./writer.mjs')
+const {pictures} = await import('./picture.mjs')
+const {layout, menuPage, palette: defaultPalette, screenText} = await import('../../ui/layouts/layout.mjs')
+const {illustrations} = await import('./illustrations.mjs')
+const {submitPicture} = await import('../video.mjs')
+const {fitCells} = await import('../fallback.mjs')
+const {paintCells} = await import('../renderer.mjs')
 
 // A cell picture is already composed by its caller. Keep the art, animation
 // clock and controls out of this process. Footer-only updates reuse the grid.

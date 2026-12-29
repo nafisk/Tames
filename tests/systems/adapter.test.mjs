@@ -1108,3 +1108,181 @@ test('closed adapters reject calls without disturbing a new owner on either ABI'
     } finally { next.close() }
   }
 })
+
+if (process.platform === 'win32') test('Windows private view pins images and rejects substitutions before attach', async () => {
+  const {fork} = await import('node:child_process')
+  const {stageWindows} = await import('../../scripts/inputs.mjs')
+  // WIN05 supplies a new, disposable protected directory and trusted receipts.
+  const {Stage:stage,UcrtBin:bin,SystemRoot} = process.env
+  const pin = stageWindows(stage,process.env,process.execPath)
+  const entry = join(stage,'src/terminal/view/view.mjs')
+  const dll = join(stage,'inputs/opentui.dll'), reader = join(stage,'images/images.dll')
+  const cwd = join(stage,'cwd'), game = join(stage,'game'), path = join(stage,'path')
+  for (const dir of [cwd,game,path]) fs.mkdirSync(dir)
+  const marker = join(cwd,'attached')
+  fs.writeFileSync(join(cwd,'marker.c'),`
+    #include <windows.h>
+    __declspec(dllexport) int marker_id(void) { return 6; }
+    BOOL WINAPI DllMain(HINSTANCE self, DWORD reason, LPVOID reserved) {
+      if (reason == DLL_PROCESS_ATTACH) {
+        HANDLE file = CreateFileW(L"attached", GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
+        if (file == INVALID_HANDLE_VALUE) return FALSE;
+        CloseHandle(file);
+      }
+      return TRUE;
+    }
+  `)
+  execFileSync(join(bin,'gcc.exe'),['-m64','-nostdlib','-shared','-Wl,--entry,DllMain',
+    'marker.c','-o','marker.dll','-lkernel32'],{cwd,timeout:30000,
+    env:{SystemRoot,PATH:bin+';'+join(SystemRoot,'System32'),TMP:cwd,TEMP:cwd}})
+  const inert = fs.readFileSync(join(cwd,'marker.dll'))
+  for (const dir of [cwd,game,path]) for (const name of ['opentui.dll','images.dll','bcrypt.dll'])
+    fs.writeFileSync(join(dir,name),inert)
+
+  async function run() {
+    const child = fork(entry,[],{execPath:join(stage,'node.exe'),cwd,
+      env:{SystemRoot,PATH:path+';'+game,OPENTUI_LIB_PATH:join(game,'opentui.dll')},
+      execArgv:['--experimental-ffi','--no-global-search-paths'],timeout:15000,
+      stdio:['ignore','ignore','pipe','ipc'],serialization:'advanced'})
+    let error = '', reply
+    child.stderr.on('data',chunk => { error += chunk })
+    child.on('message',message => {
+      reply = message
+      child.disconnect()
+    })
+    const code = await new Promise((resolve,reject) => {
+      child.once('error',reject)
+      child.once('close',resolve)
+      child.send({sequence:1,type:'close'})
+    })
+    return {code,error,reply}
+  }
+  const clean = await run()
+  assert.equal(clean.code,0,clean.error)
+  assert.equal(clean.reply?.ok,true)
+  assert.equal(fs.existsSync(marker),false)
+  for (const file of [reader,dll]) {
+    const original = fs.readFileSync(file)
+    fs.writeFileSync(file,inert)
+    const refused = await run()
+    assert.match(refused.error,/registered digest/)
+    assert.equal(fs.existsSync(marker),false)
+    fs.writeFileSync(file,original)
+  }
+
+  // Make a fixture-only registration in this isolated copy. No runtime
+  // argument or environment variable can select a replacement digest.
+  const registration = join(stage,'registration.json'), registry = join(stage,'src/systems/registry.mjs')
+  const record = JSON.parse(fs.readFileSync(registration))
+  record.common.dll = checksum(inert)
+  const bytes = JSON.stringify(record)
+  fs.writeFileSync(dll,inert)
+  fs.writeFileSync(registration,bytes)
+  fs.writeFileSync(registry,fs.readFileSync(registry,'utf8').replace(pin,checksum(bytes)))
+  const control = await run()
+  assert.equal(fs.existsSync(marker),true,control.error)
+  assert.notEqual(control.code,0,'marker has no OpenTUI interface')
+  fs.unlinkSync(marker)
+
+  // Seed an actual conflicting mapping before entering the unmodified
+  // loader. Remove its own marker so only a second attach can recreate it.
+  fs.writeFileSync(entry,`
+    const {dlopen} = await import('node:ffi')
+    const conflict = dlopen(${JSON.stringify(join(game,'bcrypt.dll'))},{marker_id:{arguments:[],return:'int32'}})
+    if (conflict.functions.marker_id() !== 6) throw Error('Expected inert conflict.')
+    const {unlinkSync} = await import('node:fs')
+    unlinkSync('attached')
+  `+fs.readFileSync(entry,'utf8'))
+  const conflict = await run()
+  assert.match(conflict.error,/loaded module/)
+  assert.equal(fs.existsSync(marker),false)
+})
+
+test('Windows image verification has only guarded view and controller callers', async () => {
+  const {checkProject,verifyBoundaries} = await import('../../scripts/verify-boundaries.mjs')
+  const windows = 'src/systems/windows.mjs', view = 'src/terminal/view/view.mjs'
+  const callers = [...checkProject()].filter(([,edges]) => edges.some(e => e.to === windows))
+  assert.deepEqual(callers.map(([file]) => file).sort(),['src/app/app.mjs',view])
+  const check = files => verifyBoundaries(new Map(Object.entries({[windows]:'',...files})))
+  for (const file of ['src/app/probe.mjs','src/app/view-channel.mjs','src/runtime/trial.mjs'])
+    assert.throws(() => check({[file]:"await import('../systems/windows.mjs')"}),/Windows loader/)
+  assert.throws(() => check({[view]:"import '../../systems/windows.mjs'"}),/Windows loader/)
+  assert.throws(() => check({[view]:"import './picture.mjs'; await import('../../systems/windows.mjs')",
+    'src/terminal/view/picture.mjs':"import '@opentui/core'"}),/Static OpenTUI/)
+  for (const code of ["dlopen('other.dll',{})","import {dlopen as other} from 'node:ffi'",
+    "k.LoadLibraryExW(wide(path),0n,0)",'const load = dlopen'])
+    assert.throws(() => check({[windows]:code}),/Windows/)
+})
+
+// One file-backed section, with room for ordinary and delayed descriptors.
+function peFixture() {
+  const bytes = Buffer.alloc(2048), pe = 64, dirs = pe+136, section = pe+264
+  const set = (offset,value) => bytes.writeUInt32LE(value,offset)
+  set(0,0x5a4d)
+  set(60,pe)
+  set(pe,0x4550)
+  set(pe+4,0x18664)
+  set(pe+20,0x200200f0)
+  set(pe+24,0x20b)
+  set(pe+132,16)
+  set(section+8,1536)
+  set(section+12,4096)
+  set(section+16,1536)
+  set(section+20,512)
+  set(dirs+8,4096)
+  set(dirs+12,24)
+  return {bytes,pe,dirs,set}
+}
+
+test('Windows image bootstrap requires x64 and an empty import table before binding', async () => {
+  const {checkImageReader} = await import('../../src/systems/adapter.mjs')
+  const {bytes,pe,dirs} = peFixture()
+  checkImageReader(bytes)
+  for (const offset of [0,pe+4,pe+20,pe+24,pe+40,dirs+12,dirs+9*8,dirs+11*8,dirs+12*8,dirs+13*8,512,535]) {
+    const changed = Buffer.from(bytes)
+    changed[offset] ^= 1
+    assert.throws(() => checkImageReader(changed),/incompatible/)
+  }
+  assert.throws(() => checkImageReader(bytes.subarray(0,520)))
+})
+
+if (process.platform !== 'win32') test('Windows image reader bounds both import tables and rejects unknown names', async t => {
+  const {root,env} = storageFixture(t)
+  const {dlopen} = await import('node:ffi')
+  const {checkViewImports} = await import('../../src/systems/adapter.mjs')
+  const path = join(root,'reader.so')
+  execFileSync('cc',['-std=c11','-Wall','-Wextra','-Werror','-O2','-ffreestanding','-fPIC',
+    process.platform === 'darwin' ? '-dynamiclib' : '-shared','native/windows/images.c','-o',path],{env})
+  const {functions,lib} = dlopen(path,{
+    tames_images_abi:{arguments:[],return:'int32'},
+    tames_image_imports:{arguments:['buffer','uint32','buffer','uint32'],return:'int32'}
+  })
+  t.after(() => lib.close())
+  assert.equal(functions.tames_images_abi(),1)
+  const {bytes,pe,dirs,set} = peFixture()
+  const names = Buffer.alloc(8192)
+  const read = () => functions.tames_image_imports(bytes,bytes.length,names,names.length)
+  set(dirs+12,40)
+  set(512+12,4352)
+  set(512+16,4608)
+  bytes.write('KERNEL32.dll\0',768)
+  set(dirs+13*8,4224)
+  set(dirs+13*8+4,64)
+  set(640,1)
+  set(644,4480)
+  bytes.write('user32.dll\0',896)
+  assert.equal(read(),2)
+  checkViewImports(names,2)
+  for (const offset of [768,896]) {
+    bytes[offset] ^= 1
+    assert.throws(() => checkViewImports(names,read()),/incompatible/)
+    bytes[offset] ^= 1
+  }
+  for (const [offset,value] of [[pe+4,0x1aa64],[dirs+12,20],[dirs+13*8+4,32],
+    [640,0],[644,0xffffffff],[524,0],[dirs+8,0xfffffff0],[dirs+13*8,5630]]) {
+    const saved = bytes.readUInt32LE(offset)
+    set(offset,value)
+    assert.equal(read(),-1)
+    set(offset,saved)
+  }
+})

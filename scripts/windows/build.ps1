@@ -68,6 +68,7 @@ $envMap['Stage'] = $stage
 $envMap['Core'] = $Core.ToLowerInvariant()
 $envMap['Reports'] = $reports
 $envMap['Packages'] = $Packages
+$envMap['UcrtBin'] = [IO.Path]::GetFullPath($UcrtBin)
 $envMap['Recipe'] = $Recipe
 $envMap['MgbaTar'] = $MgbaTar
 $envMap['FceummTar'] = $FceummTar

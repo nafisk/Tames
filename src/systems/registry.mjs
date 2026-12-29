@@ -350,10 +350,18 @@ export function windowsBuild(common, system, source) {
     patch:gbaCore ? candidateBuild.patch : inputs, options:gbaCore ? inputs : nesBuild.options})
 }
 
-export function checkWindowsRegistration(bytes, pin, target) {
+export const imageReaderInputs = 'ce2a0d1b63aafc28fdb84a0fc0c18c9d1401878d02a2443490ba38a7dab607b4'
+
+function registrationFor(bytes, pin, target) {
   requireDescriptor(checksum(bytes) === pin, 'Windows registration digest')
   const registration = JSON.parse(bytes, (key,value) => Object.freeze(value))
-  fields(registration,['common','cores','inventory'])
+  fields(registration,['common','cores','inventory','verifier'])
+  if (registration.verifier !== null) {
+    const {verifier} = registration
+    fields(verifier,['abi','inputs','digest'])
+    requireDescriptor(verifier.abi === 1 && verifier.inputs === imageReaderInputs,'Windows image verifier')
+    hash(verifier.digest)
+  }
   hash(registration.inventory)
   const {common,cores} = registration
   fields(common,['common','target','windows','ntfs','terminal','recipe','tools','lock','ffi','opentui','dll'])
@@ -377,11 +385,19 @@ export function checkWindowsRegistration(bytes, pin, target) {
     digests.forEach(hash)
     requireDescriptor(new Set(digests).size === digests.length,'Windows images')
   }
-  return cores
+  return registration
 }
 
-export const windowsCores = windowsPin === null ? null : checkWindowsRegistration(
+export function checkWindowsRegistration(bytes, pin, target) {
+  return registrationFor(bytes,pin,target).cores
+}
+
+const installed = windowsPin === null ? null : registrationFor(
   readFileSync(new URL('../../registration.json',import.meta.url)), windowsPin, process.platform + '-' + process.arch)
+export const windowsCores = installed?.cores ?? null
+export const windowsView = installed?.verifier ? Object.freeze({
+  verifier:installed.verifier, opentui:installed.common.dll, node:installed.common.tools.node.sha256
+}) : null
 
 function stagedDescriptor(profile, order) {
   const entry = windowsCores[profile.id]

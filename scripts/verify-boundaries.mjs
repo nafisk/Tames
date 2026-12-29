@@ -9,7 +9,10 @@ const root = resolve(import.meta.dirname,'..')
 const audioLoader = 'src/systems/audio.mjs'
 const loader = 'src/systems/mgba/load.mjs'
 const retroLoader = 'src/systems/libretro.mjs'
-const nativeLoaders = new Set([loader,retroLoader,audioLoader])
+const windowsLoader = 'src/systems/windows.mjs'
+const view = 'src/terminal/view/view.mjs'
+const windowsCallers = new Set([view,'src/app/app.mjs'])
+const nativeLoaders = new Set([loader,retroLoader,audioLoader,windowsLoader])
 const stagedRunner = 'tests/fixtures/slot-launch.mjs'
 const stagedTrial = 'tests/fixtures/compatibility-trial.mjs'
 const children = new Set(['src/runtime/runner-entry.mjs','src/runtime/trial.mjs','src/app/probe.mjs'])
@@ -32,7 +35,7 @@ function member(node) {
   return node.text
 }
 
-function dependencies(file, code) {
+function dependencies(file, code, staticUI) {
   const tree = ts.createSourceFile(file,code,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS)
   const edges = []
   const fail = error => { throw Error(file + ' · ' + error) }
@@ -61,11 +64,19 @@ function dependencies(file, code) {
       if (builtin(spec) === 'ffi' && !nativeLoaders.has(file)) fail('Native binding outside loader')
       return
     }
-    if (['@opentui/core','@opentui/core/testing'].includes(spec)) return
+    if (['@opentui/core','@opentui/core/testing'].includes(spec)) {
+      if (kind === 'static') staticUI.add(file)
+      if (file === view && !edges.some(edge => edge.to === windowsLoader)) fail('OpenTUI before Windows check')
+      return
+    }
     spec = spec.replaceAll('\\','/')
     if (!/^\.{1,2}\//.test(spec) || !/\.m?js$/.test(spec)) fail('Unresolved module ' + spec)
     const to = posix.join(posix.dirname(file),spec)
     if (to.startsWith('../')) fail('Module outside source')
+    if (to === windowsLoader && (!windowsCallers.has(file) || kind !== 'dynamic'))
+      fail('Unauthorized Windows loader caller')
+    if (to === view && (file !== 'src/app/view-channel.mjs' || kind !== 'fork'))
+      fail('Unauthorized view caller')
     if (to === audioLoader && (![stagedRunner,'src/runtime/runner-entry.mjs','src/app/probe.mjs','src/app/menu-audio.mjs'].includes(file) || kind !== 'dynamic'))
       fail('Unauthorized sound loader caller')
     if (to === retroLoader && (!children.has(file) || kind !== 'dynamic')) fail('Unauthorized libretro loader caller')
@@ -108,6 +119,11 @@ function dependencies(file, code) {
       if (roles.has(name)) processTarget(arg,roles.get(name))
       if (name === 'URL' && file === 'terminal.mjs' && literal(arg)?.endsWith('.mjs'))
         processTarget(node,'exec')
+      if (file === windowsLoader && name === 'dlopen' &&
+          (callee.getText() !== 'dlopen' || !["'kernel32.dll'",'security','reader'].includes(arg?.getText()) ||
+           node.arguments.length !== 2 || !ts.isObjectLiteralExpression(node.arguments[1]))) fail('Unverified Windows load')
+      if (file === windowsLoader && name === 'LoadLibraryExW' &&
+          node.getText() !== 'k.LoadLibraryExW(wide(path),nullHandle,systemOnly)') fail('Unsafe Windows search')
       if ((file === loader || file === retroLoader) && name === 'dlopen' && (!arg || !ts.isCallExpression(arg) ||
           arg.expression.getText() !== (file === loader ? 'checkedBridge' : 'checkedHost'))) fail('Unverified native load')
       if (file === retroLoader && name === 'host_open' && (!arg || !ts.isCallExpression(arg) ||
@@ -126,6 +142,12 @@ function dependencies(file, code) {
       if (name === 'getBuiltinModule' && (!literal(arg) || builtin(literal(arg)) === 'ffi'))
         fail('Unapproved native lookup')
     }
+    if (file === windowsLoader && (ts.isIdentifier(node) || ts.isStringLiteralLike(node))) {
+      if (node.text === 'node:ffi' && (!ts.isImportDeclaration(node.parent) ||
+          node.parent.importClause?.getText() !== '{dlopen, getRawPointer}')) fail('Unexpected Windows binding')
+      if (node.text === 'dlopen' && !ts.isImportSpecifier(node.parent) &&
+          !(ts.isCallExpression(node.parent) && node.parent.expression === node)) fail('Indirect Windows load')
+    }
     if (!nativeLoaders.has(file) && (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) &&
         (node.text === 'dlopen' || node.text === 'node:ffi')) fail('Raw native load')
     ts.forEachChild(node,visit)
@@ -143,11 +165,11 @@ function reentry(from,{to,kind}) {
 }
 
 export function verifyBoundaries(files) {
-  const graph = new Map()
+  const graph = new Map(), staticUI = new Set()
   for (const [path, code] of files) {
     const file = path.replaceAll('\\','/')
     if (graph.has(file)) throw Error('Duplicate module ' + file)
-    graph.set(file,dependencies(file,code))
+    graph.set(file,dependencies(file,code,staticUI))
   }
   const done = new Set(), stack = new Set()
   function visit(file) {
@@ -160,6 +182,14 @@ export function verifyBoundaries(files) {
     done.add(file)
   }
   for (const file of graph.keys()) visit(file)
+  for (const entry of [...windowsCallers,windowsLoader]) {
+    if (!graph.has(entry)) continue
+    const eager = new Set([entry])
+    for (const file of eager) {
+      if (staticUI.has(file)) throw Error('Static OpenTUI dependency before Windows check in ' + file)
+      for (const {to,kind} of graph.get(file)) if (kind === 'static') eager.add(to)
+    }
+  }
   for (const start of graph.keys()) {
     const deny = forbidden[owner(start)]
     if (!deny) continue

@@ -5,8 +5,8 @@ import {lstatSync} from 'node:fs'
 import {basename, join} from 'node:path'
 import {writerHistory} from './history.mjs'
 
-export const recordedStep = 251
-const steps = [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, 32, 37, 38, 39, 40, 41, 42, 43, 46, 47, 49, 50, 51, 55, 56, 57, 59, 61, 63, 65, 71, 75, 76, 80, 83, 86, 87, 89, 90, 91, 92, 93, 94, 97, 100, 101, 102, 103, 104, 105, 106, 116, 117, 118, 119, 120, 121, 122, 123, 125, 126, 140, 141, 142, 143, 144, 145, 229, 230, 232, 237, 238, 240, 250, 251]
+export const recordedStep = 252
+const steps = [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, 32, 37, 38, 39, 40, 41, 42, 43, 46, 47, 49, 50, 51, 55, 56, 57, 59, 61, 63, 65, 71, 75, 76, 80, 83, 86, 87, 89, 90, 91, 92, 93, 94, 97, 100, 101, 102, 103, 104, 105, 106, 116, 117, 118, 119, 120, 121, 122, 123, 125, 126, 140, 141, 142, 143, 144, 145, 229, 230, 232, 237, 238, 240, 250, 251, 252]
 
 // Step, destination directory, original paths. Zero keeps the entire path.
 const originals = [
@@ -218,7 +218,8 @@ const additions = [
   [0, '', 'tests/native/libretro-test.c', 238],
   [0, '', 'src/systems/nes.mjs', 240],
   [0, '', 'scripts/windows/preflight.ps1', 250],
-  [0, '', 'scripts/windows/build.ps1', 251]
+  [0, '', 'scripts/windows/build.ps1', 251],
+  [0, '', 'native/windows/images.c src/systems/windows.mjs', 252]
 ]
 
 export function sourcePath(file) {

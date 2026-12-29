@@ -335,6 +335,43 @@ function compatible(ok) {
   if (!ok) throw Error('The native bridge is incompatible.')
 }
 
+// Bootstrap the freestanding reader without using any native PE parser.
+// GNU ld may emit a single null import descriptor even with -nostdlib.
+export function checkImageReader(bytes) {
+  const word = offset => bytes.readUInt16LE(offset), long = offset => bytes.readUInt32LE(offset)
+  const pe = long(60), sections = word(pe+6), dirs = pe+136
+  compatible(word(0) === 0x5a4d && pe >= 64 && long(pe) === 0x4550 && word(pe+4) === 0x8664 &&
+    sections > 0 && sections <= 96 && pe+264+40*sections <= bytes.length &&
+    word(pe+20) === 240 && (word(pe+22) & 0x2002) === 0x2002 && word(pe+24) === 0x20b &&
+    long(pe+40) === 0 && long(pe+132) === 16)
+  for (const index of [9,11,12,13,14])
+    compatible(!long(dirs+8*index) && !long(dirs+8*index+4))
+  const rva = long(dirs+8), size = long(dirs+12)
+  if (!rva && !size) return
+  compatible(rva && size === 24)
+  let found = false
+  for (let i = 0; i < sections; i++) {
+    const row = pe+264+40*i, base = long(row+12), raw = long(row+16), offset = long(row+20)
+    if (rva+size <= base || rva >= base+Math.max(long(row+8),raw)) continue
+    compatible(!found && rva >= base && rva+size <= base+raw && offset+raw <= bytes.length &&
+      bytes.subarray(offset+rva-base,offset+rva-base+size).every(byte => !byte))
+    found = true
+  }
+  compatible(found)
+}
+
+const viewImports = new Set(['bcrypt.dll','kernel32.dll','ntdll.dll','user32.dll',
+  ...['convert','environment','filesystem','heap','math','private','runtime','stdio','string',
+    'time','utility','locale'].map(name => 'api-ms-win-crt-'+name+'-l1-1-0.dll')])
+
+export function checkViewImports(names, count) {
+  compatible(Number.isInteger(count) && count > 0 && count <= 64 && names.length === 8192)
+  for (let i = 0; i < count; i++) {
+    const slot = names.subarray(i*128,i*128+128), end = slot.indexOf(0)
+    compatible(end > 0 && viewImports.has(slot.toString('latin1',0,end).toLowerCase()))
+  }
+}
+
 function checkMachO(bytes, frameworks) {
   const word = offset => bytes.readUInt32LE(offset)
   compatible(word(0) === 0xfeedfacf && word(4) === 0x0100000c && word(12) === 6)
