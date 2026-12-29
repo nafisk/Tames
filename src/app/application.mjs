@@ -122,7 +122,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     if (checking || page || !play || closing || focus.status().owner!=='play') return
     const current=play
     const result=await current.draw()
-    if (result) return {fps:current.info.fps,protocol:current.output.protocol,outcome:result.outcome}
+    if (result) return {fps:result.fps ?? current.info.fps,protocol:current.output.protocol,outcome:result.outcome}
   }
   function show(next) {
     searchDraft=undefined

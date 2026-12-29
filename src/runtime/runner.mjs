@@ -13,13 +13,21 @@ function instant(value) {
 export function gameRunner(player, {now = () => performance.now(), frameNumber = 0, activeMs = 0,
   paused = false, sleepMs = 1000, onFrame = () => {}, onSpeed = () => {},
   yieldStep = yieldTurn, canStep = () => true, onSleep = () => {}, input, metrics} = {}) {
-  const {fps} = timing(player.describe())
+  let {fps} = timing(player.describe())
   if (![frameNumber, activeMs].every(n => Number.isSafeInteger(n) && n >= 0) ||
       !Number.isFinite(sleepMs) || sleepMs <= 0) throw RangeError('Invalid runner timing.')
-  let initial = frameNumber, attempted = false
+  let initial = frameNumber, baseMs = 0, attempted = false
   let cursor = instant(now()), active = activeMs, gameMs = 0, speed = 1
   let advancing = false, epoch = 0, sleeps = 0
-  const boundary = () => (frameNumber - initial + 1) * 1000 / fps
+  const boundary = () => baseMs + (frameNumber - initial + 1) * 1000 / fps
+  function rebase(frame) {
+    if (frame?.fps === undefined || frame.fps === fps) return
+    fps = timing(frame).fps
+    // Anchor to the exact emulated boundary, including any fractional
+    // milliseconds. The rest of this tick runs at the new rate.
+    initial = frameNumber
+    baseMs = gameMs
+  }
   const status = () => ({frameNumber, activeMs: Math.round(active), gameMs, speed, paused, sleeps,
     time: cursor, nextSample: paused ? null : cursor + (boundary() - gameMs) / speed})
 
@@ -75,6 +83,7 @@ export function gameRunner(player, {now = () => performance.now(), frameNumber =
         if (branch !== epoch) break
         const frame = player.step(input?.sample(cursor, frameNumber + 1))
         ++frameNumber
+        rebase(frame)
         metrics?.step(frame.samples)
         onFrame(frame, status())
         if (branch === epoch && cursor < until) await yieldStep()
@@ -90,6 +99,7 @@ export function gameRunner(player, {now = () => performance.now(), frameNumber =
     // Count the actual core steps in snapshots without charging them as
     // active time or forcing the scheduler to wait for them again.
     initial = frameNumber = steps
+    rebase(frame)
     return frame
   }
   return Object.freeze({advance, status, boot, setSpeed, post: event => !paused && !!input?.post(event),

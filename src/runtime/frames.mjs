@@ -1,4 +1,6 @@
 import {acceptsPresentation, isPackedPicture} from '../contracts/receipt.mjs'
+import {sameMode} from '../systems/adapter.mjs'
+import {timing} from '../systems/profile.mjs'
 
 const sameTarget = (a, b) => a && b && a.session === b.session && a.branch === b.branch &&
   a.geometry === b.geometry
@@ -10,6 +12,16 @@ function samePicture(a, b) {
     a.toast === b.toast && a.retryKey === b.retryKey && a.shortLabel === b.shortLabel &&
     a.smooth === b.smooth && a.label === b.label && x.width === y.width && x.height === y.height &&
     x.aspect === y.aspect && bytes(x.pixels).equals(bytes(y.pixels))
+}
+
+function packedMode(frame) {
+  if (!isPackedPicture(frame) || (frame.pitch !== undefined && frame.pitch !== 4 * frame.width) ||
+      (frame.format !== undefined && frame.format !== 'xrgb8888-le')) return
+  const {width, height, aspect, modeEpoch} = frame
+  if (modeEpoch !== undefined && (!Number.isSafeInteger(modeEpoch) || modeEpoch < 1)) return
+  if (modeEpoch === undefined && !('fps' in frame || 'sampleRate' in frame || 'channels' in frame))
+    return {width, height, aspect}
+  try { return {...timing(frame), modeEpoch} } catch { return undefined }
 }
 
 // A busy upload is a miss, never a receipt. Only the view counts this skip.
@@ -54,6 +66,7 @@ export function frameTimer(draw, problem, now = () => performance.now()) {
 // Only request the next live frame when the view can accept it. Pulling
 // also bounds the runner's outbound IPC during long pauses in the view.
 export function frameDelivery(view, metrics) {
+  let mode, deliveryEpoch = 0
   let target, active, pending, last, serial = 0, newest = -1, pulling, stopped = false
   function current(token) {
     const revision = view.paneRevision
@@ -66,16 +79,22 @@ export function frameDelivery(view, metrics) {
     metrics?.skip()
     return {submitted: false, outcome}
   }
-  function invalidate() {
-    target = last = undefined
-    newest = -1
-    pending?.result.resolve(skip('stale'))
-    pending = undefined
+  function retire(ordinaryOnly) {
+    last = undefined
+    if (pending && (!ordinaryOnly || pending.data.kind === 'ordinary')) {
+      pending.result.resolve(skip('stale'))
+      pending = undefined
+    }
     // An obsolete write still owns its slot until the writer replies.
-    if (active && !active.obsolete) {
+    if (active && !active.obsolete && (!ordinaryOnly || active.data.kind === 'ordinary')) {
       active.obsolete = true
       active.result.resolve(skip('stale'))
     }
+  }
+  function invalidate() {
+    target = mode = undefined
+    newest = -1
+    retire(false)
   }
   function bind({session, branch, geometry}) {
     if (stopped || !session || !branch || !Number.isSafeInteger(geometry) || geometry < 0)
@@ -91,16 +110,17 @@ export function frameDelivery(view, metrics) {
       if (samePicture(last, data)) return result.resolve(skip('duplicate'))
       const reply = await view.request('frame', {...data,
         force: !last || data.force || last.frameNumber === data.frameNumber})
-      if (token !== target) return
+      if (token !== target || op.obsolete) return
       if (!current(token) || data.pane.epoch !== data.paneRevision) return result.resolve(skip('stale'))
       if (reply?.outcome === 'busy') {
         if (!ordinaryMiss(data, reply)) throw Error('Incomplete terminal presentation.')
         return result.resolve(reply)
       }
       if (!acceptsPresentation(data, reply)) throw Error('Incomplete terminal presentation.')
-      last = data
+      if (data.deliveryEpoch === deliveryEpoch) last = data
       result.resolve({...reply, outcome: 'submitted'})
     } catch (error) {
+      if (op.obsolete) return
       last = undefined
       result.reject(error)
       if (token === target && data.kind !== 'ordinary' && pending?.data.kind === 'ordinary') {
@@ -117,24 +137,36 @@ export function frameDelivery(view, metrics) {
     }
   }
   function offer(token, picture, kind = 'ordinary') {
-    return enqueue(token, picture, kind, ++serial)
+    return enqueue(token, picture, kind, ++serial, packedMode(picture.frame))
   }
-  function enqueue(token, picture, kind, sequence) {
+  function enqueue(token, picture, kind, sequence, nextMode, observe) {
     if (!target || token !== target) return Promise.resolve(skip('stale'))
     if (!['ordinary', 'first', 'error'].includes(kind)) throw Error('Unknown presentation kind.')
     const {frame, frameNumber, pane} = picture
     if (!Number.isSafeInteger(frameNumber) || frameNumber < 0 ||
-        !isPackedPicture(frame) || pane?.epoch !== token.geometry ||
-        frameNumber < newest && kind === 'ordinary') return Promise.resolve(skip('stale'))
+        !nextMode || pane?.epoch !== token.geometry ||
+        (kind === 'ordinary' && frameNumber < newest)) return Promise.resolve(skip('stale'))
+    const changed = !mode || !sameMode(mode, nextMode)
+    if (mode?.modeEpoch !== undefined && (nextMode.modeEpoch === undefined ||
+        nextMode.modeEpoch < mode.modeEpoch || (nextMode.modeEpoch === mode.modeEpoch && changed)))
+      return Promise.resolve(skip('stale'))
     if (pending && pending.data.kind !== 'ordinary') {
       if (kind !== 'ordinary') return Promise.reject(Error('Finish the previous protected picture first.'))
       return Promise.resolve(skip('protected'))
     }
+    observe?.()
+    // The control epoch belongs to focus. A mode change only retires
+    // ordinary video, and an old upload still owns the physical writer.
+    if (changed || mode.modeEpoch !== nextMode.modeEpoch) {
+      ++deliveryEpoch
+      mode = nextMode
+      retire(true)
+    }
     newest = Math.max(newest, frameNumber)
-    const data = {...picture, ...token, action: 'frame', sequence, kind,
+    const data = {...picture, ...token, action: 'frame', sequence, kind, deliveryEpoch,
       epoch: picture.epoch ?? 1, paneRevision: pane.epoch,
       force: kind !== 'ordinary' || !!picture.force,
-      frame: {width: frame.width, height: frame.height, aspect: frame.aspect, pixels: frame.pixels.slice()}}
+      frame: {...nextMode, pixels: frame.pixels.slice()}}
     const op = {token, data, result: Promise.withResolvers()}
     if (active) {
       pending?.result.resolve(skip('replaced'))
@@ -158,11 +190,12 @@ export function frameDelivery(view, metrics) {
       if (!current(token) || !sameTarget(token, response) || response.action !== 'picture' ||
           response.type !== 'result') return skip('stale')
       if (!response.result) return skip('empty')
-      if (!isPackedPicture(response.result)) throw Error('Invalid runner picture.')
+      const nextMode = packedMode(response.result)
+      if (!nextMode) throw Error('Invalid runner picture.')
       const {observe,...options}=settings
-      observe?.(response)
       return enqueue(token, {...options, epoch, frame: response.result, ticket: response.sequence,
-        frameNumber: response.status.frameNumber}, kind, sequence)
+        frameNumber: response.status.frameNumber}, kind, sequence, nextMode, () => observe?.(response))
+        .then(reply => ({...reply, fps: mode?.fps}))
     } finally {
       if (pulling === token) pulling = undefined
     }

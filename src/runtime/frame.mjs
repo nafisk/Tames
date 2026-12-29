@@ -1,4 +1,6 @@
 import {setImmediate as yieldTurn} from 'node:timers/promises'
+import {packPixels, sameMode} from '../systems/adapter.mjs'
+import {timing} from '../systems/profile.mjs'
 
 const failure = () => Object.assign(Error('No complete first picture.'), {code: 'EPICTURE'})
 
@@ -27,34 +29,26 @@ export async function coldPicture(player, {now = () => performance.now(), timeou
 // The output never aliases the source or the last good copy used for repeats.
 export function frameStream() {
   let previous
-  function push({width, height, aspect, pixels, stride = width}) {
-    if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0 ||
-        width > 4096 || height > 4096 || width * height > 4194304 ||
-        !Number.isFinite(aspect) || aspect <= 0 || aspect > 64)
-      throw RangeError('Invalid frame geometry')
+  function push(frame) {
+    const {width, height, aspect, pixels, duplicate} = frame
+    const timed = 'fps' in frame || 'sampleRate' in frame || 'channels' in frame
+    const mode = timed ? timing(frame) : {width, height, aspect}
     const changed = width !== previous?.width || height !== previous?.height
     const geometryChanged = changed || aspect !== previous?.aspect
-    const duplicate = pixels === null
-    if (duplicate && changed) {
-      // A shape with different dimensions needs a complete new image.
+    // Older raw callbacks signal a wait with null. Explicit repeats must
+    // identify an existing image, even when the dimensions haven't changed.
+    if ((duplicate !== undefined && typeof duplicate !== 'boolean') || (duplicate && pixels !== null))
+      throw TypeError('Invalid raw repeat.')
+    if (pixels === null && (duplicate || (previous && (timed || previous.fps !== undefined))) &&
+        (!previous || !sameMode(previous, mode)))
+      throw Object.assign(Error('Repeat without a matching picture.'), {code:'EFIRSTREPEAT'})
+    const owned = packPixels(frame)
+    if (pixels === null && changed) {
       previous = undefined
-      return {width, height, aspect, pixels: null, duplicate: false, geometryChanged}
+      return {...mode, pixels: null, duplicate: false, geometryChanged}
     }
-    let owned
-    if (duplicate) owned = previous.pixels
-    else {
-      if (!(pixels instanceof Uint32Array) || !Number.isSafeInteger(stride) ||
-          stride < width || stride > 262144 || pixels.length < (height - 1) * stride + width)
-        throw RangeError('Invalid frame stride or buffer size')
-      owned = new Uint32Array(width * height)
-      for (let row = 0; row < height; row++) {
-        const start = row * stride
-        for (let x = 0; x < width; ++x)
-          owned[row * width + x] = pixels[start + x] | 0xff000000
-      }
-    }
-    previous = {width, height, aspect, pixels: owned}
-    return {...previous, pixels: owned.slice(), duplicate, geometryChanged}
+    previous = {...mode, pixels: owned ?? previous.pixels}
+    return {...previous, pixels: previous.pixels.slice(), duplicate: !owned, geometryChanged}
   }
   return {push, reset() { previous = undefined }}
 }
