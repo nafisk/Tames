@@ -3,7 +3,8 @@ import {test} from 'node:test'
 import {gba} from '../../src/systems/profile.mjs'
 import {bindingKey, editOverride, openSettings, resolveSettings, validateSettings,
   convertUserSettingsV1, decodeSettingsV2, editSettingsV2, resolveSettingsV2} from '../../src/data/settings.mjs'
-import {decodePreferences} from '../../src/data/preferences.mjs'
+import {decodePreferences, encodePreferenceRecord} from '../../src/data/preferences.mjs'
+import {defaultTheme, themes} from '../../src/contracts/themes.mjs'
 import {checksum} from '../../src/contracts/records.mjs'
 import {lockGame} from '../../src/data/lock.mjs'
 import {game} from '../fixtures/records.mjs'
@@ -325,13 +326,41 @@ test('capture previews both sides of a swap and tests the new keys without sendi
   assert.equal(legacy.model.items[0].label,'Press a button')
 })
 
-test('v2 limits appearance to a known user theme', () => {
-  assert.equal(resolveSettingsV2().actual.theme,'amber')
-  for (const theme of ['constructor','toString','unknown',null,['pocket'],12])
+test('v2 limits appearance to a known user theme and decodes retired Amber safely', () => {
+  assert.equal(defaultTheme, 'riptide')
+  assert.equal(Object.hasOwn(themes, 'amber'), false)
+  assert.equal(resolveSettingsV2().actual.theme, 'riptide')
+  for (const theme of ['amber','constructor','toString','unknown',null,['pocket'],12]) {
     assert.throws(() => resolveSettingsV2({user:{theme}}),{field:'theme',scope:'user'})
+    assert.throws(() => editSettingsV2({},{scope:'user',changes:{theme}}),{field:'theme',scope:'user'})
+  }
   assert.throws(() => resolveSettingsV2({game:{theme:'pocket'}}),{field:'theme',scope:'game'})
   assert.throws(() => resolveSettingsV2({user:{systems:{gba:{theme:'pocket'}}}}),{field:'theme'})
-  assert.throws(() => editSettingsV2({},{scope:'game',changes:{theme:'amber'}}),{field:'theme'})
+  assert.throws(() => editSettingsV2({},{scope:'game',changes:{theme:'riptide'}}),{field:'theme'})
+
+  // Valid v2 user records with retired Amber read as default Riptide while preserving other fields.
+  const stored = {volume:47, reducedMotion:true, theme:'amber', systems:{gba:{bindings:{a:'j'}}}}
+  for (const backup of [false, true]) {
+    const decoded = decodeSettingsV2(encodePreferenceRecord(stored, backup, 2), 'user', backup)
+    assert.deepEqual(decoded, {volume:47, reducedMotion:true, systems:{gba:{bindings:{a:'j'}}}})
+    const resolved = resolveSettingsV2({user:decoded})
+    assert.equal(resolved.actual.theme, 'riptide')
+    assert.equal(resolved.source.theme, 'built-in')
+    assert.equal(resolved.actual.volume, 47)
+    assert.equal(resolved.actual.reducedMotion, true)
+    assert.equal(resolved.actual.bindings.a, 'j')
+  }
+  // Checksum, version, scope and sibling validation stay strict.
+  const badBackup = JSON.parse(encodePreferenceRecord(stored, true, 2).toString())
+  badBackup.checksum = '0'.repeat(64)
+  assert.throws(() => decodeSettingsV2(Buffer.from(JSON.stringify(badBackup)), 'user', true), /checksum/)
+  assert.throws(() => decodeSettingsV2(encodePreferenceRecord({theme:'amber'}, false, 1), 'user'), {field:'theme',scope:'user'})
+  const gameAmber = decodeSettingsV2(encodePreferenceRecord({theme:'amber'}, false, 2), 'game')
+  assert.throws(() => resolveSettingsV2({game:gameAmber}), {field:'theme',scope:'game'})
+  const badSibling = decodeSettingsV2(encodePreferenceRecord({theme:'amber', volume:999}, false, 2), 'user')
+  assert.throws(() => resolveSettingsV2({user:badSibling}), {field:'volume',scope:'user'})
+  const unknown = decodeSettingsV2(encodePreferenceRecord({theme:'unknown', volume:47}, false, 2), 'user')
+  assert.throws(() => resolveSettingsV2({user:unknown}), {field:'theme',scope:'user'})
 })
 
 test('Reduced motion defaults off and accepts only global user booleans', () => {

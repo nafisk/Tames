@@ -6,6 +6,7 @@ import {storageFixture} from '../fixtures/storage.mjs'
 import {openView} from '../../src/app/view-channel.mjs'
 import {inputFocus} from '../../src/ui/controls/focus.mjs'
 import {textField} from '../../src/ui/field.mjs'
+import {rgbToHex} from '@opentui/core'
 import {createTestRenderer} from '@opentui/core/testing'
 import {screenRows} from '../../src/terminal/view/view.mjs'
 import {paintScreen} from '../../src/ui/screen.mjs'
@@ -131,6 +132,7 @@ test('editing one row leaves the others in place and erases stale cells', async 
     return layer.getChildren().map(node => node.content)
   }
   const original = await draw('Size  < Integer >')
+  assert.equal(rgbToHex(layer.backgroundColor), '#001c34')
   assert.equal(original.length, 3)
   const shorter = await draw('Size  < Fit >')
   assert.equal(shorter[0], original[0])
@@ -145,4 +147,18 @@ test('editing one row leaves the others in place and erases stale cells', async 
   menu.clear()
   await view.renderOnce()
   assert.equal(view.captureCharFrame().trim(), '')
+})
+
+test('terminal view starts first paint with the Riptide background', async t => {
+  const path = join(storageFixture(t).root, 'first-paint')
+  const fd = openSync(path, 'w')
+  const view = await openView({fd}).finally(() => closeSync(fd))
+  t.after(() => view.disconnect())
+  const focus = inputFocus({owner:'menu', resolve:()=>undefined})
+  const result = await paintScreen(view, focus, {title:'Home', items:[{label:'Play'}]})
+  assert.equal(result.visible, true)
+  const output = readFileSync(path, 'utf8')
+  assert.match(output, /\x1b\[48;2;0;28;52m/)
+  assert.doesNotMatch(output, /\x1b\[48;2;14;23;30m/)
+  assert.equal((await view.close()).code, 0)
 })

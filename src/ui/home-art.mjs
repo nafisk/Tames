@@ -1,7 +1,9 @@
+import {defaultPalette} from '../contracts/themes.mjs'
 import {consoleDrawings} from './console-art.mjs'
 
 // The original Tames pixel artwork, drawn into native-size pixel buffers.
 // Keep all artwork local and independent of game files and emulation.
+// Background key pixel for built-in sprites; menuArt replaces it with palette.base.
 const BG = 0xff0e171e
 const pixel = color => 0xff000000 + Number.parseInt(color.slice(1),16)
 
@@ -442,7 +444,7 @@ function cart(sys='GBA'){
   return canvas
 }
 
-function logo(palette){
+function logo(palette = defaultPalette){
   const letters={
     T:['11111111','11111111','00011000','00011000','00011000','00011000','00011000','00011000','00011000'],
     a:['0000000','0000000','0111110','0000011','0111111','1100011','1100011','1100111','0111011'],
@@ -450,9 +452,9 @@ function logo(palette){
     e:['0000000','0000000','0111110','1100011','1111111','1111111','1100000','1100011','0111110'],
     s:['0000000','0000000','0111111','1100000','1111110','0111111','0000011','0000011','1111110']
   }
-  const {canvas,dot}=drawing(42,11,undefined,palette?.base)
-  const first = palette ? [palette.brandT,palette.shade,palette.deep] : ['#ffc269','#e4743e','#7e3732']
-  const rest = palette ? [palette.brandRest,palette.muted,palette.deep] : ['#fff1cd','#c8b59b','#544c49']
+  const {canvas,dot}=drawing(42,11,undefined,palette.base)
+  const first = [palette.brandT,palette.shade,palette.deep]
+  const rest = [palette.brandRest,palette.muted,palette.deep]
   for(let d=2;d>=0;d--){
     let x=0
     for(const l of 'Tames'){
@@ -504,7 +506,7 @@ function lettering(text, draw) {
 
 // Use whole device pixels per stroke. Leave the terminal row intact if the
 // text is unknown or the measured cells cannot fit a larger face.
-export function homeLine(runs, {width, height}, footer, palette) {
+export function homeLine(runs, {width, height}, footer, palette = defaultPalette) {
   const parts = runs.map(({text, tone}) => ({text:text.trim(), tone})).filter(r => r.text)
   const active = parts[0]?.tone === 'pill'
   const pillRun = active ? runs.find(r => r.tone === 'pill') : null
@@ -513,14 +515,14 @@ export function homeLine(runs, {width, height}, footer, palette) {
   const span = parts.reduce((sum, part, i) => sum + lettering(i === 0 && nudged ? '▸ ' + label : part.text) + 4, -4)
   const scale = Math.floor(Math.min(height / (footer ? 18 : 13), width / (footer ? Math.max(225, span) : 104)))
   if (scale < 2 || !parts.length || !Number.isFinite(span) || !footer && span > 90) return
-  const {canvas, rect} = drawing(width, height, undefined, palette?.base)
+  const {canvas, rect} = drawing(width, height, undefined, palette.base)
   const start = Math.floor((width - 104 * scale) / 2)
-  if (active) rect(start, Math.floor((height - 13 * scale) / 2), 104 * scale, 13 * scale, palette?.pillBg ?? '#ffbf6b')
+  if (active) rect(start, Math.floor((height - 13 * scale) / 2), 104 * scale, 13 * scale, palette.pillBg)
   let x = footer ? Math.floor((width - span * scale) / 2) : start + (active ? 5 : 14) * scale
   const top = Math.floor((height - 8 * scale) / 2)
   for (const [i, part] of parts.entries()) {
-    const ink = active ? palette?.pillInk ?? BG : part.tone === 'hint' ? palette?.hint ?? '#a3b5c1'
-      : part.tone === 'muted' ? palette?.muted ?? '#778b9b' : palette?.title ?? '#fff6e5'
+    const ink = active ? palette.pillInk : part.tone === 'hint' ? palette.hint
+      : part.tone === 'muted' ? palette.muted : palette.title
     if (i === 0 && nudged) {
       const caretX = start + 8 * scale
       lettering('▸', (dx, dy) => rect(caretX + dx * scale, top + dy * scale, scale, scale, ink))
@@ -532,30 +534,30 @@ export function homeLine(runs, {width, height}, footer, palette) {
     const advance = lettering(part.text, (dx, dy) => rect(x + dx * scale, top + dy * scale, scale, scale, ink))
     x += (advance + 4) * scale
   }
-  return {...canvas, id:JSON.stringify(nudged ? ['home', palette?.base, footer, 'nudge', parts] : ['home', palette?.base, footer, parts])}
+  return {...canvas, id:JSON.stringify(nudged ? ['home', palette.base, footer, 'nudge', parts] : ['home', palette.base, footer, parts])}
 }
 
-function subtitleArt(palette, cursorHidden){
-  const temp = drawing(140,10,undefined,palette?.base)
+function subtitleArt(palette = defaultPalette, cursorHidden = false){
+  const temp = drawing(140,10,undefined,palette.base)
   let x=0, inTerminal=false
   for(const ch of 'Games for your Terminal'){
     if(ch===' '){x+=4;continue}
     if(ch==='T') inTerminal=true
-    const color = inTerminal ? palette?.tagGold ?? '#ffc269' : palette?.tagMain ?? '#fff0cb'
+    const color = inTerminal ? palette.tagGold : palette.tagMain
     for(const shift of [1,0]) lettering(ch,(dx,dy)=>{
-      temp.rect(x+dx,dy+shift,1,1,shift ? palette?.deep ?? '#564944' : color)
+      temp.rect(x+dx,dy+shift,1,1,shift ? palette.deep : color)
     })
     x+=lettering(ch)
   }
-  if (!cursorHidden) temp.rect(x+1,6,5,1,palette?.detail ?? '#86ebca')
-  const out = drawing(x+6,10)
+  if (!cursorHidden) temp.rect(x+1,6,5,1,palette.detail)
+  const out = drawing(x+6,10,undefined,palette.base)
   out.blit(temp.canvas,0,0,x+6,10)
   return out.canvas
 }
 
 // Single pixel-grid brand lockup: Tames wordmark (3x) aligned cleanly above
 // the pixel-lettered "Games for your Terminal" tagline (1x) so both edges lock.
-function brandLockup(wordmark, tag, base) {
+function brandLockup(wordmark, tag, base = defaultPalette.base) {
   const width = Math.max(wordmark.width * 3, tag.width)
   const height = wordmark.height * 3 + 7 + tag.height
   const lockup = drawing(width, height, undefined, base)
@@ -567,7 +569,8 @@ function brandLockup(wordmark, tag, base) {
 // Fetching the banner or the three visible cards never draws the rest of
 // the catalog. Keep a stable bitmap identity when a card comes back.
 const painters = {
-  logo, tagline:subtitleArt, banner:() => brandLockup(homeArt.logo, homeArt.tagline),
+  logo:() => logo(), tagline:() => subtitleArt(),
+  banner:() => brandLockup(homeArt.logo, homeArt.tagline),
   bannerNoCursor:() => brandLockup(homeArt.logo, subtitleArt(undefined, true)),
   gba, gbc:() => upright(true,highPass()), gb:() => upright(false,beacon()),
   cartGBA:() => cart('GBA'), cartGBC:() => cart('GBC'), cartGB:() => cart('GB'),
@@ -593,7 +596,7 @@ Object.freeze(homeArt)
 // Only built-in artwork has a replaceable canvas. Game and save frames
 // never enter this cache, even when a pixel exactly matches the old base.
 const themed = new WeakMap()
-export function menuArt(key, palette) {
+export function menuArt(key, palette = defaultPalette) {
   const original = homeArt[key]
   if (!original || !palette?.shade) return original
   const cached = themed.get(original)
@@ -636,7 +639,7 @@ const menuGlyphs = {
   '⌘':[27,27,10,31,10,27,27], '↵':[0,1,5,9,31,8,4], '⌫':[0,15,21,18,21,15]
 }
 
-export function menuLine(runs, palette) {
+export function menuLine(runs, palette = defaultPalette) {
   const text = runs.map(run => run.text).join('')
   // Keep the original terminal text for names outside our pixel font.
   if (![...text].every(ch => Object.hasOwn(menuGlyphs,ch))) return

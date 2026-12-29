@@ -12,7 +12,8 @@ import {menuSettings} from '../../src/app/settings-owner.mjs'
 import {inspectCandidateConfig} from '../../src/app/inspection.mjs'
 import {gameKey} from '../../src/data/library/catalog.mjs'
 import {checkExclusion, lockGuard, lockSettings} from '../../src/data/lock.mjs'
-import {decodePreferenceRecord} from '../../src/data/preferences.mjs'
+import {runApplication} from '../../src/app/application.mjs'
+import {decodePreferenceRecord, encodePreferenceRecord} from '../../src/data/preferences.mjs'
 import {editSettingsV2, openSettings, resolveSettings, resolveSettingsV2} from '../../src/data/settings.mjs'
 import {openSettingsV2} from '../../src/data/settings-writer.mjs'
 import {openCurrentWriter, openWriter, verifyFormat} from '../../src/data/upgrade/replay.mjs'
@@ -506,19 +507,24 @@ test('Appearance previews without writing, applies for every system and resets o
   const settings = await candidateSettings({root,pane:denied})
   t.after(() => settings.close())
   const first = await select(settings,'appearance')
-  assert.equal(first.model.theme,'amber')
-  assert.deepEqual(first.model.items.map(item => item.id), ['amber','moonrise','riptide','cherry-rush',
-    'pocket','sakura','blueprint','mint-circuit','bubblegum','laser-lime'])
-  for (const {id} of first.model.items.slice(1)) {
-    key(first,'down')
-    assert.equal(first.model.theme,id)
-    const page = layout(first.model,{columns:40,rows:12})
+  const order = ['moonrise','riptide','cherry-rush','pocket','sakura',
+    'blueprint','mint-circuit','bubblegum','laser-lime']
+  assert.equal(first.model.theme,'riptide')
+  assert.deepEqual(first.model.items.map(item => item.id), order)
+  assert.equal(first.model.items[0].label, '1  Moonrise')
+  assert.equal(first.model.items[1].label, '2  Riptide (default)')
+  assert.equal(first.model.items[1].action, 'Applied')
+  assert.equal(first.model.items[8].label, '9  Laser Lime')
+  for (let i = 0; i < order.length; i++) {
+    const shortcut = key(first, String(i + 1))
+    assert.equal(shortcut.model.theme, order[i])
+    const page = layout(shortcut.model,{columns:40,rows:12})
     assert.match(page.plain[page.selectedRow],/▸/)
     assert.match(page.plain.join(' '),/Enter Apply.*Esc Cancel/)
-    assert.equal(settings.report.actual.theme,'amber')
+    assert.equal(settings.report.actual.theme,'riptide')
   }
   assert.equal(first.handle({type:'cancel'}),settings)
-  assert.equal(settings.model.theme,'amber')
+  assert.equal(settings.model.theme,'riptide')
   assertPair(root,'config',{volume:47},1)
   const preview = key(await key(settings,'return'),'5')
   assert.equal(preview.model.theme,'sakura')
@@ -533,13 +539,138 @@ test('Appearance previews without writing, applies for every system and resets o
   assert.equal(reopened.report.source.theme,'user')
   assert.equal(reopened.model.theme,'sakura')
   const reset = key(await select(reopened,'appearance'),'backspace')
-  assert.equal(reset.model.theme,'amber')
+  assert.equal(reset.model.theme,'riptide')
+  assert.equal(reset.model.items[reset.model.selected].id,'riptide')
   assert.equal(reset.handle({type:'cancel'}).model.theme,'sakura')
   assertPair(root,'config',{volume:47,theme:'sakura'})
   await key(key(await key(reopened,'return'),'backspace'),'return')
   await reopened.close()
   assert.equal(reopened.report.source.theme,'built-in')
+  assert.equal(reopened.report.actual.theme,'riptide')
   assertPair(root,'config',{volume:47})
+})
+
+test('Saved Amber reads as Riptide across startup and last-good without rewriting files', async t => {
+  async function startupTheme(root) {
+    const painted = []
+    const done = Promise.withResolvers()
+    const pane = {epoch:1, protocol:'blocks', source:'kitty', state:{columns:80, rows:24}}
+    const session = {
+      measured: Promise.resolve(),
+      closed: done.promise,
+      view: {
+        async request(type, data) {
+          if (type === 'screen') {
+            painted.push(data.model.theme)
+            done.resolve({code:0})
+          }
+          return {submitted:true, accepts:true, tiny:false, columns:80, rows:24}
+        }
+      },
+      pane: {async refresh() {}},
+      setRunner() {},
+      async close() { done.resolve({code:0}); return {closed:true} },
+      async force() { done.resolve({code:0}) }
+    }
+    const pages = {
+      systems: handhelds,
+      async resolve() { return {screen:'home'} },
+      async openMenu() { return {screen:'home', model:{title:'Home', items:[{id:'play', label:'Play'}]}, handle() {}} }
+    }
+    await runApplication({kind:'menu'}, {
+      root, pages, scripted:true,
+      openSession({pane:hooks}) {
+        queueMicrotask(() => hooks.report(pane))
+        return Promise.resolve(session)
+      }
+    })
+    return painted[0]
+  }
+
+  function writeRaw(root, overrides, version = 2) {
+    const main = encodePreferenceRecord(overrides, false, version)
+    const good = encodePreferenceRecord(overrides, true, version)
+    fs.writeFileSync(join(root,'config.json'), main, {mode:0o600})
+    fs.writeFileSync(join(root,'config.last-good.json'), good, {mode:0o600})
+    return [main, good]
+  }
+
+  // Fresh home starts with Riptide without writing files.
+  const fresh = settingsHome(t)
+  assert.equal(await startupTheme(fresh.root), 'riptide')
+  assert.deepEqual(fresh.snapshot(), [])
+
+  // Saved alternate theme is preserved on startup and in Settings.
+  const alternate = settingsHome(t)
+  writeRaw(alternate.root, {volume:47, theme:'pocket'})
+  assert.equal(await startupTheme(alternate.root), 'pocket')
+  const altSettings = await candidateSettings({root:alternate.root, pane:denied})
+  t.after(() => altSettings.close())
+  assert.equal(altSettings.model.theme, 'pocket')
+  assert.equal(altSettings.report.source.theme, 'user')
+
+  // Saved retired Amber reads as Riptide without rewriting files and preserves unrelated settings.
+  const legacy = settingsHome(t)
+  ;(await openCurrentWriter(legacy.root)).close()
+  const stored = {volume:47, menuMusic:false, theme:'amber'}
+  const raw = writeRaw(legacy.root, stored)
+  assert.equal(await startupTheme(legacy.root), 'riptide')
+  assert.deepEqual(['config.json','config.last-good.json'].map(name => fs.readFileSync(join(legacy.root,name))), raw)
+  assert.equal(inspectCandidateConfig({kind:'config', operation:'check'}, {root:legacy.root, registry:handhelds}).out, 'Configuration OK.')
+  const shown = inspectCandidateConfig({kind:'config', operation:'show'}, {root:legacy.root, registry:handhelds}).out
+  assert.match(shown, /theme\s+riptide \(built-in\)/)
+  const settings = await candidateSettings({root:legacy.root, pane:denied})
+  t.after(() => settings.close())
+  assert.equal(settings.model.theme, 'riptide')
+  assert.equal(settings.report.actual.volume, 47)
+  assert.equal(settings.report.actual.menuMusic, false)
+  const preview = await select(settings, 'appearance')
+  assert.equal(preview.model.theme, 'riptide')
+  assert.equal(preview.model.items[preview.model.selected].action, 'Applied')
+  assert.equal(key(preview, '5').model.theme, 'sakura')
+  assert.equal(preview.handle({type:'cancel'}), settings)
+  await settings.close()
+  assert.deepEqual(['config.json','config.last-good.json'].map(name => fs.readFileSync(join(legacy.root,name))), raw)
+
+  // Last-good reader validates checksum, decodes retired Amber as Riptide and keeps unrelated preferences.
+  fs.writeFileSync(join(legacy.root,'config.json'), '{broken', {mode:0o600})
+  const owner = openSettingsV2({root:legacy.root, prepare:openCurrentWriter, registry:handhelds})
+  t.after(() => owner.close())
+  const damaged = owner.review()
+  assert.equal(damaged.needsChoice, true)
+  assert.deepEqual(damaged.lastGood, ['user'])
+  assert.equal(damaged.actual.theme, 'riptide')
+  assert.equal(damaged.actual.volume, 47)
+  assert.equal(damaged.actual.menuMusic, false)
+  const chosen = await owner.command({op:'choose', value:'last-good'})
+  assert.equal(chosen.actual.theme, 'riptide')
+  assert.equal(chosen.actual.volume, 47)
+  assert.equal(chosen.actual.menuMusic, false)
+  const reset = await owner.command({op:'reset', scope:'user', confirmed:true, stamp:chosen.choices.user.stamp})
+  assert.equal(reset.needsChoice, false)
+  assert.equal(reset.actual.theme, 'riptide')
+  assert.equal(reset.actual.menuMusic, false)
+  assertPair(legacy.root, 'config', {menuMusic:false})
+
+  // Tampered last-good checksum with Amber is rejected.
+  const tampered = settingsHome(t)
+  const badGood = JSON.parse(encodePreferenceRecord(stored, true, 2).toString())
+  badGood.checksum = '0'.repeat(64)
+  fs.writeFileSync(join(tampered.root,'config.json'), '{broken', {mode:0o600})
+  fs.writeFileSync(join(tampered.root,'config.last-good.json'), JSON.stringify(badGood), {mode:0o600})
+  const badOwner = openSettingsV2({root:tampered.root, prepare:openCurrentWriter, registry:handhelds})
+  t.after(() => badOwner.close())
+  assert.deepEqual(badOwner.review().lastGood, [])
+
+  // Unknown themes stay rejected and startup falls back to Riptide.
+  const unknown = settingsHome(t)
+  writeRaw(unknown.root, {volume:47, theme:'unknown'})
+  assert.equal(await startupTheme(unknown.root), 'riptide')
+  const unknownOwner = openSettingsV2({root:unknown.root, prepare:openCurrentWriter, registry:handhelds})
+  t.after(() => unknownOwner.close())
+  const report = unknownOwner.review()
+  assert.equal(report.needsChoice, true)
+  assert.ok(report.errors.some(error => error.scope === 'user' && error.field === 'theme' && error.code === 'invalid'))
 })
 
 test('Pause applies Appearance to the user while retaining the game scope and frozen frame', async t => {
@@ -558,8 +689,8 @@ test('Pause applies Appearance to the user while retaining the game scope and fr
   await owner.close()
   assert.equal(page.scope,'game')
   assert.equal(page.model.aside.frame,frame)
-  assert.equal(page.model.theme,'moonrise')
-  assertPair(root,'config',{theme:'moonrise'})
+  assert.equal(page.model.theme,'cherry-rush')
+  assertPair(root,'config',{theme:'cherry-rush'})
   assertPair(lock.dir,'settings',{volume:25})
 })
 

@@ -1,7 +1,9 @@
 import {bindings} from '../controls/bindings.mjs'
 import {controls, controlMap, xboxActions} from '../controls/controls.mjs'
 import {menu} from '../menu.mjs'
-import {themes} from '../../contracts/themes.mjs'
+import {defaultTheme, themes} from '../../contracts/themes.mjs'
+
+const activeTheme = report => Object.hasOwn(themes, report.actual.theme) ? report.actual.theme : defaultTheme
 
 const fields = {
   layout: 'Screen size',
@@ -134,7 +136,7 @@ export async function settingsMenu({playing, olderGames, speeds, frame, access, 
       items.push({id, label:changed ? label + ' · now ' + now : label, shortLabel:label,
         groupBreak:groupStarts.has(id), ...formatField(id, value)})
     }
-    const theme = report.actual.theme ?? 'amber'
+    const theme = activeTheme(report)
     if (project) items.push({id:'appearance', label:scope === 'game' ? 'Appearance · All games' : 'Appearance',
       action:themes[theme].name + ' ↵'})
     items.push({id:'controls', label:'Controls', groupBreak:!project, action:'↵'})
@@ -201,7 +203,7 @@ export async function settingsMenu({playing, olderGames, speeds, frame, access, 
     page.xboxPrompts = model => {
       if (model.aside?.pairs) model.aside = {label:project ? model.aside.label : 'Xbox controls', pairs:keyReference(report, fastForward, true)}
       model.items = model.items.map(item => {
-        if (item.id === 'appearance') return {...item, action:themes[report.actual.theme ?? 'amber'].name+' A'}
+        if (item.id === 'appearance') return {...item, action:themes[activeTheme(report)].name+' A'}
         if (['controls','older-games','setup'].includes(item.id)) return {...item, action:'A'}
         return item
       })
@@ -218,10 +220,12 @@ export async function settingsMenu({playing, olderGames, speeds, frame, access, 
   }
 
   function appearance(selected) {
-    const current = report.actual.theme ?? 'amber'
+    const current = activeTheme(report)
     const items = Object.entries(themes).map(([id, {name}], index) => ({
-      id, label:index ? index + '  ' + name : 'Amber (default)', action:id === current ? 'Applied' : ''
+      id, label:(index + 1) + '  ' + name + (id === defaultTheme ? ' (default)' : ''),
+      action:id === current ? 'Applied' : ''
     }))
+    const defaultIndex = items.findIndex(item => item.id === defaultTheme)
     const preview = menu('appearance', {
       title:'Appearance', kickerRight:'All games', items, playing,
       selected:selected ?? items.findIndex(item => item.id === current),
@@ -229,11 +233,11 @@ export async function settingsMenu({playing, olderGames, speeds, frame, access, 
       shortFooter:[{key:'Enter',label:'Apply'}, {key:'Esc',label:'Cancel'}]
     }, {
       decorate:item => ({theme:item.id}),
-      select:item => item.id === report.actual.theme && !report.temporaryOnly ? render('appearance')
+      select:item => item.id === current && !report.temporaryOnly ? render('appearance')
         : change({op:'edit', scope:'user', field:'theme', value:item.id}, 'appearance'),
       shortcut({name}) {
-        if (name === 'backspace') return appearance(0)
-        if (/^[1-9]$/.test(name)) return appearance(Number(name))
+        if (name === 'backspace') return appearance(defaultIndex)
+        if (/^[1-9]$/.test(name)) return appearance(Number(name) - 1)
       }
     })
     const handle = preview.handle

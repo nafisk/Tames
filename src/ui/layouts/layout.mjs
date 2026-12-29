@@ -1,5 +1,5 @@
 import {StyledText, bold, bg, fg} from '@opentui/core'
-import {themes} from '../../contracts/themes.mjs'
+import {defaultPalette, themePalette} from '../../contracts/themes.mjs'
 import {cellTools, clean} from './width.mjs'
 import {compactHome, homeLayout} from './home.mjs'
 import {consoleLayout} from './consoles.mjs'
@@ -7,45 +7,7 @@ import {confirmGameLayout} from './confirm-game.mjs'
 import {menuLayout} from './menu.mjs'
 import {pauseLayout} from './pause.mjs'
 
-export {cellTools, amber as palette}
-
-const amber = {
-  base:        '#0e171e',
-  title:       '#fff6e5',
-  brandT:      '#ffc269',
-  brandRest:   '#fff1cd',
-  tagMain:     '#fff0cb',
-  tagGold:     '#ffc269',
-  selected:    '#ffc269',
-  text:        '#f4ede0',
-  quiet:       '#97a6b3',
-  muted:       '#778b9b', // ~5.13:1 WCAG AA contrast on #0e171e
-  rule:        '#35414b', // subtle vertical divider only
-  hint:        '#8e9ca8',
-  keycap:      '#fff6e5',
-  detail:      '#8fead2',
-  error:       '#ff9f80',
-  barFill:     '#ffc269',
-  barEmpty:    '#364654',
-  pillInk:     '#0e171e',
-  pillBg:      '#ffbf6b',
-  pillSub:     '#2b333c',
-  inputBg:     '#18252b',
-  inputText:   '#fff6e5',
-  inputCursor: '#8fead2',
-  inputMuted:  '#7c8d9c'
-}
-
-const palettes = new Map([['amber',amber]])
-for (const [id, {base, active, detail, white, muted, shade, deep, error}] of Object.entries(themes)) {
-  if (id === 'amber') continue
-  palettes.set(id, {
-    base, title:white, brandT:active, brandRest:white, tagMain:white, tagGold:active,
-    selected:active, text:white, quiet:muted, muted, rule:deep, hint:muted, keycap:white,
-    detail, error, barFill:active, barEmpty:shade, pillInk:base, pillBg:active, pillSub:base,
-    inputBg:base, inputText:white, inputCursor:detail, inputMuted:muted, shade, deep
-  })
-}
+export {cellTools, defaultPalette as palette}
 
 export function layout(model, dimensions) {
   const {columns, rows, widthMethod, protocol} = dimensions
@@ -110,7 +72,7 @@ export function layout(model, dimensions) {
 
   const tiny = columns < 12 || rows < 5
   function finish(fields) {
-    return {columns, rows, tiny, lines, ...(model.theme && {palette:palettes.get(model.theme) ?? amber}),
+    return {columns, rows, tiny, lines, ...(model.theme && {palette:themePalette(model.theme)}),
       plain:lines.map(row => row.map(run => run.text).join('')), ...fields}
   }
   if (tiny) {
@@ -197,7 +159,7 @@ export function menuPage(model, dimensions) {
 
 export function screenText(page, color = true) {
   if (!color) return page.plain.join('\n')
-  const palette = page.palette ?? amber
+  const palette = page.palette ?? defaultPalette
   const chunks = []
   for (const [i, runs] of page.lines.entries()) {
     if (i) chunks.push(fg(palette.text)('\n'))

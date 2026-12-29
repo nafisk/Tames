@@ -3,7 +3,7 @@ import {BoxRenderable, createCliRenderer, FrameBufferRenderable, NativeSession, 
 import {videoCounters} from '../../contracts/metrics.mjs'
 import {measureWriter} from './writer.mjs'
 import {pictures} from './picture.mjs'
-import {layout, menuPage, screenText} from '../../ui/layouts/layout.mjs'
+import {layout, menuPage, palette as defaultPalette, screenText} from '../../ui/layouts/layout.mjs'
 import {illustrations} from './illustrations.mjs'
 import {submitPicture} from '../video.mjs'
 import {fitCells} from '../fallback.mjs'
@@ -65,7 +65,7 @@ export function screenRows(renderer) {
   let colors
 
   function draw(page, color) {
-    const next = color ? page.palette : undefined
+    const next = color ? page.palette ?? defaultPalette : undefined
     const recolor = next !== colors
     if (recolor) {
       colors = next
@@ -108,7 +108,7 @@ export async function createView({width, height, measure}) {
   const state = () => writer.renderLib.sessionGetRendererState(writer.context, writer.session)
   const renderer = await createCliRenderer({
     width, height, stdin: replies, stdout: process.stdout, nativeSession: writer,
-    bufferedOutput: 'stdout', screenMode: 'alternate-screen', backgroundColor: '#0e171e',
+    bufferedOutput: 'stdout', screenMode: 'alternate-screen', backgroundColor: defaultPalette.base,
     kittyImageTransport: 'zlib', consoleMode: 'disabled', externalOutputMode: 'passthrough',
     useMouse: false, exitSignals: [], exitOnCtrlC: false,
     useKittyKeyboard: {disambiguate: false, alternateKeys: false}

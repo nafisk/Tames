@@ -478,7 +478,7 @@ test('Home tagline cursor blink and caret nudge preserve layout positions across
   assert.equal(cursorOff.art.banner.height, restKitty.art.banner.height)
   assert.deepEqual(cursorOff.plain, restKitty.plain)
 
-  // Default amber and themed banners differ only in the tagline cursor pixels.
+  // Default Riptide and themed banners differ only in the tagline cursor pixels.
   for (const activePalette of [palette, layout({...home.model, theme:'pocket'}, kitty).palette]) {
     const on = menuArt('banner', activePalette)
     const off = menuArt('bannerNoCursor', activePalette)
@@ -517,7 +517,7 @@ test('Home tagline cursor blink and caret nudge preserve layout positions across
     let pillLeft = img.width, pillRight = 0, pillTop = img.height, pillBottom = 0
     for (let y = 0; y < img.height; y++) {
       for (let x = 0; x < img.width; x++) {
-        if (img.pixels[y * img.width + x] === 0xffffbf6b) {
+        if (img.pixels[y * img.width + x] === 0xff47dfff) {
           if (x < pillLeft) pillLeft = x
           if (x > pillRight) pillRight = x
           if (y < pillTop) pillTop = y
@@ -528,7 +528,7 @@ test('Home tagline cursor blink and caret nudge preserve layout positions across
     let min = pillRight
     for (let y = pillTop; y <= pillBottom; y++) {
       for (let x = pillLeft; x <= pillRight; x++) {
-        if (img.pixels[y * img.width + x] === 0xff0e171e && x < min) min = x
+        if (img.pixels[y * img.width + x] === 0xff001c34 && x < min) min = x
       }
     }
     return min
