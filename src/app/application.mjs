@@ -47,7 +47,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
   }
   let owner,game,play,pane,page,interrupted,question,closing=false,checking=true,returningHome=false
   let editor, searchDraft, usingPad=false, lastPadDisconnect=0
-  let pathTarget, pendingText
+  let pathTarget, pendingText, stopGamepad, padHint, hintTimer
   const literalText = () => !editor && page?.pathField
   let failed=explicit && !!initial.error,padTimer,fatal,queue=Promise.resolve()
   const timer=frameTimer(frame,problem)
@@ -101,6 +101,15 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
   function enqueue(operation) {
     queue=queue.then(()=>{if (!closing) return operation()}).catch(problem)
   }
+  function guidance(message) {
+    if (closing || padHint === message) return
+    clearTimeout(hintTimer)
+    padHint = message
+    if (message) hintTimer = setTimeout(() => guidance(), 5000)
+    if (page) redraw(true)
+    // Also repaint a stationary frame whose pixels have not changed.
+    else if (play && focus.status().owner==='play' && focus.status().visible) focus.beginPaint(true)
+  }
   function paint(keepFocus = false) {
     if (closing || checking || !pane || !focus.status().focused || waitingForPane && !focus.status().tiny) return
     if (!page && !focus.status().tiny) return
@@ -108,6 +117,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     // Only an accepted setting follows the player out of Appearance or Menu size.
     appearance(current?.report?.actual ?? play?.settings?.actual)
     const model={theme,menuSize,...current?.model,playing:!!play,canDetach:focus.canDetach() && !returningHome}
+    if (padHint && !model.warning && model.field == null && !model.consequence) model.warning=padHint
     if (!model.items) model.items=[]
     if (model.warning || model.field != null || reduce()) motion.stop()
     else motion.decorate(model)
@@ -163,6 +173,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     if (closing || !game || reply?.session && reply.session!==game.runner.ready.session ||
         focus.status().failed) return
     if (reply?.status) play.update(reply)
+    stopGamepad?.invalidate?.()
     interrupted=page
     focus.failure(true)
     show(await nav.recovery(undefined,reply?.saves?.recovery ?? game.report,true))
@@ -199,9 +210,20 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     waitingForPane?.resolve(reading)
     waitingForPane=undefined
   }
+  // Keep the same writer and receipt. A direct launch can reach play
+  // without ever showing a menu where the keyboard hint could appear.
+  const playView = {
+    get paneRevision() { return owner.view.paneRevision },
+    request(type,data) {
+      if (padHint && type==='frame') data={...data,hideHud:false,
+        label:padHint+'   '+(data.label ?? ''),shortLabel:padHint+'   '+(data.shortLabel ?? '')}
+      return owner.view.request(type,data)
+    }
+  }
   function launchOptions(choice) {
+    stopGamepad?.invalidate?.()
     lastHold=undefined
-    return {root,pane,choice,view:owner.view,measure,audioSink,scripted,resolve,openRunner,setRunner:owner.setRunner,
+    return {root,pane,choice,view:owner.pad ? playView : owner.view,measure,audioSink,scripted,resolve,openRunner,setRunner:owner.setRunner,
       confirmLeave,rollbackPane:waitForPane,onSaveFailure:reply=>enqueue(()=>recover(reply)),
       async beforePresent(runner,signal) {
         // Until adoption only the outgoing game receives terminal events.
@@ -242,6 +264,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     return result.failure ?? play.pause()
   }
   function bindPlay(next) {
+    stopGamepad?.invalidate?.()
     game=next
     play=playSession(next,{pane,focus,pauseMenu:pages.pauseMenu})
     if (next.first.picture.geometry!==pane.epoch) play.resize(pane)
@@ -286,6 +309,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     })
   }
   async function finishReturnHome(current, warning = shortcutWarning(current.runner.receipt)) {
+    stopGamepad?.invalidate?.()
     current.delivery.close()
     game = play = undefined
     returningHome = false
@@ -380,6 +404,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
         interrupted=undefined
         return
       case 'resume':
+        stopGamepad?.invalidate?.()
         if ((await play.resume())?.kind==='play' && focus.status().owner==='play') show(undefined)
         return
       case 'paint':
@@ -426,7 +451,12 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
   }
   function input(event) {
     if (closing) return
-    if (event.type==='focus') return terminal(event)
+    if (event.type==='focus') {
+      // Only the reader can grant focus. Synthetic runner events cannot.
+      stopGamepad?.focus?.(event.focused)
+      return terminal(event)
+    }
+    if (padHint && event.type==='key' && event.key.eventType!=='release') guidance()
     if (event.key?.ctrl && event.key.name==='c' && event.key.eventType!=='release') return owner.force('SIGINT')
     if (game?.runner.stopping) return
     // Finder can deliver the path before or alongside focus-in. Only the
@@ -481,6 +511,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     usingPad=padEpoch!==undefined
   }
   function dispatch(command,accepted,padEpoch) {
+    if (command.data?.action==='menu' || command.data?.type==='back') stopGamepad?.invalidate?.()
     const active=play,source=editor ?? page
     const settling = motion.active
     motion.stop()
@@ -560,14 +591,14 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
   }
 
   owner=await openSession({onInput:input,literalText,onRunnerFailure:runnerFailed,output:{measure},pane:{audio:audioProbe,invalidate,report}})
-  let stopGamepad
   owner.closed.then(()=>{closing=true;stopGamepad?.();finishWait();question?.answer.resolve(false)})
   try {
     await owner.measured
     if (!closing && pane) {
       // Rex may omit the first focus report. Never replace a real report.
       if (!scripted) stopGamepad = openPad(gamepad, {
-        initialFocus: pane.focus==='supported' && focus.status().paneFocus===undefined
+        ...owner.pad, paneFocus:focus.status().paneFocus, guidance,
+        initialFocus: process.platform!=='win32' && !owner.pad && pane.focus==='supported' && focus.status().paneFocus===undefined
           ? () => terminal({type:'focus',focused:true}) : undefined
       })
       let result=initial
@@ -599,6 +630,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     focus.stopRepeat()
     timer.stop()
     motion.stop()
+    clearTimeout(hintTimer)
     clearInterval(padTimer)
     game?.delivery.close()
     if (['console','library','add','import'].includes(page?.screen)) page.close?.()

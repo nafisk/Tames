@@ -12,6 +12,7 @@ import {userInfo} from 'node:os'
 import {pathToFileURL} from 'node:url'
 import {setImmediate as nextTurn} from 'node:timers/promises'
 import {createHash} from 'node:crypto'
+import {windowsPadFixture} from '../fixtures/focus.mjs'
 import {keypadRom,keypadLog} from '../fixtures/keypad.mjs'
 import {simulated,testRegistry} from '../fixtures/console.mjs'
 import {testRunner} from '../fixtures/runner.mjs'
@@ -199,6 +200,197 @@ test('a trial requires one matching result and a clean exit', async () => {
 // check also requires the controlling TTY and a known local parent chain.
 const tty = {isTTY:true, fd:0}
 const interactive = {platform:'darwin', env:{}, input:tty, output:tty, local:() => true}
+
+test('Windows gamepad requires console I/O, local ancestry, physical session and foreground together', t => {
+  t.mock.timers.enable({apis:['setTimeout']})
+  // Missing console, rejected parent, remote session, background host,
+  // foreground alone, connected alone, redirected and unknown evidence.
+  for (const proof of [0,1,3,7,8,16,30,63]) {
+    const f = windowsPadFixture(), hints = []
+    f.proof = proof
+    const stop = openGamepad(assert.fail,{...f.pad,paneFocus:true,guidance:text => hints.push(text),
+      initialFocus:assert.fail,local:assert.fail})
+    assert.match(hints[0],/keyboard/)
+    f.proof = 31
+    t.mock.timers.tick(1000)
+    assert.equal(f.calls.length,1)
+    stop()
+    assert.equal(f.closed,1)
+  }
+  for (const denied of [{input:{}},{output:{}},{verifiedGamepad:undefined},{verifiedGamepad:() => { throw Error() }}]) {
+    const f = windowsPadFixture(), hints = []
+    const stop = openGamepad(assert.fail,{...f.pad,...denied,paneFocus:true,guidance:text => hints.push(text)})
+    assert.match(hints[0],/keyboard/)
+    assert.deepEqual(f.calls,[])
+    stop?.()
+  }
+})
+
+test('Windows gamepad waits for a pane event and fresh neutral, with temporary keyboard guidance', async t => {
+  t.mock.timers.enable({apis:['setTimeout']})
+  const f = windowsPadFixture(), done = Promise.withResolvers(), seen = [], handled = []
+  let input, model
+  const app = runApplication({kind:'home'}, {
+    resolve:() => ({screen:'home'}), onGamepad:s => seen.push(s),
+    pages:{openMenu:() => ({screen:'home',model:{items:[]},handle:command => { handled.push(command.key.name) }})},
+    openSession({onInput,pane}) {
+      input = onInput
+      const measured = Promise.resolve().then(() =>
+        pane.report({epoch:1,source:'kitty',focus:'supported',state:{columns:80,rows:24}}))
+      return {measured,pad:f.pad,closed:done.promise,force:done.resolve,
+        view:{request(_,message) { model = message.model; return memoryPaint(message) }}}
+    },
+    openPad(receive,options) {
+      assert.equal(options.initialFocus,undefined)
+      return openGamepad(receive,options)
+    }
+  })
+  try {
+    await nextTurn()
+    f.buttons = 2
+    t.mock.timers.tick(500)
+    assert.deepEqual(f.calls,[])
+    assert.match(model.warning,/keyboard.*switch away and back/)
+    input(key('up'))
+    await nextTurn()
+    assert.deepEqual(handled,['up'])
+    assert.equal(model.warning,undefined)
+    input({type:'focus',focused:true})
+    t.mock.timers.tick(8)
+    assert.ok(f.calls[1] > f.calls[0])
+    assert.deepEqual(seen,[])
+    f.buttons = 0
+    t.mock.timers.tick(8)
+    f.buttons = 2
+    t.mock.timers.tick(8)
+    await nextTurn()
+    assert.deepEqual(handled,['up','down'])
+    assert.deepEqual(seen,[{device:1,sequence:1,held:[]},{device:1,sequence:2,held:['down']}])
+    const old = f.calls.at(-1)
+    input({type:'focus',focused:false})
+    t.mock.timers.tick(500)
+    assert.equal(f.calls.length,4)
+    f.generation = old
+    f.buttons = 0
+    input({type:'focus',focused:true})
+    f.buttons = 2
+    t.mock.timers.tick(8)
+    delete f.generation
+    t.mock.timers.tick(8)
+    assert.equal(seen.length,2)
+    f.proof = 7
+    t.mock.timers.tick(8)
+    await nextTurn()
+    assert.deepEqual(seen.at(-1),{device:1,sequence:3,held:null})
+    assert.match(model.warning,/keyboard/)
+    f.proof = 31
+    t.mock.timers.tick(5000)
+    await nextTurn()
+    assert.equal(model.warning,undefined)
+    assert.equal(seen.length,3)
+    input({type:'focus',focused:true})
+    t.mock.timers.tick(8)
+    assert.equal(seen.length,3)
+    f.buttons = 0
+    t.mock.timers.tick(8)
+    assert.deepEqual(seen.at(-1),{device:2,sequence:4,held:[]})
+    f.failed = true
+    t.mock.timers.tick(8)
+    assert.deepEqual(seen.at(-1),{device:2,sequence:5,held:null})
+  } finally {
+    done.resolve({clean:true})
+    await app
+  }
+  assert.equal(f.closed,1)
+})
+
+test('Windows gamepad discards delayed neutral and press across Pause and a game switch', async t => {
+  t.mock.timers.enable({apis:['setTimeout']})
+  const f = windowsPadFixture(), done = Promise.withResolvers(), seen = [], actions = []
+  let input, active, label, count = 0
+  const app = runApplication({kind:'open'}, {
+    resolve:() => ({screen:'ready',settings:resolveSettings()}),
+    onGamepad:s => seen.push(s), observe:({play}) => { active = play },
+    pages:{pauseMenu:() => ({screen:'pause',owner:'pause',model:{items:[]},
+      handle:command => command.key.name === 'return' && {kind:'play'}})},
+    openSession({onInput,pane}) {
+      input = onInput
+      const measured = Promise.resolve().then(() =>
+        pane.report({epoch:1,source:'kitty',state:{columns:80,rows:24}}))
+      return {measured,pad:f.pad,closed:done.promise,force:done.resolve,setRunner() {},
+        view:{request(_,message) { label = message.label; return memoryPaint(message) }}}
+    },
+    openRunner() {
+      const session = String(++count), branch = 'live'
+      let sequence = 0
+      return {ready:{session,branch,info:{...gba,snapshots:true}},now:() => 0,closed:Promise.resolve(),
+        activate() {},disconnect() {},async request(action,data) {
+          if (action==='key') actions.push([session,data.action,data.down])
+          const result = action==='picture' ? {pixels:new Uint32Array(1),width:1,height:1,aspect:1}
+            : data?.action==='menu' ? 'menu' : undefined
+          return {type:'result',session,branch,sequence:++sequence,action,result,geometry:data?.geometry,
+            status:{frameNumber:1,reasons:[],speed:1},audio:{}}
+        }}
+    }
+  })
+  function sample(bits,generation) {
+    f.buttons = bits
+    f.generation = generation
+    t.mock.timers.tick(8)
+  }
+  function barrier(old) {
+    const before = seen.length
+    sample(0,old)
+    assert.ok(f.calls.at(-1) > old)
+    sample(0x1000,old)
+    sample(0x1000)
+    assert.equal(seen.length,before)
+    sample(0)
+    assert.deepEqual(seen.at(-1),{device:1,sequence:before+1,held:[]})
+  }
+  try {
+    await nextTurn()
+    assert.match(label,/keyboard.*switch away and back/)
+    input({type:'focus',focused:true})
+    t.mock.timers.tick(40)
+    await nextTurn()
+    assert.doesNotMatch(label,/switch away/)
+    assert.equal(seen.length,1)
+    const play = f.calls.at(-1)
+    input(key('escape'))
+    await nextTurn()
+    assert.equal(active.focus.status().paused,true)
+    barrier(play)
+    const pause = f.calls.at(-1)
+    input(key('return'))
+    await nextTurn()
+    assert.equal(count,2)
+    assert.equal(active.focus.status().owner,'play')
+    barrier(pause)
+    sample(0x1000)
+    assert.deepEqual(actions,[['1','menu',true],['2','a',true]])
+    input({type:'focus',focused:false})
+    f.proof = 15
+    sample(0)
+    assert.deepEqual(seen.at(-1).held,['south'])
+    input({type:'focus',focused:true})
+    await nextTurn()
+    assert.equal(active.focus.status().paused,true)
+    assert.equal(seen.at(-1).held,null)
+    f.proof = 31
+    f.buttons = 0x1000
+    t.mock.timers.tick(500)
+    sample(0x1000)
+    assert.equal(seen.at(-1).held,null)
+    sample(0)
+    assert.deepEqual(seen.at(-1).held,[])
+    assert.equal(active.focus.status().paused,true)
+    assert.equal(count,2)
+  } finally {
+    done.resolve({clean:true})
+    await app
+  }
+})
 
 test('gamepad admission needs a foreground local Mac terminal without remote or multiplexer hints', () => {
   let launches = 0
