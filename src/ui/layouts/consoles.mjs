@@ -23,8 +23,9 @@ function putClipped(put, width, x, y, text, tone, minX, maxX) {
 export function consoleLayout(model, surface) {
   const {columns, rows, width, wrap, put, putPill, finish, selected, menuSize = 'auto', scale = 1} = surface
   const {items} = model
+  const blocks = surface.protocol === 'blocks'
   const graphics = !model.catalog || (model.color !== false &&
-    ['kitty','sixel'].includes(surface.protocol ?? model.aside?.protocol))
+    (blocks || ['kitty','sixel'].includes(surface.protocol ?? model.aside?.protocol)))
   const scaledDeck = scale >= 2 && model.catalog && !model.warning
   const minColumns = scaledDeck ? 60 : (model.catalog && !model.warning ? 80 : 94)
   const minRows = scaledDeck ? 16 : 22
@@ -111,8 +112,10 @@ export function consoleLayout(model, surface) {
     return finish({wide:true, accepts:true, top, count, selected, selectedRow, left, first:nameRow, stride:1, art})
   }
 
-  const offset = clamp(Number.isFinite(model.carousel?.offset) ? model.carousel.offset : baseTop, 0, maxTop)
-  const slot = clamp(Number.isFinite(model.carousel?.slot) ? model.carousel.slot : selected - offset, 0, Math.max(0, count - 1))
+  // Cell decks jump directly to the selection, even mid-slide after a resize.
+  const carousel = blocks ? undefined : model.carousel
+  const offset = clamp(Number.isFinite(carousel?.offset) ? carousel.offset : baseTop, 0, maxTop)
+  const slot = clamp(Number.isFinite(carousel?.slot) ? carousel.slot : selected - offset, 0, Math.max(0, count - 1))
   const top = clamp(Math.round(offset), 0, maxTop)
   const displaySelected = clamp(Math.round(offset + slot), 0, items.length - 1)
   const kicker = (displaySelected + 1) + ' / ' + items.length
@@ -192,7 +195,7 @@ export function consoleLayout(model, surface) {
   ]
   renderFooter(put, width, left, bottom, stageW, model, count > 1 ? deckFooter : deckFooter.slice(1))
   return finish({
-    wide: true, accepts: true, top, count, selected, displaySelected,
+    wide: !blocks, accepts: true, top, count, selected, displaySelected,
     offset, slot, selectedRow, markRow, left, first: nameRow, stride: 1,
     carouselStride: strideX, art, artSlots: count
   })

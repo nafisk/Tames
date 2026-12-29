@@ -8,6 +8,9 @@ import {inputFocus} from '../../src/ui/controls/focus.mjs'
 import {textField} from '../../src/ui/field.mjs'
 import {rgbToHex} from '@opentui/core'
 import {createTestRenderer} from '@opentui/core/testing'
+import {illustrations} from '../../src/terminal/view/illustrations.mjs'
+import {layout} from '../../src/ui/layouts/layout.mjs'
+import {themePalette} from '../../src/contracts/themes.mjs'
 import {screenRows} from '../../src/terminal/view/view.mjs'
 import {paintScreen} from '../../src/ui/screen.mjs'
 import {consoleDrawings} from '../../src/ui/console-art.mjs'
@@ -161,4 +164,66 @@ test('terminal view starts first paint with the Riptide background', async t => 
   assert.match(output, /\x1b\[48;2;0;28;52m/)
   assert.doesNotMatch(output, /\x1b\[48;2;14;23;30m/)
   assert.equal((await view.close()).code, 0)
+})
+
+test('Blocks draws both consoles with native labels, then drops the art when space or color is lost', async t => {
+  const path = join(storageFixture(t).root, 'deck')
+  const fd = openSync(path,'w')
+  const view = await openView({fd}).finally(() => closeSync(fd))
+  t.after(() => view.disconnect())
+  const deck = consoleMenu({profiles:new Map([
+    ['gba',{label:'Game Boy Advance',count:1}],
+    ['nes',{label:'Nintendo Entertainment System',count:0}]
+  ])})
+  const focus = inputFocus({owner:'menu',resolve:()=>undefined})
+  const paint = (color = true) => paintScreen(view,focus,{...deck.model,graphics:false,color})
+  const start = statSync(path).size
+  const first = await paint()
+  assert.ok(first.visible && first.art)
+  const output = readFileSync(path).subarray(start).toString()
+  assert.match(output, /Game Boy Advance/)
+  assert.match(output, /Nintendo Entertainment System/)
+  assert.match(output, /[▀▖▗▘▝]/)
+  assert.doesNotMatch(output, /\x1b_G|\x1bP[0-9;]*q/)
+  assert.equal((await paint(false)).art,false)
+  await view.request('resize',{width:64,height:20})
+  assert.equal((await paint()).art,false)
+  await view.request('resize',{width:160,height:44})
+  assert.equal((await paint()).art,true)
+  assert.equal((await view.close()).code,0)
+})
+
+test('Blocks reuses the deck cells and clears them for the themed Home logo', async t => {
+  const view = await createTestRenderer({width:80,height:24})
+  t.after(() => view.dispose())
+  const pane = {columns:80,rows:24,protocol:'blocks'}
+  const menu = screenRows(view.renderer)
+  const art = illustrations(view.renderer)
+  const draw = async page => {
+    assert.ok(await art.place(page,pane))
+    menu.draw(page,true)
+    await view.renderOnce()
+    art.finish(true)
+    return view.renderer.root.getChildren().slice(1)
+  }
+  const deck = consoleMenu({profiles:new Map([['gba',{count:1}],['nes',{count:0}]])})
+  const first = await draw(layout(deck.model,pane))
+  assert.equal(first.length,2)
+  const lines = view.captureCharFrame().split('\n')
+  for (const surface of first) {
+    const pixels = lines.slice(surface.top,surface.top+surface.height).map(line=>line.slice(surface.left,surface.left+surface.width))
+    assert.ok(pixels.filter(row=>row.trim()).length >= 6)
+  }
+  deck.handle({type:'ui',key:{name:'right'}})
+  const moved = await draw(layout(deck.model,pane))
+  first.forEach((surface,i) => assert.equal(moved[i],surface))
+  const palette = themePalette('sakura')
+  const home = layout({title:'',items:[]},pane)
+  const logo = await draw({...home,palette,art:{banner:{image:'logo',x:0,y:1,width:80,height:6}}})
+  assert.ok(first.every(surface => surface.isDestroyed))
+  assert.equal(logo.length,1)
+  const colors = view.captureSpans().lines.slice(1,7).flatMap(row => row.spans.flatMap(s => [rgbToHex(s.bg),rgbToHex(s.fg)]))
+  for (const ink of [palette.base,palette.brandT,palette.brandRest]) assert.ok(colors.includes(ink.toLowerCase()))
+  await draw(home)
+  assert.ok(logo[0].isDestroyed)
 })

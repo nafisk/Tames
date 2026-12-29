@@ -160,7 +160,9 @@ export async function createView({width, height, measure}) {
         }
         const plain = model.aside?.art ? {...model,aside:undefined} : model
         const graphics = color && pane.pixels && ['kitty','sixel'].includes(pane.protocol)
-        let page = graphics ? menuPage(model,dimensions) : layout(plain,dimensions)
+        const blockArt = color && pane.protocol === 'blocks' &&
+          (model.mode === 'deck' && model.catalog || model.mode === 'home' && model.shortcuts)
+        let page = graphics ? menuPage(model,dimensions) : layout(blockArt ? model : plain,dimensions)
         async function draw() {
           const start = state()
           if (!await art.place(page,pane,model.aside?.frame)) return false
@@ -228,7 +230,10 @@ export async function createView({width, height, measure}) {
         picture.clear()
         body.content = data.replace(/[\p{Cc}\p{Bidi_Control}]/gu, char => char === '\n' ? char : '')
         break
-      case 'resize': renderer.resize(data.width, data.height); break
+      case 'resize':
+        art.clearCells()
+        renderer.resize(data.width, data.height)
+        break
       case 'control':
         if (!Buffer.isBuffer(data) || data.length > 4096 || data[0] !== 27)
           throw Error('Invalid terminal control.')

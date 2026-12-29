@@ -504,7 +504,14 @@ test('gallery palettes repaint text, zoomed menus and warnings without tinting s
       const themed = theme === undefined ? model : {...model,theme}
       const page = layout(themed,{columns:80,rows:24,protocol:'blocks'})
       assert.ok(page.accepts)
-      assert.equal(screenText(page,false),layout({...themed,color:false},{columns:80,rows:24}).plain.join('\n'))
+      const plain = layout({...themed,color:false},{columns:80,rows:24,protocol:'blocks'})
+      if (model.mode === 'deck' || model.mode === 'home') {
+        const label = model.items[model.selected ?? 0].label
+        assert.ok(page.plain[page.selectedRow].includes(label))
+        assert.ok(plain.plain[plain.selectedRow].includes('▸ '+label))
+        assert.equal(plain.art,undefined)
+        if (model.mode === 'deck') assert.equal(page.art['console-0'].image,'gba')
+      } else assert.equal(screenText(page,false),plain.plain.join('\n'))
       menu.draw(page,true)
       await view.renderOnce()
       const lines = view.captureSpans().lines
@@ -517,7 +524,8 @@ test('gallery palettes repaint text, zoomed menus and warnings without tinting s
         assert.equal(rgbToHex(cursor.bg),base)
         assert.equal(rgbToHex(cursor.fg),values.detail.toLowerCase())
       } else {
-        const focus = lines[page.selectedRow].spans.find(span=>span.text.includes('▸'))
+        const marker = model.mode === 'deck' ? model.items[model.selected].label : '▸'
+        const focus = lines[page.selectedRow].spans.find(span=>span.text.includes(marker))
         assert.ok(focus,model.title)
         if (rgbToHex(focus.bg) === base) assert.equal(rgbToHex(focus.fg),active)
         else {
