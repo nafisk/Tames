@@ -50,6 +50,8 @@ export function checkTrialRequest({ticket, input}, systems) {
   checkTrialTicket(ticket)
   const {kind,identity} = ticket
   const lookup = trialLookup(identity,systems)
+  if (process.platform === 'win32' && (!['recover','source','load','undo','reset','restore'].includes(kind) ||
+      fingerprintId(input.build) !== identity.buildId)) throw failure()
   if (kind === 'adopt') {
     fields(input,['ref','manifest','battery'])
     checkRef(input.ref)
@@ -175,8 +177,8 @@ export function receiveTrial(child, request, signal, deadline = monotonic()+1000
     }
     signal?.addEventListener('abort',abort,{once:true})
     child.on('error',() => child.pid ? abort() : finish())
-    child.on('message',reply => {
-      if (answer || failed) return abort()
+    child.on('message',(reply,handle) => {
+      if (answer || failed || handle) return abort()
       try { answer = checkedResult(reply,request.ticket,systems) }
       catch { abort() }
     })
@@ -255,6 +257,8 @@ async function check(request) {
   const {ticket,rom,input} = request
   checkTrialTicket(ticket)
   const {kind,identity} = ticket
+  if (!(rom instanceof Uint8Array) || rom.buffer instanceof SharedArrayBuffer) throw failure()
+  if (process.platform === 'win32' && identity.system !== process.argv[2]) throw failure()
   const {profile,descriptor} = registry.verifyBoundary(identity,{rom})
   checkTrialRequest(request,registry)
   if (kind === 'migrate' && identity.system !== 'gba') throw Error('Expected a GBA legacy save.')
@@ -290,15 +294,22 @@ export function restoreTrial(player, ticket, input) {
   } finally { player.close() }
 }
 
+const windows = process.platform === 'win32' ? await import('../systems/windows-role.mjs') : null
+
 export function serveTrial(verify) {
-  const validArgs = process.argv.length === 3 && /^[a-f0-9]{32}:[a-f0-9]{64}((:\d+){4}:[a-f0-9]{64}){1,2}$/.test(process.argv[2])
-  if (!process.send || !validArgs || !process.permission ||
-      ['fs.read','fs.write','child','worker','net'].some(scope => process.permission.has(scope)))
+  if (windows) windows.windowsRole(registry.resolve(process.argv[2]),'trial')
+  else if (!process.send || process.argv.length !== 3 ||
+      !/^[a-f0-9]{32}:[a-f0-9]{64}((:\d+){4}:[a-f0-9]{64}){1,2}$/.test(process.argv[2]) ||
+      !process.permission || ['fs.read','fs.write','child','worker','net'].some(scope => process.permission.has(scope)))
     throw Error('Private read-only trial required.')
-  process.once('message',async request => {
+  let started = false
+  process.on('message',async (request,handle) => {
     try {
+      if (started || handle) throw failure()
+      started = true
       const reply = await verify(request)
-      if (process.connected) process.send(reply,error => {
+      if (!process.connected) throw failure()
+      process.send(reply,error => {
         if (error) process.exitCode = 1
         if (process.connected) process.disconnect()
       })
