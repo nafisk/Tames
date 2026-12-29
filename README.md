@@ -95,7 +95,7 @@ The GBA draws at 240 × 160 pixels. Game Boy Color and Game Boy draw at 160 × 1
 - <kbd>H</kbd> hides or restores the status bar during play.
 - <kbd>G</kbd> cycles through **Sharp**, **Fast** and **Blocks**. Try Fast over a slow connection. Press <kbd>P</kbd> in Sharp mode to toggle Scale2x smoothing.
 
-Seeing blocks instead of graphics? Try a window outside tmux. For a text-only session, run `tames --video blocks --resume`. Menus automatically enlarge their lettering in Kitty graphics panes of at least 160 columns by 44 rows.
+Seeing blocks instead of graphics? Try a window outside tmux. For a text-only session, run `tames --video blocks --resume`. Menus start at **Standard**. In **Settings** → **Menu size**, choose **Compact**, **Large** or **Auto** to suit your window. Auto scales the lettering with the window in terminals that support Kitty graphics.
 
 ## Menu appearance
 
