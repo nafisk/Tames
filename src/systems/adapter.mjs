@@ -65,22 +65,36 @@ export function requireCapability(info, action) {
 }
 
 function describe(profile, core, allowAspectChange = false) {
+  const {save} = profile
   const details = core.describe()
   const {build, memory, clock, maxStateBytes} = details
   fingerprintId(build)
+  if (save && !save.accepts(build))
+    throw Object.assign(Error('Incompatible save build.'), {code: 'EINCOMPATIBLE'})
   if (!profile.memory.includes(memory) || typeof clock !== 'boolean' ||
       (profile.clock === 'none' && clock) || (profile.clock === 'required' && !clock))
     throw TypeError('Unexpected cartridge memory or clock')
-  if (!Number.isSafeInteger(maxStateBytes) || maxStateBytes < 0 || maxStateBytes > limits.state)
+  if (!Number.isSafeInteger(maxStateBytes) || maxStateBytes < 0 ||
+      maxStateBytes > (save?.maxima.state ?? limits.state))
     throw RangeError('Invalid checkpoint limit')
   const snapshots = maxStateBytes > 0 && typeof core.capture === 'function' &&
     typeof core.restore === 'function'
-  return Object.freeze({system: profile.id, buttons:profile.buttons, build: Object.freeze({...build}),
+  const info = Object.freeze({system: profile.id, buttons:profile.buttons, build: Object.freeze({...build}),
     ...verifyAv(profile, details, {allowAspectChange}),
     memory, clock, snapshots, maxStateBytes: snapshots ? maxStateBytes : 0,
-    portableMemory: details.portableMemory === true && !['none', 'undetected'].includes(memory),
+    portableMemory: details.portableMemory === true && memory !== 'none' &&
+      (save ? !clock && save.portable(memory) : memory !== 'undetected'),
     readMemory: memory !== 'none' && typeof core.readMemory === 'function',
     seedMemory: memory !== 'none' && typeof core.seedMemory === 'function'})
+  if (save) {
+    requireCapability(info, 'restore')
+    if (maxStateBytes < save.stateBase ||
+        !save.memorySizes[memory].some(size => save.stateBytes(size) <= maxStateBytes))
+      throw RangeError('Checkpoint limit cannot fit cartridge state.')
+    if (memory !== 'none') requireCapability(info, 'read-memory')
+    if (info.portableMemory) requireCapability(info, 'seed-memory')
+  }
+  return info
 }
 
 // A driver owns native formats, button bits and teardown of partial opens.
@@ -103,12 +117,23 @@ export function adapterFor(profile, driver) {
       let info = describe(profile, core), haveFrame = false
       function current(action) {
         live()
-        if (action === 'import-memory' || action === 'export-memory') info = describe(profile, core, true)
+        // Cartridge detection can finish after the first step.
+        if (action === 'import-memory' || action === 'export-memory' || (profile.save && action === 'read-memory'))
+          info = describe(profile, core, true)
         return info
       }
       function perform(action, fn) {
         requireCapability(current(action), action)
         return fn()
+      }
+      function boundedSnapshot(snapshot) {
+        if (profile.save) {
+          const state = snapshot?.payloads?.state
+          if (!(state instanceof Uint8Array) || state.buffer instanceof SharedArrayBuffer ||
+              state.byteLength < profile.save.stateBase || state.byteLength > info.maxStateBytes)
+            throw Object.assign(RangeError('Invalid checkpoint state size.'), {code: 'ECHECKPOINT'})
+        }
+        return snapshot
       }
       return Object.freeze({
         close,
@@ -131,14 +156,22 @@ export function adapterFor(profile, driver) {
         },
         resetAudio() { live(); return core.resetAudio() },
         reset() { live(); haveFrame = false; return core.reset() },
-        capture() { return perform('capture', () => core.capture()) },
+        capture() { return perform('capture', () => boundedSnapshot(core.capture())) },
         restore(state) {
-          const frame = perform('restore', () => core.restore(state))
+          const frame = perform('restore', () => core.restore(boundedSnapshot(state)))
           info = describe(profile, core)
           haveFrame = !!frame?.pixels
           return frame
         },
-        readMemory() { return perform('read-memory', () => core.readMemory()) },
+        readMemory() {
+          return perform('read-memory', () => {
+            const bytes = core.readMemory()
+            if (profile.save && (!(bytes instanceof Uint8Array) || bytes.buffer instanceof SharedArrayBuffer ||
+                !profile.save.memorySizes[info.memory].includes(bytes.byteLength)))
+              throw Object.assign(Error('Invalid cartridge memory.'), {code: 'EMEMORY'})
+            return bytes
+          })
+        },
         // A snapshot-free driver confirms only after durable write and readback.
         // It can recheck ownership but cannot release the host's lock.
         async flushMemory({dir, assertHeld}) {

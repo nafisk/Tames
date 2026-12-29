@@ -27,13 +27,13 @@ const profile = systemProfile({...gba, id: 'test', extension: '.test', name: 'Te
   width: 320, height: 240, aspect: 4 / 3, fps: 60, sampleRate: 30000, clock: 'none',
   memory: ['none', 'sram'], bindings: {jump: 'j', duck: 'k'}, probe: path => path === 'ok.test'})
 
-function example(t, details = {}, methods = {}) {
+function example(t, details = {}, methods = {}, system = profile) {
   const close = t.mock.fn()
-  const core = {close, describe: () => ({...profile, build, memory: 'none', clock: false,
+  const core = {close, describe: () => ({...system, build, memory: 'none', clock: false,
     maxStateBytes: 0, ...details}),
-    step: buttons => ({buttons:[...buttons], width:profile.width, height:profile.height, aspect:profile.aspect,
+    step: buttons => ({buttons:[...buttons], width:system.width, height:system.height, aspect:system.aspect,
       pixels:null, duplicate:false, samples:new Int16Array()}), reset() {}, resetAudio() {}, ...methods}
-  return {close, core, adapter: adapterFor(profile, {open: () => core})}
+  return {close, core, adapter: adapterFor(system, {open: () => core})}
 }
 
 test('the GBA registry and action checks load without opening the emulator or native libraries', () => {
@@ -82,6 +82,37 @@ test('reject broken declarations before use and close an invalid opened driver o
   }
   assert.throws(() => systemProfile({...profile, bindings: {left: 'k', right: 'k'}}))
   assert.throws(() => systemProfile({...profile, id: '../test'}))
+})
+
+test('a save profile requires exact checkpoints and access to declared memory before play', t => {
+  const maxStateBytes = gba.save.stateBytes(32768)
+  const details = {build: candidateBuild, memory: 'sram', portableMemory: true, maxStateBytes}
+  const oversized = {payloads: {state: Buffer.alloc(maxStateBytes + 1)}}
+  const methods = {capture: () => oversized, restore: t.mock.fn(), readMemory: () => Buffer.alloc(1), seedMemory() {}}
+  for (const [change, missing, error] of [
+    [{build: gbBuild}, {}, {code: 'EINCOMPATIBLE'}],
+    [{maxStateBytes: gba.save.maxima.state + 1}, {}, RangeError],
+    [{maxStateBytes: maxStateBytes - 1}, {}, RangeError],
+    [{maxStateBytes: 0}, {}, {code: 'EUNSUPPORTED'}],
+    [{}, {capture: undefined}, {code: 'EUNSUPPORTED'}],
+    [{}, {restore: undefined}, {code: 'EUNSUPPORTED'}],
+    [{}, {readMemory: undefined}, {code: 'EUNSUPPORTED'}],
+    [{}, {seedMemory: undefined}, {code: 'EUNSUPPORTED'}]
+  ]) {
+    const {adapter, close} = example(t, {...details, ...change}, {...methods, ...missing}, gba)
+    assert.throws(() => adapter.open(), error)
+    assert.equal(close.mock.callCount(), 1)
+  }
+  const {adapter, close} = example(t, details, methods, gba)
+  const session = adapter.open()
+  try {
+    assert.throws(() => session.readMemory(), {code: 'EMEMORY'})
+    assert.throws(() => session.capture(), {code: 'ECHECKPOINT'})
+    assert.throws(() => session.restore(oversized), {code: 'ECHECKPOINT'})
+    assert.equal(methods.restore.mock.callCount(), 0)
+    assert.equal(close.mock.callCount(), 0)
+  } finally { session.close() }
+  assert.equal(close.mock.callCount(), 1)
 })
 
 test('commands and visible actions use the same save capability and never invoke unavailable operations', t => {
