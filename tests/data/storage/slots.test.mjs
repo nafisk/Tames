@@ -9,7 +9,7 @@ import {runStorageWorkerV2} from '../../../src/data/storage/worker.mjs'
 import {checkpointService,slotCommandsV2} from '../../../src/runtime/checkpoints.mjs'
 import {restoreTrial} from '../../../src/runtime/trial.mjs'
 import {candidateSlotsMenu} from '../../../src/ui/screens/slots.mjs'
-import {candidateBuild,expectedBuild, generationSnapshot, sealSnapshot, gbaSave}
+import {candidateBuild,expectedBuild, generationSnapshot, sealSnapshot}
   from '../../../src/systems/mgba/compat.mjs'
 import {positionReader} from '../../../src/data/storage/read.mjs'
 import {prepareGenerationV2} from '../../../src/data/storage/generation.mjs'
@@ -30,9 +30,9 @@ import {readGeneration} from '../../../src/data/storage/generation.mjs'
 import {saveWriter} from '../../../src/data/storage/writer.mjs'
 import {captureMoment} from '../../../src/runtime/snapshot.mjs'
 import {clockRom} from '../../fixtures/cartridges.mjs'
-import {mgba} from '../../fixtures/mgba.mjs'
-import {loadCandidateAdapter,openCandidateAdapter} from '../../../src/systems/mgba/load.mjs'
-import {createRegistry} from '../../../src/systems/registry.mjs'
+import {mgba, registry as legacyRegistry} from '../../fixtures/mgba.mjs'
+import {openCandidateAdapter} from '../../../src/systems/mgba/load.mjs'
+import {gbaDescriptor, registry} from '../../../src/systems/registry.mjs'
 import {testRom} from '../../../src/diagnostics/test-rom.mjs'
 import {boundaryIdentity,checksum} from '../../../src/contracts/records.mjs'
 
@@ -407,8 +407,9 @@ test('v2 slot edit retries sync and writer reopen without staging a second save'
 
 test('v2 upgrades a locked Slot 4, Undo Load or restart backup only after a matching trial', async t => {
   const newer = positionReader(candidateBuild)
-  const systems = {prepareBoundary:() => ({profile:gbaSave, descriptor:{defaultBuild:candidateBuild},
-    identity:boundaryIdentity(game,candidateBuild)})}
+  const systems = {saveProfile:registry.saveProfile, prepareBoundary:() => ({
+    profile:gbaDescriptor.profile, descriptor:gbaDescriptor, identity:boundaryIdentity(game,candidateBuild)
+  })}
   for (const operation of ['load','undo','restore']) {
     const lock = slotFixture(t)
     await commit(saveWriterV2(lock,{positions}),1)
@@ -501,7 +502,7 @@ test('v2 upgrades a locked Slot 4, Undo Load or restart backup only after a matc
 // verifier. The clock and terminal sink are controlled by the test.
 async function slotRunner(t, root, rom, candidate = false) {
   const identity = {system:'gba', digest:checksum(rom)}
-  const systems = candidate ? createRegistry([loadCandidateAdapter().descriptor]) : undefined
+  const systems = candidate ? registry : legacyRegistry
   const clock = {civilTime:() => 1800000000000}
   const open = () => candidate ? openCandidateAdapter(boundaryIdentity(identity,candidateBuild),rom,clock)
     : mgba.open(rom,clock)
