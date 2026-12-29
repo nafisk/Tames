@@ -28,16 +28,19 @@ Use the [candidate build and isolated home](candidate.md).
 node --experimental-ffi --test tests/systems/cartridge.test.mjs tests/systems/clock.test.mjs tests/data/storage/portable.test.mjs tests/systems/adapter.test.mjs tests/runtime/runner.test.mjs tests/data/storage/slots.test.mjs tests/data/storage/resume.test.mjs
 ```
 
-## T235 GBA continuity on the frozen T233 player
+## T235 GBA continuity and first library edit
 
-Candidate `69d7b79fd416c3540ed043845852894fd88b2f6b` passed offline with generated games, private homes, an offline audio sink, no gamepad and no optional GB bridge.
+The corrected player at `fd28748abf329c54de1065d7eb4ee23d9e638968` passed the focused upgrade checks and cross-launcher walkthrough. All runs used generated games, private homes and an offline audio sink, with no gamepad or optional GB bridge. The six native files matched the original T233 candidate `69d7b79fd416c3540ed043845852894fd88b2f6b`.
 
 - GBA ABI 4 build ID `208a0c17c5d339ba4063fbeea73c999f0eb4eac5a3c6289628c0ab299d538341`
-- Release inventory SHA-256 `ac9f578114e63fed941627b85819c59ccf25f19916df935a14d9bbce8ceb6ada`
+- Corrected release inventory SHA-256 `1482d808d422c6fb24ebaf40b6e12c1a6fc2ceeebfcbd4e863700798040e294f`
+- Original release inventory SHA-256 `ac9f578114e63fed941627b85819c59ccf25f19916df935a14d9bbce8ceb6ada`
 
 ### Focused upgrade checks
 
-One parent test and six subtests passed at `2f93c1a`. The rollback walkthrough at `d250837` used the same Git tree. Only the mixed-library report differed from the frozen candidate.
+The original run at `2f93c1a` passed one parent test and six subtests. The independent rollback walkthrough at `d250837` used the same Git tree. Only the mixed-library report differed from T233.
+
+The corrected code passed one parent test and seven subtests. The new regression starts with a format 2 home. Inspection, cancellation, a missing build and a stale selection left the home unchanged. Confirming Load made the chosen slot automatic, retained all four slots and the pre-reset backup, and moved the previous automatic position to Undo. The original home and sealed index matched their starting values.
 
 ```sh
 node --experimental-ffi --test --test-concurrency=1 --test-name-pattern='GBA upgrades keep the active picture' tests/data/upgrade/compatibility.test.mjs
@@ -51,14 +54,14 @@ An unsubmitted v1 first picture produced `ESTALE`. An incompatible Phase 0 desti
 
 For v1 Undo, both adapters started from the upgraded home’s Undo snapshot. For all seven Phase 0 positions (automatic, four slots, Undo and the pre-reset backup), the candidate read the upgraded copy and the archived adapter read the corresponding rollback snapshot. The picture, battery and clock matched on restore, after one step and after eight steps. Both adapters held B+Select for four steps then released for four, with civil time fixed at `2026-11-15T12:01:37Z`. After eight steps we separately verified the clock latch and the seven date and time bytes the game read. Both ends of the second Phase 0 flash bank contained the expected markers.
 
-### Cross-launcher input check at `800f105`
+### Cross-launcher input check at `fd28748`
 
-Only verification reports changed since the frozen player. The first setup attempt left the Phase 0 copy in format 2 and the library refused the load before play. We verified the unchanged index and prepared the same copy with the current writer in format 3.
+At `800f105`, the library refused a confirmed first Load because it required format 3 before starting the protected upgrade. Preparing the copy externally let us check input but masked that failure. The following run supersedes that workaround. It began with an untouched format 2 copy from the archived Phase 0 writer.
 
-1. In `tames library`, load **Slot 1 · Harbor** at frame 40, play without input and detach with Ctrl+D. After 24 frames and 413 ms of active play, the picture, battery and clock matched a neutral archived replay from Harbor at the observed latch time.
-2. Run `termgba --resume-paused` and detach while paused. The save stayed at frame 64 and 1,093 ms of active time. The build, picture, 64 KiB battery and clock stayed unchanged. Start a second `termgba --resume-paused` process. On load and both reopens, the first full game image decoded from the terminal stream matched the corresponding saved pixels scaled 4×.
+1. In `tames library`, select **Slot 1 · Harbor** at frame 40. The entire home stayed unchanged through the confirmation prompt. Confirming Load upgraded the home to format 3 and preserved the original index in the verified rollback copy. Play without input and detach with Ctrl+D. After 24 frames and 416 ms of active play, the picture, battery and clock matched a neutral archived replay from Harbor at the observed latch time.
+2. Run `termgba --resume-paused` and detach while paused. The save stayed at frame 64 and 1,096 ms of active time. The build, picture, 64 KiB battery and clock stayed unchanged. Start a second `termgba --resume-paused` process. On load and both reopens, the first full game image decoded from the terminal stream matched the corresponding saved pixels scaled 4×.
 3. Wake with unbound J. For the first gameplay input, hold B+Select (X and Backspace) for about 240 ms, release for about 240 ms and detach. Play advanced 33 frames in 554 ms. Flash grew to 128 KiB with `0xa5` and `0x93` at the first and last bytes of the new bank. All four slots stayed intact and Undo retained the automatic position from before Load.
-4. From the paused frame 64 snapshot, replay 33 frames on the archived adapter at the final latch time. Hold B+Select for four frames then release for 29. The final picture, battery and clock matched the live save at frame 97. The latch fell within the live session, and the seven game clock bytes agreed with it. With no input at the same time and frame count, the picture and clock matched but flash stayed at 64 KiB with neither marker.
+4. From the paused frame 64 snapshot, replay 33 frames on the archived adapter at the final latch time. Hold B+Select for four frames then release for 29. The final picture, battery and clock matched the live save at frame 97 and 1,650 ms of active time. The latch fell within the live session, and the seven game clock bytes agreed with it. With no input at the same time and frame count, the picture and clock matched but flash stayed at 64 KiB with neither marker.
 5. Separately, start both adapters from that same paused snapshot with civil time set 73 seconds past its latch. Hold B+Select for four frames then release for four. Picture, battery and clock matched after frames one and eight. The latch and seven game clock bytes matched the supplied time at frame eight.
 
 These replay comparisons cover the listed fields. They do not establish identical internal emulator state or reproduce wall-clock key timing.
