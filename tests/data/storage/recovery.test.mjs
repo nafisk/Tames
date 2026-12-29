@@ -7,7 +7,8 @@ import {EventEmitter} from 'node:events'
 import {syncBuiltinESMExports} from 'node:module'
 import {checkpointService} from '../../../src/runtime/checkpoints.mjs'
 import {candidateTrial} from '../../fixtures/candidate-trial.mjs'
-import {runTrial, trialOwner} from '../../../src/runtime/trial.mjs'
+import {runTrial} from '../../../src/app/controller.mjs'
+import {trialOwner} from '../../../src/runtime/trial.mjs'
 import {trialService} from '../../../src/data/storage/trial.mjs'
 import {mgba} from '../../fixtures/mgba.mjs'
 import {keypadRom} from '../../fixtures/keypad.mjs'
@@ -106,7 +107,7 @@ test('trial has no terminal, write permission, other processes or sound and exit
 
 test('abandonment kills a stalled trial before releasing the lock or accepting another game', async t => {
   const f = trialFixture(t)
-  const owner = trialOwner()
+  const owner = trialOwner(runTrial)
   const fork = childProcess.fork
   let child
   const stub = t.mock.method(childProcess,'fork',(path,args,options) => {

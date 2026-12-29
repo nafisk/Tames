@@ -1,8 +1,89 @@
+import {fileURLToPath} from 'node:url'
+import {checkTrialRequest, checkTrialTicket, receiveTrial, trialOwner} from '../runtime/trial.mjs'
 import {fork} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
-import {checkBoundary, checkGame, checkRunnerFields} from '../contracts/records.mjs'
+import {checkBoundary, checkGame, checkRunnerFields, fields} from '../contracts/records.mjs'
 import {spawnWithBridge} from '../systems/adapter.mjs'
 import {registry, v2Registry} from '../systems/registry.mjs'
+
+const local = path => fileURLToPath(new URL(path,import.meta.url))
+
+// A single request per child. The caller must not resume on receipt of a
+// message alone. Both successful exit and a single complete reply are required.
+export function runTrial(request, signal) {
+  return startTrial(request,signal,registry)
+}
+
+export function runPlayerTrial(request,signal) {
+  return startTrial(request,signal,v2Registry)
+}
+
+function startTrial(request,signal,systems) {
+  signal?.throwIfAborted()
+  fields(request,['ticket','rom','input'])
+  if (!request.rom) throw Error('Missing trial cartridge.')
+  const {descriptor} = systems.verifyBoundary(request.ticket.identity, {rom:request.rom})
+  checkTrialRequest(request)
+  const child = spawnWithBridge(descriptor,({stamp,path}) => {
+    const files = [path]
+    if (systems === v2Registry && request.ticket.kind === 'reset') files.push(local('../runtime/frame.mjs'))
+    return fork(fileURLToPath(new URL('../runtime/trial.mjs',import.meta.url)), [stamp], {
+      env:{}, cwd:local('../systems/'), serialization:'advanced', stdio:['ignore','ignore','ignore','ipc'],
+      execArgv:['--permission','--experimental-ffi','--allow-ffi',
+        '--allow-fs-read='+local('../runtime/trial.mjs'), '--allow-fs-read='+local('../contracts/'),
+        '--allow-fs-read='+local('../systems/'), ...files.map(path=>'--allow-fs-read='+path)]
+    })
+  })
+  return receiveTrial(child, request, signal)
+}
+
+// One private endpoint per owner. A nested exchange never consumes the
+// enclosing command, which may need another trial before its final reply.
+export function controllerTrials(child, session, runnerBranch, identity, execute) {
+  const owner = trialOwner(execute)
+  let active, closed = false
+  function close() {
+    closed = true
+    return owner.close()
+  }
+  child.once('disconnect',close)
+  child.once('exit',close)
+  async function relay(sender, op, message, writerBranch) {
+    const {ticket,rom,input,sequence} = message
+    if (closed || sender !== child || message.session !== session || message.branch !== runnerBranch ||
+        !op || sequence !== op.request.sequence || !ticket || ticket.session !== session ||
+        active === ticket.operation) return
+    try { checkTrialTicket(ticket) } catch { return }
+    let result
+    try {
+      checkBoundary(ticket.identity,identity)
+      if (active || op.painting || ticket.branch !== writerBranch ||
+          !op.kinds?.[op.used?.size ?? 0]?.includes(ticket.kind) || op.used?.has(ticket.operation))
+        throw Error('Unexpected trial.')
+      op.used ??= new Set()
+      op.used.add(ticket.operation)
+      active = ticket.operation
+      const answer = await owner.run({ticket,rom,input})
+      result = answer.result
+    } catch {
+      // A matching failure rejects only this trial. Keep the command open.
+    } finally {
+      if (active === ticket.operation) active = undefined
+    }
+    if (closed || !child.connected) return
+    try {
+      child.send({type:'trial-result',session,branch:runnerBranch,sequence,ticket,result},
+        error => { if (error && child.connected) child.disconnect() })
+    } catch { if (child.connected) child.disconnect() }
+  }
+  return {relay,close,get busy() { return !!active }}
+}
+
+function slotTrials(action) {
+  if (action === 'trial') return [['adopt']]
+  if (action === 'reset') return [['source'],['reset'],['source']]
+  if (['load','undo','restore'].includes(action)) return [['source'],[action,'upgrade']]
+}
 
 const monotonic = () => Number(process.hrtime.bigint()) / 1e6
 
@@ -55,6 +136,8 @@ async function connect(systems, spawn, {purpose = 'play', scripted = false, onSa
   const child = systems.resolve(system).bridge === null ? launch()
     : spawnWithBridge(local.verifyBoundary(identity).descriptor,launch)
   const pending = new Map()
+  const trials = controllerTrials(child,session,branch,identity,local === registry ? runTrial : runPlayerTrial)
+  let writerBranch, retryAction
   let sequence = 0, last = 0, closing = false, shutdown
   // An IPC-only fork may exit without emitting close after both ends
   // disconnect together. The exit event proves the game lock was released.
@@ -65,12 +148,13 @@ async function connect(systems, spawn, {purpose = 'play', scripted = false, onSa
     clearTimeout(shutdown)
     for (const op of pending.values()) op.reject(Error('Game process ended before replying.'))
     pending.clear()
-    exited.resolve({code, signal})
+    void trials.close().then(() => exited.resolve({code, signal}))
   }
   child.once('exit', ended)
 
   function stop() {
     closing = true
+    void trials.close()
     if (child.connected) child.disconnect()
     if (!shutdown && child.exitCode === null && !child.signalCode)
       shutdown = setTimeout(() => child.kill('SIGKILL'), 2000).unref()
@@ -90,14 +174,19 @@ async function connect(systems, spawn, {purpose = 'play', scripted = false, onSa
         error => { if (error) stop() })
     } catch { stop() }
   }
-  child.on('message', reply => {
+  child.on('message', function(reply) {
+    if (this !== child) return
+    if (reply?.type === 'trial-request') {
+      const op = pending.values().next().value
+      return void trials.relay(this,op,reply,writerBranch ?? 0)
+    }
     if (reply?.type === 'save-failure' && reply.session === session && reply.branch === branch) {
       onSaveFailure?.(reply)
       return
     }
     const op = pending.get(reply?.sequence)
     if (reply?.type === 'slot-picture') {
-      if (allowSlot && op?.request.action === 'slots' && !op.painting &&
+      if (allowSlot && op?.request.action === 'slots' && !op.painting && !trials.busy &&
           reply.session === session && reply.branch === branch) {
         op.painting = true
         void paintSlot(op.request, reply.picture)
@@ -105,7 +194,12 @@ async function connect(systems, spawn, {purpose = 'play', scripted = false, onSa
       return
     }
     if (!op || !matchesReply(op.request, reply)) return
+    if (trials.busy && op === pending.values().next().value) return
     pending.delete(reply.sequence)
+    if (reply.saves?.session === session && Number.isSafeInteger(reply.saves.branch) &&
+        reply.saves.branch >= (writerBranch ?? 0)) writerBranch = reply.saves.branch
+    if (op.request.action === 'slots')
+      retryAction = reply.result?.status === 'uncertain' ? op.slotAction : undefined
     if (reply.type === 'failure') op.reject(Object.assign(Error(reply.message), reply))
     else if (['open', 'activate', 'rollback'].includes(op.request.action)) {
       try { op.resolve(checked(reply)) }
@@ -124,7 +218,11 @@ async function connect(systems, spawn, {purpose = 'play', scripted = false, onSa
     const seq = ++sequence
     const request = {session, branch, sequence: seq, action, at}
     const op = Promise.withResolvers()
-    pending.set(seq, {...op, request})
+    const slotAction = action === 'slots' && (data?.action === 'retry' ? retryAction : data?.action)
+    const preparing = (action === 'open' && seq === 1 && !options.standby ||
+      action === 'activate' && options.standby) && options.route && writerBranch === undefined
+    const kinds = preparing ? [['migrate']] : slotAction && writerBranch !== undefined && slotTrials(slotAction)
+    pending.set(seq, {...op, request, slotAction, kinds})
     const failed = error => {
       if (!error) return
       pending.delete(seq)

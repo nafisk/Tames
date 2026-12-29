@@ -6,7 +6,6 @@ import {boundaryIdentity, checkBoundary, checkRef, checksum, limits} from '../co
 import {captureMoment} from './snapshot.mjs'
 import {recoveryFailure} from '../data/storage/recovery.mjs'
 import {checkTransitionPicture, transitionOperations} from '../data/storage/transition.mjs'
-import {trialOwner} from './trial.mjs'
 
 function storageError(code) {
   return Object.assign(Error('Checkpoint could not be confirmed.'), {code})
@@ -100,7 +99,7 @@ export function slotCommandsV2(saves, {rom, paused, park, reopen, present}) {
 // Coalesce on the producing side. A worker blocked in fsync cannot drain
 // messages, so posting every snapshot there would create an unbounded queue.
 export async function checkpointService(player, {root, game, session, onFailure, metrics, route, build, standby = false,
-  trials = trialOwner(),
+  trials,
   launch = workerData => new Worker(new URL('../data/worker-entry.mjs', import.meta.url), {workerData})}) {
   if (!route && !player.describe().snapshots) return null
   const native = route ? build : player.describe().build
@@ -140,7 +139,7 @@ export async function checkpointService(player, {root, game, session, onFailure,
   worker.on('error', () => fail(storageError('EWORKER')))
   worker.once('exit', async code => {
     exited = true
-    await trials.close()
+    await trials?.close()
     if (!closing || active) fail(storageError('EWORKER'))
     joined.resolve(code)
   })
@@ -362,7 +361,7 @@ export async function checkpointService(player, {root, game, session, onFailure,
     } else await initialize()
   } catch (error) {
     closing = true
-    await trials.close()
+    await trials?.close()
     await worker.terminate()
     throw error
   }
@@ -548,7 +547,7 @@ export async function checkpointService(player, {root, game, session, onFailure,
     if (closing || exited) return joined.promise
     if (!abandon && (active || failed || change && !change.done)) throw storageError('EORDER')
     closing = true
-    await trials.close()
+    await trials?.close()
     if (reserved) {
       worker.postMessage({op:'cancel'})
     } else if (abandon && (!state || active)) {

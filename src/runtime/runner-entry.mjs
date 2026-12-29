@@ -1,6 +1,5 @@
 import {Worker} from 'node:worker_threads'
 import {registry,v2Registry} from '../systems/registry.mjs'
-import {runPlayerTrial} from './trial.mjs'
 
 if (import.meta.main) {
   if (!process.send || !process.env.TAMES_CORE_STAMP) throw Error('Private game channel required.')
@@ -13,7 +12,7 @@ export async function startRunner(systems = registry, select, stats) {
   if (systems === v2Registry) {
     const {loadCandidateAudio} = await import('../systems/audio.mjs')
     return runChild(systems, loadCandidateAdapter, loadCandidateAudio, stats,
-      workerData => new Worker(new URL('../data/player-worker.mjs',import.meta.url),{workerData}),runPlayerTrial)
+      workerData => new Worker(new URL('../data/player-worker.mjs',import.meta.url),{workerData}))
   }
   runChild(systems, system => select?.(system) ?? loadAdapter(system), loadSound, stats)
 }

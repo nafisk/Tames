@@ -10,7 +10,7 @@ import {acceptsPresentation, isPackedPicture} from '../contracts/receipt.mjs'
 import {requireCapability, sameMode} from '../systems/adapter.mjs'
 import {sealSnapshot} from '../systems/mgba/compat.mjs'
 import {captureMoment} from './snapshot.mjs'
-import {trialOwner} from './trial.mjs'
+import {trialChannel} from './trial.mjs'
 
 const [role, session, branch, extra] = process.argv.slice(2)
 if (import.meta.main || role !== 'runner' || !process.send || !session || !branch || extra !== undefined)
@@ -484,9 +484,9 @@ async function shortcut(action) {
 
 // Only the process entry point provides these bindings. No command can
 // replace them or name a file to import.
-export function runChild(registry, load, sound, stats, storageWorker, executeTrial) {
+export function runChild(registry, load, sound, stats, storageWorker) {
   if (systems) throw Error('Runner already started.')
-  trials = trialOwner(executeTrial)
+  trials = trialChannel(session,branch,() => sequence)
   systems = registry
   loadAdapter = load
   bindSound = sound
@@ -502,6 +502,7 @@ export function runChild(registry, load, sound, stats, storageWorker, executeTri
   })
   let ordered = Promise.resolve()
   process.on('message', command => {
+    if (trials.receive(command)) return
     if (command?.type === 'slot-receipt') {
       if (command.session === session && command.branch === branch && command.sequence === sequence)
         slotPicture?.resolve(command.proof)
