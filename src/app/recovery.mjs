@@ -162,16 +162,24 @@ export async function candidateRecovery({root, entry, systems, run, present, bac
       allowed('backup',{newDestination:true})
       return backupGame(lock,destination)
     }
-    if (positions && ['setup','missing-game','wrong-game'].includes(report?.reason)) {
-      const cartridge = cartridgeExportV2(lock,positions,systems)
-      owner.inspect = () => ({report,choices:[],pending:false,portable:cartridge.inspect()})
-      owner.exportSave = cartridge.exportSave
-    } else if (!report) {
-      const {restore,prepare,adopt,exportSave} = owner
+    if (!report) {
+      const {restore,prepare,adopt} = owner
       owner.restore = request => { allowed('recover'); return restore(request) }
       owner.prepare = request => { allowed(request.choice?.orphan ? 'adopt' : 'import'); return prepare(request) }
       owner.adopt = confirmed => { allowed('adopt'); return adopt(confirmed) }
+    }
+    if (positions) {
+      const cartridge = cartridgeExportV2(lock,positions,systems)
+      const {inspect:inspectHistory,exportSave} = owner
+      owner.inspect = () => {
+        const view = inspectHistory()
+        if (!view.portable && !view.choices.length &&
+            ['setup','missing-game','wrong-game','missing-checkpoint','damaged-checkpoint'].includes(view.report.reason))
+          return {...view,portable:cartridge.inspect()}
+        return view
+      }
       owner.exportSave = request => {
+        if (!exportSave || request.choice?.exportOnly) return cartridge.exportSave(request)
         if (request.kind === 'cartridge') allowed('export-cartridge',{verified:request.choice?.canTravel})
         else allowed('backup',{newDestination:true})
         return exportSave(request)
