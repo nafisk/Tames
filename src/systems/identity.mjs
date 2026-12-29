@@ -66,8 +66,8 @@ export function openWindowsFile(path, operation) {
   path = path[0].toUpperCase() + path.slice(1)
   const api = fileService?.()
   if (!api) throw Error('Verified Windows file service unavailable.')
-  const out = Buffer.alloc(440)
-  checkFile(api.tames_file_open(Buffer.from(path+'\0','utf16le'), path.length, mode, out))
+  const out = Buffer.alloc(440), name = Buffer.from(path+'\0','utf16le')
+  checkFile(api.tames_file_open(name, path.length, mode, out))
   let handle = out.readBigUInt64LE()
   function current() {
     if (!handle) throw Object.assign(Error('Source is closed.'), {code:'EBADF'})
@@ -79,6 +79,8 @@ export function openWindowsFile(path, operation) {
   }
   try {
     current()
+    // The source handle supplies the verified spelling of each component.
+    if (operation === 'source') path = name.toString('utf16le',0,name.length-2)
     const info = Object.freeze({path, dev:out.readBigUInt64LE(8), ino:out.toString('hex',16,32),
       size:out.readBigInt64LE(32), mtimeNs:out.readBigInt64LE(40)*100n, ctimeNs:out.readBigInt64LE(48)*100n,
       owner:mode ? out.toString('utf16le',56).split('\0',1)[0] : undefined})

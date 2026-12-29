@@ -52,11 +52,17 @@ if (process.platform === 'win32') test('Windows registered controller reads and 
     assert.match(proof.owner,/^S-1-/)
     assert.match(proof.volume,/^[0-9]+$/)
     assert.match(proof.fileId,/^[0-9a-f]{32}$/)
-    assert.deepEqual(readGba(path).rom,bytes)
-    const stamp = await withSource(path,source => {
+    const variant = join(import.meta.dirname,'INPUTS','PRIVATE','game 雪.GBA')
+    assert.throws(() => readPrivate(variant,192))
+    const game = readGba(variant)
+    assert.equal(game.location,path)
+    assert.deepEqual(game.rom,bytes)
+    const stamp = await withSource(variant,source => {
       assert.equal(source.read(3,1)[0],0xea)
       return source.stamp
     })
+    assert.equal(stamp.path,path)
+    assert.deepEqual(await withSource(variant,source => source.stamp,stamp),stamp)
     renameSync(path,path+'.old')
     writeNew(path,bytes)
     await assert.rejects(withSource(path,assert.fail,stamp),{code:'ESTALE'})

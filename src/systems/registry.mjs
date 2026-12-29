@@ -351,7 +351,7 @@ export function windowsBuild(common, system, source) {
 }
 
 export const imageReaderInputs = 'ce2a0d1b63aafc28fdb84a0fc0c18c9d1401878d02a2443490ba38a7dab607b4'
-export const fileServiceInputs = '6e31389e0602cc8451ef5e5787d7e69bfcdc65ad542e258dcf9d597527f60b0a'
+export const fileServiceInputs = 'dd9dd3f1b4f7537361fe0645fb843f2623c8877039b3a57d5339f0cf13b6f321'
 
 function registrationFor(bytes, pin, target) {
   requireDescriptor(checksum(bytes) === pin, 'Windows registration digest')

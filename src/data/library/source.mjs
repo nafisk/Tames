@@ -25,7 +25,7 @@ function location(path) {
 }
 
 function matches(info, stamp) {
-  return info && (windows ? info.path === stamp.path : info.isFile()) &&
+  return info && (windows ? info.path === stamp?.path : info.isFile()) &&
     info.dev === stamp.dev && info.ino === stamp.ino &&
     info.size === stamp.size && info.mtimeNs === stamp.mtimeNs && info.ctimeNs === stamp.ctimeNs
 }
@@ -65,6 +65,7 @@ function initialStat(path) {
 export function sourceGuard(path) {
   if (windows) path = location(path)
   const stamp = initialStat(path)
+  if (windows) path = stamp.path
   return () => {
     if (!matches(lookup(path, true), stamp)) throw changed()
   }
@@ -80,13 +81,13 @@ function sourceStamp(path, before, expected) {
 async function inspectFile(path, expected, limit, visit, signal) {
   signal?.throwIfAborted()
   if (typeof visit !== 'function') throw TypeError('Expected a source visitor.')
-  if (expected !== undefined && expected?.path !== path) throw changed()
   if (windows) {
     const file = windowsSource(path, expected !== undefined)
     try {
-      return await visitFile(sourceStamp(path, file.info, expected), file, limit, visit, signal)
+      return await visitFile(sourceStamp(file.info.path, file.info, expected), file, limit, visit, signal)
     } finally { file.close() }
   }
+  if (expected !== undefined && expected?.path !== path) throw changed()
   const before = expected === undefined ? initialStat(path) : lookup(path, true)
   const stamp = sourceStamp(path, before, expected)
   let fd
@@ -185,13 +186,13 @@ export async function inspectSource(input, {system, registry = defaultRegistry, 
     if (interactive !== true)
       throw error('EAMBIGUOUS', 'Multiple consoles match this file. Choose a console or open it in an interactive terminal.')
     const choices = identified.map(({profile}) => Object.freeze({system: profile.id, consoleName: profile.name}))
-    const token = Object.freeze({kind: 'choose', path, choices: Object.freeze(choices)})
+    const token = Object.freeze({kind: 'choose', path:stamp.path, choices: Object.freeze(choices)})
     const games = new Map(identified.map(({profile, game}) => [profile.id, {profile, game}]))
     pending.set(token, {stamp, games})
     return token
   }
   const [{profile, game}] = identified
-  const token = Object.freeze({path, game, bytes: Number(stamp.size), consoleName: profile.name})
+  const token = Object.freeze({path:stamp.path, game, bytes: Number(stamp.size), consoleName: profile.name})
   pending.set(token, {profile, stamp})
   return token
 }

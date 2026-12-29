@@ -168,10 +168,11 @@ static PSECURITY_DESCRIPTOR creation(const WCHAR *sid) {
 }
 
 static DWORD openAt(HANDLE parent, WCHAR *name, DWORD length, BOOL directory,
-                    DWORD access, DWORD share, PSECURITY_DESCRIPTOR sd, HANDLE *out) {
+                    BOOL ignoreCase, DWORD access, DWORD share, PSECURITY_DESCRIPTOR sd, HANDLE *out) {
     UNICODE_STRING component = {(USHORT)(length*2), (USHORT)(length*2), name};
     OBJECT_ATTRIBUTES attrs;
-    InitializeObjectAttributes(&attrs, &component, OBJ_DONT_REPARSE, parent, sd);
+    InitializeObjectAttributes(&attrs, &component,
+        OBJ_DONT_REPARSE | (ignoreCase ? OBJ_CASE_INSENSITIVE : 0), parent, sd);
     IO_STATUS_BLOCK io;
     DWORD options = FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT |
         (directory ? FILE_DIRECTORY_FILE : FILE_NON_DIRECTORY_FILE);
@@ -185,21 +186,30 @@ static DWORD openAt(HANDLE parent, WCHAR *name, DWORD length, BOOL directory,
     return ERROR_SUCCESS;
 }
 
-static BOOL canonical(File *f, HANDLE h, DWORD length, BOOL directory) {
+static BOOL canonical(File *f, HANDLE h, DWORD length, BOOL directory, BOOL resolveCase) {
     FILE_ATTRIBUTE_TAG_INFO tag;
     if (GetFileType(h) != FILE_TYPE_DISK ||
         !GetFileInformationByHandleEx(h, FileAttributeTagInfo, &tag, sizeof(tag)) ||
         (tag.FileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) !=
             (directory ? FILE_ATTRIBUTE_DIRECTORY : 0)) return FALSE;
     if (GetFinalPathNameByHandleW(h, f->canonical, length+1, VOLUME_NAME_NT) != length) return FALSE;
-    return CompareStringOrdinal(f->canonical, length, f->name, length, FALSE) == CSTR_EQUAL;
+    if (CompareStringOrdinal(f->canonical, length, f->name, length, FALSE) == CSTR_EQUAL) return TRUE;
+    // Only the initial source lookup may resolve casing, one component at a
+    // time. The already pinned prefix, private paths and reopens stay exact.
+    DWORD start = (DWORD)(f->leaf - f->name);
+    if (!resolveCase || !start ||
+        CompareStringOrdinal(f->canonical, start, f->name, start, FALSE) != CSTR_EQUAL ||
+        CompareStringOrdinal(f->canonical+start, length-start, f->leaf, length-start, TRUE) != CSTR_EQUAL)
+        return FALSE;
+    for (DWORD i = start; i < length; ++i) f->name[i] = f->canonical[i];
+    return TRUE;
 }
 
-static BOOL snapshot(File *f, HANDLE h, Stamp *stamp) {
+static BOOL snapshot(File *f, HANDLE h, Stamp *stamp, BOOL resolveCase) {
     FILE_STANDARD_INFO standard;
     FILE_BASIC_INFO basic;
     BOOL dir = f->mode >= DIRECTORY;
-    if (!canonical(f, h, lstrlenW(f->name), dir) ||
+    if (!canonical(f, h, lstrlenW(f->name), dir, resolveCase) ||
         !GetFileInformationByHandleEx(h, FileIdInfo, &stamp->id, sizeof(stamp->id)) ||
         !GetFileInformationByHandleEx(h, FileStandardInfo, &standard, sizeof(standard)) ||
         !GetFileInformationByHandleEx(h, FileBasicInfo, &basic, sizeof(basic)) ||
@@ -228,28 +238,29 @@ EXPORT DWORD tames_file_check(File *f, DWORD flush) {
     if (CompareStringOrdinal(device, length, f->name, length, FALSE) != CSTR_EQUAL ||
         f->name[length] != L'\\') return STALE;
     if (flush && !FlushFileBuffers(f->file)) return ERROR_WRITE_FAULT;
-    if (!snapshot(f, f->file, &current) || !same(&current, &f->stamp)) return STALE;
+    if (!snapshot(f, f->file, &current, FALSE) || !same(&current, &f->stamp)) return STALE;
     HANDLE reopened;
     DWORD error = openAt(f->parents[f->depth-1], f->leaf, lstrlenW(f->leaf), f->mode >= DIRECTORY,
-        f->mode == SOURCE ? 0 : READ_CONTROL, SHARE_ALL, NULL, &reopened);
+        FALSE, f->mode == SOURCE ? 0 : READ_CONTROL, SHARE_ALL, NULL, &reopened);
     if (error) return STALE;
-    BOOL ok = snapshot(f, reopened, &current) && same(&current, &f->stamp);
+    BOOL ok = snapshot(f, reopened, &current, FALSE) && same(&current, &f->stamp);
     CloseHandle(reopened);
     return ok ? ERROR_SUCCESS : STALE;
 }
 
 static DWORD walk(File *f, DWORD root, const WCHAR *sid) {
     DWORD mode = f->mode;
+    BOOL source = mode == SOURCE;
     DWORD end = root;
     for (;;) {
         if (f->depth == COUNT(f->parents)) return ERROR_FILENAME_EXCED_RANGE;
         HANDLE parent = f->depth ? f->parents[f->depth-1] : NULL;
         HANDLE *h = &f->parents[f->depth];
         DWORD error = openAt(parent, f->leaf, (DWORD)(f->name + end - f->leaf), TRUE,
-            READ_CONTROL, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, h);
+            source && parent, source ? 0 : READ_CONTROL, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, h);
         if (error) return error;
         ++f->depth;
-        if (!canonical(f, *h, end, TRUE)) return ERROR_CANT_ACCESS_FILE;
+        if (!canonical(f, *h, end, TRUE, source)) return ERROR_CANT_ACCESS_FILE;
         if (!parent) {
             WCHAR fs[32];
             if (!GetVolumeInformationByHandleW(*h, NULL, 0, NULL, NULL, NULL, fs, COUNT(fs)) ||
@@ -260,7 +271,13 @@ static DWORD walk(File *f, DWORD root, const WCHAR *sid) {
         while (f->name[end] && f->name[end] != L'\\') ++end;
         BOOL last = !f->name[end];
         BOOL store = last && mode != SOURCE && mode < DIRECTORY;
-        if (!protectedObject(f, *h, store, !parent)) return ERROR_ACCESS_DENIED;
+        if (source) {
+            // FileCaseSensitiveInfo (23). Never fold a child name in a
+            // case-sensitive namespace, or guess when the query fails.
+            DWORD flags;
+            if (!GetFileInformationByHandleEx(*h, (FILE_INFO_BY_HANDLE_CLASS)23, &flags, sizeof(flags)) ||
+                flags) return ERROR_NOT_SUPPORTED;
+        } else if (!protectedObject(f, *h, store, !parent)) return ERROR_ACCESS_DENIED;
         if (last) break;
     }
     BOOL directory = mode >= DIRECTORY;
@@ -272,15 +289,16 @@ static DWORD walk(File *f, DWORD root, const WCHAR *sid) {
     DWORD share = directory ? FILE_SHARE_READ | FILE_SHARE_WRITE : writable ? FILE_SHARE_READ : SHARE_ALL;
     PSECURITY_DESCRIPTOR sd = create ? creation(sid) : NULL;
     if (create && !sd) return ERROR_ACCESS_DENIED;
-    DWORD error = openAt(f->parents[f->depth-1], f->leaf, lstrlenW(f->leaf), directory,
+    DWORD error = openAt(f->parents[f->depth-1], f->leaf, lstrlenW(f->leaf), directory, source,
         access, share, sd, &f->file);
     if (sd) LocalFree(sd);
     if (error) return error;
-    if (!snapshot(f, f->file, &f->stamp)) return ERROR_ACCESS_DENIED;
+    if (!snapshot(f, f->file, &f->stamp, source)) return ERROR_ACCESS_DENIED;
     return tames_file_check(f, FALSE);
 }
 
-EXPORT DWORD tames_file_open(const WCHAR *path, DWORD length, DWORD mode, Result *out) {
+// On success return the verified spelling in the caller's same-length buffer.
+EXPORT DWORD tames_file_open(WCHAR *path, DWORD length, DWORD mode, Result *out) {
     if (mode > CREATE_DIR || !validPath(path, length)) return ERROR_INVALID_NAME;
     WCHAR device[128];
     if (!fixedDrive(path, device)) return ERROR_BAD_NETPATH;
@@ -295,17 +313,20 @@ EXPORT DWORD tames_file_open(const WCHAR *path, DWORD length, DWORD mode, Result
     lstrcatW(f->name, path+2);
     DWORD bytes, error = ERROR_ACCESS_DENIED;
     LPWSTR sid = NULL;
-    if (!GetTokenInformation((HANDLE)(intptr_t)-4, TokenUser, f->token, sizeof(f->token), &bytes))
-        goto done;
-    f->user = ((TOKEN_USER *)f->token)->User.Sid;
-    if (!ConvertStringSidToSidW(L"S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
-            &f->installer) || !ConvertSidToStringSidW(f->user, &sid) ||
-            (unsigned)lstrlenW(sid) >= COUNT(out->owner)) goto done;
+    if (mode != SOURCE) {
+        if (!GetTokenInformation((HANDLE)(intptr_t)-4, TokenUser, f->token, sizeof(f->token), &bytes))
+            goto done;
+        f->user = ((TOKEN_USER *)f->token)->User.Sid;
+        if (!ConvertStringSidToSidW(L"S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
+                &f->installer) || !ConvertSidToStringSidW(f->user, &sid) ||
+                (unsigned)lstrlenW(sid) >= COUNT(out->owner)) goto done;
+    }
     error = walk(f, prefix+1, sid);
     if (!error) {
         out->file = f;
         out->stamp = f->stamp;
-        lstrcpyW(out->owner, sid);
+        if (sid) lstrcpyW(out->owner, sid);
+        else lstrcpyW(path+2, f->name+prefix);
     }
 done:
     if (sid) LocalFree(sid);
@@ -336,7 +357,7 @@ EXPORT DWORD tames_file_append(File *f, const BYTE *buffer, DWORD size) {
     DWORD n;
     if (!WriteFile(f->file, buffer, size, &n, NULL) || n != size) return ERROR_WRITE_FAULT;
     Stamp after;
-    if (!snapshot(f, f->file, &after) || after.size.QuadPart != start.QuadPart + size) return STALE;
+    if (!snapshot(f, f->file, &after, FALSE) || after.size.QuadPart != start.QuadPart + size) return STALE;
     f->stamp.size = after.size;
     f->stamp.written = after.written;
     f->stamp.changed = after.changed;
