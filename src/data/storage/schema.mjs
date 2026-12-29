@@ -2,8 +2,8 @@ import {isAbsolute, join} from 'node:path'
 import {decodeGbClock} from '../../systems/mgba/gb-clock.mjs'
 import {checkPrivateDirectory, readPrivate} from '../files.mjs'
 import {checkGame, checkId, checkRef, checksum, expect, fields, filenames, hash, limits,
-  number, recordCodec, text} from '../../contracts/records.mjs'
-import {manifestCodec, manifestPart} from '../../systems/mgba/compat.mjs'
+  manifestCodecFor, manifestPart, number, recordCodec, text} from '../../contracts/records.mjs'
+import {saveProfile} from '../../systems/mgba/compat.mjs'
 
 export function emptyIndex(game) {
   checkGame(game)
@@ -139,30 +139,30 @@ function validateIndex(index) {
   if (!index.revision) expect(!seen.size && activity === null, 'initial index')
 }
 
-// The installed record codec and all generation manifests stay on v1.
+// The installed index codec stays on v1 independently of the manifest.
 // A caller must choose the v2 decoder explicitly, even for a previous copy.
 export const indexV1Codec = recordCodec('index', validateIndex)
 export const indexV2Codec = recordCodec('index', validateIndex, 2)
 
-export function encodeRecord(value) {
+export function encodeRecord(value, lookup = saveProfile) {
   if (value.kind === 'index') return indexV1Codec.encode(value)
-  if (value.kind === 'manifest') return manifestCodec.encode(value)
+  if (value.kind === 'manifest') return manifestCodecFor(lookup).encode(value)
   throw Error('Unknown save kind')
 }
 
-export function decodeRecord(bytes, kind, game, id) {
+export function decodeRecord(bytes, kind, game, id, lookup = saveProfile) {
   expect(kind === 'index' || kind === 'manifest', 'record size')
-  return (kind === 'index' ? indexV1Codec : manifestCodec).decode(bytes, game, id)
+  return (kind === 'index' ? indexV1Codec : manifestCodecFor(lookup)).decode(bytes, game, id)
 }
 
-export function readGenerationPart(dir, id, part, manifest) {
+export function readGenerationPart(dir, id, part, manifest, lookup = saveProfile) {
   checkId(id)
   expect(part === 'manifest' || Object.hasOwn(filenames, part), 'payload name')
   const folder = join(dir, 'generations', id)
   for (const path of [dir, join(dir, 'generations'), folder]) checkPrivateDirectory(path)
   if (part === 'manifest') return readPrivate(join(folder, 'manifest.json'), limits.manifest)
   expect(manifest?.id === id, 'generation identity')
-  const meta = manifestPart(manifest, part)
+  const meta = manifestPart(manifest, part, lookup)
   const bytes = readPrivate(join(folder, filenames[part]), meta.stored)
   if (part === 'clock' && manifest.game.system !== 'gba') {
     expect(checksum(bytes) === meta.hash, 'clock checksum')

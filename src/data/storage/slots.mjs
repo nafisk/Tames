@@ -4,9 +4,9 @@ import {checkpointIndex, classifyIndexes, initializeIndex, ownedIndexesV2, publi
 import {isAutosave} from './read.mjs'
 import {encodeRecord} from './schema.mjs'
 import {prepareGenerationV2, readGeneration, stageGeneration} from './generation.mjs'
-import {fingerprintId} from '../../contracts/records.mjs'
+import {fingerprintId, modeMetadata} from '../../contracts/records.mjs'
 import {commitTransition, resolveTransition} from './transition.mjs'
-import {generationSnapshot, timedCapture} from '../../systems/mgba/compat.mjs'
+import {generationSnapshot, saveProfile, timedCapture} from '../../systems/mgba/compat.mjs'
 import {publicationPending} from '../lock.mjs'
 
 function slotAt(index, number, revision) {
@@ -21,9 +21,10 @@ function preview(lock, ref) {
   return thumbnail(readGeneration(lock, ref), ref)
 }
 
-function thumbnail({manifest, payloads}, ref) {
+function thumbnail({manifest, payloads}, ref, lookup = saveProfile) {
   const {width, height, capturedAt, frameNumber, build} = manifest
-  return {ref: {...ref}, capturedAt, frameNumber, width, height, build, frame: payloads.frame}
+  const mode = modeMetadata(manifest.version === 2 ? manifest : lookup(manifest.game.system, build))
+  return {ref: {...ref}, capturedAt, frameNumber, width, height, ...mode, build, frame: payloads.frame}
 }
 
 export function readSlotsV2(lock, positions) {
@@ -32,7 +33,7 @@ export function readSlotsV2(lock, positions) {
   const tag = positions.tag(index)
   function view(target) {
     const data = positions.read(lock.dir, index, target)
-    return data && {...thumbnail(data, data.ref), tag, target,
+    return data && {...thumbnail(data, data.ref, positions.saveProfile), tag, target,
       ...(data.source !== data.destination && {requiresUpgrade:true})}
   }
   // An unsupported route says nothing about damage. Preserve its pin

@@ -167,10 +167,31 @@ export function checkPayloadSize(part, stored, decoded) {
   number(decoded, 1, limits[part])
 }
 
-function payloadLayout(system, {build, width, height, format, cartridge, clock, payloads}, field, lookup) {
-  const rules = lookup(system, build)
+export const modeFields = Object.freeze(['aspect', 'fps', 'sampleRate', 'channels'])
+export const avTolerance = 0.0001
+
+export function withinTolerance(actual, expected) {
+  return Number.isFinite(actual) && actual > 0 &&
+    Math.abs(actual - expected) <= expected * avTolerance
+}
+
+export function modeMetadata({aspect, fps, sampleRate, channels}) {
+  return {aspect, fps, sampleRate, channels}
+}
+
+function payloadLayout(system, capture, field, rules) {
+  const {width, height, format, cartridge, clock, payloads} = capture
   expect(system === rules.system, 'system')
-  expect(width === rules.width && height === rules.height, 'dimensions')
+  if (rules.modes) {
+    const {aspect, fps, sampleRate, channels} = capture
+    expect(modeFields.every(key => Object.hasOwn(capture, key)) && aspect <= 64 && fps <= 1000 &&
+      rules.modes.some(mode => width === mode.width && height === mode.height &&
+        sampleRate === mode.sampleRate && channels === mode.channels &&
+        withinTolerance(aspect, mode.aspect) && withinTolerance(fps, mode.fps)), 'mode')
+  } else {
+    expect(!modeFields.some(key => Object.hasOwn(capture, key)), 'mode')
+    expect(width === rules.width && height === rules.height, 'dimensions')
+  }
   expect(format === 'xrgb8888-le', 'frame format')
   token(cartridge)
   const size = payloads?.battery?.[field] ?? 0
@@ -189,7 +210,7 @@ export function checkCapture(snapshot, game = snapshot.game, lookup) {
   checkGame(game)
   if (Object.hasOwn(snapshot, 'game')) checkGame(snapshot.game, game)
   const {payloads} = snapshot
-  const lengths = payloadLayout(game.system, snapshot, 'byteLength', lookup)
+  const lengths = payloadLayout(game.system, snapshot, 'byteLength', lookup(game.system, snapshot.build))
   const checked = {}
   for (const [part, length] of Object.entries(lengths)) {
     const bytes = payloads[part]
@@ -213,7 +234,10 @@ function checkMoment(m) {
 
 // Reject extra data in the metadata before structured cloning it.
 export function checkGenerationCapture(snapshot, game, lookup) {
-  fields(snapshot, Object.hasOwn(snapshot, 'game') ? [...momentFields, 'game'] : momentFields)
+  const keys = [...momentFields]
+  if (Object.hasOwn(snapshot, 'game')) keys.push('game')
+  if (Object.hasOwn(snapshot, 'aspect')) keys.push(...modeFields)
+  fields(snapshot, keys)
   checkMoment(snapshot)
   return checkCapture(snapshot, game, lookup)
 }
@@ -223,6 +247,7 @@ function checkPart(part, p, expected) {
   fields(p, ['encoding', 'stored', 'decoded', 'hash', ...(compressed ? ['storedHash'] : [])])
   checkPayloadSize(part, p.stored, p.decoded)
   expect(p.decoded === expected, part + ' length')
+  number(p.stored, 1, expected)
   if (compressed) {
     expect(p.stored < p.decoded, 'compressed length')
     hash(p.storedHash)
@@ -234,13 +259,19 @@ function checkPart(part, p, expected) {
 // Partial reads (salvage, replay and export) need the same bounds even
 // when the other generation files are missing.
 export function manifestPart(m, part, lookup) {
-  const lengths = payloadLayout(m.game.system, m, 'decoded', lookup)
+  const lengths = manifestLayout(m, lookup)
   expect(Object.hasOwn(lengths, part), 'payload name')
   return checkPart(part, m.payloads[part], lengths[part])
 }
 
+function manifestLayout(m, lookup) {
+  const rules = lookup(m.game.system, m.build)
+  expect(m.kind === 'manifest' && m.version === (rules.modes ? 2 : 1), 'version or kind')
+  fields(m, ['kind', 'version', 'game', 'id', 'parent', ...momentFields, ...(rules.modes ? modeFields : [])])
+  return payloadLayout(m.game.system, m, 'decoded', rules)
+}
+
 function validateManifest(m, id, lookup) {
-  fields(m, ['kind', 'version', 'game', 'id', 'parent', ...momentFields])
   checkId(m.id)
   expect(m.id === id, 'generation identity')
   if (m.parent !== null) {
@@ -248,16 +279,17 @@ function validateManifest(m, id, lookup) {
     expect(m.id !== m.parent, 'parent')
   }
   checkMoment(m)
-  for (const [part, length] of Object.entries(payloadLayout(m.game.system, m, 'decoded', lookup)))
+  for (const [part, length] of Object.entries(manifestLayout(m, lookup)))
     checkPart(part, m.payloads[part], length)
 }
 
 // A manifest crosses the process boundary. Index structure stays with storage.
 // Both use the same length, identity and canonical-byte checks.
 export function recordCodec(kind, validate, version = 1) {
-  expect(version === 1 || (kind === 'index' && version === 2), 'record version')
+  expect(version === 1 || (version === 2 && (kind === 'index' || kind === 'manifest')), 'record version')
   function check(value, game, id) {
-    expect(value?.version === version && value.kind === kind, 'version or kind')
+    const legacy = kind === 'manifest' && value?.version === 1
+    expect((value?.version === version || legacy) && value.kind === kind, 'version or kind')
     checkGame(value.game, game)
     validate(value, id)
   }
@@ -284,5 +316,5 @@ export function recordCodec(kind, validate, version = 1) {
 }
 
 export function manifestCodecFor(lookup) {
-  return recordCodec('manifest', (m, id) => validateManifest(m, id, lookup))
+  return recordCodec('manifest', (m, id) => validateManifest(m, id, lookup), 2)
 }

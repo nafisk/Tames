@@ -3,8 +3,8 @@ import {inflateRawSync} from 'node:zlib'
 import {join} from 'node:path'
 import {ownedGame} from '../lock.mjs'
 import {checkPrivateDirectory, readPrivate} from '../files.mjs'
-import {checkGame, checkRef, checksum, filenames, fingerprintId, limits} from '../../contracts/records.mjs'
-import {manifestPart, compatibleSources} from '../../systems/mgba/compat.mjs'
+import {checkGame, checkRef, checksum, filenames, fingerprintId, limits, manifestPart} from '../../contracts/records.mjs'
+import {saveProfile, compatibleSources} from '../../systems/mgba/compat.mjs'
 import {v2Registry} from '../../systems/registry.mjs'
 import {validatePosition} from '../../systems/mgba/state.mjs'
 import {decodeRecord, indexV2Codec, requireHistoryRoom} from './schema.mjs'
@@ -62,8 +62,8 @@ export function inspectSlotEvidence(folder, ref, mirrored = false) {
   return files
 }
 
-export function decodePart(bytes, manifest, part) {
-  const meta = manifestPart(manifest, part)
+export function decodePart(bytes, manifest, part, lookup = saveProfile) {
+  const meta = manifestPart(manifest, part, lookup)
   if (bytes instanceof Uint8Array && !(bytes.buffer instanceof SharedArrayBuffer) &&
       bytes.byteLength === meta.stored && checksum(bytes) === (meta.storedHash ?? meta.hash)) {
     if (meta.encoding === 'raw') return bytes
@@ -74,15 +74,15 @@ export function decodePart(bytes, manifest, part) {
   throw Error('Invalid generation payload: ' + part)
 }
 
-export function verifyGeneration(dir, game, ref) {
+export function verifyGeneration(dir, game, ref, lookup = saveProfile) {
   checkPrivateDirectory(dir)
   const data = readPrivate(join(dir, 'manifest.json'), limits.manifest)
   if (checksum(data) !== ref.hash) throw Error('Changed generation manifest')
-  const manifest = decodeRecord(data, 'manifest', game, ref.id)
+  const manifest = decodeRecord(data, 'manifest', game, ref.id, lookup)
   const payloads = {}
   for (const [part, meta] of Object.entries(manifest.payloads)) {
     const bytes = readPrivate(join(dir, filenames[part]), meta.stored)
-    payloads[part] = decodePart(bytes, manifest, part)
+    payloads[part] = decodePart(bytes, manifest, part, lookup)
   }
   if (fs.readdirSync(dir).length !== Object.keys(manifest.payloads).length + 1)
     throw Error('Unexpected generation files')
@@ -90,12 +90,12 @@ export function verifyGeneration(dir, game, ref) {
   return {manifest, payloads}
 }
 
-export function readGeneration(lock, ref) {
+export function readGeneration(lock, ref, lookup = saveProfile) {
   const game = ownedGame(lock)
   checkRef(ref)
   const dir = join(lock.dir, 'generations')
   checkPrivateDirectory(dir)
-  const result = verifyGeneration(join(dir, ref.id), game, ref)
+  const result = verifyGeneration(join(dir, ref.id), game, ref, lookup)
   lock.assertHeld()
   return result
 }
@@ -123,7 +123,7 @@ function selection(index, target) {
 
 // The source table is a composition dependency. Neither the index nor a
 // launch request can register a loader. Opening a core is a later step.
-export function positionReader(build, sources = compatibleSources) {
+export function positionReader(build, sources = compatibleSources, lookup = saveProfile) {
   const destination = fingerprintId(build)
 
   function route(index, manifest, fingerprint) {
@@ -164,11 +164,11 @@ export function positionReader(build, sources = compatibleSources) {
     const {ref, fingerprint} = item
     const folder = join(dir, 'generations')
     checkPrivateDirectory(folder)
-    const data = verifyGeneration(join(folder, ref.id), index.game, ref)
+    const data = verifyGeneration(join(folder, ref.id), index.game, ref, lookup)
     // verifyGeneration already checked the GB model and clock.
     const path = index.game.system === 'gba' ? check(index,data,fingerprint) : route(index,data.manifest,fingerprint)
     return {...data, ...path, ref: {...ref}, revision: index.revision}
   }
 
-  return Object.freeze({build:Object.freeze({...build}), destination, tag, read, route, check})
+  return Object.freeze({build:Object.freeze({...build}), destination, tag, read, route, check, saveProfile:lookup})
 }

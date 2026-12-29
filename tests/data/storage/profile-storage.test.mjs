@@ -3,20 +3,27 @@ import fs from 'node:fs'
 import {join} from 'node:path'
 import {test} from 'node:test'
 import {MessageChannel} from 'node:worker_threads'
+import {crc32} from 'node:zlib'
 import {expectedSystems} from '../../../scripts/verify-release.mjs'
 import {checksum, filenames, fingerprintId, limits, manifestCodecFor} from '../../../src/contracts/records.mjs'
 import {generationSnapshot, sealSnapshot, timedCapture, verifySnapshot} from '../../../src/contracts/snapshot.mjs'
 import {lockGame} from '../../../src/data/lock.mjs'
-import {ownedIndexesV2, publishIndexV2} from '../../../src/data/storage/index.mjs'
+import {libraryPreviewV2} from '../../../src/data/library/preview.mjs'
+import {prepareGenerationV2} from '../../../src/data/storage/generation.mjs'
+import {checkpointIndex, inspectIndexesV2, ownedIndexesV2, publishIndexV2} from '../../../src/data/storage/index.mjs'
 import {portableSavesV2, readBackup} from '../../../src/data/storage/portable.mjs'
 import {positionReader, readGeneration} from '../../../src/data/storage/read.mjs'
 import {inspectRecoveryV2} from '../../../src/data/storage/recovery.mjs'
+import {emptyIndexV2, indexV2Codec} from '../../../src/data/storage/schema.mjs'
+import {readSlotsV2} from '../../../src/data/storage/slots.mjs'
 import {runStorageWorkerV2} from '../../../src/data/storage/worker.mjs'
 import {saveWriterV2} from '../../../src/data/storage/writer.mjs'
 import {checkpointService} from '../../../src/runtime/checkpoints.mjs'
+import {captureMoment} from '../../../src/runtime/snapshot.mjs'
 import {manifestCodec, saveProfile} from '../../../src/systems/mgba/compat.mjs'
+import {systemProfile, timing} from '../../../src/systems/profile.mjs'
 import {createRegistry, gbaDescriptor, v2Registry} from '../../../src/systems/registry.mjs'
-import {capture, manifest as fixedManifest} from '../../fixtures/records.mjs'
+import {capture, manifest as fixedManifest, savedMoment} from '../../fixtures/records.mjs'
 import {cartridges, cartridgeRom, clockRom} from '../../fixtures/cartridges.mjs'
 import {handheld, handheldLog} from '../../fixtures/handhelds.mjs'
 import {storageFixture} from '../../fixtures/storage.mjs'
@@ -70,6 +77,79 @@ test('a retired v1 capture is readable offline only with its registered build an
   }
   assert.throws(() => codec.decode(envelope({...record, cartridge:'sram'}), game, id), /cartridge/)
   assert.throws(() => sealSnapshot({...shot, cartridge:'sram'}, retired.saveProfile), {code:'ECHECKPOINT'})
+})
+
+const alternate = {width:256, height:144, aspect:4/3, fps:50, sampleRate:48000, channels:2}
+
+for (const version of [1, 2]) test('v' + version + ' preserves the frozen mode through previews and reopen', t => {
+  const {dir} = storageFixture(t)
+  const {profile:fixed, defaultBuild:build} = v2Registry.resolve('gba')
+  const profile = version === 1 ? fixed : systemProfile({...fixed, save:fixed.save, modes:[fixed, alternate]})
+  if (version === 2) {
+    const maxima = {...fixed.save.maxima, frame:alternate.width * alternate.height * 4 - 1}
+    assert.throws(() => systemProfile({...fixed, modes:[alternate], save:{...fixed.save, maxima}}), /frame limit/)
+  }
+  const registry = createRegistry([{profile, builds:[build], factory:'fixture', bridge:null}])
+  const lookup = registry.saveProfile
+  const positions = positionReader(build, undefined, lookup)
+  const rom = clockRom()
+  const game = profile.identify(rom)
+  const path = join(dir, 'Test.gba')
+  fs.writeFileSync(path, rom)
+  const lock = lockGame(game, dir)
+  t.after(() => lock.close())
+  const mode = version === 1 ? timing(fixed) : {...alternate, fps:50.001, aspect:alternate.aspect + 0.00001}
+  const {width, height} = mode
+  const source = {...savedMoment(build, 42, {clock:true}), game, width, height}
+  source.payloads.state.writeUInt32LE(crc32(rom), 8)
+  source.payloads.frame = Buffer.alloc(width * height * 4, 255)
+  const session = {capture:() => source, describe:() => mode}
+  const shot = captureMoment(session, source, lookup)
+  const stage = prepareGenerationV2(shot, true, game, positions)
+  const expected = Object.fromEntries(Object.entries(source.payloads).map(([part, bytes]) => [part, checksum(bytes)]))
+  for (const bytes of Object.values(source.payloads)) bytes[0] ^= 1
+  const ref = stage(lock)
+  const index = checkpointIndex(emptyIndexV2(game), build, ref)
+  index.slots[0] = {name:'Saved', locked:false, ref}
+  fs.writeFileSync(join(lock.dir, 'game.json'), indexV2Codec.encode(index))
+
+  const preview = libraryPreviewV2(inspectIndexesV2, positions, {registry}).read({root:dir, row:{game, path}})
+  assert.equal(preview.action, 'Resume')
+  const slot = readSlotsV2(lock, positions).slots[0]
+  for (const frame of [preview.frame, preview.thumbnails[1], slot]) {
+    assert.deepEqual(timing(frame), mode)
+    assert.equal(checksum(frame.pixels ?? frame.frame), expected.frame)
+  }
+  const data = positions.read(lock.dir, index)
+  const {manifest, payloads} = data
+  const reopened = generationSnapshot(data, ref, lookup)
+  assert.equal(manifest.version, version)
+  assert.equal(manifest.frameNumber, 42)
+  assert.deepEqual(reopened.hashes, expected)
+  assert.equal(manifest.payloads.frame.encoding, 'deflate')
+  assert.equal(manifest.payloads.frame.decoded, width * height * 4)
+  if (version === 1) {
+    for (const value of [shot, manifest, reopened])
+      for (const key of ['aspect', 'fps', 'sampleRate', 'channels']) assert.ok(!Object.hasOwn(value, key))
+    assert.throws(() => manifestCodec.encode({...manifest, version:2, ...mode}), /Invalid save/)
+    return
+  }
+  for (const value of [shot, manifest, reopened]) assert.deepEqual(timing(value), mode)
+  assert.throws(() => captureMoment({...session, describe:() => fixed}, source, lookup), /dimensions/)
+  const codec = manifestCodecFor(lookup)
+  for (const corrupt of [
+    m => { delete m.channels }, m => m.extra = true, m => m.version = 1,
+    m => m.fps = fixed.fps, m => m.aspect = fixed.aspect, m => m.sampleRate = fixed.sampleRate,
+    m => m.payloads.frame.decoded++, m => m.payloads.state.stored = gbaMax.state + 1,
+    m => m.payloads.clock.encoding = 'deflate', m => m.payloads.frame.storedHash = 'bad'
+  ]) {
+    const record = structuredClone(manifest)
+    corrupt(record)
+    const bytes = Buffer.from(JSON.stringify({record, checksum:checksum(JSON.stringify(record))}))
+    assert.throws(() => codec.decode(bytes, game, ref.id), /Invalid save/)
+  }
+  const changed = {...payloads, frame:source.payloads.frame}
+  assert.throws(() => generationSnapshot({manifest, payloads:changed}, ref, lookup), {code:'ECHECKPOINT'})
 })
 
 function measure(max, part, bytes, limit) {

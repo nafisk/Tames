@@ -35,7 +35,8 @@ function defaultValidate(minBytes, maxBytes) {
   }
 }
 
-function saveRules({id, width, height, memory, clock}, rules) {
+function saveRules(profile, rules) {
+  const {id, modes, memory, clock} = profile
   const {stateBase, stateBytes, memorySizes, clockFormat, maxima, layout, accepts, portable} = rules
   requireValue(typeof layout === 'function' && typeof accepts === 'function' &&
     typeof portable === 'function' && typeof stateBytes === 'function' &&
@@ -53,8 +54,11 @@ function saveRules({id, width, height, memory, clock}, rules) {
         Number.isSafeInteger(n) && n >= 0 && n <= maxima.battery), 'memory sizes')
     sizes[kind] = Object.freeze([...values])
   }
-  return Object.freeze({system:id, width, height, stateBase, stateBytes, clockFormat,
-    maxima:Object.freeze({...maxima, frame:width * height * 4}), memorySizes:Object.freeze(sizes),
+  const frame = (modes ?? [profile]).reduce((max, mode) => Math.max(max, mode.width * mode.height * 4), 0)
+  requireValue(maxima.frame === undefined || (Number.isSafeInteger(maxima.frame) &&
+    frame <= maxima.frame && maxima.frame <= limits.frame), 'frame limit')
+  return Object.freeze({system:id, ...timing(profile), ...(modes && {modes}), stateBase, stateBytes, clockFormat,
+    maxima:Object.freeze({...maxima, frame}), memorySizes:Object.freeze(sizes),
     layout, accepts, portable})
 }
 
@@ -100,6 +104,10 @@ export function systemProfile(spec) {
   const profile = {id, model, name, extension: extensions[0], minBytes, maxBytes, firmware, probe, validate, identify,
     ...timing(spec), speeds: Object.freeze([...speeds]), clock, memory: Object.freeze([...memory]),
     buttons: Object.freeze(buttons), bindings: Object.freeze({...bindings})}
+  if (spec.modes !== undefined) {
+    requireValue(Array.isArray(spec.modes) && spec.modes.length, 'audiovisual modes')
+    profile.modes = Object.freeze(Array.from(spec.modes, mode => Object.freeze(timing(mode))))
+  }
   // A spread used to define a different system must opt into its own serializer.
   if (spec.save !== undefined) Object.defineProperty(profile, 'save', {value: saveRules(profile, spec.save)})
   // Legacy callers spread a single-suffix profile and override just extension.
