@@ -42,24 +42,29 @@ export function consoleLayout(model, surface) {
   const roomy = !compact && scaled && (menuSize === 'large' ? columns >= 100 && rows >= 28 : columns >= 120 && rows >= 34)
   const pad = scaled ? (compact ? 4 : Math.min(16, 4 + Math.max(0, Math.floor((columns - 100) / 8) * 2))) : 4
   const gutter = scaled ? (compact ? 2 : Math.min(6, 2 + Math.max(0, Math.floor((columns - 104) / 16)))) : 2
-  const colW = Math.min(!scaled ? 30 : compact ? 40 : 52, Math.floor((columns - pad - gutter * (count - 1)) / count))
-  const strideX = colW + gutter
-  const stageW = colW * count + gutter * (count - 1)
-  const left = Math.floor((columns - stageW) / 2)
   const headerGap = compact ? 2 : roomy || (model.catalog && rows >= 24) ? 3 : 2
   const labelGap = roomy ? 2 : 1
   const noticeH = (model.notice || model.warning) ? 2 : (model.catalog ? (rows < 22 ? 1 : 2) : 0)
-  // Home's seven-pixel type takes five half-block rows including padding.
-  const lettering = blocks && model.catalog && !compact && !model.warning && surface.maxScale !== 1 &&
+  const blockCards = blocks && model.catalog && !compact
+  const lettering = blockCards && !model.warning && surface.maxScale !== 1 &&
     columns >= 160 && rows >= 44 && items.every(({id}) => /^[a-z]{2,4}$/.test(id)) ? [] : undefined
   const footerGap = compact || rows < 22 ? 2 : roomy && !lettering ? 4 : 3
+  // Home's seven-pixel type takes five rows including padding.
   const headingH = lettering ? 5 : 0
   const footerH = lettering ? 5 : 1
   const chrome = headerGap + labelGap + headingH + 2 + noticeH + footerGap + footerH
-  const maxArtH = compact ? 14 : 20
+  const blockAspect = 1.45 * 2 // Two vertical pixels per half-block cell.
   const minArtH = rows < 22 ? 6 : 8
+  const maxArtH = blockCards
+    ? Math.min(36, rows - chrome - 1, Math.floor(rows * 0.56))
+    : Math.min(compact ? 14 : 20, Math.max(minArtH, Math.min(rows - chrome - 1, Math.floor(rows * 0.46))))
+  const maxColW = blockCards ? Math.round(maxArtH * blockAspect) : !scaled ? 30 : compact ? 40 : 52
+  const colW = Math.min(maxColW, Math.floor((columns - pad - gutter * (count - 1)) / count))
+  const strideX = colW + gutter
+  const stageW = colW * count + gutter * (count - 1)
+  const left = Math.floor((columns - stageW) / 2)
   const artH = scaled
-    ? Math.min(maxArtH, Math.max(minArtH, Math.min(rows - chrome - 1, Math.floor(rows * 0.46))), Math.max(10, Math.round(colW * 0.42)))
+    ? Math.min(maxArtH, blockCards ? Math.round(colW / blockAspect) : Math.max(10, Math.round(colW * 0.42)))
     : Math.min(11, Math.max(8, rows - 12))
   const totalH = chrome + artH
   const topY = Math.max(rows < 22 ? 0 : 1, Math.floor((rows - totalH) / 2))
