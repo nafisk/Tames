@@ -9,10 +9,16 @@ import {libraryEntryV2, nextOrdinal} from './catalog-records.mjs'
 import {copyManagedRom, displayNameForPath, isManagedCopy, managedRomPath, readManagedCopy, stageManagedImport} from './managed.mjs'
 import {cancelSelection, confirmSelection} from './selection.mjs'
 import {sourceGuard} from './source.mjs'
+import {parseWindowsPath} from './paths.mjs'
 
 // A dropped path is text. Only strip a matching outer quote pair or
 // Finder's backslash escapes. Never evaluate variables or substitutions.
-export function pastedPath(input, cwd = process.cwd()) {
+export function pastedPath(input, cwd, platform = process.platform) {
+  if (platform === 'win32') {
+    const parsed = parseWindowsPath(input)
+    if (parsed.kind === 'error') throw Error(parsed.message)
+    return parsed.path
+  }
   if (typeof input !== 'string' || input.includes('\0') || !input.isWellFormed())
     throw TypeError('Enter a file or folder path.')
   let path = input.trim()
@@ -24,7 +30,7 @@ export function pastedPath(input, cwd = process.cwd()) {
   }
   if (path.startsWith('~/')) path = join(homedir(), path.slice(2))
   if (!path) throw Error('Enter a file or folder path.')
-  return resolve(cwd, path)
+  return resolve(cwd === undefined ? process.cwd() : cwd, path)
 }
 
 function stage(path, expectedSystem) {
