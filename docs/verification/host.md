@@ -24,3 +24,13 @@ node --experimental-ffi --test tests/app/host.test.mjs tests/systems/adapter.tes
 python3 tests/fixtures/host-pty.py
 python3 tests/fixtures/candidate-pty.py
 ```
+
+## T236 GBA keyboard controls
+
+The keyboard check passed at `800f1054110ffa2cdfa7b084ee4a61d9ca1060fb`. In a 120 × 36 pseudo-terminal with a fresh home and offline audio, `tames --menu` imported two generated keypad games through **Select console → Game Boy Advance → Add game**. Both copies matched their originals. We played North, chose **Resume** from Pause, then reopened Pause and chose **Save & detach**. The player exited with status 0, restored the terminal settings and left no processes in its group. South had no save.
+
+North’s automatic save at frame 269 contained 268 keypad samples. Sampling began after initialization. Z, X, Backspace, Enter, Right, Left, Up, Down, S and A each produced one isolated press in that order. The mask returned to zero after every release. The complete sequence of changes was `0 1 0 2 0 4 0 8 0 16 0 32 0 64 0 128 0 256 0 512 0`.
+
+This result carries forward to the [corrected candidate](gba.md#t235-gba-continuity-and-first-library-edit) `fd28748abf329c54de1065d7eb4ee23d9e638968` without a rerun. The only production changes affected library position edits and recovery, neither of which this session used. The keypad fixture, keyboard path and all six native files were unchanged. Both revisions used GBA ABI 4 build `208a0c17c5d339ba4063fbeea73c999f0eb4eac5a3c6289628c0ab299d538341`.
+
+The gamepad helper was blocked. No focus or controller events were injected. Physical controller input, pane focus, disconnect, reconnect and helper exit remain open under T245.
