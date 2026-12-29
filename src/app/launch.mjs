@@ -2,7 +2,8 @@ import {existsSync, realpathSync} from 'node:fs'
 import {extname, join} from 'node:path'
 import {isDeepStrictEqual} from 'node:util'
 import {previewReaderV2} from '../data/preview.mjs'
-import {home} from '../data/root.mjs'
+import {freshRoot, home} from '../data/root.mjs'
+import {openWriter} from '../data/upgrade/replay.mjs'
 import {descriptorForExtension, resolveSystem, v2Registry} from '../systems/registry.mjs'
 import {testRom} from '../diagnostics/test-rom.mjs'
 import {gameKey, peekCatalog, peekCatalogV2, previewCatalogV2, readCatalog, retiredContent} from '../data/library/catalog.mjs'
@@ -12,7 +13,7 @@ import {privateDirectory} from '../data/lock.mjs'
 import {boundaryIdentity, checkGame, checksum} from '../contracts/records.mjs'
 import {openFailure, recoveryFailure} from '../data/storage/recovery.mjs'
 import {reconcileLibrary} from './reconcile.mjs'
-import {inspectBuild, inspectCandidateBuild} from './probe.mjs'
+import {inspectBuild, inspectCandidateBuild, operationBuild} from './probe.mjs'
 import {frameDelivery} from '../runtime/frames.mjs'
 import {acquirePane, pictureDeadline, presentFirst} from './startup.mjs'
 import {directSelection} from './selection.mjs'
@@ -117,17 +118,17 @@ export async function resolveLaunchV2(request, {
   interactive = !!(process.stdin.isTTY && process.stdout.isTTY), signal, changed:notify
 } = {}) {
   const {kind, flags = {}} = request
-  async function preflight(system) {
-    let report
-    try { report = await inspect({system}) }
-    catch { report = {status:'failed'} }
-    if (report.status !== 'ready') return unavailable(request,{...report,system})
+  async function preflight(system, operation, additional) {
+    const report = await operationBuild(systems,system,operation,inspect)
+    if (report.status !== 'ready') return unavailable(request,report)
+    if (additional && !systems.authorize(system,additional,report).allowed)
+      return unavailable(request,{status:'unavailable',system})
   }
   if (kind === 'slot') {
     const target = launchSlot(request.key,request.slot,request.expectedRevision,
       {root,systems,confirmed:request.confirmed,flags,choice})
     if (target.screen !== 'ready') return target
-    return await preflight(target.system) ?? target
+    return await preflight(target.system,'load') ?? target
   }
   const direct = kind === 'open', demo = kind === 'demo'
   if (demo && request.demo === 'preview') return {screen:'preview', flags}
@@ -149,6 +150,7 @@ export async function resolveLaunchV2(request, {
       if ((kind === 'resume' || kind === 'play') && request.id) {
         const id = /^([^:]+):[a-f0-9]{8,64}$/.exec(request.id)
         if (id && systems.authorize(id[1],'resume').reason === 'retired') return notice
+        if (id) systems.resolve(id[1])
       }
       // An offline copy keeps rollback/last.json as evidence. An interruption
       // before registration must never turn that evidence into a launch.
@@ -189,10 +191,14 @@ export async function resolveLaunchV2(request, {
       descriptor = systems.resolve(entry.game.system)
       if (!entry.path) return recovery({code:'ENOENT'}, entry, request)
     } else if (direct) {
-      file = await directSelection(request.path, {root,registry:systems,interactive,signal,changed:notify,archive:request.archive})
+      file = await directSelection(request.path, {root,registry:systems,interactive,signal,changed:notify,
+        archive:request.archive,selection:request.selection,system:request.system,expectedGame:request.expectedGame})
       if (file.screen) return file
       descriptor = systems.resolve(file.identity.system)
-    } else descriptor = systems.resolve('gba')
+    } else {
+      if (request.system !== undefined && request.system !== 'gba') throw Object.assign(Error(),{code:'EUNSUPPORTED'})
+      descriptor = systems.resolve('gba')
+    }
 
     if (entry) {
       try {
@@ -207,7 +213,9 @@ export async function resolveLaunchV2(request, {
       const {staleSession} = await import('../data/storage/offline.mjs')
       if (staleSession(root,file.identity)) return recovery({report:recoveryFailure('old-session')})
     }
-    const blocked = await preflight(system)
+    const resume = kind === 'resume' || kind === 'auto' || (kind === 'play' && !!request.ref)
+    const blocked = await preflight(system,demo ? 'test-rom' : resume ? 'resume' : 'play',
+      demo ? 'demo' : file.archive ? 'import' : undefined)
     if (blocked) return blocked
 
     if (direct) {
@@ -224,7 +232,7 @@ export async function resolveLaunchV2(request, {
     if (catalog && peek().revision !== catalog.revision) return changed()
     const build = descriptor.defaultBuild
     if (kind === 'play' || (kind === 'resume' && !flat && !entry.activity)) {
-      const reader = previewReaderV2(root,entry,build)
+      const reader = previewReaderV2(root,entry,build,systems)
       const current = reader.read({root, row:entry})
       if (kind === 'resume') {
         if (current.action === 'Play') return noHistory()
@@ -235,10 +243,12 @@ export async function resolveLaunchV2(request, {
           !isDeepStrictEqual(current.ref, request.ref)) return changed()
     }
     const rom = demo ? testRom() : file.rom
-    const identity = boundaryIdentity(demo ? descriptor.profile.identify(rom) : file.identity, build)
+    const {identity} = systems.prepareBoundary({system,rom,digest:file?.identity.digest,build})
+    // Protect a new parent before the nested demo store makes it nonempty.
+    if (demo && freshRoot(root)) (await openWriter(root,{registry:systems})).close()
     return {screen:'ready', entry, system, identity, rom, resumePaused:!!request.paused,
       root:demo ? privateDirectory(root, 'demos', 'stripe-v2') : root,
-      route:{direct:direct || !!flat, demo, resume:kind === 'resume' || kind === 'auto' || (kind === 'play' && !!request.ref),
+      route:{direct:direct || !!flat, demo, resume,
         ...(file?.archive && {archive:file.archive}),
         ...(kind === 'play' && request.ref && {expectedPosition:{revision:request.revision,ref:request.ref}}),
         path:file?.location, choice, flags}}

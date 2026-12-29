@@ -33,7 +33,7 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner, 
   const {game, build, identity, root = home, session, route} = workerData
   let lease, lock, writer, launch, published, preferences, slots, positions
   let finish, destination, changes, aspect, barrierPending
-  let publishing
+  let publishing, authorize
   async function release(abandon) {
     if (v2) await preferences?.close()
     const owner = lease ?? lock
@@ -70,11 +70,18 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner, 
     checkWorkerFields(workerData,v2)
     const {profile, identity:verified} = systems.verifyBoundary(identity,{build})
     const evidence = Object.freeze({status:'ready', system:verified.system, buildId:verified.buildId})
-    function authorize() {
-      if (!systems.authorize(verified.system, 'save', evidence).allowed)
-        throw Object.assign(Error('Saving is unavailable.'), {code:'EUNSUPPORTED'})
+    authorize = (operation = 'save', proof = evidence) => {
+      if (!systems.authorize(verified.system,operation,proof).allowed)
+        throw Object.assign(Error('Operation unavailable.'), {code:'EUNSUPPORTED'})
     }
-    authorize()
+    const operation = route?.demo ? 'demo' : route?.launchSlot ? 'load' : route?.resume ? 'resume' : 'play'
+    function authorizeLaunch() {
+      authorize(operation)
+      if (route?.demo) authorize('test-rom')
+      if (route?.archive) authorize('import')
+      authorize()
+    }
+    authorizeLaunch()
     // Historical generations can use an earlier serializer. Restrict the
     // active destination to its own registered profile, even during retry.
     const lookup = (system, source) => system === verified.system &&
@@ -88,13 +95,13 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner, 
       if (game.system !== 'gba') throw Error('Invalid diagnostic route.')
       checkGame(profile.identify(testRom()),game)
     } else if (route?.archive) {
-      if (workerData.standby) checkGame((await launchOwner.readArchive(route.archive)).game,game)
-    } else if (route) checkGame(profile.probe(route.path).identity,game)
+      checkGame((await launchOwner.readArchive(route.archive,{registry:systems})).game,game)
+    } else if (route) checkGame(profile.probe(route.path,{noFollow:true}).identity,game)
     const expected = v2 && route?.expectedPosition
     const inspection = v2 && !route && workerData.standby
     if (inspection) {
       if (launchOwner) {
-        lease = await launchOwner.reopen(root)
+        lease = await launchOwner.reopen(root,{registry:systems})
         lock = lease.claim({games:[game],existing:true}).sessions.get(game.system + '/' + game.digest)
       } else {
         lstatSync(join(root,...sessionParts(game),'session.lock'))
@@ -102,7 +109,10 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner, 
       }
     } else if (v2 && (route || launchOwner)) {
       if (!launchOwner) throw Error('Unsupported launch route.')
-      lease = await launchOwner.openWriter(root)
+      // The ABI 3 fixture has no installed candidate probe. Its worker
+      // already verified this exact build against its GBA-only registry.
+      lease = await launchOwner.openWriter(root,{registry:systems,
+        ...(systems === registry && {inspectImport:system => system === verified.system ? evidence : undefined})})
       if (!route?.demo) {
         try { lease.recoverPendingImport(game) }
         catch (error) {
@@ -130,6 +140,7 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner, 
       // Claim the destination without opening even a temporary migration core.
       port.postMessage({reserved:true, session, identity})
       const start = await new Promise(resolve => port.once('message', resolve))
+      authorizeLaunch()
       if (inspection && start?.op === 'confirm' && start.session === session) {
         const {proof} = start
         if (proof.session !== session || !['autosave','manual','detach','switch'].includes(proof.kind))
@@ -140,7 +151,7 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner, 
         const index = confirmPublication(lock, positions, proof)
         const closed = ['detach','switch'].includes(proof.kind)
         if (!closed && launchOwner) {
-          preferences = launchOwner.openSettingsV2({root:lease.dir,lease,lock,flags:start.flags})
+          preferences = launchOwner.openSettingsV2({root:lease.dir,lease,lock,registry:systems,flags:start.flags})
           preferences.review()
         }
         if (proof.shortcut) finish = () => ({status:'unconfirmed'})
@@ -167,6 +178,7 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner, 
     if (v2 && route && !route.demo && !route.archive && !fromSlot && game.system === 'gba' &&
         (['.json','.srm'].some(ext => lstatSync(join(root,game.digest+ext),{throwIfNoEntry:false})) ||
           classifyIndexesV2(lock).current.index?.migration)) {
+      authorize('migrate')
       if (!launchOwner.reconcileGame) throw Object.assign(Error('Check older saves.'),{code:'ERECOVERY'})
       await launchOwner.reconcileGame(lease,game,route.path,verify,build,lock)
     }
@@ -184,6 +196,8 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner, 
       resume = {frameNumber, activeMs, snapshot}
     }
     if (v2 && route) {
+      authorizeLaunch()
+      if (route.choice) authorize('settings')
       launch = await launchOwner.prepareLaunchV2(lease, lock, positions, route, report)
       preferences = launch.preferences
       if (fromSlot) {
@@ -244,6 +258,8 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner, 
         } else if (op === 'present' && launch) {
           // Publication consumes a single-use ticket. If reopening the
           // writer fails, retry just that step and keep the original receipt.
+          authorize(route.demo ? 'demo' : route.launchSlot ? 'load' : route.resume ? 'resume' : 'play')
+          if (route.archive) authorize('import')
           published ??= await launch.publish(request)
           startWriter()
           result = published
@@ -256,12 +272,15 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner, 
         else if (op === 'copy') {
           if (v2 && !writer.status().failed && !launch?.canReturn() && !publicationPending(lock) && !published)
             throw Error('Expected a failed checkpoint.')
+          authorize('backup',{newDestination:true})
           result = exportFrozen(lock, request.snapshot, request.destination)
         } else if (launch && v2 && !(op === 'return' && launch.canReturn()))
           throw Error('Present the first picture before saving.')
         else if (changes && (op === 'transition' || op === 'retryTransition')) {
+          authorize(request.operation === 'restore' ? 'recover' : request.operation)
           result = await changes.run(request, op === 'retryTransition')
         } else if (op === 'slots' && v2 && slots) {
+          if (['load','undo','reset'].includes(request.action)) authorize(request.action)
           result = await slots.run(request)
         } else if (op==='slots' && !launch && !v2) {
           slots??=slotService(lock,writer,build,verify)
@@ -269,6 +288,7 @@ async function serve(port, workerData, prepareLaunch, systems, v2, launchOwner, 
         } else if (op === 'preference' && preferences && !launch) {
           // Invalid input is a settings error, never a failed checkpoint.
           try {
+            authorize('settings')
             result = await preferences.command(request)
           } catch { result = {rejected:true} }
         } else if (op === 'return') {

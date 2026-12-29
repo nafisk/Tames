@@ -289,7 +289,7 @@ export function previewImports(root, rows, withWriter, verifiedProgress, {regist
             catch { restored = false }
           }
           return true
-        },{registry})
+        },{registry,system:token.game.system})
         if (!added) { duplicate = true; continue }
         selected ??= key
         count++

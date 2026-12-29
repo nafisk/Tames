@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import {randomUUID} from 'node:crypto'
 import {dirname, join} from 'node:path'
 import {isDeepStrictEqual} from 'node:util'
+import {probeImport} from '../../systems/adapter.mjs'
 import {v2Registry} from '../../systems/registry.mjs'
 import {checksum} from '../../contracts/records.mjs'
 import {openPrivate, finishStaged, readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
@@ -322,13 +323,20 @@ export function prepareStorage(lease, {version = 2} = {}) {
   if (version === 3 && context.intent.version === 1) complete(continueUpgrade(context))
 }
 
-export async function openWriter(root, {version = 2, registry = v2Registry} = {}) {
+export async function openWriter(root, {version = 2, registry = v2Registry, inspectImport = probeImport} = {}) {
   if (version !== 2 && version !== 3) stop()
   const verify = version === 3 ? dir => formatVersion(dir) === 3 : verifyFormat
   const lease = await writerLease(root,{verify,prepare:owner => prepareStorage(owner,{version})})
   let claimed = false
 
   function reconcile(game,lock,catalog,expected) {
+    if (expected || exists(join(lock.dir,'import.json')) || exists(join(lock.dir,'.import-next'))) {
+      const {system} = game
+      registry.resolve(system)
+      if (!registry.authorize(system,'probe').allowed ||
+          !registry.authorize(system,'import',inspectImport(system)).allowed)
+        throw Object.assign(Error('Import unavailable.'),{code:'EUNSUPPORTED'})
+    }
     if (inspectIndexes(lock.dir,game).usable)
       throw Object.assign(Error('Older save found. Inspect or export this game separately.'),{code:'ELATEV1'})
     reconcileImport(writer,lock,path => {

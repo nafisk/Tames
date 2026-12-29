@@ -593,7 +593,7 @@ for (const side of ['before', 'after']) test('SIGKILL ' + side + ' retirement le
   // A duplicate retry must leave an unresolved journal for recovery.
   const before = inventoryTree(dir)
   const writes = t.mock.method(fs, 'writeFileSync')
-  const retry = previewImports(dir, [await candidate(source)])
+  const retry = previewImports(dir, [await candidate(source)],{inspect:() => ({status:'ready'})})
   assert.equal(retry.counts.duplicate, 1)
   assert.deepEqual(await retry.confirm(), {status: 'duplicate', count: 0, selected: null, failures: []})
   assert.equal(writes.mock.callCount(), 0)
@@ -775,18 +775,28 @@ test('retired members are skipped, out-of-range neighbors do not hide one valid 
   assert.match(review.model.subtitle, /^Dual Console/)
   assert.equal(review.handle({type: 'cancel'}).kind, 'edit')
 
-  // Direct launches stay closed for ambiguous raw and ZIP system choices ahead of T214.
   for (const file of [dualZip, rawGba]) {
-    const blocked = await directSelection(file, {root: dir, registry: dualRegistry, interactive: true})
-    assert.equal(blocked.screen, 'open')
-    assert.equal(blocked.error, true)
+    const options = {root:dir, registry:dualRegistry, interactive:true}
+    const blocked = await directSelection(file,{...options,interactive:false})
+    assert.equal(blocked.error,true)
+    assert.match(blocked.message,/interactive.*choose/i)
+    const cancelled = await directSelection(file,options)
+    assert.equal(cancelled.handle({type:'cancel'}).kind,'quit')
+    const prompt = await directSelection(file,options)
+    prompt.handle({type:'ui',key:{name:'down'}})
+    const choice = await prompt.handle({type:'ui',key:{name:'return'}})
+    const opened = await directSelection(file,{...options,...choice})
+    assert.deepEqual(opened.identity,dual.identify(rom))
+    assert.deepEqual(opened.rom,rom)
+    if (choice.selection) assert.equal((await directSelection(file,{...options,...choice})).error,true)
+    assert.deepEqual(snapshot(),before)
   }
   const stamped = takeArchive(await inspectSelection(dualZip, {registry: dualRegistry, system: 'dual'}))
   const injected = await directSelection(dualZip, {root: dir, registry: dualRegistry,
     archive: {...stamped, system: 'gba'}})
   assert.equal(injected.screen, 'open')
   assert.equal(injected.error, true)
-  assert.match(injected.message, /multiple.*choose/i)
+  assert.match(injected.message, /changed/i)
   assert.equal(injected.identity, undefined)
 
   // Tampered bytes under the same stamp reject with EIDENTITY; file replacement rejects with ESTALE.

@@ -2,7 +2,8 @@ import {stereoBudget, timing} from './profile.mjs'
 import fs from 'node:fs'
 import {randomBytes} from 'node:crypto'
 import {dirname, join} from 'node:path'
-import {bridgeRecord} from './registry.mjs'
+import {spawnSync} from 'node:child_process'
+import {bridgeRecord, v2Registry} from './registry.mjs'
 import {bridgeFrameworks, candidateFrameworks} from './mgba/compat.mjs'
 import {checkGame, checksum, fields, fingerprintId, limits, modeFields, withinTolerance} from '../contracts/records.mjs'
 import {sealSnapshot, verifySnapshot} from '../contracts/snapshot.mjs'
@@ -490,6 +491,32 @@ export function checkedBridge(descriptor, stamp) {
   compatible(stamp === [token,descriptor.defaultBuildId,image.id,image.digest].join(':'))
   checkImage(descriptor,image)
   return path
+}
+
+export function checkedProbe(system, output) {
+  const build = JSON.parse(output)
+  if (JSON.stringify(build) !== output) throw Error('Invalid probe reply.')
+  const verified = v2Registry.verifyBuild(system,build)
+  if (!verified.build || verified.buildId !== v2Registry.resolve(system).defaultBuildId) throw Error('Unexpected probe build.')
+  return verified
+}
+
+// Journal replay runs under synchronous ownership. Only a surviving
+// journal needs this isolated check. Never stage an injected descriptor.
+export function probeImport(system) {
+  const descriptor = v2Registry.verifyProbeRequest(system)
+  if (!v2Registry.authorize(system,'probe').allowed) throw Error('Probe unavailable.')
+  const stage = stageBridge(descriptor)
+  try {
+    const result = spawnSync(process.execPath,
+      ['--experimental-ffi',join(import.meta.dirname,'../app/probe.mjs'),system], {
+        argv0:'tames-core-probe', env:{...process.env,TAMES_CORE_STAMP:stage.stamp},
+        stdio:['ignore','pipe','ignore'], encoding:'utf8', maxBuffer:2048, timeout:3000, killSignal:'SIGKILL'
+      })
+    if (result.error || result.status !== 0) throw Error('Import probe failed.')
+    const {buildId} = checkedProbe(system,result.stdout)
+    return {status:'ready',system,buildId}
+  } finally { stage.close() }
 }
 
 // The process that owns the directory cleans up even on a failed spawn or kill.

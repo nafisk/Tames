@@ -4,6 +4,7 @@ import {setImmediate} from 'node:timers/promises'
 import {previewImports} from './reconcile.mjs'
 import {cancelSelection, chooseSelection, confirmSelection, inspectSelection, readArchive, takeArchive} from '../data/library/selection.mjs'
 import {managedRomPath} from '../data/library/managed.mjs'
+import {checkGame} from '../contracts/records.mjs'
 import {home} from '../data/root.mjs'
 import {chooseMember, reviewSelections} from '../ui/screens/import.mjs'
 
@@ -18,15 +19,6 @@ function previewProblem(error) {
   if (error?.code === 'ECATALOG') return 'Cannot read the library. Repair the library before adding games.'
   if (error?.code === 'EBUSY') return 'The library is busy in another terminal. Try again in a moment.'
   return 'Could not prepare this import. Check your library folder and try again.'
-}
-
-function hasAmbiguousSystem(choices) {
-  const seen = new Set()
-  for (const {index} of choices) {
-    if (seen.has(index)) return true
-    seen.add(index)
-  }
-  return false
 }
 
 function pick(token, {accept, reject, back, skip, changed, signal}) {
@@ -92,7 +84,7 @@ export async function previewFiles({root = home, path, directory, system, input,
   return next(signal)
 }
 
-export async function directSelection(path, {root, registry, interactive, signal, changed, archive}) {
+export async function directSelection(path, {root, registry, interactive, signal, changed, archive, selection, system, expectedGame}) {
   const back = () => ({kind:'quit'})
   const review = row => reviewSelections({rows:[row], directory:basename(path), direct:true, back() {
     if (row.token) cancelSelection(row.token)
@@ -103,27 +95,31 @@ export async function directSelection(path, {root, registry, interactive, signal
     return {identity:game,rom,archive:source,location:managedRomPath(root,game,{registry})}
   }
   try {
+    if (system !== undefined) registry.resolve(system)
+    if (selection) {
+      if (archive || selection.path !== path || selection.archive) throw Error('Changed selection.')
+      const {game,rom} = await confirmSelection(selection,{signal})
+      if (system !== undefined && game.system !== system) throw Error('Wrong selection.')
+      registry.resolve(game.system)
+      return {identity:game,rom,location:path}
+    }
     if (archive) {
-      if (archive.path !== path) throw Error('Changed archive.')
+      if (archive.path !== path || system !== undefined && system !== archive.system) throw Error('Changed archive.')
       return await openArchive(archive)
     }
     // Resolve the parent through directory links before a worker normalizes
     // the stored path. Leave the final component for the no-follow open.
     if (path.split('/').includes('..')) path = join(realpathSync.native(dirname(path)), basename(path))
-    const token = await inspectSelection(path, {registry, interactive, signal})
+    const token = await inspectSelection(path, {registry, system, interactive, signal})
     if (token.kind === 'choose') {
-      // Ambiguous direct launches require T214's system-carrying launch record.
-      if (!token.archive || hasAmbiguousSystem(token.choices)) {
-        cancelSelection(token)
-        return {screen:'open', error:true,
-          message:'Multiple consoles match this game. Add it from a console library instead.'}
-      }
       return pick(token, {back, signal, changed,
-        accept:selected => ({kind:'archive',archive:takeArchive(selected)}),
+        accept:selected => selected.archive ? {kind:'archive',archive:takeArchive(selected)}
+          : {kind:'selected-file',selection:selected},
         reject:reason => review({label:basename(path), reason})})
     }
     if (token.archive) return await openArchive(takeArchive(token))
     const {game, rom} = await confirmSelection(token, {signal})
+    if (expectedGame) checkGame(game,expectedGame)
     return {identity:game, rom, location:token.path}
   } catch (error) {
     return {screen:'open', error:true, message:guidance(error)}

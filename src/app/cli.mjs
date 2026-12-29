@@ -12,8 +12,7 @@ function gamePath(value, extensions) {
     path = path.slice(1, -1)
   }
   const suffix = extname(path).toLowerCase()
-  if (extensions ? !extensions.includes(suffix) : suffix !== '.gba')
-    usage(extensions ? 'Choose one game file (' + extensions.join(', ') + ').' : 'Choose one uncompressed .gba file.')
+  if (!extensions.includes(suffix)) usage('Choose one game file (' + extensions.join(', ') + ').')
   return path
 }
 
@@ -23,11 +22,16 @@ export function parseCommand(args, launcher = 'tames') {
   return parseCandidateCommand(args, launcher, v2Registry)
 }
 
-export function parseCandidateCommand(args, launcher, registry) {
-  return parse(args, launcher, [...registry.systems.map(profile => profile.extension), '.zip'])
+function formats(registry) {
+  const extensions = [...new Set(registry.systems.flatMap(profile => profile.extensions))]
+  // Only GBA has flat saves from the original player.
+  const recovery = registry.has('gba') ? registry.profile('gba').extensions : []
+  if (extensions.length) extensions.push('.zip')
+  return {extensions,recovery}
 }
 
-function parse(args, launcher, extensions) {
+export function parseCandidateCommand(args, launcher, registry) {
+  const {extensions,recovery} = formats(registry)
   if (!['tames', 'termgba', 'terminal.mjs'].includes(basename(launcher)))
     usage('Use tames or termgba.')
   if (!Array.isArray(args) || args.some(a => typeof a !== 'string' || !a ||
@@ -63,8 +67,9 @@ function parse(args, launcher, extensions) {
   }
   const flags = video ? {video} : {}
   if (!literal && first === 'recover') {
-    if (video || words.length !== 3) usage('Use recover with one .gba file and a separate save folder.')
-    return {kind:'recover', path:gamePath(second), destination:words[2]}
+    if (!recovery.length) usage('Recovery is unavailable.')
+    if (video || words.length !== 3) usage('Use recover with one game and a separate save folder.')
+    return {kind:'recover', path:gamePath(second,recovery), destination:words[2]}
   }
   if (!literal && first === 'resume') {
     if (words.length !== 2 || !/^[a-z][a-z0-9-]{0,31}:[a-f0-9]{8,64}$/.test(second))
@@ -82,7 +87,9 @@ function parse(args, launcher, extensions) {
     case 'library': return {kind: 'library', flags}
     case '--resume': case '--resume-paused':
       return {kind: 'resume', paused: first === '--resume-paused', flags}
-    case '--test-rom': return {kind: 'demo', demo: 'stripe-v1', flags}
+    case '--test-rom':
+      if (!registry.has('gba')) usage('The diagnostic game is unavailable.')
+      return {kind: 'demo', demo: 'stripe-v1', flags}
     case '--preview': return {kind: 'demo', demo: 'preview', flags}
     default:
       if (first.startsWith('-')) usage('Unknown option. Put -- before a path beginning with a dash.')
@@ -90,20 +97,26 @@ function parse(args, launcher, extensions) {
   }
 }
 
-export const help = `Tames · Games for your Terminal
+export function commandHelp(registry = v2Registry) {
+  const {extensions,recovery} = formats(registry)
+  const games = extensions.map(ext => 'game' + ext)
+  const commands = [...games,'--menu','library','--resume','--resume-paused','resume <id>']
+  return [
+    'Tames · Games for your Terminal', '',
+    'tames [' + commands.join(' | ') + ']',
+    ...(recovery.length ? ['tames recover <' + recovery.map(ext => 'game' + ext).join(' | ') + '> <new save folder>'] : []),
+    'tames [--video blocks] [' + (recovery.length ? '--test-rom | ' : '') + '--preview]',
+    'tames list [--json]   tames doctor [--json]   tames config show|check', '',
+    ...(games.length ? ['Open game   tames "path/to/' + games[0] + '"'] : []),
+    ...(recovery.length ? ['Try demo    tames --test-rom'] : []),
+    'Art preview tames --preview', '',
+    ...(games.length ? ['Quote paths with spaces. Use tames -- -' + games[0] + ' for a leading dash.'] : []),
+    'Arrows move. Z/X are A/B. A/S are L/R. Enter starts. Backspace selects.',
+    'Hold Space for 4×. M mutes or retries sound. Minus and plus adjust game volume.',
+    'Esc (or F1 / ?) opens Pause for saves, settings and Return home.',
+    'Ctrl+D (or ⌘D where forwarded) saves and detaches.',
+    'Use termgba for the same commands and saves.'
+  ].join('\n')
+}
 
-tames [game.gba | game.zip | --menu | library | --resume | --resume-paused | resume <id>]
-tames recover <game.gba> <new save folder>
-tames [--video blocks] [--test-rom | --preview]
-tames list [--json]   tames doctor [--json]   tames config show|check
-
-Open game   tames "path/to/game.gba"
-Try demo    tames --test-rom
-Art preview tames --preview
-
-Quote paths with spaces. Use tames -- -game.gba for a leading dash.
-Arrows move. Z/X are A/B. A/S are L/R. Enter starts. Backspace selects.
-Hold Space for 4×. M mutes or retries sound. Minus and plus adjust game volume.
-Esc (or F1 / ?) opens Pause for saves, settings and Return home.
-Ctrl+D (or ⌘D where forwarded) saves and detaches.
-Use termgba for the same commands and saves.`
+export const help = commandHelp()

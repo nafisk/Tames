@@ -1,13 +1,14 @@
 import {fork} from 'node:child_process'
 import {realpathSync} from 'node:fs'
 import {dirname, join} from 'node:path'
-import {inspectCandidateBuild} from './probe.mjs'
+import {inspectCandidateBuild, operationBuild} from './probe.mjs'
 import {randomUUID} from 'node:crypto'
 import {controllerTrials, runTrial} from './controller.mjs'
 import {trialChannel} from '../runtime/trial.mjs'
 import {trialService} from '../data/storage/trial.mjs'
-import {generationSnapshot} from '../systems/mgba/compat.mjs'
-import {resolveSystem, verifyBoundary} from '../systems/registry.mjs'
+import {saveProfile} from '../systems/mgba/compat.mjs'
+import {generationSnapshot} from '../contracts/snapshot.mjs'
+import {registry, resolveSystem, verifyBoundary} from '../systems/registry.mjs'
 import {checkPrivateDirectory} from '../data/files.mjs'
 import {gameKey} from '../data/library/catalog-records.mjs'
 import {peekCatalogV2} from '../data/library/catalog.mjs'
@@ -24,7 +25,7 @@ import {classifyIndexes} from '../data/storage/index.mjs'
 import {positionReader} from '../data/storage/read.mjs'
 import {historyRecoveryV2, recoveryFailure, recoveryOptions, restoreEarlier} from '../data/storage/recovery.mjs'
 import {backupGame,prepareAdoption} from '../data/storage/portable.mjs'
-import {boundaryIdentity, checkBoundary, checkGame} from '../contracts/records.mjs'
+import {boundaryIdentity, checkBoundary, checkGame, fingerprintId} from '../contracts/records.mjs'
 import {pathField} from '../ui/decision.mjs'
 import {candidateRecoveryMenu,slotRecoveryMenu} from '../ui/screens/recovery.mjs'
 import {menu} from '../ui/menu.mjs'
@@ -39,7 +40,8 @@ export {copyRollbackHome as recoverGbaHome} from '../data/upgrade/copy-home.mjs'
 async function existingSave(root, entry, systems) {
   const game = Object.freeze({...entry.game})
   const {path} = entry
-  const {profile,defaultBuild} = systems.resolve(game.system)
+  if (!systems.authorize(game.system,'inspect').allowed) throw Error('Inspection unavailable.')
+  const {profile,defaultBuild} = systems.descriptors.find(entry => entry.system === game.system)
   const parts = sessionParts(game)
   const dir = realpathSync(root)
   if (!preparedRoot(dir, verifyFormat)) throw Error('Storage preparation required.')
@@ -50,20 +52,21 @@ async function existingSave(root, entry, systems) {
     const lock = lease.claim({games:[game], existing:true}).sessions.get(gameKey(game))
     function readRom() {
       lock.assertHeld()
-      const file = profile.probe(path,{noFollow:true})
+      const file = systems.profile(game.system).probe(path,{noFollow:true})
       checkGame(file.identity, game)
       return file.rom
     }
-    return {lock,game,path,profile,defaultBuild,readRom,close}
+    function positions() {
+      const active = fingerprintId(defaultBuild)
+      return positionReader(defaultBuild,undefined,(system,build) =>
+        system === game.system && fingerprintId(build) === active
+          ? systems.saveProfile(system,build) : saveProfile(system,build))
+    }
+    return {lock,game,path,profile,positions,readRom,close}
   } catch (error) {
     close()
     throw error
   }
-}
-
-async function ready(game, inspect) {
-  try { return (await inspect({system:game.system})).status === 'ready' }
-  catch { return false }
 }
 
 // Keep ownership across recovery prompts and uncertain retries. A launch
@@ -71,18 +74,19 @@ async function ready(game, inspect) {
 export async function candidatePosition({entry,shown,command}, {root,systems,run,present,flags,inspect = inspectCandidateBuild}) {
   const key = gameKey(entry.game)
   const library = notice => ({kind:'library',system:entry.game.system,selected:key,notice})
+  if (command.action === 'load' && command.confirmed !== 'load') return library()
+  const operation = command.action === 'restore' ? 'recover' : command.action.startsWith('dismiss') ? 'save' : command.action
+  const evidence = await operationBuild(systems,entry.game.system,operation,inspect)
+  if (evidence.status !== 'ready') return library('Emulator unavailable. Run npm run core from the Tames checkout.')
   if (command.action === 'load' && !shown.automatic) {
-    if (command.confirmed !== 'load') return library()
     return {kind:'slot',key,slot:command.number,expectedRevision:shown.revision,confirmed:'load',flags}
   }
-  if (['load','undo','reset','restore'].includes(command.action) && !await ready(entry.game,inspect))
-    return library('Emulator unavailable. Run npm run core from the Tames checkout.')
-  const {lock,defaultBuild,readRom,close} = await existingSave(root,entry,systems)
+  const {lock,positions:reader,readRom,close} = await existingSave(root,entry,systems)
   try {
-    const current = peekCatalogV2(root).entries.find(row => gameKey(row.game) === key)
+    const current = peekCatalogV2(root,{registry:systems}).entries.find(row => gameKey(row.game) === key)
     if (!current || current.hidden || current.path !== entry.path || current.visibility !== entry.visibility)
       throw Error('Review this game again.')
-    const positions = positionReader(defaultBuild)
+    const positions = reader()
     const rom = readRom()
     if (command.action === 'recover') {
       const number = command.number
@@ -122,25 +126,29 @@ export async function candidatePosition({entry,shown,command}, {root,systems,run
 }
 
 export async function candidateRecovery({root, entry, systems, run, present, back, inspectOnly = false, inspect = inspectCandidateBuild}) {
-  const {lock,game,path,profile,defaultBuild,readRom,close} = await existingSave(root,entry,systems)
+  const {lock,game,path,profile,positions:reader,readRom,close} = await existingSave(root,entry,systems)
   try {
     // A late v1 index or an unavailable trial can never authorize a write.
-    let report
+    let report, evidence
     if (classifyIndexes(lock).usable) report = {reason:'lost-indexes',
       explanation:'This save uses an older format. Inspect the files or save a copy.'}
     else if (inspectOnly) report = recoveryFailure('busy')
-    else if (typeof run !== 'function' || typeof present !== 'function' || !await ready(game,inspect))
+    else if (typeof run !== 'function' || typeof present !== 'function' ||
+        (evidence = await operationBuild(systems,game.system,'recover',inspect)).status !== 'ready')
       report = recoveryFailure('setup')
     else {
       try { readRom() }
       catch (error) { report = recoveryFailure(!path || error.code === 'ENOENT' ? 'missing-game' : 'wrong-game') }
     }
+    const allowed = (operation, proof = evidence) => {
+      if (!systems.authorize(game.system,operation,proof).allowed) throw Error('Recovery action unavailable.')
+    }
+    const positions = report ? undefined : reader()
     const trial = trialService(run,undefined,undefined,systems)
-    const owner = report ? {inspect:() => ({report, choices:[], pending:false}),
-      backup:destination => backupGame(lock,destination)} : historyRecoveryV2(lock, {
-      positions:positionReader(defaultBuild), aspect:profile.aspect, readRom, trial,
+    const owner = report ? {inspect:() => ({report, choices:[], pending:false})} : historyRecoveryV2(lock, {
+      positions, aspect:profile.aspect, readRom, trial,
       async verify(data,ref) {
-        const {snapshot} = await trial(lock,readRom(),'upgrade',generationSnapshot(data,ref))
+        const {snapshot} = await trial(lock,readRom(),'upgrade',generationSnapshot(data,ref,positions.saveProfile))
         readRom()
         return {id:ref.hash,hashes:snapshot.hashes,snapshot}
       },
@@ -150,6 +158,21 @@ export async function candidateRecovery({root, entry, systems, run, present, bac
         return proof
       }
     })
+    owner.backup = destination => {
+      allowed('backup',{newDestination:true})
+      return backupGame(lock,destination)
+    }
+    if (!report) {
+      const {restore,prepare,adopt,exportSave} = owner
+      owner.restore = request => { allowed('recover'); return restore(request) }
+      owner.prepare = request => { allowed(request.choice?.orphan ? 'adopt' : 'import'); return prepare(request) }
+      owner.adopt = confirmed => { allowed('adopt'); return adopt(confirmed) }
+      owner.exportSave = request => {
+        if (request.kind === 'cartridge') allowed('export-cartridge',{verified:request.choice?.canTravel})
+        else allowed('backup',{newDestination:true})
+        return exportSave(request)
+      }
+    }
     return candidateRecoveryMenu({entry:{...entry, game, path}, owner, back, close,
       pathField:options => pathField({...options, parse:pastedPath})})
   } catch (error) {
@@ -214,7 +237,7 @@ export function startRecovery() {
   let lock,game,path,details,trial,inspectOnly,identity,descriptor
   let trials,verify,session,branch,sequence=0
   function file() {
-    const data=descriptor.profile.probe(path)
+    const data=descriptor.profile.probe(path,{noFollow:true})
     checkGame(data.identity,game)
     return data.rom
   }
@@ -247,14 +270,19 @@ export function startRecovery() {
     }
     if (!lock) throw Error('No recovery owner.')
     checkBoundary(received,identity)
-    if (op==='copy') return backupGame(lock,data.destination)
+    if (op==='copy') {
+      if (!registry.authorize(game.system,'backup',{newDestination:true}).allowed) throw Error('Backup unavailable.')
+      return backupGame(lock,data.destination)
+    }
     if (op==='cancel') { trial?.cancel(); trial=undefined; return }
+    if (!registry.authorize(game.system,op === 'restore' ? 'recover' : 'adopt',
+      {status:'ready',...identity}).allowed) throw Error('Recovery unavailable.')
     if (op==='restore' && details.earlier) {
       guard()
       const rom=file()
       return restoreEarlier(lock,{build:descriptor.defaultBuild,shown:details.report,
         async verify(position,ref) {
-          const proof = await verify(lock,rom,'recover',generationSnapshot(position,ref))
+          const proof = await verify(lock,rom,'recover',generationSnapshot(position,ref,saveProfile))
           guard()
           file()
           return {id:ref.hash,hashes:proof.hashes}

@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import {pathToFileURL} from 'node:url'
-import {runApplication} from '../../src/app/application.mjs'
+import {runApplication, runApplicationV2} from '../../src/app/application.mjs'
 import {launchPagesV2} from '../../src/app/library.mjs'
 import {navigation} from '../../src/app/routes.mjs'
 import {withCatalogWriter} from '../../src/app/reconcile.mjs'
@@ -13,8 +13,10 @@ import {editCatalogV2,gameKey, libraryEntry, peekCatalogV2,updateCatalog, update
 import {inspectCandidateConfig, inspectCommand} from '../../src/app/inspection.mjs'
 import {openRunner} from '../fixtures/legacy-runner.mjs'
 import {keypadRom} from '../fixtures/keypad.mjs'
-import {parseCommand,parseCandidateCommand} from '../../src/app/cli.mjs'
-import {registry} from '../../src/systems/registry.mjs'
+import {commandHelp,parseCommand,parseCandidateCommand} from '../../src/app/cli.mjs'
+import {createRegistry,registry,v2Registry} from '../../src/systems/registry.mjs'
+import {recover} from '../../src/app/app.mjs'
+import {verifyFormat} from '../../src/data/upgrade/replay.mjs'
 import {expectedSystems} from '../../scripts/verify-release.mjs'
 import {archive} from '../fixtures/archive.mjs'
 import {managedRomPath} from '../../src/data/library/managed.mjs'
@@ -703,6 +705,36 @@ test('both aliases accept only enabled game suffixes and ZIP', () => {
   }
 })
 
+test('both aliases omit disabled diagnostics and recovery before touching a fresh home', async t => {
+  const f = candidateLaunch(t)
+  const root = join(f.dir,'new')
+  const systems = createRegistry([{profile:registry.profile('gba'),status:'disabled'},testRegistry.resolve('simulated')])
+  assert.match(commandHelp(systems),/game\.sim/)
+  assert.doesNotMatch(commandHelp(systems),/\.gba|--test-rom|recover/)
+  let probes = 0
+  const unexpected = () => { ++probes; throw Error('Unexpected startup.') }
+  const destination = join(f.dir,'copy')
+  for (const launcher of ['tames','termgba']) {
+    for (const args of [['--test-rom'],[f.path],['recover',f.path,destination]]) {
+      assert.throws(() => parseCandidateCommand(args,launcher,systems),{code:'EUSAGE'})
+    }
+  }
+  await assert.rejects(recover({path:f.path,destination},{root,registry:systems,inspect:unexpected}),{code:'EUNSUPPORTED'})
+  const demo = parseCommand(['--test-rom'])
+  const run = (systems,inspect) => runApplicationV2(demo,{root,
+    pages:launchPagesV2({systems,inspectCore:inspect,settingsMenu:unexpected}),openRunner:unexpected,openSession:unexpected})
+  await assert.rejects(run(systems,unexpected),/Launch failed/)
+  for (const report of [{status:'missing'},{status:'incompatible'},
+    {status:'ready',system:'other'},{status:'ready',buildId:'0'.repeat(64)}])
+    await assert.rejects(run(v2Registry,() => report),/Launch failed/)
+  assert.equal(probes,0)
+  assert.equal(existsSync(root),false)
+  assert.equal(existsSync(destination),false)
+  const result = await resolveLaunchV2(demo,{root,inspect:() => ({status:'ready'})})
+  assert.equal(result.root,join(realpathSync(root),'demos','stripe-v2'))
+  assert.ok(verifyFormat(root))
+})
+
 test('direct ZIP selection never guesses and binds the game path to the managed destination', async t => {
   const f = candidateLaunch(t)
   const path = join(f.root,'Two games.zip')
@@ -732,7 +764,8 @@ test('direct ZIP selection never guesses and binds the game path to the managed 
       const {route} = single
       assert.throws(() => validate({route}))
       validate({route},true)
-      for (const change of [{index:-1},{index:256},{stamp:'invalid'},{path:'../a.zip'},{offset:42}])
+      for (const change of [{index:-1},{index:256},{stamp:'invalid'},{path:'../a.zip'},
+        {digest:'bad'},{system:'../gba'},{offset:42},{bridge:'other.dylib'}])
         assert.throws(() => validate({route:{...route,archive:{...route.archive,...change}}},true))
       assert.throws(() => validate({route:{...route,direct:false}},true))
     }

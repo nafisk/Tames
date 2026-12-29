@@ -55,15 +55,26 @@ async function component(probe, fix) {
 }
 
 export async function doctor({env = process.env, root = storageRoot(env), terminal = {}, probes = {},
-  liveAudio, liveBuild} = {}) {
+  liveAudio, liveBuild, registry = v2Registry} = {}) {
   const {audio:audioPath,...coreProbes} = probes
+  const entries = registry.descriptors.filter(entry => entry.status !== 'retired')
+  async function measure({system,defaultBuildId}) {
+    if (!registry.authorize(system,'probe').allowed) return {status:'unavailable'}
+    return component(async () => {
+      const result = liveBuild && system === (liveBuild.system ?? 'gba')
+        ? liveBuild : await inspectBuild({...coreProbes,system},registry)
+      if (result.status !== 'ready') return result
+      const {buildId,system:id,...summary} = result
+      if (id !== undefined && id !== system || buildId !== undefined && buildId !== defaultBuildId)
+        return {status:'incompatible'}
+      return summary
+    }, 'Run npm run core from the Tames checkout.')
+  }
   const [results, audio] = await Promise.all([
-    Promise.all(v2Registry.ids.map(system => component(() =>
-      liveBuild && system === (liveBuild.system ?? 'gba') ? liveBuild : inspectBuild({...coreProbes,system}),
-      'Run npm run core from the Tames checkout.'))),
+    Promise.all(entries.map(measure)),
     component(() => liveAudio ?? inspectAudio({audio:audioPath,run:probes.run}), 'Run npm run core and check system sound settings.')
   ])
   // Preserve the original GBA field for version 1 diagnostic clients.
-  const builds = Object.fromEntries(v2Registry.ids.map((system,i) => [system,results[i]]))
+  const builds = Object.fromEntries(entries.map(({system},i) => [system,results[i]]))
   return {build:builds.gba, builds, storage: storage(env, root), ...terminalReport(terminal), audio}
 }

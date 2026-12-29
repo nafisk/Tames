@@ -23,20 +23,13 @@ function usage(publicMessage) {
 // passive until a menu action or the storage worker needs to write.
 export async function runApplicationV2(request, options) {
   if (!options?.pages?.resolve || !options.openRunner) throw Error('Missing player services.')
-  const root = options.root ?? home
-  // On a first run the demo creates its own protected store below this
-  // directory. Initialize the empty parent before that nested store exists.
-  if (['home','auto','library','search','demo'].includes(request.kind) && freshRoot(root)) {
-    const writer = await openWriter(root)
-    writer.close()
-  }
-  return runApplication(request,options)
+  return runApplication(request,{...options,initialize:true})
 }
 
 // Only the controller reads the terminal. Game edges go straight to the
 // runner, independent of the view. Menus serialize their own decisions.
 export async function runApplication(request,{root=home,measure=false,audioSink,observe,openSession=openMeasuredTerminal,
-  scripted=false,pages=libraryPages,resolve=pages.resolve ?? resolveLaunch,openRunner:createRunner=productionRunner,openFeedback,
+  initialize=false,scripted=false,pages=libraryPages,resolve=pages.resolve ?? resolveLaunch,openRunner:createRunner=productionRunner,openFeedback,
   audioProbe=inspectAudio,onGamepad}={}) {
   const {openMenu} = pages
   const focus=inputFocus({owner:'menu'})
@@ -45,6 +38,10 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
   const initial=await resolve(request,{root,changed})
   if (explicit && initial.error && ['open','library','home','setup'].includes(initial.screen))
     usage(initial.message ?? 'Run tames doctor and check the game path.')
+  if (initialize && !initial.error && ['home','library'].includes(initial.screen) && freshRoot(root)) {
+    const writer = await openWriter(root,{registry:pages.systems})
+    writer.close()
+  }
   let owner,game,play,pane,page,interrupted,question,closing=false,checking=true,returningHome=false
   let searchDraft
   let failed=explicit && !!initial.error,padTimer,fatal,queue=Promise.resolve()
@@ -59,7 +56,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
   }
   if (pages.systems && initial.screen !== 'ready') {
     try {
-      const report = openSettingsV2({root}).review()
+      const report = openSettingsV2({root,registry:pages.systems,system:initial.system ?? pages.systems.ids[0]}).review()
       if (!report.needsChoice) appearance(report.actual)
     } catch { /* Settings owns recovery. Leave the default menu readable. */ }
   }

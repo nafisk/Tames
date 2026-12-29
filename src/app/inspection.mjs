@@ -29,7 +29,7 @@ function setupText({builds, build, ...report}) {
 
 function describe(info) {
   let detail = info.status
-  if (info.adapter) detail += ' · mGBA ' + info.revision + ' · ABI ' + info.abi + ' · state ' + info.serialization
+  if (info.adapter) detail += ' · ' + info.adapter + ' ' + info.revision + ' · ABI ' + info.abi + ' · state ' + info.serialization
   if (info.location) detail += ' · ' + info.location
   if (info.width) detail += ' · ' + info.width + ' × ' + info.height
   return detail + (info.fix ? ' · ' + info.fix : '')
@@ -47,7 +47,7 @@ function configText({actual, requested, source, reasons}) {
   return lines.join('\n')
 }
 
-const configSystems = ['gba', 'gb', 'gbc']
+const configSystems = v2Registry.descriptors.map(entry => entry.system)
 
 function configProblem({field, code, scope, system}) {
   const {bindings, ...defaults} = resolveSettings().actual
@@ -64,10 +64,10 @@ function configProblem({field, code, scope, system}) {
 
 // The candidate supplies enabled profiles and, only in a selected session,
 // a game identity. A plain config command never consults the resume target.
-export function inspectCandidateConfig(request, {root, systems = v2Registry.ids, game}) {
+export function inspectCandidateConfig(request, {root, registry = v2Registry, systems = registry.ids, game}) {
   if (request.kind !== 'config' || !['show', 'check'].includes(request.operation))
     return {error: 'Use config show or config check.'}
-  if (!Array.isArray(systems) || !systems.length || systems.some(id => !configSystems.includes(id)) ||
+  if (!Array.isArray(systems) || !systems.length || systems.some(id => !registry.authorize(id,'inspect').allowed) ||
       (game && !systems.includes(game.system))) return {error: 'Invalid console selection.'}
   try {
     root = settingsRoot(root)
@@ -75,7 +75,7 @@ export function inspectCandidateConfig(request, {root, systems = v2Registry.ids,
     function read(scope, files, system) {
       const {main, errors} = inspectPreferences(files, scope, (bytes, backup) => {
         const values = decodeSettingsV2(bytes, scope, backup)
-        const report = resolveSettingsV2({...layers, [scope]: values}, {}, system)
+        const report = resolveSettingsV2({...layers, [scope]: values}, {}, system, registry)
         for (const issue of report.inactiveErrors) problems.add(configProblem(issue))
         return values
       })
@@ -91,13 +91,13 @@ export function inspectCandidateConfig(request, {root, systems = v2Registry.ids,
     // Show shared shortcuts separately. Only a merged console map can
     // tell whether a shared key collides with a button or another shortcut.
     const {systems: overrides, bindings = {}, ...values} = layers.user
-    const shared = resolveSettingsV2({user: values})
+    const shared = resolveSettingsV2({user: values}, {}, systems[0], registry)
     shared.actual.bindings = validateSettings({bindings}, {buttons: []}).bindings ?? {}
     for (const action of Object.keys(shared.actual.bindings)) shared.source.bindings[action] = 'user'
     const groups = ['[Shared]\n' + configText(shared)]
     for (const system of systems) {
       const selected = game?.system === system ? layers : {user: layers.user}
-      groups.push('[' + system.toUpperCase() + ']\n' + configText(resolveSettingsV2(selected, {}, system)))
+      groups.push('[' + system.toUpperCase() + ']\n' + configText(resolveSettingsV2(selected, {}, system, registry)))
     }
     return {out: groups.join('\n\n')}
   } catch {
@@ -106,21 +106,22 @@ export function inspectCandidateConfig(request, {root, systems = v2Registry.ids,
 }
 
 export async function inspectCommand(request, {env = process.env, root = storageRoot(env), probes, terminal,
-  candidate = false} = {}) {
+  candidate = false, registry = v2Registry} = {}) {
   const {kind, json} = request
   try {
     if (kind === 'list') {
-      const catalog = candidate ? previewCatalogV2(root) : peekCatalog(root)
-      const games = browse(catalog,{root}).rows.map(gameSummary)
+      const catalog = candidate ? previewCatalogV2(root,{registry}) : peekCatalog(root)
+      const games = browse(catalog,{root,registry}).rows
+        .filter(row => !candidate || registry.has(row.game.system)).map(gameSummary)
       const text = games.map(row => row.id + '  ' + row.title).join('\n') || 'No visible games. Run tames library.'
       return {out: json ? JSON.stringify({version: 1, games}) : text}
     }
     if (kind === 'doctor') {
-      const report = await doctor({root, env, probes, terminal: json ? {} : terminal})
+      const report = await doctor({root, env, probes, registry, terminal: json ? {} : terminal})
       return {out: json ? JSON.stringify({version: 1, ...report}) : setupText(report)}
     }
     if (kind === 'config') {
-      if (candidate) return inspectCandidateConfig(request,{root})
+      if (candidate) return inspectCandidateConfig(request,{root,registry})
       const settings = openSettings({root}).describe()
       if (settings.errors.length) return {error: settings.errors.map(configProblem).join('\n')}
       return {out: request.operation === 'show' ? configText(settings) : 'Configuration OK.'}
