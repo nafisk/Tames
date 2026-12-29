@@ -30,6 +30,7 @@ function nameField(slot,save,back) {
       hint:'Enter Save    Ctrl+U Clear    Esc Cancel'}
   },handle(command){
     if (command?.type==='cancel') return back()
+    if (command?.type==='actions') return
     if (command?.type==='ui' && command.key.name==='return' && !command.repeated) {
       if (Buffer.byteLength(field.value)<=128) return save(field.value)
       warning='Name exceeds 128 bytes.'

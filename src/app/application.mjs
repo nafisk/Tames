@@ -361,7 +361,13 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
       case 'paint':
         if (focus.status().owner!==(page.owner ?? 'menu')) focus.show(page.owner ?? 'menu')
         return redraw(!!page?.animating)
-      case 'retry-video': await refresh(); return
+      case 'retry-audio': return action(await play.retryAudio())
+      case 'retry-video': {
+        const source=page
+        await refresh()
+        if (source?.screen==='pause' && page===source) show(await play.retryVideo())
+        return
+      }
     }
     const result=await nav.route(next,page)
     if (next.kind==='search' && searchDraft?.epoch===focus.status().epoch &&

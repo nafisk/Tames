@@ -380,7 +380,7 @@ test('the displayed selection and Back work on keyboard and Xbox in Library and 
       index:0,sort:'last-played',scroll:0}),read:()=>({action:'Resume',ref:{id:1},frame:{capturedAt:1}})})
     await library.ready
     assert.match(view(library),xbox ? /A Resume.*B Back/ : /Enter Resume.*Esc Back/)
-    assert.match(render(xboxModel(library)),/A Resume · → Saves · B Back/)
+    assert.match(render(xboxModel(library)),/A Resume · → Saves · X Actions · B Back/)
     assert.doesNotMatch(render(xboxModel(library)),/Key |D-pad\/LS|Add game|Search|Sort/)
     assert.equal((await send(library,'right','right')).kind,'paint')
     assert.match(view(library),xbox ? /B Close/ : /Esc Close/)
@@ -426,7 +426,7 @@ test('a narrow picker only offers live inputs and A previews the highlighted fil
   await page.ready
   const {sample} = focusedPad('field')
   const view = render(xboxModel(page),24)
-  assert.match(view,/A Preview · B Back/)
+  assert.match(view,/X Actions[\s\S]*A Preview · B Back/)
   assert.doesNotMatch(view,/Key |D-pad\/LS|Places|Paste|Enter|Esc|Review folder/)
   assert.doesNotMatch(render(page.model),/P Places/)
   assert.deepEqual(await page.handle(sample(['south'])[0]),{path:'/Lake.gba'})
@@ -492,8 +492,80 @@ test('Xbox controls and status show only supported mappings and name physical ho
       assert.equal(line.includes('RT 4×'), speeds.includes(4))
     }
     assert.match(label, /Menu Start.*View Select/)
-    assert.doesNotMatch(label,/Key |Retry/)
+    assert.match(label,/Audio off · Pause to retry/)
     assert.equal(play.picture(true).retryKey,null)
     assert.match(play.picture(false).label, /Press a key to resume.*Esc Pause/)
   }
+})
+
+test('Xbox Actions preserves the chosen library row through Remove and Locate', async () => {
+  const {sample} = focusedPad('menu')
+  const rows = ['Hill','Lake'].map(key => ({key,label:key}))
+  const page = libraryV2({system:'gba',query:()=>({rows,index:1,sort:'last-played',scroll:0}),
+    read:()=>({action:'Locate'}),remove:assert.fail,locate:entry=>({kind:'locate',entry})})
+  await page.ready
+  const press = button => {
+    const [command] = sample([button])
+    if (button === 'west') assert.equal(command.type,'actions')
+    sample([])
+    return page.handle(command)
+  }
+  await press('west')
+  assert.deepEqual(page.model.items.map(item=>item.label),['Add game','Saves','Sort','Locate','Remove'])
+  await press('up')
+  await press('south')
+  assert.equal(page.model.items[page.model.selected].id,'cancel')
+  await press('east')
+  assert.equal(page.selected,'Lake')
+  await press('west')
+  await press('up')
+  await press('up')
+  assert.deepEqual(await press('south'),{kind:'locate',entry:rows[1]})
+  page.close()
+})
+
+test('Settings Actions resets only the selected value and preview resets wait for Apply', async () => {
+  const report = resolveSettings()
+  report.choices = {user:{values:report.actual},game:{values:report.actual}}
+  report.errors = []
+  const edits = []
+  const open = selected => settingsMenu({playing:true,selected,previewFor:r=>r,project:()=>report,
+    access:command=>{ if (command.op==='edit') edits.push(command); return report }})
+  const key = name => ({type:'ui',key:{name}})
+  const x = () => focusedPad('menu').sample(['west'])[0]
+  const page = await open('volume')
+  assert.match(render(xboxModel(page)),/X Actions/)
+  assert.equal(page.handle(x()).handle({type:'cancel'}),page)
+  assert.equal((await open('scope')).handle(x()),undefined)
+  for (const id of ['appearance','menuSize']) {
+    const picker = (await open(id)).handle(key('return'))
+    picker.handle(key('down'))
+    const preview = picker.handle(x()).handle(key('return'))
+    assert.match(preview.model.items[preview.model.selected].label,/default/)
+  }
+  assert.deepEqual(edits,[])
+  await page.handle(key('tab')).handle(key('return'))
+  await page.drain()
+  assert.deepEqual(edits,[{op:'edit',scope:'game',field:'volume'}])
+})
+
+test('Pause retries only failed outputs without sending gameplay keys or changing preferences', async () => {
+  const settings = resolveSettings()
+  const status = {reasons:['menu'],paused:true,speed:1}
+  const input = []
+  const play = playScreen({settings,info:{system:'gba'},snapshots:true,pauseMenu:candidatePauseMenu,
+    first:{status,audio:{failed:true},picture:{protocol:'blocks',reason:'Upload failed'}},
+    pane:{source:'kitty'},frames:{id:n=>n},controls:{picture:()=>({sequence:1}),
+      input(type){ input.push(type); return {status,sequence:2,audio:{failed:false}} }}})
+  const page = await play.pause()
+  const key = name => page.handle({type:'ui',key:{name}})
+  key('up')
+  assert.equal(key('return').kind,'retry-video')
+  key('up')
+  assert.equal(key('return').kind,'retry-audio')
+  assert.ok(!(await play.retryAudio()).model.items.some(row=>row.id==='retry-audio'))
+  await play.retryAudio()
+  assert.deepEqual(input,['retry-audio'])
+  assert.ok(!(await play.retryVideo()).model.items.some(row=>row.id.startsWith('retry-')))
+  assert.equal(play.settings,settings)
 })

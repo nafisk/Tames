@@ -1,5 +1,5 @@
 import {menuAction, menuCommand} from '../controls/bindings.mjs'
-import {listSelection, menu} from '../menu.mjs'
+import {actionMenu, listSelection, menu} from '../menu.mjs'
 import {textField} from '../field.mjs'
 
 // The typed path takes precedence. Only deliberately entering a folder
@@ -86,7 +86,7 @@ export function directoryPicker({browser,extensions,resolve,display,review,chang
   value='',warning,back='library',system,locating=false,consoleName,preferred=false,restore}) {
   let field = textField(value), listing = restore?.listing ?? (!locating && !value), selected = 0, top = 0, count = 24
   let entries = [], places, directory, pending, inspection, started = false, closed = false
-  let hasFiles = false, showFiles = false
+  let hasFiles = false, showFiles = false, choices
   const paint = {kind:'paint'}
   function cancel() {
     inspection?.abort()
@@ -194,10 +194,26 @@ export function directoryPicker({browser,extensions,resolve,display,review,chang
     const help = listing ? [locations,menuAction('path','Path')].filter(Boolean) : []
     const full = listing ? [places && menuAction('move','Move'),enter,folder,exit]
       : [enter,menuAction('complete','Complete'),locations,browse,exit]
-    return {full:full.filter(Boolean),short:[enter,exit].filter(Boolean),help}
+    const secondary = started && !pending ? [locations,listing && menuAction('path','Enter path'),
+      browse && menuAction('down','Browse files'),folder].filter(Boolean) : []
+    return {full:full.filter(Boolean),short:[enter,exit].filter(Boolean),help,secondary}
   }
   function handle(command) {
     if (!command || closed) return
+    if (choices) {
+      if (command.type !== 'cancel') return choices.handle(command)
+      choices = undefined
+      return paint
+    }
+    if (command.type === 'actions' && !command.repeated) {
+      const {secondary} = actions()
+      if (!secondary.length) return
+      choices = actionMenu(secondary, action => {
+        choices = undefined
+        return execute(action)
+      })
+      return paint
+    }
     if (command.type === 'cancel') {
       cancel()
       warning = undefined
@@ -214,7 +230,9 @@ export function directoryPicker({browser,extensions,resolve,display,review,chang
       field = textField()
     }
     const {full,help} = actions()
-    const action = name && menuCommand([...full,...help],name)
+    return execute(name && menuCommand([...full,...help],name),command,name)
+  }
+  function execute(action,command,name) {
     if (action === 'places' || action === 'up') {
       cancel()
       showPlaces()
@@ -258,14 +276,17 @@ export function directoryPicker({browser,extensions,resolve,display,review,chang
     warning = edited ? undefined : 'Enter one path without control characters.'
     return paint
   }
-  const page = {screen:locating ? 'locate' : 'add',owner:'field',system,handle,close,
+  const page = {screen:locating ? 'locate' : 'add',get owner() { return choices ? 'menu' : 'field' },system,handle,close,
     painted(view) {
+      if (choices) return choices.painted(view)
       if (!view?.count) return
       count = view.count
       top = view.top
     },
     get value() { return field.value },
     get model() {
+      if (choices) return choices.model
+      const {secondary,...shortcuts} = actions()
       const span = Math.max(count,24)
       const browsing = listing || showFiles
       const list = places?.items ?? (browsing ? entries : [])
@@ -280,7 +301,7 @@ export function directoryPicker({browser,extensions,resolve,display,review,chang
         prompt:!browsing,locating,
         places:!!places,empty:started && browsing && !places && !hasFiles,
         items,total:list.length,itemOffset:start,selected:index,top:browsing ? top : 0,
-        shortcuts:actions()}
+        pickerActions:secondary.length > 0,shortcuts}
     }}
   page.ready = browser.start(preferred).then(result => {
     started = true

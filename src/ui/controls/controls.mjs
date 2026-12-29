@@ -121,11 +121,7 @@ export function controls(report,{scope,speeds,change,legacy,selected,warning}) {
     subtitle,kickerRight:report.system && subtitle,hint:'Enter Change    Backspace Reset    Esc Back'},
     {back:'settings',decorate:item=>({description:description(item)}),
     select:item=>item.id==='pad'?padTest(map,{legacy}):capture(report,scope,item.id,change),
-    shortcut(key){
-      if (key.name!=='backspace') return
-      const id=page.model.items[page.model.selected].id
-      if (id!=='pad') return change({op:'edit',field:'bindings.'+id,scope},id)
-    }})
+    reset:({id})=>id!=='pad' && (()=>change({op:'edit',field:'bindings.'+id,scope},id))})
   page.xboxPrompts=model=>{
     const selected=items[model.selected]
     model.description=selected.id==='pad' ? xboxHelp(map.actual.bindings)

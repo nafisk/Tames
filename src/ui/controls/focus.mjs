@@ -1,5 +1,5 @@
 import {fixedExitKeys, gbaBindings} from '../../contracts/bindings.mjs'
-import {chord, padBindings, padNavigation} from './bindings.mjs'
+import {chord, menuCommand, padBindings, padNavigation} from './bindings.mjs'
 
 const defaultButtons = Object.freeze(Object.keys(gbaBindings))
 
@@ -198,6 +198,8 @@ export function inputFocus(router = {}) {
         if (owner === 'menu') command.button = 'east'
         return [command]
       }
+      if (buttons.size === 1 && ['menu','field'].includes(owner) && menuCommand(['actions'],null,pressed[0]))
+        return [{type:'actions',owner}]
       const name = pressed.map(button => padNavigation[button]).find(Boolean)
       if (!name || owner === 'capture') return []
       const command = {type:'ui', owner, key:{name}, repeated:false}

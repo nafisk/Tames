@@ -6,7 +6,7 @@ export function playScreen({title, info, session, snapshots, resumed, first, war
   settings:initial, pane, focus, now, videoFor, changed, controls, frames, pauseMenu:openPause = pauseMenu}) {
   let settings=initial
   let keys=bindings(settings),status=first.status,audio=first.audio,output=first.picture
-  let note,until=0,latest=0,force=true
+  let note,until=0,latest=0,force=true,videoRetryPending=false
   const exit=snapshots?'Detach':'Leave'
   const router={session,source:pane.source,paused:status.reasons.includes('menu'),wake:status.reasons.includes('wake'),
     profile:info,resolve:key=>keys.resolve(key),emergencyDetach:snapshots}
@@ -23,8 +23,8 @@ export function playScreen({title, info, session, snapshots, resumed, first, war
     if (status.reasons.includes('storage')) warnings.push('Save failed')
     if (audio.failed) {
       const key=keys.name('mute')
-      warnings.push(usingPad ? 'Audio off' : paused ? 'Audio off · Resume, then press key '+key+' to retry'
-        : 'Audio off · '+key+' Retry')
+      warnings.push(paused ? 'Audio off' : usingPad ? 'Audio off · Pause to retry'
+        : 'Audio off · '+key+' Retry or Pause')
     }
     if (settings.temporaryOnly) warnings.push('Temporary settings · '+settings.errors[0].field)
     if (gameWarning) warnings.push(gameWarning)
@@ -63,6 +63,7 @@ export function playScreen({title, info, session, snapshots, resumed, first, war
     const result=await frames.pull({...picture(usingPad),epoch,observe:update})
     if (result.submitted && epoch===focus.status().epoch && frames.isCurrentPicture(result)) {
       force=false
+      videoRetryPending=false
       output=result
       focus.presented(epoch)
     }
@@ -82,11 +83,22 @@ export function playScreen({title, info, session, snapshots, resumed, first, war
     }
     return reply.result
   }
+  const failedVideo = () => !videoRetryPending && settings.requested?.video!=='blocks' &&
+    output?.protocol==='blocks' && !!output.reason
+  const canRetryAudio = () => audio.failed && status.reasons.includes('menu') && !status.reasons.includes('storage')
+  async function retryAudio() {
+    if (!canRetryAudio()) return
+    const reply=await controls.input('retry-audio')
+    update(reply)
+    if (reply.saves?.failed) return {kind:'recovery',report:reply.saves.recovery}
+    return pause('Audio will retry when you resume.')
+  }
   async function pause(notice) {
     const shot=await controls.picture(pane.epoch)
     const frame={...shot.result,id:frames.id(shot.sequence)}
     return openPause({title,system:info?.system,speeds:info?.speeds,focus,frame,
-      activeMs:status.activeMs,legacy:pane.source!=='kitty',
+      retryAudio:canRetryAudio(),
+      retryVideo:failedVideo(),activeMs:status.activeMs,legacy:pane.source!=='kitty',
       warning:notice ?? warning({paused:true}),padWarning:notice ?? warning({paused:true,usingPad:true}),snapshots})
   }
   function resize(next) {
@@ -112,7 +124,7 @@ export function playScreen({title, info, session, snapshots, resumed, first, war
     // A Blocks fallback advertises G as Retry. Keep that gesture separate
     // from cycling the user's preferred renderer, even across slow probes.
     const retry=command.type==='key' && data.action==='video' &&
-      output.protocol==='blocks' && !!output.reason
+      failedVideo()
     const reply=await controls.input(command.type,retry?{...data,retry}:data,at)
     if (leaving && reply.result !== 'detach') focus.cancelExit()
     update(reply)
@@ -146,7 +158,8 @@ export function playScreen({title, info, session, snapshots, resumed, first, war
     return dispatch(focus.route(event,at),at)
   }
   return {input,dispatch,focus,draw,picture,resize,update,preferences,slots,pause,
-    info,
+    info,retryAudio,
+    retryVideo() { videoRetryPending=true; force=true; return pause('Graphics will retry when you resume.') },
     resume:()=>dispatch(focus.resume()),get output(){return output},get settings(){return settings},
     get status(){return status},get audio(){return audio},get title(){return title}}
 }

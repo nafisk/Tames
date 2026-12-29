@@ -16,8 +16,9 @@ function pickerLayout(model,surface) {
   const types = model.extensions.join('  ')
   const room = size-width(types)-2
   const warning = wrap(clean(model.warning),size) ?? []
-  const {full,short} = model.shortcuts
-  const split = width(full.map(p => p.key+' '+p.label).join(' · ')) > size && size >= 32
+  const {full,short,more} = model.shortcuts
+  const overflows = width(full.map(p => p.key+' '+p.label).join(' · ')) > size
+  const split = overflows && size >= 32
   const hint = model.busy ? 'Reading…' : model.empty && !warning.length
     ? 'No ' + model.extensions.join(' or ') + ' files here' : ''
   const required = 3 + Number(split) + warning.length + Number(!!hint)
@@ -42,7 +43,9 @@ function pickerLayout(model,surface) {
   if (lead > 1 && !model.xbox) put(left,start-lead+1,'Paste or drag a ROM path','detail',size)
   put(left,start,fitTitle(clean(model.directory),room,width),lead ? 'quiet' : 'title',room)
   put(left+size-width(types),start,types,'quiet')
-  if (model.places) put(left,start+1,'Places','detail')
+  if (more && model.listing && !split && overflows) {
+    put(left,start+1,more.key+' '+more.label,'detail',size)
+  } else if (model.places) put(left,start+1,'Places','detail')
   else if (model.listing && !model.locating) {
     const help = model.shortcuts.help?.map(({key,label}) => key+' '+label) ?? []
     if (!model.xbox) help.push('Paste a path')

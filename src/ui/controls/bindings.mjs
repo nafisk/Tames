@@ -10,6 +10,7 @@ export const padBindings = Object.freeze({
 // Menu actions use the same input names for dispatch and prompts. A letter
 // shortcut such as Add has no relationship to the controller's A button.
 const menuInputs = {
+  actions: {key:'tab', button:'west'},
   select: {key:'return', button:'south'}, back: {key:'escape', button:'east'},
   highlightQuit: {button:'east'}, quit: {key:'escape'}, quickQuit: {key:'q'},
   up: {key:'up', button:'up'}, down: {key:'down', button:'down'},
@@ -26,7 +27,7 @@ export const xboxButtons = Object.freeze({
   menu:'Menu', options:'View', leftStick:'LS click', rightTrigger:'RT'
 })
 export const padNavigation = Object.freeze(Object.fromEntries(Object.values(menuInputs)
-  .filter(input => input.button && input.key).map(({button,key}) => [button,key])))
+  .filter(input => input.button && input.key && input !== menuInputs.actions).map(({button,key}) => [button,key])))
 
 export function menuKey(name, xbox = false) {
   const {key, keys, button} = menuInputs[name] ?? {}

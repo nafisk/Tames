@@ -1,4 +1,4 @@
-import {menuAction, menuCommand, menuKey} from './controls/bindings.mjs'
+import {chord, menuAction, menuCommand, menuKey} from './controls/bindings.mjs'
 
 export function formatPlayTime(ms = 0) {
   const sec = Number.isFinite(ms) ? Math.max(0, Math.floor(ms / 1000)) : 0
@@ -81,11 +81,15 @@ export function menuShortcuts(screen, model, xbox = false) {
   const actions = shortcuts(screen, model, xbox)
   if (!xbox && actions === model.shortcuts) return actions
   const {full, short, minimal} = actions
+  const more = (model.resettable || xbox && model.pickerActions) && {key:menuKey('actions',xbox),label:'Actions'}
   const prompts = entries => entries.flatMap(action => {
     const key = xbox ? menuKey(action.name,true) : action.key
-    return key ? [{key,label:action.label}] : []
+    if (!key) return []
+    const prompt = {key,label:action.label}
+    return more && action.name === 'back' ? [more,prompt] : [prompt]
   })
-  return {full:prompts(full), short:prompts(short), ...(minimal && {minimal:prompts(minimal)})}
+  return {full:prompts(full), short:prompts(short), ...(minimal && {minimal:prompts(minimal)}),
+    ...(model.pickerActions && more && {more})}
 }
 
 // Change only the per-paint copy. Keep each page's live actions intact.
@@ -123,14 +127,26 @@ export function listSelection(index, length, count, name, bounded) {
   }
 }
 
+export function wantsActions(command) {
+  return !command.repeated && (command.type === 'actions' ||
+    command.type === 'ui' && menuCommand(['actions'],chord(command.key)))
+}
+
+export function actionMenu(actions, select, back) {
+  const items = actions.map(({name,label}) => ({id:name,label}))
+  return menu('actions', {title:'Actions', items,
+    footer:[menuAction('select','Choose'),menuAction('back','Cancel')]},
+    {select:item => select(item.id), back})
+}
+
 // A menu emits intents. The controller owns screen changes and I/O.
-export function menu(screen, model, {back='home',select,shortcut,decorate} = {}) {
+export function menu(screen, model, {back='home',select,shortcut,decorate,reset} = {}) {
   let selected = Math.min(Math.max(0,model.selected ?? 0),Math.max(0,model.items.length-1))
   const confirmation = 'consequence' in model || screen === 'add-confirm' || screen === 'mismatch'
   let top = 0, count = 1
   function state() {
     const item = model.items[selected]
-    return {...model,selected,top,...decorate?.(item,selected)}
+    return {...model,selected,top,...decorate?.(item,selected),...(reset?.(item) && {resettable:true})}
   }
   function painted(result) {
     if (!result.visible || !result.accepts) return
@@ -139,9 +155,19 @@ export function menu(screen, model, {back='home',select,shortcut,decorate} = {})
   }
   function handle(command) {
     if (command?.type === 'cancel') {
+      if (typeof back === 'function') return back()
       if (screen !== 'home' || !menuCommand(['highlightQuit'],null,command.button)) return {kind:back}
       selected = model.items.findIndex(item => item.id === 'quit')
       return {kind:'paint'}
+    }
+    if (reset && command && !command.repeated) {
+      const item = model.items[selected]
+      const restore = reset(item)
+      if (restore && wantsActions(command)) {
+        const label = ['appearance','menu-size'].includes(screen) ? 'Preview default' : 'Reset '+(item.shortLabel ?? item.label)
+        return actionMenu([menuAction('reset',label)],restore,() => page)
+      }
+      if (restore && command.type === 'ui' && menuCommand(['reset'],chord(command.key))) return restore()
     }
     if (command?.type !== 'ui') return
     const {name,ctrl,meta} = command.key
@@ -160,5 +186,6 @@ export function menu(screen, model, {back='home',select,shortcut,decorate} = {})
     }
     return shortcut?.(command.key)
   }
-  return {screen,get model() { return state() },handle,painted}
+  const page = {screen,get model() { return state() },handle,painted}
+  return page
 }
