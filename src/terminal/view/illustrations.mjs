@@ -193,15 +193,15 @@ export function illustrations(renderer) {
     // while Kitty can retry a smaller size before falling back to text.
     if (page.lettering) {
       const labels = []
-      for (const {row, footer, subtitle, ...bounds} of page.lettering) {
-        const size = blocks ? {width:bounds.width, height:bounds.height * 2, blocks}
+      for (const {row, runs = page.lines[row], footer, subtitle, gap, ...bounds} of page.lettering) {
+        const size = blocks ? {width:bounds.width, height:bounds.height * 2, blocks, gap}
           : {width:Math.round(bounds.width * pane.pixels.width / pane.columns),
             height:Math.round(bounds.height * pane.pixels.height / pane.rows)}
         if (!blocks) {
           bytes += imageBytes(protocol, size.width, size.height)
           if (bytes > budget.available) return false
         }
-        const image = catalog.homeLine(page.lines[row], size, footer || subtitle, palette)
+        const image = catalog.homeLine(runs, size, footer || subtitle, palette)
         if (!image) {
           if (!blocks) return false
           if (footer || subtitle) continue

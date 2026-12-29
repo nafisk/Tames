@@ -15,6 +15,7 @@ import {themePalette} from '../../src/contracts/themes.mjs'
 import {screenRows} from '../../src/terminal/view/view.mjs'
 import {paintScreen} from '../../src/ui/screen.mjs'
 import {consoleDrawings} from '../../src/ui/console-art.mjs'
+import {menuShortcuts} from '../../src/ui/menu.mjs'
 import {consoleMenu} from '../../src/ui/screens/console.mjs'
 
 test('picker drops superseded paints without clearing the screen or restarting the view',async t => {
@@ -215,6 +216,45 @@ test('Blocks magnifies both console sprites using only half blocks and solid cel
   assert.match(view.captureCharFrame(),/^[ ▀\n]+$/u)
   const colors = view.captureSpans().lines.flatMap(row => row.spans.flatMap(s => [rgbToHex(s.bg),rgbToHex(s.fg)]))
   for (const ink of [palette.base,'#ff586f','#ff393f']) assert.ok(colors.includes(ink.toLowerCase()))
+})
+
+test('Blocks enlarges each console heading and the live controls without covering the native details', async t => {
+  const deck = consoleMenu({profiles:new Map([
+    ['gba',{label:'Game Boy Advance',count:1}],
+    ['nes',{label:'Nintendo Entertainment System',count:0}]
+  ])})
+  for (const [columns,rows] of [[164,47],[252,63]]) {
+    const pane = {columns,rows,protocol:'blocks'}
+    const view = await createTestRenderer({width:columns,height:rows})
+    t.after(() => view.dispose())
+    const menu = screenRows(view.renderer)
+    const art = illustrations(view.renderer)
+    for (const menuSize of ['standard','auto','large']) for (const xbox of [false,true]) {
+      const model = {...deck.model,menuSize,xbox,theme:'sakura',notice:'Check library'}
+      model.shortcuts = menuShortcuts('console',model,xbox)
+      const page = layout(model,pane)
+      assert.ok(await art.place(page,pane))
+      menu.draw(page,true)
+      await view.renderOnce()
+      art.finish(true)
+      const lines = view.captureCharFrame().split('\n')
+      const [gba,nes,footer] = page.lettering
+      assert.deepEqual([gba,nes].map(box => box.runs[0].text),['GBA','NES'])
+      for (const box of [gba,nes,footer]) {
+        const pixels = lines.slice(box.top,box.top+box.height).map(row => row.slice(box.left,box.left+box.width))
+        assert.ok(pixels.filter(row => row.includes('▀')).length >= 3)
+      }
+      const selected = view.captureSpans().lines[gba.top].spans.flatMap(({text,bg}) => Array(text.length).fill(rgbToHex(bg)))
+      const card = [gba,nes][model.selected]
+      assert.ok(selected.slice(card.left,card.left+card.width).includes(page.palette.selected.toLowerCase()))
+      assert.match(lines[page.selectedRow],/Game Boy Advance.*Nintendo Entertainment System/)
+      assert.match(lines[page.selectedRow+1],/Ready · 1 game.*Ready · 0 games/)
+      assert.match(lines[page.markRow],/━/)
+      assert.match(lines.slice(page.markRow+1,footer.top).join(''),/Check library/)
+      assert.match(page.plain[footer.row],xbox ? /← → Move .*A Open .*B Back/ : /← → Move .*Enter Open .*Esc Back/)
+      deck.handle({type:'ui',key:{name:'right'}})
+    }
+  }
 })
 
 test('Blocks reuses the deck cells and clears them for the themed Home logo', async t => {
