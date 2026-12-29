@@ -71,7 +71,7 @@ function prepareParents(context) {
 }
 
 export function protectedEntries(intent) {
-  if (intent.version === 2) return intent.entries
+  if (intent.version === 2 && intent.snapshot) return intent.entries
   return intent.entries.map(item => {
     if (parents.includes(item.name)) return {...item,mode:0o500}
     if (item.name === 'catalog.lock')
@@ -95,7 +95,7 @@ export function verifyGuards({lease,intent,guards,sessions}) {
   if (readPrivate(join(lease.dir,'catalog.lock'),1).toString() !== '1') throw Error('Invalid catalog marker.')
   for (const name of parents) {
     const stat = fs.lstatSync(join(lease.dir,name),{bigint:true})
-    if (identity(stat,intent.entries.find(item => item.name === name)) !== (intent.version === 2 ? 0o700 : 0o500))
+    if (identity(stat,intent.entries.find(item => item.name === name)) !== (intent.version === 2 && intent.snapshot ? 0o700 : 0o500))
       throw Error('Storage parent permissions changed.')
   }
   requireOlderPlayersStopped()

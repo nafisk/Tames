@@ -3,12 +3,13 @@ import {dirname, join} from 'node:path'
 import {isDeepStrictEqual} from 'node:util'
 import {checksum} from '../../contracts/records.mjs'
 import {openPrivate, finishStaged, readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
+import {freshRoot} from '../root.mjs'
 import {lockGame, lockGuard} from '../lock.mjs'
 import {inspectIndexes, ownedIndexesV2} from '../storage/index.mjs'
 import {reconcileImport} from '../library/import-replay.mjs'
-import {pendingImport} from '../library/catalog.mjs'
+import {gameKey, pendingImport} from '../library/catalog.mjs'
 import {beginUpgrade, publishConversion} from './convert.mjs'
-import {guardWriters, protectedEntries} from './guards.mjs'
+import {guardWriters, protectedEntries, verifyGuards} from './guards.mjs'
 import {assertPreparing, inventoryTree} from './inventory.mjs'
 import {advanceIntent, readIntent} from './journal.mjs'
 import {preparationLease, writerLease} from './lease.mjs'
@@ -34,7 +35,7 @@ function relock(lease, intent) {
   const check = name => checkID(fs.lstatSync(join(lease.dir,name),{bigint:true}),paths.get(name))
   for (const name of anchored) if (paths.has(name) || guards.includes(name)) check(name)
   const games = intent.stores.map(store => store.game)
-  for (const game of games) check('games/gba/'+game.digest+'/session.lock')
+  for (const game of games) check('games/'+gameKey(game)+'/session.lock')
   const held = lease.claim({games,existing:true})
   for (const [key,lock] of held.sessions)
     checkID(fs.fstatSync(lock.descriptor(),{bigint:true}),paths.get('games/'+key+'/session.lock'))
@@ -49,27 +50,37 @@ function marker(intent) {
     const entry = entries.get(name)
     return entry.dir ? {...entry,mode:0o700} : entry
   })
-  const body = {version:2,operation:intent.operation,snapshot:intent.seal?.digest ?? null,records}
+  const body = {version:intent.version+1,operation:intent.operation,snapshot:intent.seal?.digest ?? null,records}
   return encode({...body,checksum:checksum(encode(body))})
 }
 
-export function verifyFormat(dir) {
-  const bytes = readPrivate(join(dir,'format.json'),16384)
-  const record = JSON.parse(bytes)
-  const {checksum:hash,...body} = record
-  if (body.version !== 2 || !bytes.equals(encode(record)) || checksum(encode(body)) !== hash ||
-      body.records?.length !== anchored.length) stop()
+function formatVersion(dir) {
+  let bytes, record
+  try {
+    bytes = readPrivate(join(dir,'format.json'),16384)
+    record = JSON.parse(bytes)
+  } catch { stop() }
+  const {checksum:hash,...body} = record ?? {}
+  if (![2,3].includes(body.version) || !bytes.equals(encode(record)) || checksum(encode(body)) !== hash ||
+      !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(body.operation) ||
+      body.snapshot !== null && !/^[a-f0-9]{64}$/.test(body.snapshot) ||
+      !Array.isArray(body.records) || body.records.length !== anchored.length) stop()
   for (const [i,name] of anchored.entries()) {
     const item = body.records[i]
     const path = join(dir,name)
     const mode = !guards.includes(name) ? 0o700 : name === 'upgrade.lock' ? 0o600 : 0o400
-    if (item.name !== name || item.dir !== !guards.includes(name) || item.mode !== mode ||
+    if (item?.name !== name || item.dir !== !guards.includes(name) || item.mode !== mode ||
         checkID(fs.lstatSync(path,{bigint:true}),item) !== mode) stop()
     if (!item.dir) {
       const bytes = readPrivate(path,65536)
       if (checksum(bytes) !== item.hash || name === 'catalog.lock' && bytes.toString() !== '1') stop()
     }
   }
+  return body.version
+}
+
+export function verifyFormat(dir, version = 2) {
+  if (formatVersion(dir) !== version) stop()
   return true
 }
 
@@ -91,7 +102,7 @@ function restoreFolders({lease,intent}) {
 
 function retire({lease,intent}) {
   const path = join(lease.dir,'upgrade.json')
-  if (!isDeepStrictEqual(readIntent(lease),intent)) stop()
+  if (!isDeepStrictEqual(readIntent(lease,intent.version),intent)) stop()
   fs.unlinkSync(path)
   syncDirectory(lease.dir)
 }
@@ -104,6 +115,11 @@ function verifyFinalTree({lease,intent}, marked) {
   if (intent.seal) omit.add(intent.seal.final)
   const live = new Map(inventoryTree(lease.dir,omit).map(item => [item.name,item]))
   if (intent.seal && !base.has('rollback')) live.delete('rollback')
+  if (intent.version === 2 && intent.snapshot) {
+    base.delete('format.json')
+    if (!isDeepStrictEqual(live,base)) stop()
+    return
+  }
   for (const {name,to} of intent.targets) {
     const item = live.get(name)
     if (!item || item.hash !== to || item.mode !== 0o600) stop()
@@ -119,23 +135,76 @@ function verifyFinalTree({lease,intent}, marked) {
   if (!isDeepStrictEqual(live,base)) stop()
 }
 
-function finish(context) {
+function checkOriginal(dir, original) {
+  const path = join(dir,'format.json')
+  if (!original) {
+    if (exists(path)) stop()
+    return
+  }
+  verifyFormat(dir)
+  if (checksum(readPrivate(path,16384)) !== original.hash ||
+      checkID(fs.lstatSync(path,{bigint:true}),original) !== original.mode) stop()
+}
+
+// Pin the synced file before rename so a restart can distinguish both sides
+// of publication, even if another file contains an identical marker.
+function installMarker(context) {
   const {lease,intent} = context
-  verifySnapshot(lease.dir,intent)
   const dest = join(lease.dir,'format.json')
   const temp = join(lease.dir,'.format-next')
   const bytes = marker(intent)
-  const marked = exists(dest)
-  verifyFinalTree(context,marked)
-  if (!marked) {
-    if (exists(temp)) finishStaged(temp,bytes)
-    else writeNew(temp,bytes)
-    if (!readPrivate(temp,bytes.length,{sync:true}).equals(bytes)) stop()
+  const original = intent.entries.find(item => item.name === 'format.json')
+  const legacy = intent.version === 1
+  const installed = legacy ? exists(dest) : intent.phase === 'finishing' ||
+    intent.phase === 'marking' && !exists(temp)
+  verifyFinalTree(context,legacy ? installed : intent.phase === 'finishing')
+  function check(path) {
+    if (!exists(path) || !readPrivate(path,bytes.length,{sync:true}).equals(bytes)) stop()
+    const stat = fs.lstatSync(path,{bigint:true})
+    if (!legacy && checkID(stat,context.intent.marker) !== 0o600) stop()
+  }
+  if (!installed) {
+    checkOriginal(lease.dir,original)
+    if (intent.phase !== 'marking') {
+      if (!legacy && intent.phase !== 'staging') {
+        if (exists(temp)) stop()
+        advanceIntent(context,{phase:'staging'})
+      }
+      if (exists(temp)) finishStaged(temp,bytes)
+      else writeNew(temp,bytes)
+      if (!legacy) {
+        if (!readPrivate(temp,bytes.length,{sync:true}).equals(bytes)) stop()
+        const stat = fs.lstatSync(temp,{bigint:true})
+        syncDirectory(lease.dir)
+        advanceIntent(context,{phase:'marking',marker:{dev:String(stat.dev),ino:String(stat.ino)}})
+      }
+    }
+    check(temp)
     lease.assertHeld()
-    renameExclusive(temp,dest)
+    checkOriginal(lease.dir,original)
+    if (original) fs.renameSync(temp,dest)
+    else renameExclusive(temp,dest)
   }
   syncDirectory(lease.dir)
-  if (exists(temp) || !readPrivate(dest,bytes.length,{sync:true}).equals(bytes)) stop()
+  if (exists(temp)) stop()
+  check(dest)
+  if (!legacy && intent.phase !== 'finishing') advanceIntent(context,{phase:'finishing'})
+}
+
+function finish(context) {
+  const {lease,intent} = context
+  const released = intent.version === 2 && intent.snapshot
+  if (intent.version === 1 || released) verifySnapshot(lease.dir,intent)
+  if (released || intent.version === 2 && intent.phase !== 'finishing') verifyGuards(context)
+  installMarker(context)
+  if (!released) cleanup(context)
+  verifyFormat(lease.dir,intent.version+1)
+  verifyFinalTree(context,true)
+  retire(context)
+}
+
+function cleanup(context) {
+  const {lease,intent} = context
   for (const {name,hash} of intent.pending) {
     if (name !== 'catalog.pending.json' && !/^games\/gba\/[a-f0-9]{64}\/transition\.json$/.test(name)) stop()
     const path = join(lease.dir,name)
@@ -147,9 +216,6 @@ function finish(context) {
     syncDirectory(dirname(path))
   }
   restoreFolders(context)
-  verifyFormat(lease.dir)
-  verifyFinalTree(context,true)
-  retire(context)
 }
 
 // An explicit pre-seal abort may restore permissions and the original
@@ -199,28 +265,60 @@ export function abortUpgrade(root) {
   } finally { lease.close() }
 }
 
-export function prepareStorage(lease) {
-  assertPreparing(lease)
-  const intent = readIntent(lease)
-  if (!intent && exists(join(lease.dir,'format.json'))) {
-    verifyFormat(lease.dir)
-    syncDirectory(lease.dir)
-    return
+// The legacy conversion still owns the complete ordered lock set. Reuse it
+// only if the released inventory requests exactly the same games.
+function continueUpgrade({lease,sessions,guards}) {
+  const retained = {...lease,claim({games,existing}) {
+    if (!existing || games.length !== sessions.size || games.some(game => !sessions.has(gameKey(game)))) stop()
+    for (const lock of sessions.values()) lock.assertHeld()
+    for (const lock of Object.values(guards)) lock.assertHeld()
+    return {sessions,guards}
+  }}
+  return beginUpgrade(retained,{version:2,verify:verifyFormat})
+}
+
+function complete(context) {
+  const {intent} = context
+  const released = intent.version === 2 && intent.snapshot
+  if (['setup','guarding'].includes(intent.phase)) guardWriters(context)
+  if (['guarded','copying','publishing'].includes(context.intent.phase)) {
+    if (intent.version === 2 && !released) advanceIntent(context,{phase:'sealed',seal:null})
+    else sealSnapshot(context)
   }
-  const context = intent ? relock(lease,intent) : beginUpgrade(lease)
-  if (intent?.phase === 'aborting') return abort(context)
-  if (['setup','guarding'].includes(context.intent.phase)) guardWriters(context)
-  if (['guarded','copying','publishing'].includes(context.intent.phase)) sealSnapshot(context)
-  if (['sealed','converting','converted'].includes(context.intent.phase)) {
+  if (!released && ['sealed','converting','converted'].includes(context.intent.phase)) {
     publishConversion(context)
-    advanceIntent(context,{phase:'finishing'})
+    if (intent.version === 1) advanceIntent(context,{phase:'finishing'})
   }
-  if (context.intent.phase !== 'finishing') stop()
   finish(context)
 }
 
-export async function openWriter(root) {
-  const lease = await writerLease(root,{verify:verifyFormat,prepare:prepareStorage})
+export function prepareStorage(lease, {version = 2} = {}) {
+  assertPreparing(lease)
+  if (version !== 2 && version !== 3) stop()
+  const intent = readIntent(lease,version === 3 ? 'either' : 1)
+  if (!intent && exists(join(lease.dir,'.format-next'))) stop()
+  const marked = exists(join(lease.dir,'format.json'))
+  if (!intent && marked) {
+    const current = formatVersion(lease.dir)
+    if (current > version) stop()
+    if (current === version) {
+      syncDirectory(lease.dir)
+      return
+    }
+  }
+  if (intent?.version === 2 && intent.snapshot && !['marking','finishing'].includes(intent.phase))
+    checkOriginal(lease.dir,intent.entries.find(item => item.name === 'format.json'))
+  const start = version === 3 && (marked || freshRoot(lease.dir)) ? 2 : 1
+  const context = intent ? relock(lease,intent) : beginUpgrade(lease,{version:start,verify:verifyFormat})
+  if (intent?.phase === 'aborting') return abort(context)
+  complete(context)
+  if (version === 3 && context.intent.version === 1) complete(continueUpgrade(context))
+}
+
+export async function openWriter(root, {version = 2} = {}) {
+  if (version !== 2 && version !== 3) stop()
+  const verify = version === 3 ? dir => formatVersion(dir) === 3 : verifyFormat
+  const lease = await writerLease(root,{verify,prepare:owner => prepareStorage(owner,{version})})
   let claimed = false
 
   function reconcile(game,lock,catalog,expected) {

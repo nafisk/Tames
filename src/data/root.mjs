@@ -27,6 +27,6 @@ export function freshRoot(dir) {
 // guard identities before admission and at publication boundaries.
 export function preparedRoot(dir, verify) {
   const present = name => !!lstatSync(join(dir,name), {throwIfNoEntry:false})
-  return !present('upgrade.json') && !present('.upgrade-next') &&
+  return !present('upgrade.json') && !present('.upgrade-next') && !present('.format-next') &&
     present('format.json') && verify(dir) === true
 }

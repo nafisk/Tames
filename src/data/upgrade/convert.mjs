@@ -6,6 +6,7 @@ import {verifyGuards, protectedEntries} from './guards.mjs'
 import {verifyPreviousSeal, verifySnapshot} from './snapshot.mjs'
 import {advanceIntent, writeIntent} from './journal.mjs'
 export {writeIntent} from './journal.mjs'
+import {freshRoot} from '../root.mjs'
 import {decodePreferences, preferenceFiles} from '../preferences.mjs'
 import {decodeSettingsV2, resolveSettingsV2, validateSettings} from '../settings.mjs'
 import {upgradeIndexCopies} from '../storage/index.mjs'
@@ -65,7 +66,7 @@ function releasedPreferences(root, stores) {
 
 // Reuse the released marker verifier from the caller without importing replay.
 export function beginUpgrade(lease, {version = 1, verify} = {}) {
-  if (version === 2) {
+  if (version === 2 && !freshRoot(lease.dir)) {
     const {sessions,guards,...inventory} = claimReleased(lease,verify)
     const operation = randomUUID()
     const intent = {version,operation,phase:'guarded',snapshot:'pre-m2-'+operation,...inventory}
@@ -76,8 +77,10 @@ export function beginUpgrade(lease, {version = 1, verify} = {}) {
     context.intent = writeIntent(lease,null,intent)
     return context
   }
-  if (version !== 1) changed()
+  if (version !== 1 && version !== 2) changed()
   const inventory = inventoryHome(lease)
+  if (inventory.entries.some(item => item.name === '.format-next') ||
+      version === 2 && inventory.entries.some(item => item.name && item.name !== 'upgrade.lock')) changed()
   const {entries,sessions,guards} = claimInventory(lease,inventory)
   for (const lock of [...sessions.values(),...Object.values(guards)]) {
     fsyncSync(lock.descriptor())
@@ -87,7 +90,7 @@ export function beginUpgrade(lease, {version = 1, verify} = {}) {
   const prior = new Set(inventory.entries.map(item => item.name))
   const created = entries.filter(item => !prior.has(item.name)).map(item => item.name)
   const recovery = preferenceRecovery(lease, entries, guards)
-  const intent = writeIntent(lease,null,{version:1,operation:randomUUID(),phase:'setup',
+  const intent = writeIntent(lease,null,{version,operation:randomUUID(),phase:'setup',
     ...inventory,entries,created,preferenceRecovery:recovery})
   return {lease,intent,sessions,guards}
 }
@@ -236,9 +239,11 @@ function verifyPreferences({lease,intent,guards}) {
 
 export function publishConversion(context) {
   const {lease,intent} = context
-  if (intent.version !== 1 || !['sealed','converting','converted'].includes(intent.phase)) changed()
+  // A fresh v3 home needs the same empty catalog pair and has no source to seal.
+  const fresh = intent.version === 2 && intent.snapshot === null && intent.kind === 'new'
+  if ((!fresh && intent.version !== 1) || !['sealed','converting','converted'].includes(intent.phase)) changed()
   verifyGuards(context)
-  verifySnapshot(lease.dir,intent)
+  if (!fresh) verifySnapshot(lease.dir,intent)
   const plan = conversion(context)
   const targets = plan.targets
   if (intent.phase !== 'sealed' && !isDeepStrictEqual(targets,intent.targets)) changed()

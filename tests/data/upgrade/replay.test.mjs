@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import {spawnSync} from 'node:child_process'
+import {execFileSync, spawnSync} from 'node:child_process'
 import fs from 'node:fs'
 import {join} from 'node:path'
 import {test} from 'node:test'
@@ -286,3 +286,142 @@ test('a partial snapshot is completed only from its original, on the same inode'
   assert.ok(stat(final).size > 32n)
   await retry(f.dir)
 })
+
+const v3 = {version:3}
+const record = path => JSON.parse(fs.readFileSync(path))
+
+test('v3 finishes a pending v1 operation before sealing the released home', async t => {
+  const f = home(t)
+  seed(f.dir)
+  const original = snapshot(f.path(session))
+  const prior = guard(f.dir)
+  const writer = await openWriter(f.dir,v3)
+  try {
+    writer.claim({games:[game]})
+    assert.equal(verifyFormat(f.dir,3),true)
+    const marker = record(f.path('format.json'))
+    const sealed = f.path('rollback/pre-m2-'+marker.operation)
+    const released = record(join(sealed,'format.json'))
+    assert.equal(released.version,2)
+    assert.equal(released.operation,prior.operation)
+    assert.notEqual(released.operation,marker.operation)
+    assert.deepEqual(snapshot(f.path('rollback/v1/'+session)),original)
+    assert.deepEqual(snapshot(join(sealed,session)),snapshot(f.path(session)))
+    assert.equal(inspectIndexesV2(f.path(session),game).current.version,2)
+    assert.equal(fs.existsSync(f.path('upgrade.json')),false)
+  } finally { writer.close() }
+})
+
+async function refuse(f) {
+  const before = inventoryTree(f.dir)
+  await assert.rejects(openWriter(f.dir,v3),{code:'ERECOVERY'})
+  assert.deepEqual(inventoryTree(f.dir),before)
+}
+
+test('v3 creates a fresh marker exclusively and preserves unknown admission evidence', async t => {
+  const f = home(t)
+  const rename = fs.renameSync
+  const hook = t.mock.method(fs,'renameSync',(from,to) => {
+    assert.notEqual(to,f.path('format.json'))
+    rename(from,to)
+  })
+  try { (await openWriter(f.dir,v3)).close() } finally { hook.mock.restore() }
+  assert.equal(verifyFormat(f.dir,3),true)
+  assert.equal(peekCatalogV2(f.dir).version,2)
+  assert.equal(fs.existsSync(f.path('rollback')),false)
+  await assert.rejects(openWriter(f.dir),{code:'ERECOVERY'})
+  fs.writeFileSync(f.path('.format-next'),'foreign',{mode:0o600})
+  await refuse(f)
+  fs.unlinkSync(f.path('.format-next'))
+  fs.writeFileSync(f.path('format.json'),'unknown')
+  await refuse(f)
+})
+
+async function interruptReplacement(t,f,after) {
+  const rename = fs.renameSync
+  const hook = t.mock.method(fs,'renameSync',(from,to) => {
+    if (to !== f.path('format.json')) return rename(from,to)
+    assert.equal(from,f.path('.format-next'))
+    if (after) rename(from,to)
+    throw Error('interrupted v3 replacement')
+  })
+  try { await assert.rejects(openWriter(f.dir,v3),/interrupted v3 replacement/) }
+  finally { hook.mock.restore() }
+  const intent = record(f.path('upgrade.json'))
+  assert.equal(intent.version,2)
+  assert.equal(intent.phase,'marking')
+  assert.equal(intent.marker.ino,String(stat(f.path(after ? 'format.json' : '.format-next')).ino))
+  return intent
+}
+
+test('v3 replays both sides of replacement only with the original or staged identity', async t => {
+  const f = home(t)
+  const writer = await openWriter(f.dir)
+  const games = ['gb','gbc'].map(system => ({system,digest:game.digest}))
+  try { writer.claim({games}) } finally { writer.close() }
+  const dest = f.path('format.json')
+  const stage = f.path('.format-next')
+  const original = fs.readFileSync(dest)
+  const intent = await interruptReplacement(t,f,false)
+  assert.deepEqual(intent.stores.map(store => store.game),games)
+  assert.deepEqual(fs.readFileSync(f.path(intent.seal.final+'/format.json')),original)
+  const next = fs.readFileSync(stage)
+  fs.writeFileSync(stage,'foreign')
+  await refuse(f)
+  fs.writeFileSync(stage,next)
+  const aside = join(f.root,'aside')
+  async function substitute(path) {
+    fs.renameSync(path,aside)
+    fs.copyFileSync(aside,path)
+    await refuse(f)
+    fs.renameSync(aside,path)
+  }
+  await substitute(dest)
+  fs.writeFileSync(dest,'unknown')
+  await refuse(f)
+  fs.writeFileSync(dest,original)
+  assert.deepEqual(await interruptReplacement(t,f,true),intent)
+  await substitute(dest)
+  const sealed = f.path(intent.seal.final+'/format.json')
+  fs.renameSync(sealed,aside)
+  await assert.rejects(openWriter(f.dir,v3),/Rollback evidence/)
+  fs.renameSync(aside,sealed)
+  ;(await openWriter(f.dir,v3)).close()
+  assert.deepEqual(fs.readFileSync(dest),next)
+  assert.equal(record(dest).snapshot,intent.seal.digest)
+  assert.equal(fs.existsSync(f.path('upgrade.json')),false)
+  const before = inventoryTree(f.dir)
+  ;(await openWriter(f.dir,v3)).close()
+  assert.deepEqual(inventoryTree(f.dir),before)
+})
+
+test('v3 replay excludes the archived v0.1.0 writer without changing the home',
+  {skip:process.platform !== 'darwin' && 'The archived writer requires its Mac storage binding'}, async t => {
+    const f = home(t)
+    const cwd = join(f.root,'archive')
+    fs.mkdirSync(cwd,{mode:0o700})
+    const input = execFileSync('git',['archive','3f4094f2e31160a23d034f3746cfc1efcc037aff',
+      'src/data','src/contracts','src/systems'],{cwd:join(import.meta.dirname,'../../..'),maxBuffer:32<<20,
+      env:{...f.env,GIT_CONFIG_GLOBAL:'/dev/null',GIT_CONFIG_NOSYSTEM:'1',
+        GIT_NO_LAZY_FETCH:'1',GIT_NO_REPLACE_OBJECTS:'1',GIT_ALLOW_PROTOCOL:'file'}})
+    execFileSync('tar',['-xf','-'],{cwd,input,env:f.env})
+    const run = source => execFileSync(process.execPath,['--experimental-ffi','--input-type=module','-e',`
+      import assert from 'node:assert/strict'
+      import {openWriter,verifyFormat} from './src/data/upgrade/replay.mjs'
+      import {realpathSync} from 'node:fs'
+      const dir = realpathSync(process.env.TAMES_HOME)
+      ${source}
+    `],{cwd,env:f.env,timeout:10000})
+    const writer = await openWriter(f.dir)
+    writer.close()
+    run('assert.equal(verifyFormat(dir),true)')
+    await interruptReplacement(t,f,true)
+    const upgraded = await openWriter(f.dir,v3)
+    upgraded.close()
+    const before = inventoryTree(f.dir)
+    run(`
+      assert.throws(() => verifyFormat(dir),{code:'ERECOVERY'})
+      await assert.rejects(openWriter(dir),{code:'ERECOVERY'})
+    `)
+    assert.deepEqual(inventoryTree(f.dir),before)
+  })
