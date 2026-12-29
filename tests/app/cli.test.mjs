@@ -272,18 +272,19 @@ test('all passive commands honor the same explicit root or caller environment', 
 const showConfig = parseCommand(['config', 'show'])
 const checkConfig = parseCommand(['config', 'check'])
 
+// Disabled profiles allow config inspection without enabling playback.
+const inspectionRegistry = createRegistry([
+  v2Registry.resolve('gba'),
+  {profile: gbProfile, status: 'disabled'},
+  {profile: gbcProfile, status: 'disabled'}
+])
+
 test('candidate config groups resolved values, sources and fallback reasons by console', t => {
   const f = storageFixture(t)
   const overrides = {volume: 37, menuAudio: false, reducedMotion: true, video: 'fast', smooth: true, bindings: {detach: 'Q'},
     systems: {gba: {volume: 72, bindings: {a: 'm', mute: 'z'}}, gb: {bindings: {mute: 'a'}}}}
   writeFileSync(join(f.dir, 'config.json'), JSON.stringify({version: 2, overrides}), {mode: 0o600})
   const before = f.snapshot()
-  // Disabled profiles allow config inspection without enabling playback.
-  const inspectionRegistry = createRegistry([
-    v2Registry.resolve('gba'),
-    {profile: gbProfile, status: 'disabled'},
-    {profile: gbcProfile, status: 'disabled'}
-  ])
   const options = {root: f.dir, registry: inspectionRegistry, systems: ['gba', 'gb', 'gbc']}
   assert.deepEqual(inspectCandidateConfig(checkConfig, options), {out: 'Configuration OK.'})
   const {out} = inspectCandidateConfig(showConfig, options)
@@ -339,7 +340,7 @@ test('candidate config rejects invalid shared, enabled and inactive data without
 
 test('candidate config reads legacy swaps and checks only the selected game', t => {
   const f = storageFixture(t)
-  const options = {root: f.dir, systems: ['gba', 'gb']}
+  const options = {root: f.dir, registry: inspectionRegistry, systems: ['gba', 'gb']}
   const game = {system: 'gba', digest: 'a'.repeat(64)}
   const dir = join(f.dir, 'games', game.system, game.digest)
   mkdirSync(dir, {recursive: true, mode: 0o700})
