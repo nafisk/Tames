@@ -259,3 +259,69 @@ export function clockRom() {
     b .Lframe
   `, 'BLJJ')
 }
+
+// Original NTSC NROM-128 probe. On the uncropped 256 x 240 picture, sample
+// x = 40 + 24*i for i = 0..7. Blue = 0, white = 1, low bit on the left.
+// y = 80: A B Select Start Up Down Left Right. y = 120/160: frame low/high.
+export function nesRom() {
+  const rom = Buffer.alloc(16 + 0x4000 + 0x2000)
+  rom.set([0x4e, 0x45, 0x53, 0x1a, 1, 1])
+  const prg = rom.subarray(16, 16 + 0x4000)
+  const chr = rom.subarray(16 + prg.length)
+  chr.fill(255, 16, 24) // tile 1, low plane
+  chr.fill(255, 40, 48) // tile 2, high plane
+
+  let pc = 0
+  function emit(...bytes) { prg.set(bytes, pc); pc += bytes.length }
+  const store = (addr, value) => emit(0xa9,value, 0x8d,addr & 255,addr >> 8)
+  const ppu = addr => {
+    store(0x2006, addr >> 8)
+    store(0x2006, addr & 255)
+  }
+
+  emit(0x78, 0xd8, 0xa2,255, 0x9a, 0xe8) // SEI, CLD, stack at $01ff, X = 0
+  emit(0x8e,0,0x20, 0x8e,1,0x20, 0x8e,0x15,0x40) // rendering, NMI and APU off
+  emit(0x86,0, 0x86,1, 0x2c,2,0x20) // clear count and stale vblank
+  for (let i = 0; i < 2; i++) emit(0x2c,2,0x20, 0x10,-5) // warm up PPU
+  ppu(0x3f00)
+  for (const color of [0x0f, 0x11, 0x30]) store(0x2007, color)
+  ppu(0x2000)
+  emit(0xa9,0, 0xa0,4, 0x8d,7,0x20, 0xe8, 0xd0,-6, 0x88, 0xd0,-9) // clear 4 x 256
+
+  // Quiet, continuous pulse 1 for offline sample checks. No envelope or sweep.
+  store(0x4015, 1)
+  store(0x4000, 0xb2)
+  store(0x4001, 8)
+  store(0x4002, 0xfd)
+  store(0x4003, 1)
+  emit(0x2c,2,0x20)
+  store(0x2000, 0x80) // enable vblank NMI
+  const idle = 0xc000 + pc
+  emit(0x4c,idle & 255,idle >> 8) // JMP to self, only NMI uses registers
+
+  const nmi = 0xc000 + pc
+  emit(0xe6,0, 0xd0,2, 0xe6,1) // increment 16-bit frame count
+  store(0x4016, 1)
+  store(0x4016, 0)
+  emit(0xa0,8, 0xad,0x16,0x40, 0x4a, 0x66,2, 0x88, 0xd0,-9) // ROR eight D0 reads into $02
+
+  // Two tile rows per byte. Each bit occupies two solid tiles and a gap.
+  for (const [row, source] of [[9, 2], [14, 0], [19, 1]]) {
+    for (const y of [row, row + 1]) {
+      ppu(0x2000 + 32*y + 4)
+      emit(0xa5,source, 0x85,3, 0xa0,8) // copy to $03, Y = 8
+      const bit = pc
+      emit(0x46,3, 0xa9,1, 0x69,0) // LSR $03, tile = 1 + carry
+      emit(0x8d,7,0x20, 0x8d,7,0x20, 0x8e,7,0x20) // STA twice, STX zero
+      emit(0x88, 0xd0,bit - pc - 3)
+    }
+  }
+  emit(0x8e,5,0x20, 0x8e,5,0x20) // restore zero scroll after PPUADDR writes
+  store(0x2001, 0x0a) // show background
+  emit(0x40) // RTI
+  if (pc > 0x3ffa) throw Error('NES probe overlaps interrupt vectors')
+  prg.writeUInt16LE(nmi, 0x3ffa)
+  prg.writeUInt16LE(0xc000, 0x3ffc)
+  prg.writeUInt16LE(0xc000 + pc - 1, 0x3ffe)
+  return rom
+}

@@ -2,11 +2,12 @@ import {extname} from 'node:path'
 import {boundaryIdentity, checkBoundary, checkBuildId, checksum, checkSystem, fields,
   fingerprintId, hash} from '../contracts/records.mjs'
 import {candidateBuild, gbBuild} from './mgba/compat.mjs'
+import {nes, nesBuild, fceumm} from './nes.mjs'
 import {gb, gbc} from './gb-profile.mjs'
 import {checkLabel, gba, isSystemProfile} from './profile.mjs'
 
 // Static profile imports required by every read-only trial.
-export const profileModules = Object.freeze(['profile','gb-profile','identity','audio-compat','mgba/compat'])
+export const profileModules = Object.freeze(['profile','gb-profile','nes','identity','audio-compat','mgba/compat'])
 
 const bridgeBasename = /^[a-z0-9][a-z0-9-]{0,63}\.dylib$/
 const systemToken = /^[a-z][a-z0-9-]{0,31}$/
@@ -320,6 +321,10 @@ export function createRegistry(entries) {
 
 export const gbaDescriptor = systemDescriptor({profile:gba, factory:'mgba-gba-candidate',
   bridge:'bridge.dylib', builds:[candidateBuild]})
+
+// The private trial copy adds this descriptor to its local registry.
+export const nesTrial = systemDescriptor({profile:nes, order:1, factory:'libretro',
+  bridge:'libretro-host.dylib', builds:[nesBuild], libretro:fceumm})
 
 export const registry = createRegistry([gbaDescriptor,
   ...[gbc,gb].map(profile => ({profile,status:'retired',builds:[gbBuild]}))])
