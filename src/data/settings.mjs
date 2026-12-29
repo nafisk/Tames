@@ -1,7 +1,8 @@
 import {gba} from '../systems/profile.mjs'
 import {gb, gbc} from '../systems/gb-profile.mjs'
 import {v2Registry} from '../systems/registry.mjs'
-import {defaultTheme, themes} from '../contracts/themes.mjs'
+import {defaultMenuSize, defaultTheme, menuSizes, themes} from '../contracts/themes.mjs'
+export {defaultMenuSize, menuSizes}
 import {bindingKey, invalidSetting as invalid} from '../contracts/bindings.mjs'
 export {bindingKey, menuKeys, fixedExitKeys} from '../contracts/bindings.mjs'
 import fs from 'node:fs'
@@ -124,7 +125,9 @@ function controlLayouts(registry) {
   return layouts
 }
 
-const globalDefaults = Object.freeze({menuAudio: true, menuMusic: true, reducedMotion: false, theme: defaultTheme})
+const globalDefaults = Object.freeze({
+  menuAudio: true, menuMusic: true, reducedMotion: false, theme: defaultTheme, menuSize: defaultMenuSize
+})
 
 function userParts(user) {
   if (!plain(user)) invalid('settings', 'user')
@@ -134,8 +137,10 @@ function userParts(user) {
   for (const field of Object.keys(globals)) {
     if (!Object.hasOwn(values, field)) continue
     const value = values[field]
-    if (field === 'theme' ? typeof value !== 'string' || !Object.hasOwn(themes, value) : !flag(value))
-      invalid(field, 'user')
+    const ok = field === 'theme' ? typeof value === 'string' && Object.hasOwn(themes, value)
+      : field === 'menuSize' ? typeof value === 'string' && menuSizes.includes(value)
+      : flag(value)
+    if (!ok) invalid(field, 'user')
     globals[field] = value
     delete values[field]
   }

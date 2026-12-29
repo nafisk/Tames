@@ -636,3 +636,64 @@ test('smoothing needs enlargement on both axes and unmeasured output uses cells'
   const unknown = previewSettings(report, {protocol:'kitty', state:{...state, pixels:null}}, frame)
   assert.equal(unknown.size, '40×11 cells')
 })
+
+test('Menu size validates globally, omits Auto, preserves game picture and explains fallbacks', () => {
+  const base = resolveSettingsV2()
+  assert.equal(base.requested.menuSize, 'auto')
+  assert.equal(base.actual.menuSize, 'auto')
+  assert.equal(base.source.menuSize, 'built-in')
+  for (const menuSize of ['compact', 'standard', 'large']) {
+    const user = editSettingsV2({}, {scope:'user', changes:{menuSize}})
+    assert.deepEqual(user, {menuSize})
+    for (const system of ['gba', 'gb', 'gbc']) {
+      const report = resolveSettingsV2({user}, {}, system)
+      assert.equal(report.requested.menuSize, menuSize)
+      assert.equal(report.actual.menuSize, menuSize)
+      assert.equal(report.source.menuSize, 'user')
+    }
+    assert.deepEqual(editSettingsV2({user}, {scope:'user', changes:{menuSize:'auto'}}), {})
+    assert.deepEqual(editSettingsV2({user}, {scope:'user', changes:{menuSize:undefined}}), {})
+  }
+  for (const menuSize of ['huge', 'medium', 'constructor', '', null, 2, [], {}]) {
+    assert.throws(() => resolveSettingsV2({user:{menuSize}}), {field:'menuSize', scope:'user'})
+    assert.throws(() => editSettingsV2({}, {scope:'user', changes:{menuSize}}), {field:'menuSize', scope:'user'})
+  }
+  assert.throws(() => resolveSettingsV2({user:{systems:{gba:{menuSize:'large'}}}}), {field:'menuSize'})
+  assert.throws(() => resolveSettingsV2({game:{menuSize:'compact'}}), {field:'menuSize', scope:'game'})
+  assert.throws(() => editSettingsV2({}, {scope:'game', changes:{menuSize:'large'}}), {field:'menuSize'})
+  assert.throws(() => editSettingsV2({}, {scope:'shared', changes:{menuSize:'large'}}), {field:'menuSize'})
+
+  // Changing menuSize never alters gameplay picture dimensions or renderer selection.
+  const frame = calibrationFrame()
+  const roomy = {protocol:'kitty', state:{columns:200, rows:56, capacity:8323072, pixels:{width:1600, height:896}}}
+  const autoPreview = previewSettings(resolveSettingsV2(), roomy, frame)
+  for (const menuSize of ['compact', 'standard', 'large']) {
+    const next = previewSettings(resolveSettingsV2({user:{menuSize}}), roomy, frame)
+    assert.deepEqual(next.box, autoPreview.box)
+    assert.deepEqual(next.plan, autoPreview.plan)
+    assert.equal(next.size, autoPreview.size)
+    assert.equal(next.caption, autoPreview.caption)
+    assert.equal(next.actual.menuSize, menuSize)
+    assert.equal(next.reasons.menuSize, undefined)
+  }
+
+  // Fallback explains window limits, text-only font limits and tight windows cleanly.
+  const largeReport = resolveSettingsV2({user:{menuSize:'large'}})
+  const smallKitty = previewSettings(largeReport, {protocol:'kitty',
+    state:{columns:80, rows:24, capacity:8323072, pixels:{width:640, height:384}}}, frame)
+  assert.equal(smallKitty.actual.menuSize, 'standard')
+  assert.match(smallKitty.reasons.menuSize, /smaller text until the window is larger/)
+
+  const textOnly = previewSettings(largeReport, {protocol:'blocks', state:{columns:200, rows:56}}, frame)
+  assert.equal(textOnly.actual.menuSize, 'standard')
+  assert.match(textOnly.reasons.menuSize, /Text-only terminal cannot enlarge fonts.*roomier spacing/)
+
+  const tinyText = previewSettings(largeReport, {protocol:'blocks', state:{columns:60, rows:16}}, frame)
+  assert.equal(tinyText.actual.menuSize, 'compact')
+  assert.match(tinyText.reasons.menuSize, /Text-only terminal cannot enlarge fonts.*No size increase fits/)
+
+  const sixel = previewSettings(largeReport, {protocol:'sixel',
+    state:{columns:200, rows:56, capacity:8323072, pixels:{width:1600, height:896}}}, frame)
+  assert.equal(sixel.actual.menuSize, 'standard')
+  assert.match(sixel.reasons.menuSize, /cannot enlarge menu fonts.*roomier spacing/)
+})

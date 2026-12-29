@@ -4,6 +4,8 @@ function gallery(name, base, active, detail, white, muted, shade, deep, error) {
 }
 
 export const defaultTheme = 'riptide'
+export const defaultMenuSize = 'auto'
+export const menuSizes = Object.freeze(['auto', 'compact', 'standard', 'large'])
 
 export const themes = Object.freeze({
   'moonrise': gallery('Moonrise', '#110E2C', '#C598FF', '#64EDE2', '#F7F4FF', '#B3B0D7', '#8950E0', '#472376', '#FF93AA'),

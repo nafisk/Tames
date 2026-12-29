@@ -1,17 +1,27 @@
-import {clean} from './width.mjs'
+import {clean, menuSizePlan, scaledGrid} from './width.mjs'
 import {renderFooter} from './footer.mjs'
 import {menuLayout} from './menu.mjs'
 
 const graphemes = new Intl.Segmenter('en', {granularity:'grapheme'})
 const clamp = (n, low, high) => Math.max(low, Math.min(high, n))
 
-export function carouselStride(columns, rows, protocol, count = 3) {
-  const scale = Math.min(4, Math.floor(columns / 80), Math.floor(rows / 22))
-  const cols = scale >= 2 && protocol === 'kitty' ? Math.max(96, Math.floor(columns / scale)) : columns
-  const pad = Math.min(16, 4 + Math.max(0, Math.floor((cols - 100) / 8) * 2))
-  const gutter = Math.min(6, 2 + Math.max(0, Math.floor((cols - 104) / 16)))
-  const colW = Math.min(52, Math.floor((cols - pad - gutter * (count - 1)) / count))
-  return colW + gutter
+function deckMetrics(cols, count, scaled = true, menuSize = 'auto') {
+  const compact = menuSize === 'compact'
+  const pad = scaled
+    ? (compact ? 4 : Math.min(16, 4 + Math.max(0, Math.floor((cols - 100) / 8) * 2)))
+    : 4
+  const gutter = scaled
+    ? (compact ? 2 : Math.min(6, 2 + Math.max(0, Math.floor((cols - 104) / 16))))
+    : 2
+  const maxColW = !scaled ? 30 : compact ? 40 : 52
+  const colW = Math.min(maxColW, Math.floor((cols - pad - gutter * (count - 1)) / count))
+  return {pad, gutter, colW, strideX:colW + gutter}
+}
+
+export function carouselStride(columns, rows, protocol, count = 3, menuSize = 'auto') {
+  const plan = menuSizePlan(menuSize, {columns, rows, protocol})
+  const cols = plan.scale >= 2 ? scaledGrid(columns, rows, plan.scale).columns : columns
+  return deckMetrics(cols, count, true, plan.density).strideX
 }
 
 function putClipped(put, width, x, y, text, tone, minX, maxX) {
@@ -30,12 +40,14 @@ function putClipped(put, width, x, y, text, tone, minX, maxX) {
 }
 
 export function consoleLayout(model, surface) {
-  const {columns, rows, width, wrap, put, putPill, finish, selected} = surface
+  const {columns, rows, width, wrap, put, putPill, finish, selected, menuSize = 'auto', scale = 1} = surface
   const {items} = model
   const graphics = !model.catalog || (model.color !== false &&
     ['kitty','sixel'].includes(surface.protocol ?? model.aside?.protocol))
-  const minColumns = model.catalog && !model.warning ? 80 : 94
-  const hasArt = graphics && model.aside?.art === 'deck' && columns >= minColumns && rows >= 22
+  const scaledDeck = scale >= 2 && model.catalog && !model.warning
+  const minColumns = scaledDeck ? 60 : (model.catalog && !model.warning ? 80 : 94)
+  const minRows = scaledDeck ? 16 : 22
+  const hasArt = graphics && model.aside?.art === 'deck' && columns >= minColumns && rows >= minRows
   if (!hasArt || !items.length) {
     const footer = [{key:'↑ ↓', label:'Move'}, {key:'Enter', label:'Choose'}, {key:'Esc', label:'Back'}]
     return menuLayout({...model,aside:undefined}, surface, items.length > 1 ? footer : footer.slice(1))
@@ -44,22 +56,23 @@ export function consoleLayout(model, surface) {
   const maxTop = Math.max(0, items.length - count)
   const baseTop = clamp(selected - 1, 0, maxTop)
   const scaled = Boolean(model.catalog || model.shortcuts)
-  const roomy = scaled && columns >= 120 && rows >= 34
-  const pad = scaled ? Math.min(16, 4 + Math.max(0, Math.floor((columns - 100) / 8) * 2)) : 4
-  const gutter = scaled ? Math.min(6, 2 + Math.max(0, Math.floor((columns - 104) / 16))) : 2
-  const colW = Math.min(scaled ? 52 : 30, Math.floor((columns - pad - gutter * (count - 1)) / count))
+  const compact = menuSize === 'compact'
+  const roomy = !compact && scaled && (menuSize === 'large' ? columns >= 100 && rows >= 28 : columns >= 120 && rows >= 34)
+  const {gutter, colW, strideX} = deckMetrics(columns, count, scaled, menuSize)
   const stageW = colW * count + gutter * (count - 1)
   const left = Math.floor((columns - stageW) / 2)
-  const headerGap = roomy || (model.catalog && rows >= 24) ? 3 : 2
+  const headerGap = compact ? 2 : roomy || (model.catalog && rows >= 24) ? 3 : 2
   const labelGap = roomy ? 2 : 1
-  const footerGap = roomy ? 4 : 3
-  const noticeH = (model.catalog || model.notice || model.warning) ? 2 : 0
+  const footerGap = compact ? 2 : rows < 22 ? 2 : roomy ? 4 : 3
+  const noticeH = (model.notice || model.warning) ? 2 : (model.catalog ? (rows < 22 ? 1 : 2) : 0)
   const chrome = headerGap + labelGap + 2 + noticeH + footerGap + 1
+  const maxArtH = compact ? 14 : 20
+  const minArtH = rows < 22 ? 6 : 8
   const artH = scaled
-    ? Math.min(20, Math.max(8, Math.min(rows - chrome - 1, Math.floor(rows * 0.46))), Math.max(10, Math.round(colW * 0.42)))
+    ? Math.min(maxArtH, Math.max(minArtH, Math.min(rows - chrome - 1, Math.floor(rows * 0.46))), Math.max(10, Math.round(colW * 0.42)))
     : Math.min(11, Math.max(8, rows - 12))
   const totalH = chrome + artH
-  const topY = Math.max(1, Math.floor((rows - totalH) / 2))
+  const topY = Math.max(rows < 22 ? 0 : 1, Math.floor((rows - totalH) / 2))
   const title = clean(model.title)
   const artTop = topY + headerGap
   const nameRow = artTop + artH + labelGap
@@ -104,7 +117,7 @@ export function consoleLayout(model, surface) {
         put(x, subRow + 2 + i, line, model.warning ? 'error' : 'detail', stageW)
       }
     }
-    const bottom = Math.min(rows - 2, subRow + noticeH + footerGap)
+    const bottom = Math.min(rows - (rows < 22 ? 1 : 2), subRow + noticeH + footerGap)
     const deckFooter = [
       {key:'← →', label:'Move'},
       {key:'Enter', label:'Choose'},
@@ -119,7 +132,6 @@ export function consoleLayout(model, surface) {
   const top = clamp(Math.round(offset), 0, maxTop)
   const displaySelected = clamp(Math.round(offset + slot), 0, items.length - 1)
   const kicker = (displaySelected + 1) + ' / ' + items.length
-  const strideX = colW + gutter
   const shift = Math.round(offset * strideX)
   const stageRight = left + stageW
   const lift = headerGap >= 3 && artTop - topY >= 3 ? 1 : 0
@@ -177,7 +189,7 @@ export function consoleLayout(model, surface) {
   const markX = clamp(markCenterX - Math.floor(markW / 2), left, stageRight - markW)
   put(markX, markRow, '━'.repeat(markW), 'selected', markW)
 
-  const bottom = Math.min(rows - 2, subRow + noticeH + footerGap)
+  const bottom = Math.min(rows - (rows < 22 ? 1 : 2), subRow + noticeH + footerGap)
   if (model.notice || model.warning) {
     const noticeY = roomy && markRow + 3 < bottom ? markRow + 2 : markRow + 1
     const message = wrap(clean(model.warning || model.notice), stageW)

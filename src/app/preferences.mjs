@@ -3,6 +3,7 @@ import {viewport} from '../terminal/geometry.mjs'
 import {videoOptions} from './launch.mjs'
 import {preflight} from '../terminal/video.mjs'
 import {doctor} from './doctor.mjs'
+import {menuSizePlan} from '../ui/layouts/layout.mjs'
 import {settingsMenu as settingsPage} from '../ui/screens/settings.mjs'
 import {setupMenu} from '../ui/screens/setup.mjs'
 
@@ -41,6 +42,15 @@ export function previewSettings(settings, pane = {}, frame = {width:240, height:
     smooth:smooth && plan.video === 'Sharp' && box.contentWidth > frame.width && box.contentHeight > frame.height}
   const reasons = {...settings.reasons}
   for (const field of ['layout', 'video', 'statusRow', 'smooth']) delete reasons[field]
+  if (Object.hasOwn(settings.actual, 'menuSize') || Object.hasOwn(settings.requested ?? {}, 'menuSize')) {
+    const sizePlan = menuSizePlan(settings.requested?.menuSize ?? settings.actual?.menuSize, {
+      columns, rows, protocol:pane.protocol ?? 'blocks',
+      color:!process.env.NO_COLOR, hasPixels:Boolean(pixels)
+    })
+    actual.menuSize = sizePlan.effective
+    delete reasons.menuSize
+    if (sizePlan.reason) reasons.menuSize = sizePlan.reason
+  }
   // Settings already identifies the active layout before the explanation.
   if (box.reason) reasons.layout = box.reason.replace(/^Fit · /, '')
   if (plan.reason) reasons.video = graphicsReason(plan.reason)

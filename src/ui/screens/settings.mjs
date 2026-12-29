@@ -1,9 +1,16 @@
 import {bindings} from '../controls/bindings.mjs'
 import {controls, controlMap, xboxActions} from '../controls/controls.mjs'
 import {menu, stepSelection} from '../menu.mjs'
-import {defaultTheme, themes} from '../../contracts/themes.mjs'
+import {defaultMenuSize, defaultTheme, menuSizes, themes} from '../../contracts/themes.mjs'
 
 const activeTheme = report => Object.hasOwn(themes, report.actual.theme) ? report.actual.theme : defaultTheme
+const activeMenuSize = report => menuSizes.includes(report.actual?.menuSize) ? report.actual.menuSize : defaultMenuSize
+const menuSizeNotes = {
+  auto: 'Fits the window.',
+  compact: 'Native text and closer rows.',
+  standard: 'Moderate menu enlargement.',
+  large: 'Largest readable menu text and roomier rows.'
+}
 
 const fields = {
   layout: 'Screen size',
@@ -137,8 +144,16 @@ export async function settingsMenu({playing, olderGames, speeds, frame, access, 
         groupBreak:groupStarts.has(id), ...formatField(id, value)})
     }
     const theme = activeTheme(report)
+    const menuSize = activeMenuSize(report)
     if (project) items.push({id:'appearance', label:scope === 'game' ? 'Appearance · All games' : 'Appearance',
       action:themes[theme].name + ' ↵'})
+    if (project) {
+      const label = scope === 'game' ? 'Menu size · All games' : 'Menu size'
+      const active = preview.actual?.menuSize
+      const changed = active && active !== menuSize
+      items.push({id:'menuSize', label:changed ? label + ' · now ' + capitalize(active) : label,
+        shortLabel:label, action:capitalize(menuSize) + ' ↵'})
+    }
     items.push({id:'controls', label:'Controls', groupBreak:!project, action:'↵'})
     if (olderGames) items.push({id:'older-games', label:'Back up older games', action:'↵'})
     if (!project) items.push({id:'setup', label:'Check setup', action:'↵'})
@@ -156,12 +171,13 @@ export async function settingsMenu({playing, olderGames, speeds, frame, access, 
     // Ordinary edits leave the menu, scroll position and row objects intact.
     if (stable && stable.items.length === items.length && items.every((item,i) => item.id === stable.items[i].id)) {
       for (const [i,item] of items.entries()) Object.assign(stable.items[i],item)
-      Object.assign(stable.model, {warning:message, aside, kickerRight:scopeLabel(scope), theme})
+      Object.assign(stable.model, {warning:message, aside, kickerRight:scopeLabel(scope), theme, menuSize})
       return Object.assign(stable.page, {scope, report, preview})
     }
     const model = {
       title: 'Settings',
       theme,
+      menuSize,
       kickerRight: scopeLabel(scope),
       leftWidth: 46,
       fixedNote: true,
@@ -178,12 +194,24 @@ export async function settingsMenu({playing, olderGames, speeds, frame, access, 
       decorate: item => {
         const id = item?.id
         const isAction = !Object.hasOwn(fields, id) && id !== 'scope'
-        const footer = isAction
+        const footer = id === 'menuSize'
+          ? [{key:'↑ ↓', label:'Move'}, {key:'Enter', label:'Open'}, {key:'⌫', label:'Reset'}, {key:'Esc', label:'Back'}]
+          : isAction
           ? [{key:'↑ ↓', label:'Move'}, {key:'Enter', label:'Open'}, {key:'Esc', label:'Back'}]
           : [{key:'↑ ↓', label:'Move'}, {key:'← →', label:'Adjust'}, {key:'⌫', label:'Reset'}, {key:'Esc', label:'Back'}]
         const shortFooter = isAction
           ? [{key:'Enter', label:'Open'}, {key:'Esc', label:'Back'}]
           : [{key:'← →', label:'Adjust'}, {key:'Esc', label:'Back'}]
+        if (id === 'menuSize') {
+          const current = activeMenuSize(report)
+          const active = page.preview.actual?.menuSize
+          const reason = page.preview.reasons?.menuSize
+          const source = {'built-in':'Default', user:'All games'}[report.source?.menuSize] ?? report.source?.menuSize
+          const detail = reason
+            ? (active && active !== current ? 'Active: ' + capitalize(active) + ' · ' : '') + reason
+            : menuSizeNotes[current]
+          return {footer, shortFooter, description:[detail, source].filter(Boolean).join(' · ')}
+        }
         if (!Object.hasOwn(fields, id)) return {footer, shortFooter}
         if (project) return {footer, shortFooter, description:outputNote(report,page.preview,id)}
         const notes = [preview.reasons[id],
@@ -194,8 +222,8 @@ export async function settingsMenu({playing, olderGames, speeds, frame, access, 
       select: item => adjust(item.id, 1),
       shortcut(key) {
         const id = items[page.model.selected].id
-        if (key.name === 'backspace' && Object.hasOwn(fields, id))
-          return change({op:'edit', scope:fieldScope(id), field:id}, id)
+        if (key.name === 'backspace' && (Object.hasOwn(fields, id) || id === 'menuSize'))
+          return change({op:'edit', scope:id === 'menuSize' ? 'user' : fieldScope(id), field:id}, id)
         if (['left', 'right'].includes(key.name) && (id === 'scope' || Object.hasOwn(fields, id)))
           return adjust(id, key.name === 'left' ? -1 : 1)
       }
@@ -204,6 +232,7 @@ export async function settingsMenu({playing, olderGames, speeds, frame, access, 
       if (model.aside?.pairs) model.aside = {label:project ? model.aside.label : 'Xbox controls', pairs:keyReference(report, fastForward, true)}
       model.items = model.items.map(item => {
         if (item.id === 'appearance') return {...item, action:themes[activeTheme(report)].name+' A'}
+        if (item.id === 'menuSize') return {...item, action:capitalize(activeMenuSize(report))+' A'}
         if (['controls','older-games','setup'].includes(item.id)) return {...item, action:'A'}
         return item
       })
@@ -245,10 +274,48 @@ export async function settingsMenu({playing, olderGames, speeds, frame, access, 
     return preview
   }
 
+  function menuSizePicker(selected) {
+    const current = activeMenuSize(report)
+    const items = menuSizes.map((id, index) => ({
+      id, label:(index + 1) + '  ' + capitalize(id) + (id === defaultMenuSize ? ' (default)' : ''),
+      action:id === current ? 'Applied' : ''
+    }))
+    const defaultIndex = items.findIndex(item => item.id === defaultMenuSize)
+    const preview = menu('menu-size', {
+      title:'Menu size', kickerRight:'All games', items, playing,
+      theme:activeTheme(report),
+      selected:selected ?? items.findIndex(item => item.id === current),
+      footer:[{key:'↑ ↓',label:'Preview'}, {key:'Enter',label:'Apply'}, {key:'⌫',label:'Reset'}, {key:'Esc',label:'Cancel'}],
+      shortFooter:[{key:'Enter',label:'Apply'}, {key:'Esc',label:'Cancel'}]
+    }, {
+      decorate:item => {
+        const next = previewFor({...report,
+          requested:{...report.requested, menuSize:item.id},
+          actual:{...report.actual, menuSize:item.id}})
+        const active = next.actual?.menuSize
+        const reason = next.reasons?.menuSize
+        const description = reason
+          ? (active && active !== item.id ? 'Active: ' + capitalize(active) + ' · ' : '') + reason
+          : menuSizeNotes[item.id]
+        return {menuSize:item.id, description}
+      },
+      select:item => item.id === current && !report.temporaryOnly ? render('menuSize')
+        : change({op:'edit', scope:'user', field:'menuSize', value:item.id}, 'menuSize'),
+      shortcut({name}) {
+        if (name === 'backspace') return menuSizePicker(defaultIndex)
+        if (/^[1-4]$/.test(name)) return menuSizePicker(Number(name) - 1)
+      }
+    })
+    const handle = preview.handle
+    preview.handle = command => command?.type === 'cancel' ? render('menuSize') : handle(command)
+    return preview
+  }
+
   function adjust(field, direction) {
     if (field === 'scope') { scope = scope === 'user' ? 'game' : 'user'; return render(field) }
     if (field === 'controls') return showControls()
     if (field === 'appearance') return appearance()
+    if (field === 'menuSize') return menuSizePicker()
     if (field === 'setup' || field === 'older-games') return {kind:field}
     if (field === 'reload') return change({op:'reload'}, field)
     if (field.startsWith('reset-')) return resetDialog(report, field.slice(6), change, 'settings')

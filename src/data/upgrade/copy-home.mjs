@@ -106,11 +106,12 @@ function olderSource(root, live, version, missing) {
     try {
       const user = decodeSettingsV2(bytes,'user',backup)
       for (const id of Object.keys(user.systems ?? {})) if (!older(id)) delete user.systems[id]
-      config.set(name,encodePreferenceRecord(user,backup,2))
+      const {menuSize, ...exported} = user
+      config.set(name,encodePreferenceRecord(exported,backup,2))
       // Removing a GBA override can expose a collision with a shared key.
       const {inactiveErrors} = resolveSettingsV2({user},{},'gb')
       if (inactiveErrors.some(error => releasedProfiles.has(error.system))) invalidSettings = true
-      users.push(user)
+      users.push(exported)
     } catch { invalidSettings = true }
   }
   for (const {name,hash,size} of entries) {

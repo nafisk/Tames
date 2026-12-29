@@ -173,15 +173,26 @@ export async function createView({width, height, measure}) {
           } finally { art.finish(complete) }
         }
         let submitted
-        try { submitted = await draw() }
-        catch (error) { if (!page.art && !page.labels) throw error }
-        if (!submitted && (page.art || page.labels)) {
-          page = layout(plain,dimensions)
-          submitted = await draw()
+        const resized = () => renderer.width !== columns || renderer.height !== rows
+        for (let step = 0; step < 5; step++) {
+          try { submitted = await draw() }
+          catch (error) {
+            if (!page.art && !page.labels && !page.lettering) throw error
+            submitted = false
+          }
+          if (submitted || resized()) break
+          if (graphics && (page.menuScale ?? 1) > 2) {
+            page = menuPage(model,{...dimensions,maxScale:page.menuScale - 1})
+          } else if (graphics && (page.labels || page.lettering)) {
+            page = layout(model,{...dimensions,scale:1,maxScale:1})
+          } else if (page.art) {
+            page = layout(plain,{...dimensions,scale:1,maxScale:1})
+          } else break
         }
         const {tiny,accepts,top,count,selectedRow,wide} = page
         return {action:type,epoch,paneRevision,sequence,submitted,columns,rows,tiny,accepts,
-          actual:{columns,rows,pixels:pane.pixels},top,count,selectedRow,wide,art:!!page.art}
+          actual:{columns,rows,pixels:pane.pixels},top,count,selectedRow,wide,art:!!page.art,
+          menuScale:page.menuScale ?? 1}
       }
       case 'clear':
         leaveMenu()
