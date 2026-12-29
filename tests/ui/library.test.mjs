@@ -1,8 +1,25 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {writeFileSync} from 'node:fs'
+import {existsSync, readFileSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
-import {candidateLibrary} from '../../src/app/library.mjs'
+import {crc32} from 'node:zlib'
+import {candidateLibrary,launchPagesV2} from '../../src/app/library.mjs'
+import {navigation,recoveryMenu} from '../../src/app/routes.mjs'
+import {previewImports} from '../../src/app/reconcile.mjs'
+import {peekCatalogV2} from '../../src/data/library/catalog.mjs'
+import {inspectSelection} from '../../src/data/library/selection.mjs'
+import {previewReaderV2,verifiedProgress} from '../../src/data/preview.mjs'
+import {prepareGenerationV2} from '../../src/data/storage/generation.mjs'
+import {checkpointIndex} from '../../src/data/storage/index.mjs'
+import {positionReader} from '../../src/data/storage/read.mjs'
+import {recoveryFailure} from '../../src/data/storage/recovery.mjs'
+import {emptyIndexV2,indexV2Codec} from '../../src/data/storage/schema.mjs'
+import {createRegistry,v2Registry} from '../../src/systems/registry.mjs'
+import {savedMoment} from '../fixtures/records.mjs'
+import {systemProfile} from '../../src/systems/profile.mjs'
+import {candidateRecoveryMenu} from '../../src/ui/screens/recovery.mjs'
+import {pathField} from '../../src/ui/decision.mjs'
+import {simulated,testRegistry} from '../fixtures/console.mjs'
 import {emptyCatalogV2, libraryEntryV2} from '../../src/data/library/catalog-records.mjs'
 import {lockGame} from '../../src/data/lock.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
@@ -428,4 +445,198 @@ test('opening saves at the bottom of a page keeps the game and its slots visible
   assert.equal(page.selected,game)
   assert.doesNotMatch(draw(page),/Automatic\s+Resume/)
   page.close()
+})
+
+test('a registered exact save previews only for its game and build, including during import', t => {
+  const {dir:root} = storageFixture(t)
+  const {defaultBuild:build} = testRegistry.resolve(simulated.id)
+  const profile = systemProfile({...simulated, memory:['none'], save:{
+    stateBase:1,stateBytes:() => 1,clockFormat:'none',maxima:{state:1,battery:0,clock:0},
+    memorySizes:{none:[0]},portable:() => false,accepts:b => b.adapter === build.adapter,layout:() => 1
+  }})
+  const registry = createRegistry([{profile,builds:[build],factory:profile.id,bridge:null}])
+  const {rom,identity:game} = simulated.probe('fixture.sim')
+  const row = {game,path:join(root,'Game.sim')}
+  writeFileSync(row.path,rom)
+  const {width,height} = profile
+  const shot = {game,build,frameNumber:1,activeMs:5,capturedAt:10,width,height,format:'xrgb8888-le',
+    cartridge:'none',clock:'none',payloads:{state:Buffer.of(1),frame:Buffer.alloc(width*height*4,255)}}
+  const lock = lockGame(game,root)
+  try {
+    const positions = positionReader(build,undefined,registry.saveProfile)
+    const ref = prepareGenerationV2(shot,true,game,positions)(lock)
+    const index = checkpointIndex(emptyIndexV2(game),build,ref)
+    index.slots[0] = {ref,name:'Test',locked:false}
+    writeFileSync(join(lock.dir,'game.json'),indexV2Codec.encode(index))
+    const read = target => previewReaderV2(root,row,target,registry).read({root,row})
+    const result = read(build)
+    assert.equal(result.action,'Resume')
+    assert.equal(result.frame.id,ref.hash)
+    assert.equal(result.thumbnails[1].id,ref.hash)
+    assert.equal(verifiedProgress(root,row,build,registry),true)
+    const wrong = {...build,revision:'2'}
+    assert.deepEqual(read(wrong),{action:'Recover'})
+    assert.equal(verifiedProgress(root,row,wrong,registry),false)
+    writeFileSync(row.path,Buffer.from('unrelated'))
+    assert.deepEqual(read(build),{action:'Locate'})
+  } finally { lock.close() }
+})
+
+test('the registered mGBA reader still checks the embedded ROM identity before Resume', t => {
+  const {dir:root} = storageFixture(t)
+  const {defaultBuild:build,profile} = v2Registry.resolve('gba')
+  const rom = testRom(), game = profile.identify(rom)
+  const row = {game,path:join(root,'Game.gba')}
+  writeFileSync(row.path,rom)
+  const lock = lockGame(game,root)
+  try {
+    const shot = savedMoment(build,1)
+    shot.payloads.state.writeUInt32LE((crc32(rom) ^ 1) >>> 0,8)
+    shot.payloads.frame.fill(255)
+    const ref = prepareGenerationV2(shot,true,game,positionReader(build))(lock)
+    const index = checkpointIndex(emptyIndexV2(game),build,ref)
+    writeFileSync(join(lock.dir,'game.json'),indexV2Codec.encode(index))
+    assert.deepEqual(previewReaderV2(root,row).read({root,row}),{action:'Recover'})
+  } finally { lock.close() }
+})
+
+test('an unusable essential binding explains the affected action and blocks play and slots', async t => {
+  const {dir:root} = storageFixture(t)
+  const profile = systemProfile({...simulated,bindings:{jump:'escape'}})
+  const systems = createRegistry([{profile,builds:testRegistry.resolve(simulated.id).builds,
+    factory:profile.id,bridge:null}])
+  const catalog = emptyCatalogV2()
+  catalog.entries = [libraryEntryV2(simulated.probe('fixture.sim').identity,'/game.sim',1,{ordinal:1})]
+  const path = join(root,'Game.sim')
+  writeFileSync(path,simulated.probe('fixture.sim').rom)
+  const pages = launchPagesV2({systems,settingsMenu:assert.fail,inspectCore:() => ({status:'ready'})})
+  const requested = await pages.resolve({kind:'open',path},{root})
+  assert.equal(requested.screen,'setup')
+  assert.match(requested.message,/jump.*Controls/)
+  for (const result of [{action:'Play'},saved]) {
+    const page = candidateLibrary({system:profile.id,systems,catalog,read:() => result,tagFor:() => 'fixed'})
+    await page.ready
+    assert.match(page.model.notice,/jump.*Controls/)
+    assert.equal(page.model.items[0].action,'Unavailable')
+    assert.equal((await press(page,'return')).kind,'paint')
+    assert.equal(await press(page,'right'),undefined)
+    assert.equal(page.model.items.length,1)
+    assert.equal((await cancel(page)).kind,'console')
+    page.close()
+  }
+})
+
+test('offline libraries allow confirmed removal only for the verified managed copy', async t => {
+  const {dir:root,root:parent} = storageFixture(t)
+  const path = join(parent,'Original.gba')
+  writeFileSync(path,testRom())
+  const token = await inspectSelection(path)
+  const imported = await previewImports(root,[{label:'Original',token}],{inspect:() => ({status:'ready'})}).confirm()
+  assert.equal(imported.count,1)
+  const [entry] = peekCatalogV2(root).entries
+  const before = snapshot(root)
+  for (const status of ['incompatible','missing']) {
+    const pages = launchPagesV2({settingsMenu:assert.fail,inspectCore:() => ({status})})
+    const nav = navigation({root,pages,context:() => ({}),changed(){},open:assert.fail})
+    const picker = await pages.consoleMenu({root})
+    const page = await nav.route(press(picker,'return'),picker)
+    await page.ready
+    assert.equal(page.model.items[0].action,'Recover')
+    assert.match(page.model.notice,/npm run core/)
+    for (const key of ['a','s','right']) assert.equal(await press(page,key),undefined)
+    assert.deepEqual(page.model.footer.map(item => item.key),['Enter','/','R','Esc'])
+    await press(page,'r')
+    assert.equal(page.model.items[page.model.selected].id,'cancel')
+    assert.match(page.model.consequence,/verified Tames copy/)
+    await cancel(page)
+    assert.deepEqual(snapshot(root),before)
+    if (status === 'missing') {
+      await press(page,'r')
+      await press(page,'down')
+      const result = await press(page,'return')
+      assert.match(result.notice,/Copy removed/)
+      assert.equal(existsSync(entry.path),false)
+      assert.deepEqual(readFileSync(path),testRom())
+    }
+    page.close()
+    await nav.dispose()
+  }
+})
+
+test('offline recovery respects the owner, confirms only verified cartridge export and never launches', async t => {
+  const {dir:root} = storageFixture(t)
+  const calls = []
+  const entry = {game,path:null}
+  const verified = {game,cartridge:'sram',size:32768,clock:'none',canTravel:true,exportOnly:true}
+  let portable = verified
+  let reason = 'setup'
+  const owner = {
+    inspect:() => ({report:recoveryFailure(reason),choices:[],pending:false,portable}),
+    backup:destination => calls.push(destination),
+    exportSave(request) { calls.push(request); return {status:'copied',destination:request.destination} }
+  }
+  function history({entry,back}) {
+    return candidateRecoveryMenu({entry,owner,back,close() {},pathField:options =>
+      pathField({...options,parse:value => value})})
+  }
+  const pages = launchPagesV2({settingsMenu:assert.fail,inspectCore:() => ({status:'missing'})})
+  pages.recoverHistory = history
+  const nav = navigation({root,pages,context:() => ({}),changed(){},open:assert.fail})
+  t.after(nav.dispose)
+  const catalog = emptyCatalogV2()
+  catalog.entries = [libraryEntryV2(game,join(root,'Missing.gba'),1,{ordinal:1})]
+  const page = await nav.initial({kind:'library'},{screen:'library',system:'gba',catalog})
+  await page.ready
+  assert.equal(await press(page,'r'),undefined)
+  const missing = candidateLibrary({catalog,root,system:'gba'})
+  await missing.ready
+  assert.equal(missing.model.items[0].action,'Locate')
+  assert.ok(missing.model.footer.some(item => item.key === 'B'))
+  assert.equal((await press(missing,'b')).kind,'recovery')
+  missing.close()
+  const recovery = await nav.route(await press(page,'return'),page)
+  page.close()
+  const ids = page => page.model.items.map(item => item.id)
+  assert.deepEqual(ids(recovery),['cancel','cartridge','inspect','copy'])
+  assert.doesNotMatch(recovery.model.description,/checkpoint|adopt/i)
+  const enter = async (page,path) => {
+    await page.handle({type:'paste',text:path})
+    return press(page,'return')
+  }
+  press(recovery,'down')
+  const prompt = await enter(press(recovery,'return'),'/export')
+  assert.match(prompt.model.consequence,/GBA a{12}.*32768 bytes/)
+  assert.equal(prompt.model.selected,0)
+  assert.deepEqual(calls,[])
+  press(prompt,'down')
+  const copied = await press(prompt,'return')
+  assert.deepEqual(calls,[{choice:portable,destination:'/export',kind:'cartridge',confirmed:'export'}])
+  press(copied,'end')
+  const backup = await enter(press(copied,'return'),'/backup')
+  assert.equal(calls[1],'/backup')
+  assert.match(backup.model.warning,/unverified/)
+  press(backup,'end')
+  press(backup,'up')
+  assert.match(press(backup,'return').model.description,/Game gba a{12}/)
+  for (reason of ['missing-game','setup']) {
+    const open = () => recoveryMenu({root,entry,report:recoveryFailure(reason),recoverHistory:history})
+    assert.deepEqual(ids(await open()),['cancel','cartridge','inspect','copy'])
+    for (const choice of [{canTravel:false},{exportOnly:false},{orphan:true,exportOnly:false}]) {
+      portable = {...verified,...choice}
+      assert.deepEqual(ids(await open()),['cancel','inspect','copy'])
+      portable = verified
+    }
+  }
+  for (const gate of ['busy','no-history']) {
+    const blocked = await recoveryMenu({entry,report:recoveryFailure(gate),recoverHistory:assert.fail})
+    assert.ok(!ids(blocked).includes('inspect'))
+  }
+  const disabled = createRegistry([{system:'gba',label:'Inactive',status:'disabled'}])
+  const restricted = navigation({root,context:() => ({}),pages:{systems:disabled,recoverHistory(options) {
+    assert.equal(options.inspectOnly,true)
+    reason = 'busy'
+    return history(options)
+  }}})
+  assert.deepEqual(ids(await restricted.recovery(entry,recoveryFailure('setup'))),['cancel','inspect','copy'])
+  await restricted.dispose()
 })

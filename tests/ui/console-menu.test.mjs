@@ -1,10 +1,10 @@
 import {openRunner} from '../fixtures/legacy-runner.mjs'
 import {memoryPaint} from '../fixtures/presentation.mjs'
 import {test} from 'node:test'
-import {candidatePages, libraryActions, libraryPages} from '../../src/app/library.mjs'
+import {candidatePages, launchPagesV2, libraryActions, libraryPages} from '../../src/app/library.mjs'
 import {expectedSystems, verifySystems} from '../../scripts/verify-release.mjs'
 import {handheld} from '../fixtures/handhelds.mjs'
-import {systems, v2Registry, hasSystem, descriptorForExtension} from '../../src/systems/registry.mjs'
+import {createRegistry, systems, v2Registry, hasSystem, descriptorForExtension} from '../../src/systems/registry.mjs'
 import {createTestRenderer} from '@opentui/core/testing'
 import {illustrations, imageBox} from '../../src/terminal/view/illustrations.mjs'
 import {rendererLimit} from '../../src/terminal/video.mjs'
@@ -20,6 +20,9 @@ import {capture} from '../fixtures/records.mjs'
 import {expectedBuild} from '../../src/systems/mgba/compat.mjs'
 import {stageGeneration} from '../../src/data/storage/generation.mjs'
 import {checkpointIndex, initializeIndex, publishIndex} from '../../src/data/storage/index.mjs'
+import {consoleDrawings} from '../../src/ui/console-art.mjs'
+import {emptyCatalogV2, libraryEntryV2} from '../../src/data/library/catalog-records.mjs'
+import {simulated,testRegistry} from '../fixtures/console.mjs'
 import {gameKey, libraryEntry, peekCatalog, updateCatalog} from '../../src/data/library/catalog.mjs'
 import {isManagedCopy, managedRomPath, removeManagedRom, verifyManagedCopy} from '../../src/data/library/managed.mjs'
 import {removeGame} from '../../src/data/library/activity.mjs'
@@ -162,8 +165,12 @@ const catalogLabels = [
   'Dreamcast','GameCube','PlayStation 2','Nintendo 3DS','Wii'
 ]
 
-function candidatePicker(inspectCore = () => ({status:'ready'}), options = {}) {
-  const pages = candidatePages({systems:v2Registry, settingsMenu:() => assert.fail('unexpected settings'), inspectCore,
+const drawnIds = ['gba','gbc','gb',...Object.keys(consoleDrawings)]
+const longLineup = createRegistry(drawnIds.map((system,i) => v2Registry.has(system)
+  ? v2Registry.resolve(system) : {system,label:catalogLabels[i],status:'planned',order:i}))
+
+function candidatePicker(inspectCore = () => ({status:'ready'}), options = {}, registry = longLineup) {
+  const pages = candidatePages({systems:registry, settingsMenu:() => assert.fail('unexpected settings'), inspectCore,
     peekCatalog:() => ({entries:[
       {game:{system:'gba'}}, {game:{system:'gba'},hidden:true}, {game:{system:'gbc'}}
     ]})})
@@ -183,7 +190,7 @@ test('candidate console drawings cannot enable a profile or change the search ta
     if (index) hit(page,'right')
     assert.equal(page.model.items[page.model.selected].id,item.id)
     if (expectedSystems.includes(item.id)) {
-      assert.equal(item.action,item.id === 'gb' ? '0 games' : '1 game')
+      assert.equal(item.action,item.id === 'gb' ? 'Ready · 0 games' : 'Ready · 1 game')
       assert.equal(v2Registry.forExtension('.'+item.id)?.system,item.id)
       assert.deepEqual(hit(page,'return'),{kind:'library',system:item.id})
       assert.equal(page.selectedSystem,item.id)
@@ -205,6 +212,82 @@ test('candidate console drawings cannot enable a profile or change the search ta
   assert.deepEqual(probes,expectedSystems)
 })
 
+test('the live picker follows the registry and one card has no arrows or edge motion', async () => {
+  const live = await candidatePicker(undefined,{},v2Registry)
+  assert.deepEqual(live.model.items.map(item => item.id),v2Registry.lineup().map(entry => entry.system))
+  const only = createRegistry([v2Registry.resolve('gba'),{system:'gb',label:'Inactive',status:'disabled'},
+    {system:'gbc',label:'Archived',status:'retired'}])
+  const probes = []
+  const page = await candidatePicker(({system}) => { probes.push(system); return {status:'ready'} },
+    {changed() {}},only)
+  assert.deepEqual(probes,['gba'])
+  for (const [columns,rows] of [[94,22],[200,56],[64,20]]) {
+    const view = layout(page.model,{columns,rows})
+    assert.match(view.plain.join(' '),/1 \/ 1.*Ready · 1 game/)
+    assert.doesNotMatch(view.plain.join(' '),/[‹›←→↑↓]|Inactive|Archived/)
+    if (view.wide) assert.deepEqual(Object.values(view.art).map(card => card.image),['gba'])
+  }
+  hit(page,'right')
+  assert.equal(page.animating,false)
+  assert.deepEqual(hit(page,'return'),{kind:'library',system:'gba'})
+})
+
+test('reordered consoles drive the carousel, search, counts, labels and file suggestions', async t => {
+  const {dir:root} = storageFixture(t)
+  const registry = createRegistry([
+    {system:'gb',label:'Offline',status:'disabled'},
+    {system:'gbc',label:'Archived',status:'retired'},
+    {system:'nes',label:'Later',status:'planned',order:2},
+    {system:'snes',label:'Later too',status:'planned',order:3},
+    {profile:simulated,builds:testRegistry.resolve(simulated.id).builds,factory:simulated.id,
+      bridge:null,label:'Test machine'}, v2Registry.resolve('gba')
+  ])
+  const catalog = emptyCatalogV2()
+  catalog.lastPlayableSystem = 'gb'
+  catalog.entries = ['simulated','simulated','gba','gb','gbc','nes','simulated'].map((system,i) =>
+    libraryEntryV2({system,digest:String(i).repeat(64)},join(root,i+'.sim'),1,
+      {ordinal:i+1,title:i === 1 ? 'River' : 'Map',hidden:i === 6}))
+  const probes = []
+  const pages = launchPagesV2({systems:registry,settingsMenu:assert.fail,
+    inspectCore:({system}) => { probes.push(system); return {status:'ready'} }})
+  const picker = await candidatePages({systems:registry,settingsMenu:assert.fail,peekCatalog:() => catalog,
+    inspectCore:({system}) => { probes.push(system); return {status:'ready'} }}).consoleMenu({root,pane:{protocol:'kitty'}})
+  assert.deepEqual(picker.model.items.map(({id,label,action,art}) => [id,label,action,art]),[
+    ['simulated','Test machine','Ready · 2 games',undefined],['gba','Game Boy Advance','Ready · 1 game','gba'],
+    ['nes','Later','Coming soon','nes'],['snes','Later too','Coming soon','snes']])
+  assert.deepEqual(probes,['simulated','gba'])
+  hit(picker,'end')
+  const view = layout(picker.model,{columns:100,rows:24})
+  assert.equal(view.top,1)
+  assert.deepEqual(Object.values(view.art).map(card => card.image),['gba','nes','snes'])
+  assert.equal(hit(picker,'return').kind,'paint')
+  assert.equal(picker.selectedSystem,'simulated')
+  const nav = navigation({root,pages,context:() => ({}),changed(){},open:assert.fail})
+  const home = await pages.openMenu({kind:'home'},{root,initial:{screen:'home',catalog}})
+  assert.equal(home.selectedSystem,'simulated')
+  const search = await nav.initial({kind:'search'},{screen:'library',system:home.selectedSystem,catalog,search:true})
+  assert.equal(search.model.title,'Test machine')
+  assert.equal(search.model.total,2)
+  await paste(search,'Map')
+  assert.equal(search.model.total,1)
+  assert.match(search.selected,/^simulated\//)
+  search.close()
+  const add = await pages.addGameScreen({root,cwd:root})
+  await add.ready
+  assert.deepEqual(add.model.extensions,['.sim','.zip'])
+  assert.equal(add.model.title,'Add to Test machine')
+  const path = join(root,'Example.sim')
+  fs.writeFileSync(path,simulated.probe('fixture.sim').rom)
+  await paste(add,path)
+  const confirmation = await hit(add,'return')
+  assert.match(confirmation.model.subtitle,/Test machine/)
+  assert.equal(confirmation.model.aside.art,undefined)
+  await cancel(confirmation)
+  add.close()
+  assert.equal(pages.pauseMenu({system:simulated.id,frame:{}}).model.aside.label,'Test machine')
+  assert.ok(probes.every(system => registry.has(system)))
+})
+
 test('missing and broken enabled cores give contextual repair without exposing diagnostics', async () => {
   for (const status of ['missing','incompatible','failed']) {
     const page = await candidatePicker(() => {
@@ -212,16 +295,15 @@ test('missing and broken enabled cores give contextual repair without exposing d
       return {status}
     })
     for (const system of expectedSystems) {
-      assert.equal(page.model.items[page.model.selected].action,'Unavailable')
-      assert.equal(hit(page,'return').kind,'paint')
+      assert.equal(page.model.items[page.model.selected].action,status === 'missing' ? 'Core not installed' : 'Core incompatible')
       assert.match(page.model.notice,new RegExp(system.toUpperCase()+' emulator.*npm run core'))
       assert.doesNotMatch(page.model.notice,/coming soon|private/i)
       for (const [columns,rows] of [[94,22],[80,24],[64,20]]) {
         const output = layout(page.model,{columns,rows}).plain.join(' ').replace(/\s+/g,' ')
         assert.ok(output.includes(page.model.notice),output)
       }
+      assert.equal(hit(page,'return').kind,system === 'gb' ? 'paint' : 'library')
       hit(page,'right')
-      assert.equal(page.model.notice,undefined)
     }
     assert.equal(hit(page,'return').kind,'paint')
     assert.doesNotMatch(page.model.notice,/core/)

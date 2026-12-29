@@ -37,7 +37,7 @@ export function consoleLayout(model, surface) {
   const hasArt = graphics && model.aside?.art === 'deck' && columns >= 94 && rows >= 22
   if (!hasArt || !items.length) {
     const footer = [{key:'↑ ↓', label:'Move'}, {key:'Enter', label:'Choose'}, {key:'Esc', label:'Back'}]
-    return menuLayout({...model,aside:undefined}, surface, footer)
+    return menuLayout({...model,aside:undefined}, surface, items.length > 1 ? footer : footer.slice(1))
   }
   const count = Math.min(3,items.length)
   const maxTop = Math.max(0, items.length - count)
@@ -194,7 +194,7 @@ export function consoleLayout(model, surface) {
     {key:'Enter', label:'Choose'},
     {key:'Esc', label:'Back'}
   ]
-  renderFooter(put, width, left, bottom, stageW, model, deckFooter)
+  renderFooter(put, width, left, bottom, stageW, model, count > 1 ? deckFooter : deckFooter.slice(1))
   return finish({
     wide: true, accepts: true, top, count, selected, displaySelected,
     offset, slot, selectedRow, markRow, left, first: nameRow, stride: 1, art, artSlots: count

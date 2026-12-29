@@ -86,12 +86,17 @@ export function libraryPreviewV2(inspectIndexes, positions, options = {}) {
 
   function saved({dir, index, previous}, row, rom, profile) {
     const {revision, automatic, undo, preReset} = index
+    checkGame(index.game, row.game)
     const ref = automatic.ref
     let frame
     function readPosition(target) {
       const data = positions.read(dir, index, target)
       const {state, frame:bytes} = data.payloads
-      verifyStateRom(state, rom, row.game.system)
+      checkGame(data.manifest.game, row.game)
+      if (data.loader === 'exact') {
+        registry.verifyBuild(row.game.system, data.manifest.build)
+        if (fingerprintId(data.manifest.build) !== positions.destination) throw Error('Build mismatch')
+      } else verifyStateRom(state, rom, row.game.system)
       for (let i = 3; i < bytes.length; i += 4)
         if (bytes[i] !== 255) throw Error('Invalid checkpoint picture.')
       return data
@@ -148,6 +153,8 @@ export function libraryPreviewV2(inspectIndexes, positions, options = {}) {
 
     let result
     try {
+      if (options.registry && registry.resolve(row.game.system).defaultBuildId !== positions.destination)
+        return {action:'Recover'}
       const current = inspect(root, row)
       if (tag !== undefined && tag !== current.tag) return {action:'Recover'}
       if (current.index && !current.index.migration && (row.legacy || flatSave(root, row.game)))

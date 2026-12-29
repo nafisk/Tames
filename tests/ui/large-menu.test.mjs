@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {createTestRenderer} from '@opentui/core/testing'
 import {homeMenu, homeShortcuts} from '../../src/ui/screens/home.mjs'
+import {consoleDrawings} from '../../src/ui/console-art.mjs'
 import {consoleMenu} from '../../src/ui/screens/console.mjs'
 import {layout, cellTools, screenText, menuPage, palette} from '../../src/ui/layouts/layout.mjs'
 import {candidatePauseMenu} from '../../src/ui/screens/pause.mjs'
@@ -21,7 +22,11 @@ const largePane = (protocol = 'kitty') => ({
 })
 
 function makeCatalogDeck(protocol = 'kitty') {
-  const profiles = new Map([['gba', {count: 3}], ['gbc', {count: 1}], ['gb', {count: 0}]])
+  const labels = ['Game Boy Advance','Game Boy Color','Game Boy','SNES','NES','Genesis/Mega Drive',
+    'Master System','Game Gear','Nintendo DS','PlayStation 1','PSP','Nintendo 64',
+    'Dreamcast','GameCube','PlayStation 2','Nintendo 3DS','Wii']
+  const profiles = new Map(['gba','gbc','gb',...Object.keys(consoleDrawings)].map((id,i) =>
+    [id,{label:labels[i],status:i < 3 ? 'ready' : 'planned',count:[3,1,0][i]}]))
   return consoleMenu({pane: {protocol}, profiles})
 }
 

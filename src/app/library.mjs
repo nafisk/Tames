@@ -1,5 +1,6 @@
 import {existsSync, lstatSync, readdirSync, realpathSync} from 'node:fs'
 import {dirname, extname, join, resolve as absolute} from 'node:path'
+import {resolveSettingsV2} from '../data/settings.mjs'
 import {sessionParts} from '../data/session.mjs'
 import {inspectIndexesV2} from '../data/storage/index.mjs'
 import {directoryBrowser} from '../data/library/directory.mjs'
@@ -12,9 +13,9 @@ import {pastedPath} from '../data/library/import.mjs'
 import {loadPreview, previewSelection as preview, previewTag, previewServiceV2} from '../data/preview.mjs'
 import {repairLibrary as repair} from '../data/launch.mjs'
 import {resolveLaunch,resolveLaunchV2} from './launch.mjs'
-import {inspectBuild,inspectCandidateBuild,menuBuildStatus} from './probe.mjs'
+import {inspectBuild,inspectCandidateBuild,menuBuildStatus,operationBuild} from './probe.mjs'
 import {v2Registry} from '../systems/registry.mjs'
-import {reconcileLibrary,withCatalogWriter} from './reconcile.mjs'
+import {previewImports,reconcileLibrary,withCatalogWriter} from './reconcile.mjs'
 import {openVerified} from './controller.mjs'
 import {candidateRecovery} from './recovery.mjs'
 import {homeMenu, homeShortcuts, repairMenu} from '../ui/screens/home.mjs'
@@ -54,7 +55,7 @@ export function libraryActions({resolve = resolveLaunch, exists = existsSync, pe
   repairLibrary = repair, list = choices, inspect = inspectPath, previewSelection = preview,
   locate = locateGame, rows = browse, remove = removeGame, remember = rememberView,
   tagFor = previewTag, readPreview = loadPreview, inspectCore = inspectBuild,
-  reconcileHome = reconcileLibrary, profiles = v2Registry.systems, setup = checkSetup, open = openVerified, guidance, decorateHome} = {}) {
+  reconcileHome = reconcileLibrary, systems = v2Registry, setup = checkSetup, open = openVerified, guidance, decorateHome} = {}) {
   async function openMenu(request, options = {}) {
     const {root = home, inspect = inspectCore, reconcile = reconcileHome, runner, pane} = options
     let build
@@ -117,12 +118,14 @@ export function libraryActions({resolve = resolveLaunch, exists = existsSync, pe
 
   async function consolePicker(catalog, options) {
     const available = new Map()
-    for (const {id} of profiles) {
-      let status
-      try { status = (await inspectCore({system:id})).status }
-      catch { status = 'failed' }
-      const count = catalog?.entries.filter(row => !row.hidden && row.game.system === id).length ?? 0
-      available.set(id,{count, repair:status === 'ready' ? undefined : guidance.emulator(status,id)})
+    for (const {system, label, status:registration} of systems.lineup()) {
+      if (registration === 'planned') {
+        available.set(system,{label,status:registration})
+        continue
+      }
+      const {status} = await operationBuild(systems,system,'play',inspectCore)
+      const count = catalog?.entries.filter(row => !row.hidden && row.game.system === system).length ?? 0
+      available.set(system,{label,status,count,repair:status === 'ready' ? undefined : guidance.emulator(status,system)})
     }
     return consoles({...options, profiles:available})
   }
@@ -185,13 +188,29 @@ export function libraryActions({resolve = resolveLaunch, exists = existsSync, pe
 
 export const libraryPages = libraryActions()
 
-export function candidateLibrary({catalog, system, root = home, lease, build, available, systems = v2Registry, ...options}) {
+function mappingWarning(systems, system, flags = {}) {
+  const profile = systems.profile(system)
+  let missing
+  try {
+    const {actual} = resolveSettingsV2({flags}, {}, system, systems)
+    missing = profile.buttons.find(button => !Object.hasOwn(actual.bindings,button))
+  } catch (error) {
+    if (!error.field?.startsWith('bindings.')) throw error
+    missing = error.field.slice(9)
+  }
+  if (missing) return 'No usable key for ' + missing + '. Check Settings → Controls before playing.'
+}
+
+export function candidateLibrary({catalog, system, root = home, lease, build, available = true, systems = v2Registry, ...options}) {
   const config = {registry:systems}
-  return libraryV2({system, query:consoleQuery(catalog,system,config),
+  const {profile,label,defaultBuild} = systems.resolve(system)
+  return libraryV2({system, consoleName:label, extensions:profile.extensions, available,
+    blocked:available && mappingWarning(systems,system,options.flags),
+    query:consoleQuery(catalog,system,config),
     remove:row => withCatalogWriter(root,owner => removeGameV2(owner,row,{...config,confirmed:true}),config),
     rememberView:view => lease ? saveConsoleView(lease,system,view,config) :
       withCatalogWriter(root,writer => saveConsoleView(writer,system,view,config),config),
-    ...previewServiceV2(root,{...config,build:build ?? systems.resolve(system).defaultBuild,available}), ...options})
+    ...previewServiceV2(root,{...config,build:build ?? defaultBuild,available}), ...options})
 }
 
 // Only the private composition supplies the candidate settings and save pages.
@@ -199,19 +218,24 @@ export function candidatePages({settingsMenu:openSettings, positions, systems = 
   previewAdd = previewFiles, ...services}) {
   if (typeof openSettings !== 'function') throw TypeError('Supply a settings page.')
   const recent = new Map()
-  const pages = libraryActions({...services, profiles:systems.systems, guidance:menuGuidance, decorateHome:homeShortcuts,
+  const pages = libraryActions({...services, systems, guidance:menuGuidance, decorateHome:homeShortcuts,
     setup:({liveBuild = {}}) => menuGuidance.launch(liveBuild)})
   return {...pages, systems, positions,
-    addGameScreen({root = home, cwd, system = 'gba', ...options} = {}) {
-      const extensions = [...systems.profile(system).extensions,'.zip']
+    addGameScreen({root = home, cwd, system = systems.ids[0], ...options} = {}) {
+      if (!systems.has(system)) return menuGuidance.launch({status:'unsupported'})
+      const {profile,label} = systems.resolve(system)
+      const extensions = [...profile.extensions,'.zip']
       const last = recent.get(system)
       const browser = directoryBrowser({cwd,extensions,recent:last?.root === root ? last.directory : undefined})
       return directoryPicker({...options,system,extensions,resolve:absolute,browser,display:browser.display,
-        consoleName:systems.profile(system).name, preferred:!cwd,
+        consoleName:label, preferred:!cwd,
         review:selection => previewAdd({...selection,root,changed:options.changed,registry:systems,display:browser.display,
+          preview:(root,rows,config) => previewImports(root,rows.map(row => ({...row,consoleName:label})),config),
           remember:directory => recent.set(system,{root,directory})})})
     },
-    guidance:menuGuidance, pauseMenu:candidatePauseMenu, shortcuts:menuShortcuts,
+    guidance:menuGuidance, shortcuts:menuShortcuts,
+    pauseMenu:options => candidatePauseMenu({...options,
+      consoleName:systems.lineup().find(entry => entry.system === options.system)?.label}),
     async settingsMenu(options) {
       try { return await openSettings(options) }
       catch { return menuGuidance.settings(options.back) }
@@ -223,9 +247,14 @@ export function candidatePages({settingsMenu:openSettings, positions, systems = 
 // while deciding what to show in a v2 menu.
 export function launchPagesV2({systems = v2Registry, inspectCore = inspectCandidateBuild, ...services}) {
   let notified
-  const resolve = (request,options) => resolveLaunchV2(request,{systems,inspect:inspectCore,
-    discovery:notified !== (options?.root ?? home),...options})
-  const inspectMenu = menuBuildStatus(inspectCore)
+  async function resolve(request,options) {
+    const result = await resolveLaunchV2(request,{systems,inspect:inspectCore,
+      discovery:notified !== (options?.root ?? home),...options})
+    if (result.screen !== 'ready') return result
+    const message = mappingWarning(systems,result.system,request.flags)
+    return message ? {screen:'setup',error:true,message,report:{status:'controls',message}} : result
+  }
+  const inspectMenu = menuBuildStatus(request => inspectCore(request,systems))
   const pages = candidatePages({...services,systems,resolve,inspectCore:inspectMenu,
     positions:services.positions && {...services.positions,systems,inspect:inspectCore},
     peekCatalog:root => previewCatalogV2(root,{registry:systems})})
@@ -234,7 +263,7 @@ export function launchPagesV2({systems = v2Registry, inspectCore = inspectCandid
     if (result.screen === 'home') {
       // Start the slow child probe alongside first paint, before the selection key.
       if (result.retirement) notified = root
-      else for (const system of systems.ids) void inspectMenu({system})
+      else for (const {system,status} of systems.lineup()) if (status === 'enabled') void inspectMenu({system})
       const page = homeMenu({damaged:result.damaged,retirement:result.retirement,
         warning:result.damaged ? pages.guidance.catalog : undefined,
         art:['kitty','sixel'].includes(pane?.protocol)},homeShortcuts)
@@ -244,7 +273,8 @@ export function launchPagesV2({systems = v2Registry, inspectCore = inspectCandid
     if (result.screen === 'setup') return pages.guidance.launch(result.report)
     if (result.screen !== 'library' || result.error) return result
     const {system,catalog} = result
-    if (rememberConsole && request.kind === 'library' && request.system && catalog.lastPlayableSystem !== system) {
+    if (rememberConsole && request.kind === 'library' && request.system && catalog.lastPlayableSystem !== system &&
+        (await operationBuild(systems,system,'play',inspectMenu)).status === 'ready') {
       try {
         result.catalog = await withCatalogWriter(root,lease => editCatalogV2(lease,data => {
           if (data.lastPlayableSystem === system) return false
@@ -255,6 +285,12 @@ export function launchPagesV2({systems = v2Registry, inspectCore = inspectCandid
     return result
   }
   return {...pages,resolve,openMenu,
+    async addGameScreen(options = {}) {
+      const system = options.system ?? systems.ids[0]
+      const report = await operationBuild(systems,system,'import',inspectMenu)
+      if (report.status !== 'ready') return menuGuidance.launch(report,'library')
+      return pages.addGameScreen(options)
+    },
     settingsMenu(options) {
       const {root = home} = options
       let olderGames = false
@@ -278,6 +314,7 @@ export function launchPagesV2({systems = v2Registry, inspectCore = inspectCandid
     },
     findGame(entry,root = home,changed) {
       const {system} = entry.game
+      if (!systems.has(system)) return menuGuidance.launch({status:'unsupported'})
       const extensions = systems.profile(system).extensions
       const browser = directoryBrowser({extensions})
       return directoryPicker({browser,extensions,system,resolve:absolute,display:browser.display,changed,
@@ -285,6 +322,8 @@ export function launchPagesV2({systems = v2Registry, inspectCore = inspectCandid
           (entry.label ?? entry.title ?? entry.game.digest.slice(0,8)) + '.',
         async review({path,signal}) {
           try {
+            const {status} = await operationBuild(systems,system,'repair',inspectCore)
+            if (status !== 'ready') return {kind:'error',message:menuGuidance.emulator(status,system)}
             const result = await withCatalogWriter(root,lease => {
               signal.throwIfAborted()
               return locateGameV2(lease,entry,path,{registry:systems})
@@ -301,12 +340,11 @@ export function launchPagesV2({systems = v2Registry, inspectCore = inspectCandid
         }})
     },
     async library(options) {
-      const {root,system} = options
-      let status
-      try { status = (await inspectMenu({system})).status }
-      catch { status = 'failed' }
-      if (status !== 'ready') return pages.consoleMenu({...options,selectedSystem:system})
-      return candidateLibrary({...options,systems})
+      const {system} = options
+      if (!systems.has(system)) return pages.consoleMenu(options)
+      const {status} = await operationBuild(systems,system,'play',inspectMenu)
+      return candidateLibrary({...options,systems,available:status === 'ready',
+        unavailable:menuGuidance.emulator(status,system)})
     },
     async repairFromMenu({root = home,back = 'home',...options}) {
       try {

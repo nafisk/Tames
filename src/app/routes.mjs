@@ -56,7 +56,8 @@ export function playSession(game, {pane, focus, now = () => performance.now(), v
 export async function recoveryMenu({root=home,entry,report,runner,back='library',inspectOnly=false,
   open=recoveryOwner,advice,recoverHistory,present}={}) {
   let owner,info
-  if (!runner && entry?.game && !['busy','no-history','missing-game','setup'].includes(report?.reason)) {
+  const offline = ['missing-game','setup'].includes(report?.reason)
+  if (!runner && entry?.game && !['busy','no-history'].includes(report?.reason) && (!offline || recoverHistory)) {
     try {
       if (recoverHistory) return await recoverHistory({root,entry,back,inspectOnly,present})
       owner=open(root,entry,{inspectOnly})
@@ -141,7 +142,8 @@ export function navigation({root = home, flags, context, open, changed, refresh,
     owner = await recoveryMenu({
       root, entry, report, advice:guidance?.recovery, runner: live ? runner : undefined,
       recoverHistory:pages.recoverHistory, present:presentPosition,
-      inspectOnly: !!runner && !live, back: entry ? 'library' : parent()
+      inspectOnly: (!!runner && !live) || (entry?.game && pages.systems?.has(entry.game.system) === false),
+      back: entry ? 'library' : parent()
     })
     return owner
   }
@@ -244,6 +246,7 @@ export function navigation({root = home, flags, context, open, changed, refresh,
       }
       case 'edit':
       case 'add':
+        if (pages.systems && !pages.systems.has(action.system ?? selection.system)) return openConsole()
         if (action.system) selection.choose(action.system)
         return addGameScreen({
           root, changed, cwd:action.cwd, restore:action.restore,

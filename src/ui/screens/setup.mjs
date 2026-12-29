@@ -4,11 +4,9 @@ import {menu} from '../menu.mjs'
 // can contain private paths or terminal commands.
 const repairEmulator = 'Run npm run core from the Tames checkout, then try again.'
 
-const consoleShort = {gba:'GBA', gb:'GB', gbc:'GBC'}
-
 function emulator(status, system = 'gba') {
   if (status === 'unsupported') return 'This console is unavailable. Choose a supported console.'
-  const name = consoleShort[system] ?? 'GBA'
+  const name = system.toUpperCase()
   const problem = status === 'missing' ? 'The ' + name + ' emulator is missing.'
     : status === 'incompatible' ? 'The ' + name + ' emulator is incompatible.'
     : 'The ' + name + ' emulator is unavailable.'
@@ -31,6 +29,7 @@ export const menuGuidance = {
     return 'Could not install a verified library copy. Keep the originals and check folder permissions before retrying.'
   },
   launch(report, back) {
+    if (report?.status === 'controls') return blocked('Cannot start game',report.message,back)
     return blocked('Cannot start game', report ? emulator(report.status, report.system) :
       'The first picture could not be displayed. Check the terminal size and retry.', back)
   },
