@@ -3,7 +3,9 @@ import {test} from 'node:test'
 import {copyFileSync, cpSync, mkdirSync, readFileSync, unlinkSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {deflateRawSync} from 'node:zlib'
-import {v2Registry as systems, registry} from '../../src/systems/registry.mjs'
+import {createRegistry, v2Registry as systems, registry} from '../../src/systems/registry.mjs'
+import {systemProfile} from '../../src/systems/profile.mjs'
+import {simulated, testRegistry} from '../fixtures/console.mjs'
 import {gameKey, peekCatalogV2, editCatalogV2} from '../../src/data/library/catalog.mjs'
 import {verifiedProgress} from '../../src/data/preview.mjs'
 import {openWriter} from '../../src/data/upgrade/replay.mjs'
@@ -22,6 +24,88 @@ import {archive} from '../fixtures/archive.mjs'
 const project = join(import.meta.dirname,'../..')
 const bridges = {gba:'bridge.dylib', gb:'gb-bridge.dylib', gbc:'gb-bridge.dylib'}
 import {expectedSystems as enabled} from '../../scripts/verify-release.mjs'
+
+const fixture = testRegistry.resolve(simulated.id)
+const registration = {profile: simulated, factory: fixture.factory, bridge: null, builds: fixture.builds}
+
+test('ordered registrations keep shared suffixes ambiguous and inactive profiles out of selection', () => {
+  const gba = registry.resolve('gba')
+  const profile = systemProfile({...simulated, extensions: ['.sim', '.gba']})
+  const local = createRegistry([
+    {profile: gba.profile, factory: gba.factory, bridge: gba.bridge, builds: gba.builds, order: 2},
+    {system: 'future', label: 'Future', status: 'planned', order: 1},
+    {...registration, profile, order: 0},
+    ...['disabled', 'retired'].map(status => ({status, profile: systemProfile({...profile, id: status})}))
+  ])
+  assert.deepEqual(local.lineup().map(d => d.system), ['simulated', 'future', 'gba'])
+  assert.deepEqual(local.ids, ['simulated', 'gba'])
+  assert.deepEqual(local.candidates('.GBA'), [profile, gba.profile])
+  assert.equal(local.forExtension('game.GBA'), null)
+  assert.equal(local.forExtension('game.SIM').profile, profile)
+  assert.equal(profile.extension, '.sim')
+  assert.equal(systemProfile({...gba.profile, extension: '.other'}).extension, '.other')
+  assert.throws(() => profile.extensions.push('.new'))
+  assert.throws(() => local.lineup().reverse())
+  assert.deepEqual(systems.lineup().map(d => d.system), enabled)
+})
+
+test('registration rejects conflicting identities and bindings while allowing identical shared builds', () => {
+  const other = {...registration, profile: systemProfile({...simulated, id: 'other'})}
+  assert.equal(createRegistry([fixture, other]).resolve('other').defaultBuildId, fixture.defaultBuildId)
+  assert.throws(() => createRegistry([fixture, registration]), /Duplicate system/)
+  assert.throws(() => createRegistry([fixture, {...other, builds: [{...fixture.defaultBuild, abi: 2}]}]),
+    /Conflicting build/)
+  assert.throws(() => createRegistry([{...registration, bridge: 'one.dylib'}, {...other, bridge: 'two.dylib'}]),
+    /Conflicting build/)
+  for (const change of [{system: 'other'}, {profile: Object.freeze({...simulated, probe: null})},
+    {order: -1}, {label: ' '}, {status: 'unknown'}, {status: 'disabled'}, {status: 'retired'},
+    {status: 'planned'}, {builds: []}, {builds: [fixture.defaultBuild, {...fixture.defaultBuild}]}])
+    assert.throws(() => createRegistry([{...registration, ...change}]))
+  for (const extensions of [[], ['.ok', '.ok'], ['.ok', '../bad']])
+    assert.throws(() => systemProfile({...simulated, extensions}))
+})
+
+test('operation policy requires a matching ready build and limits offline and inactive access', () => {
+  const inactive = ['planned', 'disabled', 'retired']
+  const local = createRegistry([fixture, ...inactive.map(status => ({
+    system: status, label: status, status, builds: fixture.builds
+  }))])
+  const {system, defaultBuildId: buildId} = fixture
+  const ready = {status: 'ready', system, buildId}
+  const {authorize} = local
+  assert.equal(authorize(system, 'probe').allowed, true)
+  for (const op of ['play', 'import', 'recover', 'test-rom', 'migrate', 'repair', 'reset', 'load', 'undo', 'save']) {
+    assert.equal(authorize(system, op, ready).allowed, true)
+    assert.equal(authorize(system, op).allowed, false)
+    for (const status of ['missing', 'incompatible'])
+      assert.deepEqual(authorize(system, op, {...ready, status}), {allowed: false, reason: status})
+    for (const id of [...inactive, 'unknown'])
+      assert.equal(authorize(id, op, {...ready, system: id}).allowed, false)
+  }
+  for (const id of [...inactive, 'unknown']) {
+    assert.equal(authorize(id, 'probe').allowed, false)
+    assert.throws(() => local.verifyProbeRequest(id), {code: 'EUNSUPPORTED'})
+    assert.throws(() => local.prepareBoundary({system: id}), {code: 'EUNSUPPORTED'})
+    assert.equal(authorize(id, 'backup').allowed, false)
+    assert.equal(authorize(id, 'backup', {newDestination: true}).allowed, id === 'disabled')
+    assert.equal(authorize(id, 'inspect').allowed, id === 'disabled')
+  }
+  assert.equal(authorize('retired', 'preserve').allowed, true)
+  assert.equal(authorize(system, 'unknown', ready).allowed, false)
+  assert.equal(authorize(system, 'play', {...ready, system: 'other'}).allowed, false)
+  assert.equal(authorize(system, 'play', {...ready, buildId: '0'.repeat(64)}).allowed, false)
+  for (const status of ['missing', 'incompatible']) {
+    assert.equal(authorize(system, 'inspect', {status}).allowed, true)
+    assert.equal(authorize(system, 'backup', {status, newDestination: true}).allowed, true)
+    assert.equal(authorize(system, 'export-cartridge', {status}).allowed, false)
+    assert.equal(authorize(system, 'export-cartridge', {status, verified: true}).allowed, true)
+    assert.equal(authorize(system, 'remove-copy', {status, confirmed: true}).allowed, false)
+    assert.equal(authorize(system, 'remove-copy', {status, managed: true}).allowed, false)
+    const removal = {status, managed: true, confirmed: true}
+    assert.equal(authorize(system, 'remove-copy', removal).allowed, true)
+    assert.equal(authorize('disabled', 'remove-copy', removal).allowed, false)
+  }
+})
 
 // Observe real native bindings in the private copy. Trials have no write
 // access or inherited environment, so check their trace before the IPC reply.

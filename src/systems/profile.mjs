@@ -3,9 +3,17 @@ import {checksum, gbaSave} from '../contracts/records.mjs'
 import {gbaMaxBytes, gbaMinBytes, identifyGba, readGba, validateGba} from './identity.mjs'
 
 const maxRomBytes = 64 * 1024 * 1024
+const profiles = new WeakSet()
+
+export const isSystemProfile = profile => profiles.has(profile)
 
 function requireValue(ok, field) {
   if (!ok) throw TypeError('Invalid system ' + field)
+}
+
+export function checkLabel(name) {
+  requireValue(typeof name === 'string' && name.trim() && name.length <= 64 &&
+    name.isWellFormed() && !/[\p{Cc}\p{Bidi_Control}]/u.test(name), 'name')
 }
 
 export function timing({fps, width, height, aspect, sampleRate, channels}) {
@@ -29,19 +37,22 @@ function defaultValidate(minBytes, maxBytes) {
 
 export function systemProfile(spec) {
   requireValue(spec && typeof spec === 'object', 'profile')
-  const {id, name, extension, firmware, probe, bindings, memory, clock} = spec
+  const {id, name, extensions = [spec.extension], firmware, probe, bindings, memory, clock,
+    validate: check, speeds = [1]} = spec
   const model = spec.model ?? id
   const minBytes = spec.minBytes ?? 1
   const maxBytes = spec.maxBytes ?? maxRomBytes
   requireValue(typeof id === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(id), 'ID')
   requireValue(typeof model === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(model), 'model')
-  requireValue(typeof name === 'string' && name.length > 0 && name.length <= 64 &&
-    !/\p{Cc}/u.test(name), 'name')
-  requireValue(typeof extension === 'string' && /^\.[a-z0-9]{1,10}$/.test(extension) &&
-    typeof probe === 'function', 'file probe')
+  checkLabel(name)
+  requireValue(Array.isArray(extensions) && extensions.length && new Set(extensions).size === extensions.length &&
+    [...extensions].every(ext => typeof ext === 'string' && /^\.[a-z0-9]{1,10}$/.test(ext)), 'extensions')
+  requireValue(typeof probe === 'function', 'file probe')
+  requireValue(Array.isArray(speeds) && speeds[0] === 1 &&
+    (speeds.length === 1 || (speeds.length === 2 && speeds[1] === 4)), 'speeds')
   requireValue(Number.isSafeInteger(minBytes) && minBytes >= 1 &&
     Number.isSafeInteger(maxBytes) && maxBytes >= minBytes && maxBytes <= maxRomBytes, 'ROM size limits')
-  requireValue(spec.validate === undefined || typeof spec.validate === 'function', 'ROM validator')
+  requireValue(check === undefined || typeof check === 'function', 'ROM validator')
   requireValue(['none', 'optional', 'required'].includes(firmware), 'firmware policy')
   requireValue(bindings && typeof bindings === 'object' && !Array.isArray(bindings), 'bindings')
   const buttons = Object.keys(bindings)
@@ -54,23 +65,27 @@ export function systemProfile(spec) {
     memory.every(type => typeof type === 'string' && /^[a-z][a-z0-9-]*$/.test(type)), 'memory')
   requireValue(['none', 'optional', 'required'].includes(clock), 'clock')
   const bounds = defaultValidate(minBytes, maxBytes)
-  const validate = id === 'gba' && spec.validate === validateGba &&
+  const validate = id === 'gba' && check === validateGba &&
     minBytes === gbaMinBytes && maxBytes === gbaMaxBytes ? validateGba : rom => {
     bounds(rom)
-    spec.validate?.(rom)
+    check?.(rom)
   }
   const identify = validate === validateGba ? identifyGba : rom => {
     validate(rom)
     return Object.freeze({system: id, digest: checksum(rom)})
   }
-  return Object.freeze({id, model, name, extension, minBytes, maxBytes, firmware, probe, validate, identify,
-    ...timing(spec), clock, memory: Object.freeze([...memory]), buttons: Object.freeze(buttons),
-    bindings: Object.freeze({...bindings})})
+  const profile = {id, model, name, extension: extensions[0], minBytes, maxBytes, firmware, probe, validate, identify,
+    ...timing(spec), speeds: Object.freeze([...speeds]), clock, memory: Object.freeze([...memory]),
+    buttons: Object.freeze(buttons), bindings: Object.freeze({...bindings})}
+  // Legacy callers spread a single-suffix profile and override just extension.
+  Object.defineProperty(profile, 'extensions', {value: Object.freeze([...extensions]), enumerable: extensions.length > 1})
+  profiles.add(profile)
+  return Object.freeze(profile)
 }
 
 // No native libraries are loaded to browse a library or inspect a game.
 export const gba = systemProfile({
-  id: gbaSave.system, model: 'gba', name: 'Game Boy Advance', extension: '.gba',
+  id: gbaSave.system, model: 'gba', name: 'Game Boy Advance', extensions: ['.gba'], speeds: [1, 4],
   minBytes: gbaMinBytes, maxBytes: gbaMaxBytes,
   firmware: 'none', probe: readGba, validate: validateGba,
   fps: 16777216 / 280896, width: gbaSave.width, height: gbaSave.height, aspect: 3 / 2,
