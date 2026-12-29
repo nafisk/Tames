@@ -1,21 +1,33 @@
 import assert from 'node:assert/strict'
+import {fork} from 'node:child_process'
 import {test} from 'node:test'
-import {chmodSync, copyFileSync, cpSync, mkdirSync, readFileSync, unlinkSync, writeFileSync} from 'node:fs'
+import {chmodSync, copyFileSync, cpSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {deflateRawSync} from 'node:zlib'
 import {createRegistry, v2Registry as systems, registry} from '../../src/systems/registry.mjs'
 import {systemProfile} from '../../src/systems/profile.mjs'
-import {simulated, testRegistry} from '../fixtures/console.mjs'
+import {savingRegistry, simulated, testRegistry} from '../fixtures/console.mjs'
+import {recover} from '../../src/app/app.mjs'
+import {parseCandidateCommand} from '../../src/app/cli.mjs'
+import {openPlayerRunner, runnerFactory} from '../../src/app/controller.mjs'
+import {doctor} from '../../src/app/doctor.mjs'
+import {resolveLaunchV2} from '../../src/app/launch.mjs'
+import {inspectBuild} from '../../src/app/probe.mjs'
+import {previewImports} from '../../src/app/reconcile.mjs'
+import {candidatePosition, candidateRecovery} from '../../src/app/recovery.mjs'
+import {inspectSelection} from '../../src/data/library/selection.mjs'
+import {stageManagedImport} from '../../src/data/library/managed.mjs'
+import {inventoryTree} from '../../src/data/upgrade/inventory.mjs'
 import {gameKey, peekCatalogV2, editCatalogV2} from '../../src/data/library/catalog.mjs'
 import {verifiedProgress} from '../../src/data/preview.mjs'
 import {openCurrentWriter as openWriter} from '../../src/data/upgrade/replay.mjs'
 import {repairActivityV2, reconcileGame} from '../../src/data/launch.mjs'
-import {ownedIndexesV2} from '../../src/data/storage/index.mjs'
+import {inspectIndexesV2, ownedIndexesV2} from '../../src/data/storage/index.mjs'
 import {positionReader} from '../../src/data/storage/read.mjs'
 import {trialService} from '../../src/data/storage/trial.mjs'
 import {historyRecoveryV2} from '../../src/data/storage/recovery.mjs'
 import {expectedBuild,gbBuild,generationSnapshot} from '../../src/systems/mgba/compat.mjs'
-import {storageFixture} from '../fixtures/storage.mjs'
+import {snapshot, storageFixture} from '../fixtures/storage.mjs'
 import {memoryPaint, presentToMemory} from '../fixtures/presentation.mjs'
 import {keypadRom} from '../fixtures/keypad.mjs'
 import {handheld} from '../fixtures/handhelds.mjs'
@@ -209,12 +221,178 @@ async function play(f, target, action) {
     scripted:true,audioSink:'silent',presentPosition:present})
   try {
     assert.equal(runner.ready.info.system,system)
-    assert.deepEqual(runner.ready.info.build,systems.resolve(system).defaultBuild)
+    assert.deepEqual(runner.ready.info.build,(f.systems ?? systems).resolve(system).defaultBuild)
     assert.equal((await presentToMemory(runner)).presented,true)
-    await action?.(runner)
+    const result = await action?.(runner)
     assert.equal((await runner.close()).code,0)
     assert.equal(runner.receipt?.outcome,'committed')
+    return result
   } finally { await runner.disconnect() }
+}
+
+test('the first simulated profile imports, plays, saves and resumes before being disabled', async t => {
+  const {root:folder,dir:home} = storageFixture(t)
+  const root = realpathSync(home)
+  const system = simulated.id
+  const registry = savingRegistry
+  const inspect = request => ({status:'ready', ...registry.verifyBuild(request.system,fixture.defaultBuild)})
+  const options = {root,systems:registry,inspect,interactive:false}
+  const liveBuild = inspect({system})
+  const {builds} = await doctor({root,registry,liveAudio:{status:'available'},liveBuild})
+  assert.deepEqual(registry.ids,[system,'gba'])
+  assert.deepEqual(Object.keys(builds),[system,'gba'])
+  assert.deepEqual(builds.simulated,{status:'ready',build:fixture.defaultBuild})
+  assert.equal(builds.gba.status,'ready')
+  assert.equal((await resolveLaunchV2({kind:'library'},options)).system,system)
+
+  const path = join(folder,'game.sim')
+  const {rom,identity:game} = simulated.probe('memory.sim')
+  const key = gameKey(game), id = system + ':' + game.digest
+  writeFileSync(path,rom)
+  const token = await inspectSelection(path,{registry})
+  assert.deepEqual(token.game,game)
+  const added = await previewImports(root,[{token,label:token.name}],{registry,inspect}).confirm()
+  assert.equal(added.selected,key)
+  unlinkSync(path)
+  const first = await resolveLaunchV2({kind:'play',id},options)
+  assert.equal(first.screen,'ready',first.message)
+  assert.equal(first.route.path,join(root,'roms',key+'.sim'))
+  assert.deepEqual(first.rom,rom)
+  const player = {systems:registry,openPlayerRunner:runnerFactory(registry,(args,opts) =>
+    fork(new URL('../fixtures/console.mjs',import.meta.url),args,opts))}
+  const saved = await play(player,first,async runner => {
+    assert.equal(runner.ready.resumed,false)
+    assert.equal(runner.ready.preparation.settings.actual.bindings.jump,'j')
+    await runner.request('key',{action:'duck',down:true})
+    const {result:{frame},status} = await runner.request('advance',{},100)
+    assert.equal(frame.buttons,2)
+    assert.equal(frame.number,status.frameNumber)
+    await runner.request('event',{type:'menu'})
+    const {settings} = await runner.request('settings',{op:'edit',scope:'game',field:'bindings.jump',value:'z'})
+    assert.equal(settings.actual.bindings.jump,'z')
+    return frame
+  })
+  const dir = join(root,'games',key)
+  const {current} = inspectIndexesV2(dir,game)
+  const {manifest,payloads} = positionReader(fixture.defaultBuild,undefined,registry.saveProfile).read(dir,current)
+  assert.equal(manifest.frameNumber,saved.number)
+  assert.deepEqual(payloads.state,Buffer.of(saved.number))
+  assert.deepEqual(payloads.battery,Buffer.of(2))
+  assert.deepEqual(payloads.frame,Buffer.copyBytesFrom(saved.pixels))
+  const resume = await resolveLaunchV2({kind:'resume',id},options)
+  assert.deepEqual(resume.identity,first.identity)
+  await play(player,resume,async runner => {
+    assert.equal(runner.ready.resumed,true)
+    assert.equal(runner.ready.preparation.settings.actual.bindings.jump,'z')
+    const restored = await runner.request('advance')
+    assert.equal(restored.result.stats.steps,0)
+    assert.equal(restored.status.frameNumber,manifest.frameNumber)
+    assert.deepEqual(Buffer.copyBytesFrom(restored.result.frame.pixels),payloads.frame)
+    assert.deepEqual((await runner.request('memory')).result,payloads.battery)
+    await runner.request('key',{action:'jump',down:true})
+    const {result:{frame}} = await runner.request('advance',{},17)
+    assert.equal(frame.number,payloads.state[0]+1)
+    assert.equal(frame.buttons,1)
+  })
+
+  await disabledRoutes(t,folder,resume,liveBuild)
+})
+
+async function disabledRoutes(t,folder,{root,rom,identity,route,entry},liveBuild) {
+  const {game} = entry
+  const {system,digest} = game, key = gameKey(game), id = system+':'+digest
+  const [sim,gba] = savingRegistry.descriptors
+  const disable = ({profile,builds}) => ({profile,builds,status:'disabled'})
+  const disabled = createRegistry([disable(sim),gba])
+  const noGba = createRegistry([sim,disable(gba)])
+  const unexpected = t.mock.fn(() => assert.fail('Unexpected probe, runner or trial'))
+  const options = {root,systems:disabled,inspect:unexpected,run:unexpected,present:unexpected,interactive:false}
+  const path = join(folder,'game.gba'), bytes = keypadRom()
+  writeFileSync(path,bytes,{mode:0o600})
+  const legacy = gba.profile.identify(bytes)
+  const destination = join(folder,'recovery')
+  const dir = join(root,'games',key)
+  const {current} = inspectIndexesV2(dir,game)
+  const shown = {...current,automatic:current.automatic.ref}
+
+  // Leave a real ready journal for the next owner. T213 covers all three interruption points.
+  const writer = await openWriter(root,{registry:savingRegistry})
+  try {
+    const lock = writer.claim({games:[game]}).sessions.get(key)
+    stageManagedImport(writer,lock,{game,rom})
+  } finally { writer.close() }
+  const before = inventoryTree(folder)
+  const unsupported = {code:'EUNSUPPORTED'}
+  for (const [name,check] of [
+    ['launch',async () => {
+      for (const request of [{kind:'auto'},{kind:'play',id},{kind:'resume',id},
+        {kind:'slot',key,slot:1,confirmed:'load',expectedRevision:current.revision}]) {
+        const target = await resolveLaunchV2(request,options)
+        assert.equal(target.screen,'setup')
+        assert.equal(target.report.system,system)
+      }
+      assert.equal((await resolveLaunchV2({kind:'open',path:entry.path},options)).screen,'open')
+      await assert.rejects(runnerFactory(disabled,unexpected)({system,rom,identity,route,root}),unsupported)
+    }],
+    ['recover',async () => {
+      assert.throws(() => parseCandidateCommand(['recover',path,destination],'tames',noGba),{code:'EUSAGE'})
+      await assert.rejects(recover({path,destination},{root,registry:noGba,inspect:unexpected}),unsupported)
+    }],
+    ['test ROM',async () => {
+      assert.throws(() => parseCandidateCommand(['--test-rom'],'tames',noGba),{code:'EUSAGE'})
+      const demo = await resolveLaunchV2({kind:'demo',demo:'stripe-v1'},{...options,systems:noGba})
+      assert.equal(demo.screen,'setup')
+      assert.equal(demo.report.system,'gba')
+    }],
+    ['pending import',async () => {
+      const owner = await openWriter(root,{registry:disabled,inspectImport:unexpected})
+      try { assert.throws(() => owner.claim({games:[game]}),unsupported) }
+      finally { owner.close() }
+    }],
+    ['probes',async () => {
+      const {builds} = await doctor({root,registry:disabled,liveAudio:{status:'available'},liveBuild})
+      assert.equal(builds.simulated.status,'unavailable')
+      assert.equal(builds.gba.status,'ready')
+      assert.equal((await inspectBuild({system:'gba',run:unexpected},noGba)).status,'unavailable')
+    }],
+    ...['reset','load','undo'].map(action => [action,async () => {
+      const command = {action,confirmed:action,...(action === 'load' && {number:1})}
+      const result = await candidatePosition({entry,shown,command},options)
+      assert.equal(result.selected,key)
+      assert.match(result.notice,/unavailable/)
+    }]),
+    ['migration',async () => {
+      const owner = await openWriter(root,{registry:noGba})
+      try { await assert.rejects(reconcileGame(owner,legacy,path,unexpected,gba.defaultBuild),unsupported) }
+      finally { owner.close() }
+    }]
+  ]) {
+    await check()
+    assert.equal(unexpected.mock.callCount(),0,name)
+    assert.deepEqual(inventoryTree(folder),before,name)
+  }
+
+  const page = await candidateRecovery({...options,entry})
+  try {
+    assert.deepEqual(page.model.items.map(item => item.id),['cancel','inspect','copy'])
+    const press = (page,name) => page.handle({type:'ui',key:{name}})
+    press(page,'end')
+    const field = await press(page,'return')
+    await field.handle({type:'paste',text:destination})
+    assert.match((await press(field,'return')).model.warning,/copied and checked/)
+  } finally { await page.close() }
+  assert.equal(unexpected.mock.callCount(),0)
+  const original = snapshot(dir)
+  assert.deepEqual(snapshot(join(destination,'game')),original.filter(([name]) => name !== 'session.lock'))
+  assert.deepEqual(inventoryTree(folder,new Set(['recovery'])),before)
+
+  const target = await resolveLaunchV2({kind:'open',path},{root,systems:disabled,interactive:false})
+  assert.equal(target.system,'gba')
+  await play({openPlayerRunner},target)
+  const rows = peekCatalogV2(root,{registry:disabled}).entries
+  assert.equal(verifiedProgress(root,rows.find(row => row.game.system === 'gba'),undefined,disabled),true)
+  assert.deepEqual(snapshot(dir),original)
+  assert.deepEqual(readFileSync(entry.path),rom)
 }
 
 test('doctor and launch probes isolate bridge failures and leave offline menu sound independent', async t => {
