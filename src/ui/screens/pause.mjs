@@ -33,7 +33,7 @@ export function candidatePauseMenu(options) {
 
 const consoleTitles = {gba:'Game Boy Advance', gbc:'Game Boy Color', gb:'Game Boy'}
 
-function buildPause({title, system, frame, activeMs = 0, legacy, focus, warning, snapshots = true}, candidate) {
+function buildPause({title, system, speeds, frame, activeMs = 0, legacy, focus, warning, snapshots = true}, candidate) {
   let field, list
   const resume = {id:'resume', label:'Resume'}
   const home = snapshots ? {id:'return-home', label:'Save & return home'}
@@ -79,6 +79,8 @@ function buildPause({title, system, frame, activeMs = 0, legacy, focus, warning,
       back: candidate ? 'resume' : 'home',
       decorate: item => {
         if (!items.length) return {description:'No matching actions'}
+        if (item?.id === 'settings' && speeds && !speeds.includes(4))
+          return {description:'This game runs at normal speed only.'}
         if (!snapshots) return {description:'This emulator cannot save checkpoints, slots or undo.'}
         if (legacy && item?.id === 'settings') return {description:'Legacy key repeat active · Speed toggle available.'}
         if (!candidate) return {description: notes[item.id]}

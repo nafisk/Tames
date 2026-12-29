@@ -5,7 +5,15 @@ const labels={a:'A',b:'B',l:'L',r:'R',select:'Select',start:'Start',up:'Up',down
   left:'Left',right:'Right',fastForward:'4× speed',layout:'Size',video:'Video',statusRow:'Status row',
   smooth:'Smooth',quieter:'Quieter',louder:'Louder',mute:'Mute',detach:'Detach'}
 
-export function controlMap(report) {
+// Keep the full map for conflict checks and edits, including shared shortcuts.
+function visibleMap(report, speeds) {
+  if (!speeds || speeds.includes(4)) return report
+  const {fastForward, ...bindings} = report.actual.bindings
+  return {actual:{bindings}}
+}
+
+export function controlMap(report, speeds) {
+  report = visibleMap(report, speeds)
   const keys=bindings(report)
   return Object.keys(report.actual.bindings).map(id=>labels[id]+' '+keys.name(id)).join(' · ')+
     ' · Menu '+keys.name('menu')
@@ -64,11 +72,11 @@ function capture(report,scope,action,change) {
   }}
 }
 
-export function controls(report,{scope,change,legacy,selected,warning}) {
+export function controls(report,{scope,speeds,change,legacy,selected,warning}) {
   const choice=report.choices[scope]
   // Display and test the map we will edit. A game's own bindings can
   // override either side of the console swap shown from Pause.
-  const map=choice.bindingSource ? {actual:choice.values} : report
+  const map=visibleMap(choice.bindingSource ? {actual:choice.values} : report, speeds)
   const keys=bindings(map)
   const origin=choice.bindingSource ?? report.source.bindings
   const subtitle=scope==='game'?'This game':report.system?'All games on '+report.system.toUpperCase():'All games'

@@ -4,6 +4,10 @@ import {lifecycle} from '../../src/runtime/lifecycle.mjs'
 import {gameRunner} from '../../src/runtime/runner.mjs'
 import {gba} from '../../src/systems/profile.mjs'
 import {inputTimeline} from '../../src/runtime/playback.mjs'
+import {candidateSettings} from '../../src/app/graphics-settings.mjs'
+import {resolveSettingsV2} from '../../src/data/settings.mjs'
+import {candidatePauseMenu} from '../../src/ui/screens/pause.mjs'
+import {simulated, testRegistry} from '../fixtures/console.mjs'
 
 const tiny = {columns: 11, rows: 12}, normal = {columns: 12, rows: 5}
 
@@ -82,6 +86,41 @@ for (const mode of ['hold', 'toggle']) {
     }
   })
 }
+
+test('normal-only play ignores speed edges and hides speed settings without changing bindings', async () => {
+  for (const speedMode of ['hold', 'toggle']) {
+    const input = inputTimeline(simulated, {speedMode})
+    const runner = gameRunner({describe:() => simulated, step:() => ({})},
+      {input, now:() => 0, onSpeed:assert.fail})
+    const life = lifecycle(runner)
+    life.event('presented')
+    for (const down of [true, false])
+      assert.equal(life.key({action:'fastForward', at:1, down, source:'raw'}), 'ignored')
+    assert.equal(input.nextChange(), Infinity)
+    assert.equal((await runner.advance(100)).frameNumber, 6)
+  }
+
+  const {id:system, speeds} = simulated
+  const pause = candidatePauseMenu({speeds, legacy:true})
+  pause.handle({type:'ui', key:{name:'end'}})
+  assert.match(pause.model.description, /normal speed only/)
+  const settings = resolveSettingsV2({user:{reducedMotion:true}, game:{volume:30, muted:true}},
+    {}, system, testRegistry)
+  const report = {...settings, system, errors:[], choices:{
+    user:{values:settings.requested}, game:{values:settings.requested}}}
+  const page = await candidateSettings({system, registry:testRegistry, pane:{protocol:'blocks'},
+    frame:simulated, play:{preferences:() => report}})
+  try {
+    const rows = Object.fromEntries(page.model.items.map(item => [item.id, item.action]))
+    assert.equal(rows.volume, '30%')
+    assert.equal(rows.muted, 'On')
+    assert.equal(rows.reducedMotion, 'On')
+    assert.ok(!('speedMode' in rows || 'muteFastForward' in rows))
+    assert.ok(!page.model.aside.pairs.some(([label]) => label === 'Fast-forward'))
+    assert.ok(!page.controls().model.items.some(item => item.id === 'fastForward'))
+    assert.equal(report.actual.bindings.fastForward, 'space')
+  } finally { await page.close() }
+})
 
 test('Resume must be deliberate and cannot satisfy wake during another pause', async () => {
   const {event, send, status, tick, frames} = session('hold', true)

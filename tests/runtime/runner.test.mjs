@@ -3,6 +3,7 @@ import {test} from 'node:test'
 import {gameAudio, stereoOutput} from '../../src/runtime/audio.mjs'
 import {gameRunner} from '../../src/runtime/runner.mjs'
 import {gba} from '../../src/systems/profile.mjs'
+import {gb, gbc} from '../../src/systems/gb-profile.mjs'
 import {simulated, testConsole} from '../fixtures/console.mjs'
 import {clockRom} from '../fixtures/cartridges.mjs'
 import {mgba} from '../fixtures/mgba.mjs'
@@ -83,10 +84,10 @@ test('mGBA follows civil time across accelerated frames and a long sleep', async
 })
 
 test('GB and GBC reserve a full native stereo batch while GBA keeps its frame limit', () => {
-  for (const system of ['gb', 'gbc', 'gba']) {
+  for (const profile of [gb, gbc, gba]) {
+    const system = profile.id
     const limit = system === 'gba' ? 1130 : 4096
-    const sampleRate = system === 'gba' ? 65536 : 131072
-    const player = {describe: () => ({system, sampleRate, fps: gba.fps}), resetAudio() {}}
+    const player = {describe: () => profile, resetAudio() {}}
     let room = limit - 1
     const submitted = []
     const output = stereoOutput('offline', () => ({lib: {close() {}}, functions: {

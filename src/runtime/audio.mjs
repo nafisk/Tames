@@ -1,20 +1,10 @@
+import {avTolerance} from '../contracts/records.mjs'
 import {resolveSettings} from '../data/settings.mjs'
-import {audioOptions} from '../systems/audio-compat.mjs'
+import {stereoBudget} from '../systems/profile.mjs'
+export {stereoBudget}
 
 // The installed ABI 3 library predates the capacity query.
 const legacyCapacity = 8192
-
-export function stereoBudget(sampleRate, fps, capacity = audioOptions.capacity) {
-  const fill = Math.floor(sampleRate * .05)
-  const target = fill + Math.floor(fill / 2)
-  const burst = Math.ceil(sampleRate / fps) + 32
-  // Same worst-case expansion as sound_room at +250 ppm and 1x.
-  const room = Math.floor((capacity - target) * 1000000 / 1000250)
-  if (!Number.isInteger(sampleRate) || sampleRate < 8000 || sampleRate > 192000 ||
-      !Number.isFinite(fps) || fps <= 0 || !Number.isSafeInteger(capacity) || room < 2 * burst)
-    throw RangeError('Stereo output needs room for two bursts above target.')
-  return {fill, target, burst, room, stallMs: Math.max(150, capacity * 1000 / sampleRate)}
-}
 
 // Only the runner loads this module. The simulated console and the GBA
 // share the same stereo output, independent of their native sample rates.
@@ -72,11 +62,23 @@ export function stereoOutput(kind = 'device', bindSound) {
 
 export function gameAudio(player, {output, settings, scope = 'game', preferences = {},
   now = () => performance.now()} = {}) {
-  const {system, sampleRate, fps} = player.describe()
-  const {burst, stallMs} = stereoBudget(sampleRate, fps, output?.capacity)
-  // GB batches 512-frame callbacks across video boundaries. Reserve the
-  // bridge's full step buffer, which fits within two nominal bursts.
-  const stepLimit = system === 'gb' || system === 'gbc' ? 4096 : burst
+  const initialMode = player.describe()
+  const {maxAudioFrames} = initialMode
+  // A step may switch fps before we see its samples. Reserve the largest
+  // permitted batch at this rate, including the slow end of the fps tolerance.
+  const reservations = new Map()
+  for (const {sampleRate, fps} of player.modes ?? initialMode.modes ?? []) {
+    const {burst} = stereoBudget(sampleRate, fps * (1 - avTolerance), output?.capacity, maxAudioFrames)
+    reservations.set(sampleRate, Math.max(reservations.get(sampleRate) ?? 0, burst))
+  }
+  function budget({sampleRate, fps, channels}) {
+    if (channels !== 2) throw RangeError('Expected stereo audio.')
+    const {burst, stallMs} = stereoBudget(sampleRate, fps, output?.capacity, maxAudioFrames)
+    const reserve = maxAudioFrames ?? Math.max(burst, reservations.get(sampleRate) ?? 0)
+    return {sampleRate, fps, stepLimit:maxAudioFrames ?? burst, reserve, stallMs}
+  }
+  // Older fixed-rate players report just the rate and fps.
+  let mode = budget({channels:2, ...initialMode})
   const initial = settings?.describe()
   if (initial?.needsChoice) throw Error('Choose fallback settings before opening audio.')
   const values = initial?.requested ?? resolveSettings({temporary: preferences}).requested
@@ -104,7 +106,7 @@ export function gameAudio(player, {output, settings, scope = 'game', preferences
   }
   function start() {
     if (!output || !audible() || running || failed) return
-    if (output.start(sampleRate, volume, speed)) running = true
+    if (output.start(mode.sampleRate, volume, speed)) running = true
     else lost()
   }
   function refreshDevice() {
@@ -116,7 +118,7 @@ export function gameAudio(player, {output, settings, scope = 'game', preferences
   function canStep() {
     refreshDevice()
     start()
-    if (!running || output.room() >= stepLimit) {
+    if (!running || output.room() >= mode.reserve) {
       stalled = undefined
       return true
     }
@@ -124,16 +126,23 @@ export function gameAudio(player, {output, settings, scope = 'game', preferences
     // device must never stall gameplay indefinitely.
     const time = now()
     stalled ??= time
-    if (time - stalled < stallMs) return false
+    if (time - stalled < mode.stallMs) return false
     lost()
     return true
   }
-  function write(samples) {
+  function write(samples, rates) {
+    if (paused || closed) return
+    if (rates !== undefined && (rates.channels !== 2 ||
+        rates.sampleRate !== mode.sampleRate || rates.fps !== mode.fps)) {
+      const next = budget(rates)
+      if (next.sampleRate !== mode.sampleRate) reset()
+      mode = next
+    }
     // A change during emulation invalidates this entire burst.
     if (refreshDevice()) return
     start()
     if (!running) return
-    if (samples.byteLength > stepLimit * 4) return lost()
+    if (samples.byteLength > mode.stepLimit * 4) return lost()
     // A route notification can race the native submit itself. Never replay
     // this burst after reopening the output.
     if (!output.write(samples) && !refreshDevice()) lost()
@@ -165,7 +174,7 @@ export function gameAudio(player, {output, settings, scope = 'game', preferences
       if (volume > 0) previous = volume
     } else throw RangeError('Unknown audio action.')
     if (before !== audible()) reset()
-    else if (running && !output.gain(sampleRate, volume)) lost()
+    else if (running && !output.gain(mode.sampleRate, volume)) lost()
     start()
     return status()
   }

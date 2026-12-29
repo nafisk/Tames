@@ -1,3 +1,4 @@
+import {audioOptions} from './audio-compat.mjs'
 import {gbaBindings} from '../contracts/bindings.mjs'
 import {checksum, expect, limits} from '../contracts/records.mjs'
 import {gbaMaxBytes, gbaMinBytes, identifyGba, readGba, validateGba} from './identity.mjs'
@@ -14,6 +15,21 @@ function requireValue(ok, field) {
 export function checkLabel(name) {
   requireValue(typeof name === 'string' && name.trim() && name.length <= 64 &&
     name.isWellFormed() && !/[\p{Cc}\p{Bidi_Control}]/u.test(name), 'name')
+}
+
+export function stereoBudget(sampleRate, fps, capacity = audioOptions.capacity, maxAudioFrames) {
+  const fill = Math.floor(sampleRate * .05)
+  const target = fill + Math.floor(fill / 2)
+  const burst = Math.ceil(sampleRate / fps) + 32
+  // Same worst-case expansion as sound_room at +250 ppm and 1x.
+  const room = Math.floor((capacity - target) * 1000000 / 1000250)
+  if (!Number.isInteger(sampleRate) || sampleRate < 8000 || sampleRate > 192000 ||
+      !Number.isFinite(fps) || fps <= 0 || fps > 1000 || !Number.isSafeInteger(capacity) || room < 2 * burst)
+    throw RangeError('Stereo output needs room for two bursts above target.')
+  if (maxAudioFrames !== undefined && (!Number.isSafeInteger(maxAudioFrames) ||
+      maxAudioFrames < 1 || maxAudioFrames > room))
+    throw RangeError('Invalid stereo batch limit.')
+  return {fill, target, burst, room, stallMs: Math.max(150, capacity * 1000 / sampleRate)}
 }
 
 export function timing({fps, width, height, aspect, sampleRate, channels}) {
@@ -107,6 +123,11 @@ export function systemProfile(spec) {
   if (spec.modes !== undefined) {
     requireValue(Array.isArray(spec.modes) && spec.modes.length, 'audiovisual modes')
     profile.modes = Object.freeze(Array.from(spec.modes, mode => Object.freeze(timing(mode))))
+  }
+  if (spec.maxAudioFrames !== undefined) {
+    for (const mode of profile.modes ?? [profile])
+      stereoBudget(mode.sampleRate, mode.fps, undefined, spec.maxAudioFrames)
+    profile.maxAudioFrames = spec.maxAudioFrames
   }
   // A spread used to define a different system must opt into its own serializer.
   if (spec.save !== undefined) Object.defineProperty(profile, 'save', {value: saveRules(profile, spec.save)})

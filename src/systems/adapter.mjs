@@ -1,5 +1,4 @@
-import {timing} from './profile.mjs'
-import {audioOptions} from './audio-compat.mjs'
+import {stereoBudget, timing} from './profile.mjs'
 import fs from 'node:fs'
 import {randomBytes} from 'node:crypto'
 import {dirname, join} from 'node:path'
@@ -72,8 +71,10 @@ function checkFrame(profile, modes, info, frame, previous) {
       (!(legacy && previous.legacy) && !sameMode(previous, mode))))
     throw Object.assign(Error('Duplicate frame without a prior picture in this mode.'), {code: 'EFIRSTREPEAT'})
   const {samples} = frame
+  const {burst} = stereoBudget(mode.sampleRate, mode.fps, undefined, profile.maxAudioFrames)
+  const stepLimit = profile.maxAudioFrames ?? burst
   if (!(samples instanceof Int16Array) || samples.buffer instanceof SharedArrayBuffer ||
-      samples.length % mode.channels !== 0 || samples.length > audioOptions.capacity * mode.channels)
+      samples.length % mode.channels !== 0 || samples.length > stepLimit * mode.channels)
     throw Object.assign(RangeError('Step stereo sample buffer is invalid.'), {code: 'EAUDIO'})
   const pixels = packPixels(frame)
   const {pitch, stride, ...packed} = frame
@@ -117,7 +118,8 @@ function describe(profile, core, modes, allowAspectChange = false) {
     throw RangeError('Invalid checkpoint limit')
   const snapshots = maxStateBytes > 0 && typeof core.capture === 'function' &&
     typeof core.restore === 'function'
-  const info = Object.freeze({system: profile.id, buttons:profile.buttons, build: Object.freeze({...build}),
+  const info = Object.freeze({system: profile.id, buttons:profile.buttons, speeds:profile.speeds,
+    maxAudioFrames:profile.maxAudioFrames, build: Object.freeze({...build}),
     ...verifyAv(profile, details, {allowAspectChange, modes}),
     memory, clock, snapshots, maxStateBytes: snapshots ? maxStateBytes : 0,
     portableMemory: details.portableMemory === true && memory !== 'none' &&
@@ -141,7 +143,7 @@ export function adapterFor(profile, driver) {
   const declared = driver.modes === undefined ? profile.modes : driver.modes
   if (declared !== undefined && (!Array.isArray(declared) || !declared.length))
     throw TypeError('Expected declared audiovisual modes.')
-  const modes = declared && Array.from(declared, timing)
+  const modes = declared && Object.freeze(Array.from(declared, mode => Object.freeze(timing(mode))))
   return Object.freeze({profile, probe: profile.probe, open(rom, options) {
     const core = driver.open(rom, options)
     let closed = false
@@ -183,7 +185,7 @@ export function adapterFor(profile, driver) {
         return snapshot
       }
       return Object.freeze({
-        close,
+        close, modes,
         describe() {
           live()
           info = describe(profile, core, modes, true)
