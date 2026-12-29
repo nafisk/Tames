@@ -1083,6 +1083,8 @@ test('Menu size previews immediately, cancels cleanly, persists globally, inspec
 
   const picker = await select(settings, 'menuSize')
   assert.deepEqual(picker.model.items.map(item => item.id), ['auto','compact','standard','large'])
+  assert.equal(picker.model.items[2].label, '3  Standard (default)')
+  assert.equal(picker.model.selected, 2)
   const largePick = key(picker, '4')
   assert.equal(largePick.model.menuSize, 'large')
   assert.match(largePick.model.description, /Makes menus easier to read\. Games stay the same size\./)
@@ -1093,7 +1095,7 @@ test('Menu size previews immediately, cancels cleanly, persists globally, inspec
   assert.deepEqual(redraws.at(-1), [largePick, largePick])
   assertPair(root, 'config', {volume:47}, 1)
   assert.equal(largePick.handle({type:'cancel'}), settings)
-  assert.equal(settings.model.menuSize, 'auto')
+  assert.equal(settings.model.menuSize, 'standard')
   assert.equal(settings.preview.size, '552×368')
   assertPair(root, 'config', {volume:47}, 1)
 
@@ -1155,6 +1157,9 @@ test('Menu size previews immediately, cancels cleanly, persists globally, inspec
   const paused = await candidateSettings({root, pane:roomy, play:{preferences:owner.command}, frame})
   t.after(() => paused.close())
   assert.equal(paused.model.items.find(item => item.id === 'menuSize').label, 'Menu size · All games')
+  await key(key(await select(paused, 'menuSize'), '1'), 'return')
+  await paused.drain()
+  assertPair(root, 'config', {volume:47, menuSize:'auto'})
   await key(key(await select(paused, 'menuSize'), '2'), 'return')
   await paused.drain()
   assert.equal(paused.scope, 'game')
@@ -1162,6 +1167,7 @@ test('Menu size previews immediately, cancels cleanly, persists globally, inspec
   assertPair(root, 'config', {volume:47, menuSize:'compact'})
   await select(paused, 'menuSize', 'backspace')
   await paused.drain()
+  assert.equal(paused.report.actual.menuSize, 'standard')
   assert.equal(paused.report.source.menuSize, 'built-in')
   assertPair(root, 'config', {volume:47})
   assertPair(lock.dir, 'settings', {volume:25})
@@ -1185,7 +1191,7 @@ test('Menu size previews immediately, cancels cleanly, persists globally, inspec
   const inspected = inspectCandidateConfig({kind:'config', operation:'check'}, {root:bad.root, registry:handhelds})
   assert.match(inspected.error, /menuSize · invalid/)
   assert.doesNotMatch(inspected.error, /SECRET/)
-  assert.equal(await startupMenuSize(bad.root), 'auto')
+  assert.equal(await startupMenuSize(bad.root), 'standard')
 })
 
 test('Settings orders common options first, keeps preview fixed and prioritizes warnings', async t => {
@@ -1196,7 +1202,8 @@ test('Settings orders common options first, keeps preview fixed and prioritizes 
     'reducedMotion', 'controls', 'speedMode', 'muteFastForward',
     'layout', 'video', 'smooth', 'statusRow'
   ]
-  const home = await candidateSettings({root, pane:measured, olderGames:true})
+  const roomy = {...measured, state:{...measured.state, columns:160, rows:44, pixels:{width:1280, height:704}}}
+  const home = await candidateSettings({root, pane:roomy, olderGames:true})
   t.after(() => home.close())
   assert.deepEqual(home.model.items.map(item => item.id), [...expected, 'older-games'])
   assert.deepEqual(home.model.items.slice(0, 3).map(item => item.label), ['Appearance', 'Menu size', 'Volume'])
@@ -1235,7 +1242,7 @@ test('Settings orders common options first, keeps preview fixed and prioritizes 
   t.after(() => owner.close())
   let failWrite = false
   const paused = await candidateSettings({
-    root, pane:measured, frame:calibrationFrame(),
+    root, pane:roomy, frame:calibrationFrame(),
     play:{info:{speeds:[1]}, preferences:req => failWrite && req.op === 'edit' ? Promise.reject(Error('disk full')) : owner.command(req)}
   })
   t.after(() => paused.close())

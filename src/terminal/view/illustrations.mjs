@@ -115,6 +115,10 @@ export function illustrations(renderer) {
     if ((art.length || page.labels) && (!budget || budget.available <= 0)) return false
     const needsArt = page.labels || art.some(([id, area]) => (area.image ?? id) !== 'frame')
     const catalog = needsArt ? await import('../../ui/home-art.mjs') : null
+    // OpenTUI clears cells under Kitty and Sixel images to the terminal default.
+    // Only leave holes when that color is known to match. Never probe during a paint.
+    const terminal = renderer.paletteDetectionStatus === 'cached' && art.some(([,area]) => area.transparent)
+      ? await renderer.getPalette({size:1}).catch(() => null) : null
     if (pending) throw Error('Finish the previous image submission first.')
     const {protocol} = pane
     const entries = []
@@ -137,7 +141,9 @@ export function illustrations(renderer) {
     const ordered = art.some(([,area]) => area.frame)
       ? [...art].sort((a,b) => Number(!!a[1].frame) - Number(!!b[1].frame))
       : art
-    for (const [id, area] of ordered) {
+    for (const [id, slot] of ordered) {
+      const area = slot.transparent && terminal?.defaultBackground !== palette.base.toLowerCase()
+        ? {...slot, transparent:false} : slot
       const key = area.image ?? id
       const image = key === 'frame' ? frame : catalog.menuArt(key,palette,area.transparent)
       if (!image) return false

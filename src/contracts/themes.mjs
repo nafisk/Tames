@@ -4,7 +4,7 @@ function gallery(name, base, active, detail, white, muted, shade, deep, error) {
 }
 
 export const defaultTheme = 'riptide'
-export const defaultMenuSize = 'auto'
+export const defaultMenuSize = 'standard'
 export const menuSizes = Object.freeze(['auto', 'compact', 'standard', 'large'])
 
 export const themes = Object.freeze({
