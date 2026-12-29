@@ -28,10 +28,10 @@ export function verifiedProgress(root,row,build = v2Registry.resolve(row.game.sy
     [...result.slots,result.undo,result.preReset].every(slot => !slot?.damaged && !slot?.incompatible)
 }
 
-export function previewServiceV2(root,{build,available = true} = {}) {
+export function previewServiceV2(root,{build,available = true,registry = v2Registry} = {}) {
   return {
     tagFor(row) {
-      if (!available) return 'unavailable'
+      if (!available || !registry.has(row.game.system)) return 'unavailable'
       let file
       try { file = row.path && statSync(row.path,{bigint:true}) } catch {}
       let busy
@@ -39,7 +39,7 @@ export function previewServiceV2(root,{build,available = true} = {}) {
       return [previewReaderV2(root,row,build).tagFor(root,row),busy,file?.dev,file?.ino,file?.ctimeNs,file?.size].join(':')
     },
     read(row,tag,signal) {
-      if (!available) return {action:'Unavailable'}
+      if (!available || !registry.has(row.game.system)) return {action:'Unavailable'}
       return loadPreview({root,row,build,available,version:2},signal)
     }
   }
@@ -75,7 +75,10 @@ if (parentPort && workerData?.preview && import.meta.main) {
   const request = workerData.preview
   if (request.version === 2) {
     const {root,row,build} = request
-    const busy = sessionBusy(row.game,root)
-    parentPort.postMessage(previewReaderV2(root,row,build).read({...request,busy}))
+    if (!v2Registry.has(row.game.system)) parentPort.postMessage({action:'Unavailable'})
+    else {
+      const busy = sessionBusy(row.game,root)
+      parentPort.postMessage(previewReaderV2(root,row,build).read({...request,busy}))
+    }
   } else parentPort.postMessage(readPreview(request))
 }

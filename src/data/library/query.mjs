@@ -19,8 +19,8 @@ function shared(a, b) {
 
 // Only adjacent keys in digest order can demand the longest prefix.
 // Compute once across the entire visible library, before filtering a view.
-function visible(catalog, {root} = {}) {
-  const entries = priorEntries(root,catalog).filter(row => !row.hidden)
+function visible(catalog, {root, registry = defaultRegistry} = {}) {
+  const entries = priorEntries(root,catalog).filter(row => !row.hidden && registry.has(row.game.system))
   entries.sort((a, b) => {
     const x = gameKey(a.game), y = gameKey(b.game)
     return x < y ? -1 : x > y ? 1 : 0
@@ -37,21 +37,23 @@ function visible(catalog, {root} = {}) {
   })
 }
 
-export function resolveId(catalog, input, {root} = {}) {
+export function resolveId(catalog, input, options) {
   const parts = typeof input === 'string' && /^([a-z][a-z0-9-]{0,31}):([0-9a-f]{8,64})$/.exec(input)
   if (!parts) throw Object.assign(Error('Use a system and at least eight digest digits.'), {code: 'EINVAL'})
-  const matches = visible(catalog, {root}).filter(row =>
+  const matches = visible(catalog, options).filter(row =>
     row.game.system === parts[1] && row.game.digest.startsWith(parts[2]))
   if (!matches.length) throw Object.assign(Error('No visible game matches this ID.'), {code: 'ENOENT'})
   if (matches.length !== 1) throw Object.assign(Error('Ambiguous ID. Use more digits.'), {code: 'EAMBIGUOUS'})
   return matches[0]
 }
 
-export function browse(catalog, {view = 'library', search = '', system, previousIndex = 0, pageSize = 12, root} = {}) {
+export function browse(catalog, {view = 'library', search = '', system, previousIndex = 0, pageSize = 12,
+    root, registry} = {}) {
   if (!views.includes(view) || !Number.isSafeInteger(pageSize) || pageSize < 1 ||
       !Number.isSafeInteger(previousIndex)) throw Error('Invalid library view.')
-  const all = visible(catalog, {root})
-  const consoles = [...new Set(all.map(row => row.game.system))]
+  const all = visible(catalog, {root, registry})
+  const counts = new Map()
+  for (const {game} of all) counts.set(game.system, (counts.get(game.system) ?? 0) + 1)
   const needle = fold(search.trim())
   const rows = all.filter(row => (!system || row.game.system === system) &&
     (view !== 'favorites' || row.favorite) && (view !== 'recent' || row.activity) &&
@@ -67,7 +69,7 @@ export function browse(catalog, {view = 'library', search = '', system, previous
   const scroll = Math.max(0, Math.min(Math.max(remembered?.scroll ?? 0, index - pageSize + 1),
     index, rows.length - pageSize))
   return {rows, index, selected: rows[index]?.key ?? null, scroll,
-    systems: consoles, showConsolePicker: consoles.length > 1}
+    systems: [...counts.keys()], counts: Object.fromEntries(counts), showConsolePicker: counts.size > 1}
 }
 
 // Build the search index from a single catalog snapshot. No paths are probed.
@@ -76,7 +78,7 @@ export function consoleQuery(catalog, system, {registry = defaultRegistry} = {})
   if (!registry.has(system))
     throw Object.assign(Error('Console unavailable.'), {code: 'EUNSUPPORTED', system})
   const saved = catalog.views[system]
-  const games = visible(catalog).filter(row => row.game.system === system)
+  const games = visible(catalog, {registry}).filter(row => row.game.system === system)
   const counts = new Map()
   for (const row of games) {
     row.normalized = fold(row.label)
@@ -141,10 +143,11 @@ export function rememberView(root, view, selected, scroll) {
   })
 }
 
+// Menu highlight only. Resume must use the original catalog.target.
 export function resolveLastPlayableSystem(catalog, {registry = defaultRegistry} = {}) {
   const remembered = catalog?.lastPlayableSystem
   if (remembered && registry.has(remembered)) return remembered
-  return registry.has('gba') ? 'gba' : registry.ids[0]
+  return registry.ids[0]
 }
 
 function consoleViewEdit(system, {sort, selectedKey, scroll} = {}, registry) {

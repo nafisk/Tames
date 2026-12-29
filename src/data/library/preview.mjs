@@ -61,6 +61,7 @@ function picture({manifest,payloads}, ref) {
 // Inject passive storage readers at composition. Never carry a decoded
 // index from the library into a new session or trust a cached picture.
 export function libraryPreviewV2(inspectIndexes, positions, options = {}) {
+  const {registry = v2Registry} = options
   function inspect(root, row) {
     const {dir, fresh} = locate(root, row)
     const pair = dir && inspectIndexes(dir, row.game)
@@ -76,6 +77,7 @@ export function libraryPreviewV2(inspectIndexes, positions, options = {}) {
     return {dir, index, previous:pair.previous, tag:positions.tag(index)}
   }
   function tagFor(root, row) {
+    if (!registry.has(row.game.system)) return 'unavailable'
     try { return inspect(root, row).tag }
     catch { return row.key + ':unreadable' }
   }
@@ -127,9 +129,9 @@ export function libraryPreviewV2(inspectIndexes, positions, options = {}) {
   }
 
   function read({root, row, available = true, tag, busy}) {
-    if (!available || !v2Registry.has(row.game.system)) return {action:'Unavailable'}
+    if (!available || !registry.has(row.game.system)) return {action:'Unavailable'}
     if (busy) return {action:'Busy'}
-    const profile = v2Registry.profile(row.game.system)
+    const profile = registry.profile(row.game.system)
     let before, file
     try {
       if (!row.path || (row.key && row.key !== gameKey(row.game))) return {action:'Locate'}
