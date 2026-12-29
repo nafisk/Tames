@@ -19,6 +19,7 @@ function gamePath(value, extensions, paths) {
     if (path.length < 2 || path.at(-1) !== path[0]) usage('Finish quoting the path.')
     path = path.slice(1, -1)
   }
+  if (!extensions.length) usage('No consoles are enabled in this build.')
   const suffix = paths.extname(path).toLowerCase()
   if (!extensions.includes(suffix)) usage('Choose one game file (' + extensions.join(', ') + ').')
   return path

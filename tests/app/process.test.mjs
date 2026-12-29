@@ -485,7 +485,7 @@ if (process.platform === 'win32') test('Windows launcher contains a private cons
   const path = 'C:\\A game & games\\雪.gba'
   const game = launch('--',path)
   assert.equal(game.status,1,game.stderr)
-  assert.match(game.stderr,/Choose one game file|Start Tames in Windows Terminal/)
+  assert.match(game.stderr,/No consoles are enabled in this build|Start Tames in Windows Terminal/)
   for (const file of ['terminal.mjs','src/app/cli.mjs','src/systems/registry.mjs','registration.json',
     'node_modules/@opentui/core/package.json','node.exe']) {
     const target = join(stage,file)
