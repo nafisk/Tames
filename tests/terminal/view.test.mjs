@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {closeSync,openSync,readFileSync,statSync} from 'node:fs'
 import {join} from 'node:path'
 import {storageFixture} from '../fixtures/storage.mjs'
+import {terminalEnvironment} from '../fixtures/presentation.mjs'
 import {openView} from '../../src/app/view-channel.mjs'
 import {inputFocus} from '../../src/ui/controls/focus.mjs'
 import {textField} from '../../src/ui/field.mjs'
@@ -153,6 +154,8 @@ test('editing one row leaves the others in place and erases stale cells', async 
 })
 
 test('terminal view starts first paint with the Riptide background', async t => {
+  terminalEnvironment(t)
+  process.env.COLORTERM = 'truecolor'
   const path = join(storageFixture(t).root, 'first-paint')
   const fd = openSync(path, 'w')
   const view = await openView({fd}).finally(() => closeSync(fd))
@@ -167,6 +170,7 @@ test('terminal view starts first paint with the Riptide background', async t => 
 })
 
 test('Blocks draws both consoles with native labels, then drops the art when space or color is lost', async t => {
+  terminalEnvironment(t,'Apple_Terminal')
   const path = join(storageFixture(t).root, 'deck')
   const fd = openSync(path,'w')
   const view = await openView({fd}).finally(() => closeSync(fd))
