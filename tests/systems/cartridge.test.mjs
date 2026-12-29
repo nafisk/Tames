@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {unlinkSync} from 'node:fs'
+import {unlinkSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {deflateRawSync, inflateRawSync} from 'node:zlib'
-import {cartridges, cartridgeRom, clockRom} from '../fixtures/cartridges.mjs'
+import {cartridges, cartridgeRom, clockRom, nesRom} from '../fixtures/cartridges.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
 import {captureMoment} from '../../src/runtime/snapshot.mjs'
 import {lockGame} from '../../src/data/lock.mjs'
@@ -18,6 +18,67 @@ import {openRunner} from '../fixtures/legacy-runner.mjs'
 import {presentToMemory} from '../fixtures/presentation.mjs'
 import {initializeIndex} from '../../src/data/storage/index.mjs'
 import {readGeneration} from '../../src/data/storage/read.mjs'
+import {bridgeRecord, createRegistry, nesTrial, registry} from '../../src/systems/registry.mjs'
+import {confirmSelection, inspectSelection} from '../../src/data/library/selection.mjs'
+
+test('NES requires the private registration and pins the pair, controls and exact state sizes', () => {
+  assert.equal(registry.has('nes'), false)
+  assert.deepEqual(registry.candidates('.nes'), [])
+  assert.throws(() => bridgeRecord(nesTrial), /Unsupported/)
+  const trial = createRegistry([...registry.descriptors, nesTrial])
+  const {profile, libretro, defaultBuild} = trial.resolve('nes')
+  assert.equal(trial.forExtension('probe.NES'), nesTrial)
+  assert.equal(defaultBuild.patch, checksum(JSON.stringify([libretro.hostDigest, libretro.coreDigest])))
+  assert.deepEqual(libretro.options, {fceumm_region:'NTSC'})
+  assert.deepEqual(profile.bindings, {up:'up', down:'down', left:'left', right:'right',
+    a:'z', b:'x', start:'return', select:'backspace'})
+  assert.deepEqual(profile.speeds, [1])
+  assert.deepEqual(profile.modes, [{width:256, height:240, aspect:128 / 105,
+    fps:1008307711 / 16777215, sampleRate:48000, channels:2}])
+  const save = trial.saveProfile('nes', defaultBuild)
+  assert.equal(save.portable('none'), false)
+  assert.deepEqual(save.maxima, {state:33472, frame:245760, battery:0, clock:0})
+  for (const size of [25272, 33472]) assert.equal(save.layout('none', 'none', 0, size), size)
+  for (const size of [25271, 25273, 33471, 33473])
+    assert.throws(() => save.layout('none', 'none', 0, size), /state length/)
+  assert.throws(() => save.layout('none', 'none', 1, 25272), /cartridge/)
+  assert.throws(() => save.layout('none', 'rtc', 0, 25272), /cartridge/)
+})
+
+test('NES accepts exact NROM sizes and rejects trainers, other boards and variants before import', async t => {
+  const {root, snapshot} = storageFixture(t)
+  const file = join(root, 'probe.NES')
+  const registry = createRegistry([nesTrial])
+  const {profile} = nesTrial
+  const rom = nesRom()
+  const game = {system:'nes', digest:checksum(rom)}
+  writeFileSync(file, rom)
+  assert.deepEqual(profile.probe(file).identity, game)
+  const selection = await inspectSelection(file, {registry})
+  assert.deepEqual(selection.game, game)
+  assert.deepEqual((await confirmSelection(selection)).rom, rom)
+  for (const prg of [1, 2]) for (const chr of [0, 1]) {
+    const bytes = Buffer.alloc(16 + prg * 16384 + chr * 8192)
+    bytes.set(rom.subarray(0, 16))
+    bytes.set([prg, chr, 1], 4)
+    assert.equal(profile.identify(bytes).digest, checksum(bytes))
+  }
+  for (const [offset, value] of [[0,0], [4,0], [4,3], [5,2], [6,2], [6,4], [6,8], [6,16],
+    [7,1], [7,2], [7,8], [7,16], [8,1], [9,1], [10,2], [15,1]]) {
+    const invalid = Buffer.from(rom)
+    invalid[offset] = value
+    assert.throws(() => profile.identify(invalid), /mapper 0/)
+  }
+  const trained = Buffer.concat([rom.subarray(0, 16), Buffer.alloc(512), rom.subarray(16)])
+  trained[6] = 4
+  const other = Buffer.from(rom)
+  other[6] = 16
+  for (const invalid of [trained, other, rom.subarray(0, -1), Buffer.concat([rom, Buffer.alloc(1)])]) {
+    writeFileSync(file, invalid)
+    await assert.rejects(inspectSelection(file, {registry}), {code:'EIO'})
+    assert.deepEqual(snapshot(), [])
+  }
+})
 
 for (const {id, type, size} of cartridges) {
   test(id + ' detects the actual device and separates restart from exact resume', () => {
