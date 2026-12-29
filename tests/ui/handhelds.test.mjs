@@ -525,8 +525,10 @@ test('console picker, routes, settings targeting and library views stay independ
 
   // Expand Dual Edition on GB and verify Start fresh targets only gb/<digest>.
   await hit(gbLib, 'right')
-  await hit(gbLib, 'down') // Automatic
-  await hit(gbLib, 'down') // Start fresh
+  await hit(gbLib, 'down')
+  assert.equal(gbLib.model.items[gbLib.model.selected].target, 'backups')
+  await hit(gbLib, 'return')
+  assert.equal(gbLib.model.items[gbLib.model.selected].id, 'reset')
   await hit(gbLib, 'return') // confirmation dialog
   await hit(gbLib, 'down') // Start fresh confirm
   const resetIntent = await hit(gbLib, 'return')

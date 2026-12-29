@@ -108,8 +108,8 @@ def check(home,offline,name,other):
     assert current[0]>initial[0] and current[3]!=initial[3]
     with Player(env,['library'],name=other,size=(90,36)) as p:
         p.expect('▸ Original fixture Resume', 'Enter Resume')
-        p.step('right', 'Automatic Resume', 'Start fresh Review')
-        p.step('left', 'Enter Resume', gone='Start fresh Review')
+        p.step('right', 'Original fixture Resume', 'Auto ·', 'Backups & reset Review', gone='Automatic Resume')
+        p.step('left', 'Enter Resume', gone='Backups & reset')
         p.step('esc', '1 / 1', '▸ Game Boy Advance', 'Ready · 1 game')
         p.step('esc', '▸ Select console')
         p.quit_home()
