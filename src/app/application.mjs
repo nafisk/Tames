@@ -47,6 +47,8 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
   }
   let owner,game,play,pane,page,interrupted,question,closing=false,checking=true,returningHome=false
   let editor, searchDraft, usingPad=false, lastPadDisconnect=0
+  let pathTarget, pendingText
+  const literalText = () => !editor && page?.pathField
   let failed=explicit && !!initial.error,padTimer,fatal,queue=Promise.resolve()
   const timer=frameTimer(frame,problem)
   let waitingForPane,lastHold,feedback
@@ -117,7 +119,12 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
       if (model.aside?.art) model.aside=undefined
     }
     return paintScreen(owner.view,focus,model,{keepFocus}).then(result=>{
-      if (current===(editor ?? page) && result.visible) current?.painted?.(result)
+      if (current!==(editor ?? page) || !result.visible) return
+      current?.painted?.(result)
+      pathTarget = result.accepts && literalText() ? current : undefined
+      const waiting = pendingText
+      pendingText = undefined
+      if (waiting && pathTarget === waiting.page) input(waiting.event)
     })
   }
   function redraw(keepFocus = false) { paint(keepFocus)?.catch(problem) }
@@ -132,6 +139,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     if (next && !feedback) feedback=openFeedback?.({root})
     feedback?.update(next,play,focus.status().focused)
     if (page!==next) {
+      pathTarget = pendingText = undefined
       motion.stop()
       if (pages.systems && !reduce() && focus.status().focused) {
         if (next?.screen === 'home') motion.begin('home')
@@ -406,6 +414,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
       motion.stop()
       page?.clear?.()
     }
+    if (event.type === 'resize' || !event.focused) pendingText = undefined
     if (command.data.type==='blur' || (event.type==='resize' && focus.status().tiny)) lastHold=command.data
     if (game && !game.runner.stopping) dispatchTerminal(command.data)
   }
@@ -420,6 +429,19 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     if (event.type==='focus') return terminal(event)
     if (event.key?.ctrl && event.key.name==='c' && event.key.eventType!=='release') return owner.force('SIGINT')
     if (game?.runner.stopping) return
+    // Finder can deliver the path before or alongside focus-in. Only the
+    // same visible Add field may receive it. Never queue key presses.
+    if ((event.type === 'text' || event.type === 'paste') && literalText() && pathTarget === page) {
+      const state = focus.status()
+      if (!state.visible && !state.tiny && !checking && state.owner === 'field') {
+        if (event.type === 'paste' || !pendingText) {
+          if (!state.focused && !/^['"]?(?:\/|file:\/\/)/i.test(event.text)) return
+          pendingText = {page,event:{...event}}
+        }
+        else if (pendingText.event.text.length <= 16384) pendingText.event.text += event.text
+        return
+      }
+    }
     const accepted=performance.now()
     // Legacy expiry uses one clock across games. Runner timestamps restart on open.
     const command=focus.route(event,accepted,page?.screen==='console')
@@ -537,7 +559,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     redraw()
   }
 
-  owner=await openSession({onInput:input,onRunnerFailure:runnerFailed,output:{measure},pane:{audio:audioProbe,invalidate,report}})
+  owner=await openSession({onInput:input,literalText,onRunnerFailure:runnerFailed,output:{measure},pane:{audio:audioProbe,invalidate,report}})
   let stopGamepad
   owner.closed.then(()=>{closing=true;stopGamepad?.();finishWait();question?.answer.resolve(false)})
   try {

@@ -160,13 +160,15 @@ export function pathPicker({browser,extensions,system,consoleName,review,changed
       return action === 'select' ? check() : actions()
     }
     if (command.type === 'paste') field = textField()
-    const edited = field.handle(command)
+    const edited = command.type === 'paste' || command.type === 'text'
+      ? field.insert(command.text.replace(/(?:\r\n?|\n)$/, '')) : field.handle(command)
     if (edited === undefined) return
     cancel()
     warning = edited ? undefined : 'Enter one path without control characters.'
     return paint
   }
   const page = {screen:'add',system,handle,
+    get pathField() { return !choices && !closed },
     close() { closed = true; cancel(); browser.close() },
     painted(view) {
       if (view.count) span = Math.max(24,view.count)
