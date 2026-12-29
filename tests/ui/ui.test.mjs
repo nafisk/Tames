@@ -462,9 +462,8 @@ test('candidate menus keep diagnostics out of all five surfaces and leave instal
   assert.match(menuText(games),/First.*Play/)
   games.close()
   const settings = await nav.route({kind:'settings'},home)
-  assert.match(menuText(settings),/Screen size/)
-  press(settings,'end')
-  assert.equal((await press(settings,'return')).screen,'controls')
+  assert.match(menuText(settings),/Appearance.*Menu size.*Volume/)
+  assert.equal((await chooseItem(settings,'Controls')).screen,'controls')
   await nav.dispose()
 
   const play = {pause:() => pauseMenu({title:'Game'}), preferences:() => report}

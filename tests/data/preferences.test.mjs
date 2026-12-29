@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import {join} from 'node:path'
 import {test} from 'node:test'
 import {setTimeout as delay} from 'node:timers/promises'
-import {settingsMenu} from '../../src/app/preferences.mjs'
+import {calibrationFrame, settingsMenu} from '../../src/app/preferences.mjs'
 import {candidateSettings} from '../../src/app/graphics-settings.mjs'
 import {layout} from '../../src/ui/layouts/layout.mjs'
 import {inputFocus} from '../../src/ui/controls/focus.mjs'
@@ -729,14 +729,20 @@ test('Reduced motion persists across consoles and resets from Pause without chan
   assertPair(lock.dir,'settings',{volume:25})
 })
 
-test('Screen size suggests Integer only when it works in the current pane', async t => {
+test('Game picture suggests Integer only when it works in the current pane', async t => {
   const {root} = settingsHome(t)
   const page = await candidateSettings({root,pane:measured})
   t.after(() => page.close())
-  assert.match(page.model.description,/Integer keeps movement crisp/)
+  const focusRow = id => {
+    const index = page.model.items.findIndex(item => item.id === id)
+    key(page,'home')
+    for (let i = 0; i < index; i++) key(page,'down')
+  }
+  focusRow('layout')
+  assert.match(page.model.description,/Integer keeps edges crisp/)
   key(page,'down')
-  assert.doesNotMatch(page.model.description,/crisp/)
-  key(page,'home')
+  assert.doesNotMatch(page.model.description,/crisp edges|edges crisp/)
+  focusRow('layout')
   await page.recheck(denied)
   assert.doesNotMatch(page.model.description,/crisp/)
   await page.recheck({...measured,state:{...measured.state,pixels:{width:961,height:576}}})
@@ -754,12 +760,12 @@ test('Settings shows active fallback beside the saved choice and clears it when 
   const page = await candidateSettings({root,pane:{protocol:'blocks',state:{columns:204,rows:32}}})
   t.after(() => page.close())
   const text = () => layout(page.model,{columns:135,rows:29}).plain.join('\n')
-  assert.match(text(),/Renderer · now Blocks +< Sharp >/)
-  assert.match(text(),/Screen size · now Fit +< Integer >/)
+  assert.match(text(),/Graphics mode · now Blocks +< Sharp >/)
+  assert.match(text(),/Game picture · now Fit +< Integer >/)
   assert.match(text(),/Edge smoothing · now Off +On/)
   await page.recheck(measured)
   assert.doesNotMatch(text(),/· now /)
-  assert.match(text(),/Renderer +< Sharp >/)
+  assert.match(text(),/Graphics mode +< Sharp >/)
   assert.deepEqual(JSON.parse(fs.readFileSync(join(root,'config.json'))).overrides,{layout:'integer',smooth:true})
 })
 
@@ -777,7 +783,7 @@ test('Settings paints consecutive requests before disk and drains accepted chang
   const row = page.model.items.find(item => item.id === 'video')
   assert.equal(await select(page,'video','right'),page)
   assert.equal(row.action,'< Fast >')
-  assert.match(page.model.description,/^Active: Blocks · Graphics unavailable/)
+  assert.match(page.model.description,/Using text blocks because graphics are unavailable\./)
   assert.equal(await key(page,'right'),page)
   assert.equal(row.action,'< Blocks >')
   assert.equal(await key(page,'left'),page)
@@ -811,7 +817,7 @@ test('A confirmed Settings edit keeps Esc available unless its visible result ch
   }
   const edit = async () => {
     gate = Promise.withResolvers()
-    assert.equal(await key(page,'right'),page)
+    assert.equal(await select(page,'layout','right'),page)
     assert.ok(focus.presented(focus.beginPaint()))
   }
   const stamp = page.report.choices.user.stamp
@@ -914,7 +920,7 @@ test('Menu audio edits and resets All games while Pause stays on This game', asy
       await page.drain()
       const row = page.model.items.find(item => item.id === 'menuAudio')
       assert.equal(page.scope,'game')
-      assert.equal(row.label,'Menu audio · All games')
+      assert.equal(row.label,'Menu sounds · All games')
       assert.equal(row.action,'On')
 
       const toggle = select(page,'menuAudio','right')
@@ -1079,7 +1085,7 @@ test('Menu size previews immediately, cancels cleanly, persists globally, inspec
   assert.deepEqual(picker.model.items.map(item => item.id), ['auto','compact','standard','large'])
   const largePick = key(picker, '4')
   assert.equal(largePick.model.menuSize, 'large')
-  assert.match(largePick.model.description, /Largest readable/)
+  assert.match(largePick.model.description, /Makes menus easier to read\. Games stay the same size\./)
   await largePick.recheck(small)
   assert.equal(largePick.model.selected, 3)
   assert.equal(largePick.model.menuSize, 'large')
@@ -1180,4 +1186,95 @@ test('Menu size previews immediately, cancels cleanly, persists globally, inspec
   assert.match(inspected.error, /menuSize · invalid/)
   assert.doesNotMatch(inspected.error, /SECRET/)
   assert.equal(await startupMenuSize(bad.root), 'auto')
+})
+
+test('Settings orders common options first, keeps preview fixed and prioritizes warnings', async t => {
+  t.mock.property(process, 'env', {...process.env, NO_COLOR:''})
+  const {root} = settingsHome(t)
+  const expected = [
+    'appearance', 'menuSize', 'volume', 'muted', 'menuAudio', 'menuMusic',
+    'reducedMotion', 'controls', 'speedMode', 'muteFastForward',
+    'layout', 'video', 'smooth', 'statusRow'
+  ]
+  const home = await candidateSettings({root, pane:measured, olderGames:true})
+  t.after(() => home.close())
+  assert.deepEqual(home.model.items.map(item => item.id), [...expected, 'older-games'])
+  assert.deepEqual(home.model.items.slice(0, 3).map(item => item.label), ['Appearance', 'Menu size', 'Volume'])
+  assert.doesNotMatch(home.preview.caption, /\d+×\d+/)
+
+  // Moving across every row keeps the wide 120x36 preview fixed and gives plain help without pixel counts.
+  let baselinePreview, baselineArt
+  for (let i = 0; i < home.model.items.length; i++) {
+    if (i) key(home, 'down')
+    const desc = home.model.description
+    assert.ok(desc && desc.length > 0, home.model.items[i].id)
+    assert.doesNotMatch(desc, /\d+×\d+/, home.model.items[i].id)
+    const wide = layout(home.model, {columns:120, rows:36, protocol:'kitty'})
+    const short = layout(home.model, {columns:80, rows:24, protocol:'kitty'})
+    assert.equal(wide.accepts, true)
+    assert.equal(short.accepts, true)
+    if (!baselinePreview) {
+      baselinePreview = wide.preview
+      baselineArt = wide.art.frame
+    } else {
+      assert.deepEqual(wide.preview, baselinePreview)
+      assert.deepEqual(wide.art.frame, baselineArt)
+    }
+  }
+
+  // Value-specific help updates cleanly for Volume, Menu music, Game picture and Graphics mode.
+  const focusRow = (page, id) => {
+    const idx = page.model.items.findIndex(item => item.id === id)
+    key(page, 'home')
+    for (let i = 0; i < idx; i++) key(page, 'down')
+  }
+  focusRow(home, 'volume')
+  assert.equal(home.model.description, 'Adjusts game audio and menu sounds.')
+  focusRow(home, 'menuMusic')
+  assert.equal(home.model.description, 'Plays between games when menu sounds are on.')
+  await select(home, 'layout', 'right')
+  assert.equal(home.model.description, 'Fills the window. The picture may look wider or taller.')
+  await select(home, 'layout', 'right')
+  assert.equal(home.model.description, 'Enlarges each pixel in whole steps for crisp edges.')
+  await select(home, 'video', 'right')
+  assert.equal(home.model.description, 'Sends a smaller image for the terminal to enlarge.')
+  await home.drain()
+
+  // Text-only fallback explains graphics mode in plain language without pixel counts.
+  await home.recheck(denied)
+  focusRow(home, 'video')
+  assert.equal(home.model.description, 'Using text blocks because graphics are unavailable.')
+  assert.doesNotMatch(home.preview.caption, /\d+×\d+/)
+  assert.equal(layout(home.model, {columns:120, rows:36, protocol:'blocks'}).accepts, true)
+
+  // Pause keeps scope selector first, marks global rows, and omits unsupported fast-forward rows.
+  const lease = await openCurrentWriter(root)
+  t.after(() => lease.close())
+  const lock = lease.claim({games:[game]}).sessions.get(gameKey(game))
+  const owner = openSettingsV2({root, lease, lock})
+  t.after(() => owner.close())
+  let failWrite = false
+  const frame = calibrationFrame()
+  const paused = await candidateSettings({
+    root, pane:measured, frame,
+    play:{info:{speeds:[1]}, preferences:req => failWrite && req.op === 'edit' ? Promise.reject(Error('disk full')) : owner.command(req)}
+  })
+  t.after(() => paused.close())
+  assert.deepEqual(paused.model.items.map(item => item.id),
+    ['scope', ...expected.filter(id => id !== 'speedMode' && id !== 'muteFastForward')])
+  for (const id of ['appearance', 'menuSize', 'menuAudio', 'menuMusic', 'reducedMotion'])
+    assert.match(paused.model.items.find(item => item.id === id).label, / · All games$/)
+  assert.equal(paused.model.items.find(item => item.id === 'volume').label, 'Volume')
+  focusRow(paused, 'scope')
+  assert.match(paused.model.description, /only to this game/)
+
+  // Failed write surfaces warning prominently and takes precedence over row help.
+  failWrite = true
+  await select(paused, 'volume', 'right')
+  await paused.drain()
+  assert.match(paused.model.warning, /Could not save/)
+  const warnView = layout(paused.model, {columns:120, rows:36, protocol:'kitty'})
+  assert.equal(warnView.accepts, true)
+  assert.match(warnView.plain.join(' '), /Could not save/)
+  assert.doesNotMatch(warnView.plain.join(' '), /Adjusts game audio and menu sounds/)
 })
