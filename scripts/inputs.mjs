@@ -62,6 +62,21 @@ function readSource(path) {
   return readFileSync(path)
 }
 
+export const gamepadFlags = Object.freeze(['-target', 'arm64-apple-macosx13.0', '-module-name', 'TamesGamepad',
+  '-O', '-warnings-as-errors', '-framework', 'GameController'])
+
+export function gamepadInput(stage) {
+  const bytes = readSource(stage ? join(stage, 'main.swift') : join(root, 'native/gamepad/main.swift'))
+  return checkGamepadInput(bytes)
+}
+
+export function checkGamepadInput(bytes) {
+  if (inputDigest({'main.swift':bytes, 'gamepad.options':JSON.stringify(gamepadFlags)}) !==
+      'badd70460236b1c29ae36fb6fd60c9f9ebcb26b9c3fe4cc0538b008f2f95ce2b')
+    throw Error('Unexpected gamepad source or flags.')
+  return bytes
+}
+
 export function audioInputs(stage) {
   const files = {}
   for (const [name, path] of Object.entries(audioFiles))
@@ -161,7 +176,10 @@ if (import.meta.main) {
   } else if (process.argv.length === 2) {
     audioInputs()
     verifyCandidateInputs()
-    if (process.platform === 'darwin') verifyGbInputs()
+    if (process.platform === 'darwin') {
+      verifyGbInputs()
+      gamepadInput()
+    }
   } else throw Error('Unexpected inputs check argument.')
   verifyInputs(root)
   // Exercise the actual platform library before replacing a working bridge.

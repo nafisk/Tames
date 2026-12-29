@@ -1,6 +1,100 @@
-import {openSync, writeSync, closeSync, constants} from 'node:fs'
+import {spawn, spawnSync} from 'node:child_process'
+import {join} from 'node:path'
+import {checksum} from '../contracts/records.mjs'
+import {openSync, writeSync, closeSync, constants, fstatSync, lstatSync, statSync, readFileSync} from 'node:fs'
 import {isatty} from 'node:tty'
 import {claimKeyboard} from './controller.mjs'
+
+export const gamepadImage = '0b9b2e115322874593c96c3c5dc19876857e1df9f475a3d5c307a033dd56dd8a'
+
+// ps provides the controlling TTY and parent, but comm can be a login
+// shell name or a forged argv[0]. Query the running image by PID instead.
+export function localTerminal(run = spawnSync, terminal = name => statSync('/dev/' + name).rdev) {
+  const options = {encoding:'utf8', timeout:250, maxBuffer:4096, env:{LC_ALL:'C'}}
+  function inspect(pid) {
+    const {status, stdout} = run('/bin/ps', ['-p', String(pid), '-o', 'ppid=,state=,tty='], options)
+    return status === 0 ? stdout.trim().split(/\s+/) : []
+  }
+  let [pid, state, tty] = inspect(process.pid)
+  if (!state?.includes('+') || !/^ttys\d+$/.test(tty) || terminal(tty) !== fstatSync(0).rdev) return false
+  for (let depth = 0; depth < 5 && pid > 1; depth++) {
+    const [parent, , name] = inspect(pid)
+    if (!name) return false
+    // Display mode reports the executable on stderr, including for root-owned login.
+    const {status, stderr} = run('/usr/bin/codesign', ['-d', pid], options)
+    if (status !== 0) return false
+    const path = /^Executable=([^\n]+)\n$/.exec(stderr)?.[1]
+    if (['/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal',
+      '/Applications/Ghostty.app/Contents/MacOS/ghostty', '/Applications/Rex.app/Contents/MacOS/Rex',
+      '/Applications/iTerm.app/Contents/MacOS/iTerm2'].includes(path)) return true
+    if (name !== tty || !['/bin/zsh','/bin/bash','/bin/sh','/usr/bin/login'].includes(path)) return false
+    pid = parent
+  }
+  return false
+}
+
+function spawnGamepad() {
+  const dir = join(import.meta.dirname, '../../.native')
+  const path = join(dir, 'gamepad')
+  const parent = lstatSync(dir), file = lstatSync(path)
+  if (!parent.isDirectory() || parent.uid !== process.getuid() || (parent.mode & 0o077) ||
+      !file.isFile() || file.uid !== parent.uid || file.nlink !== 1 || (file.mode & 0o022) ||
+      !(file.mode & 0o100) || checksum(readFileSync(path)) !== gamepadImage) return
+  return spawn(path, [], {cwd:dir, env:{}, stdio:['ignore','ignore','ignore','pipe']})
+}
+
+const buttons = new Set(['up','down','left','right','south','east','west','north',
+  'leftShoulder','rightShoulder','menu','options','leftStick'])
+
+export function openGamepad(snapshot, {platform = process.platform, env = process.env,
+  input = process.stdin, output = process.stdout, local = localTerminal, launch = spawnGamepad} = {}) {
+  if (platform !== 'darwin' || !input.isTTY || !output.isTTY ||
+      ['SSH_TTY','SSH_CONNECTION','SSH_CLIENT','TMUX','STY','MOSH_CONNECTION'].some(key => key in env)) return
+  let child
+  try {
+    if (fstatSync(input.fd).rdev !== fstatSync(output.fd).rdev || local() !== true) return
+    child = launch()
+  } catch { return }
+  if (!child) return
+  const pipe = child.stdio[3]
+  let pending = '', ready = false, closed = false, device = 0, sequence = 0, connected = false
+  function close() {
+    if (closed) return
+    closed = true
+    pipe?.destroy()
+    if (connected) snapshot({device, sequence:sequence + 1, held:null})
+  }
+  child.once('error', close).once('close', close)
+  if (!pipe) return close()
+  pipe.once('error', close).once('end', close).once('close', close)
+  pipe.setEncoding('utf8').on('data', chunk => {
+    const lines = (pending + chunk).split('\n')
+    pending = lines.pop()
+    if (pending.length > 256) return close()
+    for (const line of lines) {
+      if (closed) return
+      if (!ready) {
+        if (line !== 'ready') return close()
+        ready = true
+        pipe.write(Buffer.of(1))
+        continue
+      }
+      const match = /^(\d+) (\d+) ([a-zA-Z,]*)$/.exec(line)
+      if (!match || line.length > 256) return close()
+      const id = Number(match[1]), next = Number(match[2]), value = match[3]
+      if (!Number.isSafeInteger(id) || !Number.isSafeInteger(next)) return close()
+      if (next <= sequence || id < device || (id === device && !connected)) continue
+      const held = value === 'disconnected' ? null : value ? value.split(',') : []
+      if (id !== (connected ? device : device + 1) || (!connected && !held) ||
+          held?.some(button => !buttons.has(button))) return close()
+      device = id
+      sequence = next
+      connected = !!held
+      snapshot({device, sequence, held})
+    }
+  })
+  return close
+}
 
 const signals = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT']
 export function shortcutWarning(receipt) {

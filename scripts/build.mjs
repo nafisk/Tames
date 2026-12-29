@@ -6,7 +6,8 @@ import {checksum, fingerprintId} from '../src/contracts/records.mjs'
 import {bridgeFlags, bridgeFrameworks, candidateBuild, candidateFlags, candidateFrameworks, cmakeOptions,
   expectedBuild, gbArchiveHash, gbBridgeHash, gbBuild, gbSettings, patchGbCore,
   patchBattery, patchCandidateRestore, patchRestore} from '../src/systems/mgba/compat.mjs'
-import {audioInputs, stageCandidateInputs, stageGbInputs, stageNativeInputs, verifyCandidateInputs, verifyGbInputs,
+import {gamepadImage} from '../src/app/supervisor.mjs'
+import {gamepadFlags, gamepadInput, audioInputs, stageCandidateInputs, stageGbInputs, stageNativeInputs, verifyCandidateInputs, verifyGbInputs,
   verifyNativeInputs, verifyStagedCandidateInputs, verifyStagedGbInputs, verifyStagedInputs} from './inputs.mjs'
 
 const linux = process.platform === 'linux'
@@ -154,6 +155,17 @@ export function prepareGbCore(source, stage, native) {
   fs.renameSync(file, join(stage, 'gb-bridge.dylib'))
 }
 
+function stageGamepad(stage) {
+  fs.writeFileSync(join(stage, 'main.swift'), gamepadInput(), {flag:'wx'})
+  gamepadInput(stage)
+  execFileSync('/usr/bin/swiftc', [...gamepadFlags, 'main.swift', '-o', 'gamepad'], {cwd:stage, stdio:'inherit'})
+  const file = join(stage, 'gamepad')
+  const stat = fs.lstatSync(file)
+  if (!stat.isFile() || stat.uid !== process.getuid() || stat.nlink !== 1 || (stat.mode & 0o022) ||
+      !(stat.mode & 0o100) || checksum(fs.readFileSync(file)) !== gamepadImage)
+    throw Error('Unexpected staged gamepad helper.')
+}
+
 // Check sound without an emulator archive or a working output device.
 function stageAudio(stage) {
   for (const [name, bytes] of Object.entries(audioInputs()))
@@ -223,7 +235,10 @@ if (import.meta.main) {
   else {
     stageAudio(stage)
     prepareCandidateCore(source, stage, native)
-    if (!linux) prepareGbCore(source, stage, native)
+    if (!linux) {
+      prepareGbCore(source, stage, native)
+      stageGamepad(stage)
+    }
     verifyStagedAudio(stage)
   }
 }
