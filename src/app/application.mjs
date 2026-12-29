@@ -10,7 +10,7 @@ import {openGamepad, shortcutWarning} from './supervisor.mjs'
 import {openRunner as productionRunner,openVerified} from './controller.mjs'
 import {resolveLaunch,launchResolved,videoOptions} from './launch.mjs'
 import {switchGame} from './switch.mjs'
-import {xboxMenu} from '../ui/menu.mjs'
+import {menuShortcuts,xboxMenu} from '../ui/menu.mjs'
 import {textField} from '../ui/field.mjs'
 import {inputFocus} from '../ui/controls/focus.mjs'
 import {menuMotion, paintScreen} from '../ui/screen.mjs'
@@ -46,7 +46,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     writer.close()
   }
   let owner,game,play,pane,page,interrupted,question,closing=false,checking=true,returningHome=false
-  let searchDraft, usingPad=false, lastPadDisconnect=0
+  let editor, searchDraft, usingPad=false, lastPadDisconnect=0
   let failed=explicit && !!initial.error,padTimer,fatal,queue=Promise.resolve()
   const timer=frameTimer(frame,problem)
   let waitingForPane,lastHold,feedback
@@ -80,10 +80,10 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
   const refresh=()=>owner.pane.refresh('retry')
   const nav=navigation({pages,root,flags:request.flags,context,open,refresh,changed})
   function changed(current,next) {
-    if (!current || page!==current) return
+    if (!current || editor || page!==current) return
     feedback?.update(next ?? current,play,focus.status().focused)
     if (!next || current===next) return redraw(current.screen === 'console' || !!current.animating)
-    enqueue(()=>{ if (page===current) return action(next) })
+    enqueue(()=>{ if (!editor && page===current) return action(next) })
   }
 
   function problem(error) {
@@ -102,21 +102,22 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
   function paint(keepFocus = false) {
     if (closing || checking || !pane || !focus.status().focused || waitingForPane && !focus.status().tiny) return
     if (!page && !focus.status().tiny) return
-    const current=page
+    const current=editor ?? page
     // Only an accepted setting follows the player out of Appearance or Menu size.
     appearance(current?.report?.actual ?? play?.settings?.actual)
     const model={theme,menuSize,...current?.model,playing:!!play,canDetach:focus.canDetach() && !returningHome}
     if (!model.items) model.items=[]
     if (model.warning || model.field != null || reduce()) motion.stop()
     else motion.decorate(model)
-    if (current && pages.shortcuts) model.shortcuts ??= pages.shortcuts(current.screen, model)
+    if (editor) model.shortcuts=menuShortcuts(editor.screen,model)
+    else if (current && pages.shortcuts) model.shortcuts ??= pages.shortcuts(current.screen, model)
     if (current && usingPad) xboxMenu(current,model)
     if (pane.protocol==='blocks' || request.flags?.video==='blocks') {
       model.graphics=false
       if (model.aside?.art) model.aside=undefined
     }
     return paintScreen(owner.view,focus,model,{keepFocus}).then(result=>{
-      if (current===page) current?.painted?.(result)
+      if (current===(editor ?? page) && result.visible) current?.painted?.(result)
     })
   }
   function redraw(keepFocus = false) { paint(keepFocus)?.catch(problem) }
@@ -127,7 +128,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     if (result) return {fps:result.fps ?? current.info.fps,protocol:current.output.protocol,outcome:result.outcome}
   }
   function show(next) {
-    searchDraft=undefined
+    editor=searchDraft=undefined
     if (next && !feedback) feedback=openFeedback?.({root})
     feedback?.update(next,play,focus.status().focused)
     if (page!==next) {
@@ -333,6 +334,21 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
   }
   async function action(next) {
     if (closing || !next) return
+    // Editing borrows the display without replacing or closing the source page.
+    if (next.screen==='editor') {
+      editor=next
+      focus.show(editor.owner)
+      return redraw()
+    }
+    if (next.kind==='end-edit') {
+      if (next.result?.kind==='search') {
+        searchDraft={epoch:focus.status().epoch,field:next.result.draft}
+        return action({kind:'search',view:next.result.view})
+      }
+      editor=undefined
+      focus.show(page.owner ?? 'menu')
+      return redraw()
+    }
     if (next.runner) return adopt(next)
     if (next.handle) {
       if (explicit && next.screen==='import' && next.error) failed=true
@@ -359,6 +375,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
         if ((await play.resume())?.kind==='play' && focus.status().owner==='play') show(undefined)
         return
       case 'paint':
+        if (editor) return redraw()
         if (focus.status().owner!==(page.owner ?? 'menu')) focus.show(page.owner ?? 'menu')
         return redraw(!!page?.animating)
       case 'retry-audio': return action(await play.retryAudio())
@@ -372,7 +389,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     const result=await nav.route(next,page)
     if (next.kind==='search' && searchDraft?.epoch===focus.status().epoch &&
         result?.screen==='library' && result.owner==='field' && searchDraft.field.value)
-      await result.handle({type:'paste',text:searchDraft.field.value})
+      await result.handle({type:'search-draft',field:searchDraft.field})
     if (result?.runner) return adopt(result)
     if (result?.handle) return show(result)
     if (result) return action(result)
@@ -442,7 +459,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     usingPad=padEpoch!==undefined
   }
   function dispatch(command,accepted,padEpoch) {
-    const active=play,source=page
+    const active=play,source=editor ?? page
     const settling = motion.active
     motion.stop()
     if (command.type==='key' && command.data.action==='detach' && (question || returningHome)) {
@@ -480,7 +497,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
       searchDraft={epoch:focus.status().epoch,field:textField('',256)}
     }
     enqueue(async()=>{
-      if (source!==page || active!==play) return
+      if (source!==(editor ?? page) || active!==play) return
       if (padEpoch!==undefined && padEpoch!==focus.status().inputEpoch) return
       if (padEpoch!==undefined && command.repeated && !focus.holding(command)) return
       const cue=feedback?.begin(source,command,accepted)
@@ -500,8 +517,8 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
         motion.begin('nudge')
       if (intent) await action(intent)
       else if (settling) redraw(true)
-      else if (!focus.status().visible) show(source)
-      if (!closing) cue?.(intent,page)
+      else if (!focus.status().visible && !editor) show(source)
+      if (!closing) cue?.(intent,editor ?? page)
     })
   }
   function invalidate(epoch,reason,{width,height}) {

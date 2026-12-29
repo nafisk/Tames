@@ -14,16 +14,20 @@ function shortcuts(screen, model, xbox) {
   const item = model.items[(model.selected ?? 0) - (model.itemOffset ?? 0)]
   const enter = label => menuAction('select',label)
   const esc = label => menuAction('back',label)
+  if (screen === 'editor') {
+    const short = [enter(xbox ? 'Select' : 'Done'),esc('Cancel')]
+    return {full:short,short}
+  }
   if (screen === 'home' && item) {
     const primary = enter({home:'Dismiss', quit:'Quit', repair:'Review'}[item.id] ?? 'Open')
     const exit = xbox ? menuAction('highlightQuit','Highlight Quit') : menuAction('quit','Quit')
-    return {full:[menuAction('move','Move'), primary, menuAction('search','Search'), exit], short:xbox ? [primary] : [primary,exit]}
+    return {full:[menuAction('move','Move'), primary, menuAction('search','Search'), exit], short:xbox ? [primary,menuAction('search','Search')] : [primary,exit]}
   }
   if (screen === 'pause') {
     if (!model.field) {
       const primary = enter('Select')
       const exit = esc('Resume')
-      return xbox ? {full:[primary,exit],short:[primary,exit]}
+      return xbox ? {full:[primary,menuAction('search','Search'),exit],short:[primary,exit]}
         : {full:[primary,menuAction('search','Search')],short:[primary,exit]}
     }
     const exit = esc('Close search')
@@ -82,11 +86,12 @@ export function menuShortcuts(screen, model, xbox = false) {
   if (!xbox && actions === model.shortcuts) return actions
   const {full, short, minimal} = actions
   const more = (model.resettable || xbox && model.pickerActions) && {key:menuKey('actions',xbox),label:'Actions'}
+  const edit = xbox && model.editable && {key:menuKey('editText',true),label:model.listing ? 'Path' : 'Edit'}
   const prompts = entries => entries.flatMap(action => {
     const key = xbox ? menuKey(action.name,true) : action.key
     if (!key) return []
     const prompt = {key,label:action.label}
-    return more && action.name === 'back' ? [more,prompt] : [prompt]
+    return action.name === 'back' ? [more,edit,prompt].filter(Boolean) : [prompt]
   })
   return {full:prompts(full), short:prompts(short), ...(minimal && {minimal:prompts(minimal)}),
     ...(model.pickerActions && more && {more})}
@@ -140,7 +145,7 @@ export function actionMenu(actions, select, back) {
 }
 
 // A menu emits intents. The controller owns screen changes and I/O.
-export function menu(screen, model, {back='home',select,shortcut,decorate,reset} = {}) {
+export function menu(screen, model, {back='home',select,shortcut,decorate,reset,search} = {}) {
   let selected = Math.min(Math.max(0,model.selected ?? 0),Math.max(0,model.items.length-1))
   const confirmation = 'consequence' in model || screen === 'add-confirm' || screen === 'mismatch'
   let top = 0, count = 1
@@ -160,6 +165,7 @@ export function menu(screen, model, {back='home',select,shortcut,decorate,reset}
       selected = model.items.findIndex(item => item.id === 'quit')
       return {kind:'paint'}
     }
+    if (command?.type === 'search' && !command.repeated) return search?.()
     if (reset && command && !command.repeated) {
       const item = model.items[selected]
       const restore = reset(item)

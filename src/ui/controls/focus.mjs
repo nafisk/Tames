@@ -146,7 +146,7 @@ export function inputFocus(router = {}) {
     return {type: 'event', data: {type: 'resize', columns, rows}}
   }
   function cancel(owner, fromPad = false) {
-    if (failed && stack.length===interruptedDepth) return {type:'cancel', owner}
+    if (owner==='editor' || failed && stack.length===interruptedDepth) return {type:'cancel', owner}
     // A queued pad cancel can expire before the page handles it. Keep its
     // owner until show() commits the destination. Pause itself sends Back directly.
     if (stack.length > 1 && fromPad && owner !== 'pause') interrupt()
@@ -198,6 +198,12 @@ export function inputFocus(router = {}) {
         if (owner === 'menu') command.button = 'east'
         return [command]
       }
+      if (owner==='editor') {
+        const action=buttons.size===1 && menuCommand(['select','left','right','up','down'],null,pressed[0])
+        return action ? [{type:'grid',owner,action}] : []
+      }
+      if (buttons.size === 1 && ['menu','field','pause'].includes(owner) && menuCommand(['search'],null,pressed[0]))
+        return [{type:'search',owner}]
       if (buttons.size === 1 && ['menu','field'].includes(owner) && menuCommand(['actions'],null,pressed[0]))
         return [{type:'actions',owner}]
       const name = pressed.map(button => padNavigation[button]).find(Boolean)
@@ -229,7 +235,7 @@ export function inputFocus(router = {}) {
     const owner = current()
     if (event.type === 'paste') {
       stopRepeat()
-      if (visible() && accepts && owner === 'field') return {type: 'paste', owner, text: event.text}
+      if (visible() && accepts && (owner === 'field' || owner === 'editor')) return {type: 'paste', owner, text: event.text}
       return
     }
     if (event.type !== 'key') return
@@ -269,7 +275,7 @@ export function inputFocus(router = {}) {
       }
       // Without release reporting, two fast letters and a held letter
       // look identical. Both are edits. Never repeat a dialog action.
-      const edit = owner==='field' && !key.ctrl && !key.meta &&
+      const edit = (owner==='field' || owner==='editor') && !key.ctrl && !key.meta &&
         !['return','enter','escape','tab'].includes(id)
       const navigate = scroll.has(id) || (carousel && (id==='left' || id==='right'))
       if (!down || (repeated && !edit && (!navigate || !['pause', 'menu', 'recovery'].includes(owner)))) return

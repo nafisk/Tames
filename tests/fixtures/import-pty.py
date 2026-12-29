@@ -21,7 +21,7 @@ def picker(p, system):
 
 def add_folder(p, system, north):
     console = CONSOLES[system]
-    p.choose('Select console', '1 / 1', '▸ ' + console, 'Ready · 0 games')
+    p.choose('Select console', '1 / 1', console, 'Ready · 0 games')
     p.step('enter', '▸ + Add game', f'Choose a .{system} file.')
     p.focus('+ Add game')
     p.key('enter')
@@ -41,7 +41,7 @@ def add_folder(p, system, north):
     p.choose('A to Z', console + ' A to Z', '▸ North Play')
     p.focus('South')
     p.expect('▸ South Play', 'Enter Play')
-    p.step('esc', '1 / 1', '▸ ' + console, 'Ready · 2 games')
+    p.step('esc', '1 / 1', console, 'Ready · 2 games')
     p.step('esc', '▸ Select console')
     p.quit_home()
 
@@ -69,16 +69,16 @@ def save_slots(p):
 
 def readd(p, source, managed, system):
     console = CONSOLES[system]
-    p.choose('Select console', '1 / 1', '▸ ' + console, 'Ready · 2 games')
+    p.choose('Select console', '1 / 1', console, 'Ready · 2 games')
     p.step('enter', '▸ South Resume', 'Enter Resume')
     p.step('right', 'Automatic Resume', '← Close', 'Start fresh Review',
            *(f'Slot {i} · {name} Load' for i, name in enumerate(NAMES, 1)))
-    p.step('left', 'R Remove', gone='Slot 4')
+    p.step('left', '▸ South Resume', 'Tab Actions', gone='Slot 4')
     p.step('r', 'Remove South?', '▸ Cancel', 'Only a verified Tames copy will be deleted.',
            'Your original file, saved progress and settings stay safe.')
     p.choose('Remove copy', 'Copy removed · Saves kept', '▸ North Play')
     assert not managed.exists() and source.exists()
-    p.step('esc', '1 / 1', '▸ ' + console, 'Ready · 1 game')
+    p.step('esc', '1 / 1', console, 'Ready · 1 game')
     p.step('enter', '▸ North Play', 'Enter Play')
     p.key('a')
     picker(p, system)
@@ -220,7 +220,7 @@ def check(home, name, other, system):
         north_saved = record(data / 'games' / north_key)
         assert north_saved['frameNumber'] > 0 and record(folder) == first
         assert catalog()['target'] is None
-        p.choose('Select console', '1 / 1', '▸ ' + console, 'Ready · 2 games')
+        p.choose('Select console', '1 / 1', console, 'Ready · 2 games')
         p.step('enter', '▸ North Resume')
         p.step('down', '▸ South Resume', 'Enter Resume')
         p.step('right', 'Automatic Resume', 'Slot 1 · Dock Load')

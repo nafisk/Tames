@@ -90,6 +90,10 @@ function buildPause({title, system, consoleName, speeds, frame, activeMs = 0, le
   function handle(command) {
     if (!command) return
     if (candidate && command.owner && command.owner !== (field ? 'field' : 'pause')) return
+    if (command.type === 'search') return (field ?? textField('',128)).edit('Search actions', draft => {
+      field = draft
+      filter()
+    })
     if (field && command.type === 'cancel') { field = undefined; filter(); return {kind:'paint'} }
     if (field && !['return', 'up', 'down', 'pageup', 'pagedown'].includes(command.key?.name) &&
         field.handle(command) !== undefined) {
@@ -123,7 +127,7 @@ function buildPause({title, system, consoleName, speeds, frame, activeMs = 0, le
     painted: result => list.painted(result),
     get owner() { return field ? 'field' : 'pause' },
     get model() {
-      const model = {...list.model, field:field?.cursor}
+      const model = {...list.model, field:field?.cursor, editable:!!field}
       if (candidate) model.shortcuts = menuShortcuts('pause', model)
       return model
     }

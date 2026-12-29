@@ -1,4 +1,5 @@
 import {menuAction, menuCommand} from '../controls/bindings.mjs'
+import {textField} from '../field.mjs'
 import {menu, menuShortcuts} from '../menu.mjs'
 
 const footer = [
@@ -38,6 +39,7 @@ export function homeMenu({damaged, warning, art, retirement}, decorate) {
       shortHint: 'Enter Choose    Q Quit'})
   }, {
     back: 'quit',
+    search: () => textField('',256).edit('Search games',draft => ({kind:'search',view:'library',draft})),
     decorate,
     select: item => ({kind:item.id}),
     shortcut(key) {
