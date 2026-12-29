@@ -11,9 +11,10 @@ export function directAppleTerminal({TERM_PROGRAM, TERM, TMUX, STY, ZELLIJ} = pr
 
 // OpenTUI owns alternate screen, paste and focus reporting. We request
 // keyboard events separately so support depends on the *returned* mask.
-export function terminalProbes({keyboard = 220, focus = 250, pixels = 300, passive = false} = {}) {
-  const apple = directAppleTerminal()
-  const delays = apple ? {keyboard, pixels} : {keyboard, focus, pixels}
+export function terminalProbes({keyboard = 220, focus = 250, pixels = 300, passive = false,
+  windows = process.platform === 'win32'} = {}) {
+  const limited = windows || directAppleTerminal()
+  const delays = limited ? {keyboard, pixels} : {keyboard, focus, pixels}
   const pending = new Map()
   let pushed = false, report = {}
   function begin(now) {
@@ -23,7 +24,7 @@ export function terminalProbes({keyboard = 220, focus = 250, pixels = 300, passi
     for (const [name, delay] of Object.entries(delays)) pending.set(name, now + delay)
     const enable = pushed ? '' : push
     pushed = true
-    return Buffer.from(enable + csi + '?u' + (apple ? '' : csi + '?1004$p') + csi + '14t')
+    return Buffer.from(enable + csi + '?u' + (limited ? '' : csi + '?1004$p') + csi + '14t')
   }
   function expire(now) {
     for (const [name, deadline] of pending) if (now >= deadline) pending.delete(name)
@@ -62,13 +63,13 @@ export function terminalProbes({keyboard = 220, focus = 250, pixels = 300, passi
 // Keep the id distinct from OpenTUI's startup query. DA1 option 4 is
 // the Sixel capability. A generic DA reply cannot establish Kitty support.
 let nextId = 42000
-export function graphicsProbe() {
-  const apple = directAppleTerminal()
+export function graphicsProbe(windows = process.platform === 'win32') {
+  const limited = windows || directAppleTerminal()
   const id = ++nextId, prefix = '\x1b_Gi=' + id + ';'
-  const query = apple ? '' : '\x1b_Ga=q,i=' + id + ',s=1,v=1,f=24,t=d;AAAA\x1b\\'
+  const query = limited ? '' : '\x1b_Ga=q,i=' + id + ',s=1,v=1,f=24,t=d;AAAA\x1b\\'
   let kitty, sixel
   function observe(raw) {
-    if (!apple && raw.startsWith(prefix) && raw.endsWith('\x1b\\'))
+    if (!limited && raw.startsWith(prefix) && raw.endsWith('\x1b\\'))
       kitty ??= raw.slice(prefix.length, -2) === 'OK'
     const da = /^\x1b\[\?(\d+(?:;\d+){1,32})c$/.exec(raw)
     if (da) sixel ??= da[1].split(';').slice(1).includes('4')
