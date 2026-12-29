@@ -1,23 +1,18 @@
-import {menu} from '../menu.mjs'
+import {menuAction, menuCommand} from '../controls/bindings.mjs'
+import {menu, menuShortcuts} from '../menu.mjs'
 
 const footer = [
-  {key:'↑ ↓', label:'Move'},
-  {key:'Enter', label:'Choose'},
-  {key:'Q', label:'Quit'}
+  menuAction('move','Move'),
+  menuAction('select','Choose'),
+  menuAction('quickQuit','Quit')
 ]
 const shortFooter = [
-  {key:'Enter', label:'Choose'},
-  {key:'Q', label:'Quit'}
+  menuAction('select','Choose'),
+  menuAction('quickQuit','Quit')
 ]
 
 export function homeShortcuts(item) {
-  const label = item.id === 'home' ? 'Dismiss' : item.id === 'quit' ? 'Quit' : item.id === 'repair' ? 'Review' : 'Open'
-  const enter = {key:'Enter', label}
-  const exit = {key:'Esc', label:'Quit'}
-  return {shortcuts:{
-    full:[{key:'↑ ↓', label:'Move'}, enter, {key:'/', label:'Search'}, exit],
-    short:[enter, exit]
-  }}
+  return {shortcuts:menuShortcuts('home',{items:[item]})}
 }
 
 export function homeMenu({damaged, warning, art, retirement}, decorate) {
@@ -45,8 +40,11 @@ export function homeMenu({damaged, warning, art, retirement}, decorate) {
     back: 'quit',
     decorate,
     select: item => ({kind:item.id}),
-    shortcut: key => key.name === 'q' ? {kind:'quit'} :
-      key.name === '/' ? {kind:'search', view:'library'} : undefined
+    shortcut(key) {
+      const action = menuCommand(['quickQuit','search'],key.name)
+      if (action === 'quickQuit') return {kind:'quit'}
+      if (action === 'search') return {kind:'search',view:'library'}
+    }
   })
 }
 
@@ -57,7 +55,7 @@ export function repairMenu(back = 'home', message) {
     warning: message,
     consequence: 'Use the verified library copy. Keep damaged files and hidden games.',
     items: [{id:back, label:'Cancel'}, {id:'repair-library', label:'Repair library'}],
-    footer: [{key:'Enter', label:'Choose'}, {key:'Esc', label:'Cancel'}],
+    footer: [menuAction('select','Choose'), menuAction('back','Cancel')],
     hint: 'Enter Choose    Esc Cancel'
   }, {back})
 }

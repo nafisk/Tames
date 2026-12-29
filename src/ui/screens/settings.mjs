@@ -1,4 +1,4 @@
-import {bindings} from '../controls/bindings.mjs'
+import {bindings, menuAction, menuKey} from '../controls/bindings.mjs'
 import {controls, controlMap, xboxActions} from '../controls/controls.mjs'
 import {menu, stepSelection} from '../menu.mjs'
 import {defaultTheme, themes} from '../../contracts/themes.mjs'
@@ -49,7 +49,7 @@ function keyReference(report, fastForward, xbox = false) {
   const keys = !xbox && bindings(report)
   const first = action => xbox ? xboxActions[action] : keys.name(action).split(' / ')[0]
   return [
-    ...(xbox ? [['Move', 'D-pad or left stick']] : []),
+    ...(xbox ? [['Move', menuKey('move',true)+' '+menuKey('adjust',true)]] : []),
     ['A / B', first('a') + ' / ' + first('b')],
     ...(report.actual.bindings.l ? [['L / R', first('l') + ' / ' + first('r')]] : []),
     ['Start / Select', first('start') + ' / ' + first('select')],
@@ -65,7 +65,7 @@ function resetDialog(report, scope, apply, back) {
     title: 'Back up and reset',
     consequence: 'Copy the current settings for ' + scopeLabel(scope) + ', then remove these overrides. Keep all game saves.',
     items: [{id:'cancel', label:'Cancel'}, {id:'reset', label:'Back up and reset'}],
-    footer: [{key:'Enter', label:'Choose'}, {key:'Esc', label:'Cancel'}],
+    footer: [menuAction('select','Choose'), menuAction('back','Cancel')],
     hint: 'Enter Choose    Esc Cancel'
   }, {
     back,
@@ -88,7 +88,7 @@ export function settingsChoice(report, {apply, speeds, olderGames, back = 'home'
     items,
     requireDescription: true,
     warning: (report.resetFailed ? 'Reset failed. ' : '') + message + '. Changes will be temporary.',
-    footer: [{key:'Enter', label:'Choose'}, {key:'Esc', label:'Cancel'}],
+    footer: [menuAction('select','Choose'), menuAction('back','Cancel')],
     hint: 'Enter Choose    Esc Cancel'
   }, {
     back,
@@ -179,11 +179,11 @@ export async function settingsMenu({playing, olderGames, speeds, frame, access, 
         const id = item?.id
         const isAction = !Object.hasOwn(fields, id) && id !== 'scope'
         const footer = isAction
-          ? [{key:'↑ ↓', label:'Move'}, {key:'Enter', label:'Open'}, {key:'Esc', label:'Back'}]
-          : [{key:'↑ ↓', label:'Move'}, {key:'← →', label:'Adjust'}, {key:'⌫', label:'Reset'}, {key:'Esc', label:'Back'}]
+          ? [menuAction('move','Move'), menuAction('select','Open'), menuAction('back','Back')]
+          : [menuAction('move','Move'), menuAction('adjust','Adjust'), menuAction('reset','Reset'), menuAction('back','Back')]
         const shortFooter = isAction
-          ? [{key:'Enter', label:'Open'}, {key:'Esc', label:'Back'}]
-          : [{key:'← →', label:'Adjust'}, {key:'Esc', label:'Back'}]
+          ? [menuAction('select','Open'), menuAction('back','Back')]
+          : [menuAction('adjust','Adjust'), menuAction('back','Back')]
         if (!Object.hasOwn(fields, id)) return {footer, shortFooter}
         if (project) return {footer, shortFooter, description:outputNote(report,page.preview,id)}
         const notes = [preview.reasons[id],
@@ -203,8 +203,8 @@ export async function settingsMenu({playing, olderGames, speeds, frame, access, 
     page.xboxPrompts = model => {
       if (model.aside?.pairs) model.aside = {label:project ? model.aside.label : 'Xbox controls', pairs:keyReference(report, fastForward, true)}
       model.items = model.items.map(item => {
-        if (item.id === 'appearance') return {...item, action:themes[activeTheme(report)].name+' A'}
-        if (['controls','older-games','setup'].includes(item.id)) return {...item, action:'A'}
+        if (item.id === 'appearance') return {...item, action:themes[activeTheme(report)].name+' '+menuKey('select',true)}
+        if (['controls','older-games','setup'].includes(item.id)) return {...item, action:menuKey('select',true)}
         return item
       })
     }
@@ -229,8 +229,8 @@ export async function settingsMenu({playing, olderGames, speeds, frame, access, 
     const preview = menu('appearance', {
       title:'Appearance', kickerRight:'All games', items, playing,
       selected:selected ?? items.findIndex(item => item.id === current),
-      footer:[{key:'↑ ↓',label:'Preview'}, {key:'Enter',label:'Apply'}, {key:'⌫',label:'Reset'}, {key:'Esc',label:'Cancel'}],
-      shortFooter:[{key:'Enter',label:'Apply'}, {key:'Esc',label:'Cancel'}]
+      footer:[menuAction('move','Preview'), menuAction('select','Apply'), menuAction('reset','Reset'), menuAction('back','Cancel')],
+      shortFooter:[menuAction('select','Apply'), menuAction('back','Cancel')]
     }, {
       decorate:item => ({theme:item.id}),
       select:item => item.id === current && !report.temporaryOnly ? render('appearance')

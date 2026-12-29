@@ -1,3 +1,5 @@
+import {menuAction, menuCommand, menuKey} from './controls/bindings.mjs'
+
 export function formatPlayTime(ms = 0) {
   const sec = Number.isFinite(ms) ? Math.max(0, Math.floor(ms / 1000)) : 0
   const h = Math.floor(sec / 3600)
@@ -8,48 +10,56 @@ export function formatPlayTime(ms = 0) {
 
 // Use the page's action, including the library's current preview decision.
 // Older prompts supply a hint alone. Never invent an exit for a failed save.
-export function menuShortcuts(screen, model) {
+function shortcuts(screen, model, xbox) {
   const item = model.items[(model.selected ?? 0) - (model.itemOffset ?? 0)]
-  const enter = label => ({key:'Enter', label})
-  const esc = label => ({key:'Esc', label})
+  const enter = label => menuAction('select',label)
+  const esc = label => menuAction('back',label)
+  if (screen === 'home' && item) {
+    const primary = enter({home:'Dismiss', quit:'Quit', repair:'Review'}[item.id] ?? 'Open')
+    const exit = xbox ? menuAction('highlightQuit','Highlight Quit') : menuAction('quit','Quit')
+    return {full:[menuAction('move','Move'), primary, menuAction('search','Search'), exit], short:xbox ? [primary] : [primary,exit]}
+  }
   if (screen === 'pause') {
     if (!model.field) {
-      const action = enter('Select')
-      return {full:[action, {key:'/', label:'Search'}], short:[action]}
+      const primary = enter('Select')
+      const exit = esc('Resume')
+      return xbox ? {full:[primary,exit],short:[primary,exit]}
+        : {full:[primary,menuAction('search','Search')],short:[primary,exit]}
     }
     const exit = esc('Close search')
     if (!item) return {full:[exit], short:[exit]}
     const verb = {settings:'Open', slots:'Open', restart:'Review', leave:'Review',
       'return-home-unsaved':'Review'}[item.id] ?? item.label
     const action = enter(verb)
-    const full = [action, {key:'Ctrl+U', label:'Clear'}, exit]
-    if (model.items.length > 1) full.unshift({key:'↑ ↓', label:'Move'})
+    const full = [action, menuAction('clear','Clear'), exit]
+    if (model.items.length > 1) full.unshift(menuAction('move','Move'))
     return {full, short:[action, exit]}
   }
+  if ((model.mode === 'picker' || model.libraryPreview) && model.shortcuts) return model.shortcuts
   let full = model.footer
   if (!full) {
-    const back = esc(model.hint?.includes('Esc Cancel') ? 'Cancel' : 'Back')
+    const back = esc(['confirm','swap','restart','slot-name','path','recovery'].includes(screen) ? 'Cancel' : 'Back')
     if (screen === 'pad') full = [esc('Exit test')]
-    else if (screen === 'setup') full = [{key:'↑ ↓', label:'Details'}, enter('Retry checks'), back]
+    else if (screen === 'setup') full = [menuAction('move','Details'), enter('Retry checks'), back]
     else if (screen === 'capture') full = [back]
     else if (screen === 'controls') full = item?.id === 'pad' ? [enter('Test'), back]
-      : [enter('Change'), {key:'Backspace', label:'Reset'}, back]
+      : [enter('Change'), menuAction('reset','Reset'), back]
     else if (model.field) {
       const verb = {path:'Continue', 'slot-name':'Save', locate:'Check', add:'Preview'}[screen] ?? 'Open'
-      full = [enter(item?.id === 'folder' ? 'Open' : verb), {key:'Ctrl+U', label:'Clear'}, back]
-      if (model.subtitle) full.unshift({key:'↑ ↓', label:'Browse'})
+      full = [enter(item?.id === 'folder' ? 'Open' : verb), menuAction('clear','Clear'), back]
+      if (model.subtitle) full.unshift(menuAction('move','Browse'))
     } else {
       full = [enter('Choose')]
       if (!model.failed) full.push(back)
     }
   }
   const contextual = pairs => pairs.flatMap(pair => {
-    if (pair.key === '⌫' && item?.id === 'scope') return []
-    if (pair.key !== 'Enter') return [pair]
-    if (pair.label !== 'Choose') return [pair]
+    if (pair.name === 'reset' && item?.id === 'scope') return []
+    if (pair.name !== 'select' || pair.label !== 'Choose') return [pair]
     if (!item || item.id === 'file') return []
     if (screen === 'console') return [enter(item.disabled ? 'Details' : 'Open')]
     if (item.disabled) return []
+    if (screen === 'recovery' && item.id === 'confirm-exit') return [enter('Review')]
     if (screen === 'slots') {
       if (item.slot?.incompatible) return [enter('Details')]
       if (item.slot?.damaged) return [enter('Recover')]
@@ -63,38 +73,32 @@ export function menuShortcuts(screen, model) {
   })
   full = contextual(full)
   const short = model.shortFooter ? contextual(model.shortFooter)
-    : full.filter(({key}) => key === 'Enter' || key === 'Esc')
+    : full.filter(({name}) => name === 'select' || name === 'back')
   return {full, short}
 }
 
-// Translate action pairs before measuring the footer. A and B in the
-// library are keyboard shortcuts, separate from the controller buttons.
-const xboxKeys = new Map([
-  ['Enter','A'], ['Esc','B'], ['↑ ↓','D-pad/LS'],
-  ...['← →','←→','↑','↓','←','→'].map(key => [key,'D-pad/LS '+key])
-])
+export function menuShortcuts(screen, model, xbox = false) {
+  const actions = shortcuts(screen, model, xbox)
+  if (!xbox && actions === model.shortcuts) return actions
+  const {full, short, minimal} = actions
+  const prompts = entries => entries.flatMap(action => {
+    const key = xbox ? menuKey(action.name,true) : action.key
+    return key ? [{key,label:action.label}] : []
+  })
+  return {full:prompts(full), short:prompts(short), ...(minimal && {minimal:prompts(minimal)})}
+}
 
-// Only the per-paint model changes. Keep the page's keyboard bindings and
-// shortcut arrays intact for the next input source.
+// Change only the per-paint copy. Keep each page's live actions intact.
 export function xboxMenu(page, model) {
   const {screen} = page
-  const {full, short} = model.shortcuts ?? menuShortcuts(screen, model)
-  const translate = ({key,label}) => ({key:xboxKeys.get(key) ?? 'Key '+key, label})
-  let actions = full.map(translate)
-  let compact = short.filter(pair => xboxKeys.has(pair.key)).map(translate)
+  const prompts = menuShortcuts(model.consequence && screen === 'library' ? 'confirm' : screen, model, true)
   if (screen === 'pause' && !model.field) {
-    model.items = model.items.map(item => ({...item, action:item.id === 'resume' ? 'B' : undefined}))
-    compact = [{key:'A', label:'Select'}, {key:'B', label:'Resume'}]
-    actions = [{key:'D-pad/LS', label:'Move'}, ...compact, {key:'Key /', label:'Search'}]
-  } else if (screen === 'home' && !model.shortcuts) {
-    compact = [{key:'A',label:'Choose'}, {key:'B',label:'Quit'}]
-    actions = [{key:'D-pad/LS', label:'Move'}, ...compact]
+    model.items = model.items.map(item => ({...item, action:item.id === 'resume' ? menuKey('back',true) : undefined}))
   }
   model.xbox = true
-  if (model.shortcuts) model.shortcuts = {full:actions, short:compact,
-    minimal:model.shortcuts.minimal?.filter(pair => xboxKeys.has(pair.key)).map(translate)}
-  model.footer = actions
-  model.shortFooter = compact
+  model.shortcuts = prompts
+  model.footer = prompts.full
+  model.shortFooter = prompts.short
   model.hint = model.shortHint = undefined
   page.xboxPrompts?.(model)
 }
@@ -134,7 +138,11 @@ export function menu(screen, model, {back='home',select,shortcut,decorate} = {})
     count = Math.max(1,result.count)
   }
   function handle(command) {
-    if (command?.type === 'cancel') return {kind:back}
+    if (command?.type === 'cancel') {
+      if (screen !== 'home' || !menuCommand(['highlightQuit'],null,command.button)) return {kind:back}
+      selected = model.items.findIndex(item => item.id === 'quit')
+      return {kind:'paint'}
+    }
     if (command?.type !== 'ui') return
     const {name,ctrl,meta} = command.key
     if (ctrl || meta) return
@@ -145,7 +153,7 @@ export function menu(screen, model, {back='home',select,shortcut,decorate} = {})
       return {kind:'paint'}
     }
     if (command.repeated) return
-    if (name === 'return' && model.items.length) {
+    if (menuCommand(['select'],name) && model.items.length) {
       const item = model.items[selected]
       if (item.disabled) return
       return select ? select(item,selected) : {kind:item.id}

@@ -7,6 +7,9 @@ import {runApplication} from '../../src/app/application.mjs'
 import {memoryPaint} from '../fixtures/presentation.mjs'
 import {menuShortcuts, xboxMenu} from '../../src/ui/menu.mjs'
 import {layout} from '../../src/ui/layouts/layout.mjs'
+import {libraryV2} from '../../src/ui/screens/library.mjs'
+import {directoryPicker} from '../../src/ui/screens/picker.mjs'
+import {recoveryMenu} from '../../src/ui/screens/recovery.mjs'
 import {consoleMenu} from '../../src/ui/screens/console.mjs'
 import {homeMenu, homeShortcuts} from '../../src/ui/screens/home.mjs'
 import {candidatePauseMenu} from '../../src/ui/screens/pause.mjs'
@@ -15,7 +18,7 @@ import {playScreen} from '../../src/ui/screens/play.mjs'
 import {parseKeypress} from '@opentui/core'
 import {storageFixture} from '../fixtures/storage.mjs'
 import {lockGame} from '../../src/data/lock.mjs'
-import {bindings, chord, proposeBinding} from '../../src/ui/controls/bindings.mjs'
+import {bindings, chord, menuAction, proposeBinding} from '../../src/ui/controls/bindings.mjs'
 import {inputFocus} from '../../src/ui/controls/focus.mjs'
 import {openSettings, resolveSettings} from '../../src/data/settings.mjs'
 
@@ -308,20 +311,29 @@ test('Xbox hints follow accepted presses, ignore idle samples and reset on disco
   sample(['down'])
   await nextTurn()
   assert.equal(screens.length, 2)
-  assert.match(footer(), /D-pad\/LS Move.*A Open.*B Quit/)
+  assert.match(footer(), /↑ ↓ Move.*A Open.*B Highlight Quit/)
   input({type:'key', key:{name:'up'}})
   await nextTurn()
   sample([])
   await nextTurn()
   assert.equal(screens.length, 3)
   assert.match(footer(), /Enter Open/)
-  sample(['left']) // Accepted direction, no selection change.
+  sample(['left'])
   await nextTurn()
+  assert.equal(screens.length,3)
+  sample([])
+  sample(['down'])
+  await nextTurn()
+  input({type:'key', key:{name:'j'}})
+  input({type:'key', key:{name:'up', eventType:'repeat'}})
+  await nextTurn()
+  assert.equal(screens.at(-1).selected,0)
+  assert.match(footer(),/A Open.*B Highlight Quit/)
   input({type:'key', key:{name:'up', eventType:'release'}})
   staleDisconnect()
   await nextTurn()
-  assert.equal(screens.length, 4)
-  assert.match(footer(), /A Open.*B Quit/)
+  assert.equal(screens.length, 5)
+  assert.match(footer(), /A Open.*B Highlight Quit/)
   sample(null)
   await nextTurn()
   assert.match(footer(), /Enter Open.*Esc Quit/)
@@ -334,22 +346,106 @@ function xboxModel(page) {
   return model
 }
 
-test('Xbox prompts preserve contextual actions and distinguish keyboard-only shortcuts', () => {
-  const pause = candidatePauseMenu({title:'Lake'})
-  const render = (model, columns=64) => layout(model,{columns, rows:20}).plain.join('\n')
+const render = (model, columns=64) => layout(model,{columns,rows:20}).plain.join('\n')
+
+test('Home B highlights Quit even in a chord and only a fresh A activates it', () => {
+  const page = homeMenu({damaged:true},homeShortcuts)
+  const {sample,focus} = focusedPad('menu')
+  const pad = held => page.handle(sample(held)[0])
+  assert.equal(pad(['south','east']).kind,'paint')
+  assert.equal(page.model.items[page.model.selected].id,'quit')
+  assert.match(render(xboxModel(page),20),/A Quit/)
+  assert.doesNotMatch(render(xboxModel(page)),/B Quit|Key |D-pad\/LS/)
+  assert.equal(pad(['south']),undefined)
+  pad([])
+  assert.equal(pad(['east']).kind,'paint')
+  assert.equal(pad(['east','south']),undefined)
+  pad([])
+  assert.equal(pad(['south']).kind,'quit')
+  for (const name of ['escape','q']) assert.equal(page.handle(focus.route({type:'key',key:{name}},0)).kind,'quit')
+})
+
+test('the displayed selection and Back work on keyboard and Xbox in Library and Pause', async () => {
+  for (const xbox of [false,true]) {
+    const {focus,sample} = focusedPad('menu')
+    const send = (page,name,button) => {
+      const command = xbox ? sample([button])[0] : focus.route({type:'key',key:{name}},0)
+      if (xbox) sample([])
+      else focus.route({type:'key',key:{name,eventType:'release'}},1)
+      return page.handle(command)
+    }
+    const view = page => render(xbox ? xboxModel(page) : page.model,32)
+    const game = {system:'gba',digest:'a'.repeat(64)}
+    const library = libraryV2({system:'gba',query:()=>({rows:[{game,key:'lake',label:'Lake'}],
+      index:0,sort:'last-played',scroll:0}),read:()=>({action:'Resume',ref:{id:1},frame:{capturedAt:1}})})
+    await library.ready
+    assert.match(view(library),xbox ? /A Resume.*B Back/ : /Enter Resume.*Esc Back/)
+    assert.match(render(xboxModel(library)),/A Resume · → Saves · B Back/)
+    assert.doesNotMatch(render(xboxModel(library)),/Key |D-pad\/LS|Add game|Search|Sort/)
+    assert.equal((await send(library,'right','right')).kind,'paint')
+    assert.match(view(library),xbox ? /B Close/ : /Esc Close/)
+    await send(library,'escape','east')
+    assert.equal((await send(library,'return','south')).kind,'play')
+    library.close()
+    focus.replace({owner:'play',paused:true})
+    focus.presented(focus.beginPaint())
+    const pause = candidatePauseMenu({title:'Lake',focus})
+    assert.match(view(pause),xbox ? /A Select.*B Resume/ : /Esc[\s\S]*Enter Select/)
+    if (xbox) assert.doesNotMatch(view(pause), /Esc|Ctrl\+D|Enter|home +H|Key |Search/)
+    send(pause,'down','down')
+    assert.equal(send(pause,'return','south').kind,'return-home')
+    const back = xbox ? sample(['east'])[0] : focus.route({type:'key',key:{name:'escape'}},2)
+    assert.deepEqual(back,{type:'event',data:{type:'back'}})
+  }
+})
+
+test('a failed library view save offers only Retry and Leave anyway on both devices', async () => {
+  const rows = ['Lake','Hill'].map(key => ({key,label:key}))
+  let attempts = 0
+  const page = libraryV2({system:'gba',query:()=>({rows,index:0,sort:'last-played',scroll:0}),
+    read:()=>({action:'Play'}), rememberView() { attempts++; throw Error('Unavailable') }})
+  const press = name => page.handle({type:'ui',key:{name}})
+  await press('down')
+  await page.ready
+  await press('return')
+  assert.match(render(page.model),/Enter Retry · Esc Leave anyway/)
+  assert.match(render(xboxModel(page)),/A Retry · B Leave anyway/)
+  for (const key of ['a','s','/','up','right']) assert.equal(await press(key),undefined)
+  assert.equal(page.selected,'Hill')
+  const {sample} = focusedPad('menu')
+  await page.handle(sample(['south'])[0])
+  assert.equal(attempts,2)
+  sample([])
+  assert.equal((await page.handle(sample(['east'])[0])).kind,'console')
+  page.close()
+})
+
+test('a narrow picker only offers live inputs and A previews the highlighted file', async () => {
+  const browser = {start:async()=>({kind:'listing',directory:'/',entries:[{name:'Lake.gba'}]}),close(){}}
+  const page = directoryPicker({browser,extensions:['.gba'],resolve:join,display:x=>x,review:({path}) => ({path})})
+  await page.ready
+  const {sample} = focusedPad('field')
+  const view = render(xboxModel(page),24)
+  assert.match(view,/A Preview · B Back/)
+  assert.doesNotMatch(view,/Key |D-pad\/LS|Places|Paste|Enter|Esc|Review folder/)
+  assert.doesNotMatch(render(page.model),/P Places/)
+  assert.deepEqual(await page.handle(sample(['south'])[0]),{path:'/Lake.gba'})
+  page.close()
+})
+
+test('Xbox prompts preserve recovery safeguards and contextual actions', () => {
   const setup = xboxModel({screen:'setup',model:{items:[{label:'Save folder'}]}})
-  assert.match(render(setup), /D-pad\/LS Details.*A Retry checks.*B Back/)
-  const text = render(xboxModel(pause))
-  assert.match(text, /A Select.*B Resume/)
-  assert.doesNotMatch(text, /Esc|Ctrl\+D|Enter|home +H/)
-  assert.match(render(pause.model), /Esc/)
-  const footer = [{key:'Enter',label:'Resume'}, {key:'A',label:'Add game'}, {key:'B',label:'Saves'}, {key:'Esc',label:'Back'}]
-  const library = xboxModel({screen:'library', model:{items:[{label:'Lake'}], libraryPreview:true,
-    shortcuts:{full:footer,short:footer,minimal:footer}}})
-  assert.match(render(library,90), /A Resume.*Key A Add game.*Key B Saves.*B Back/)
-  assert.match(render(library,26), /A Resume.*B Back/)
+  assert.match(render(setup), /↑ ↓ Details.*A Retry checks.*B Back/)
+  const page = recoveryMenu({report:{actions:['retry','confirm-exit'],explanation:'Save failed'},live:{}})
+  const view = render(xboxModel(page),28)
+  assert.match(view,/A Retry/)
+  assert.doesNotMatch(view,/B Back|B Cancel|Esc|Key /)
+  assert.equal(page.handle(focusedPad('recovery').sample(['east'])[0]),undefined)
+  page.handle({type:'ui',key:{name:'down'}})
+  assert.match(render(xboxModel(page),28),/A Review/)
+  assert.doesNotMatch(layout(xboxModel(page),{columns:17,rows:6}).plain.join(' '),/Esc|B Back/)
   const confirm = xboxModel({screen:'import', model:{mode:'confirm-game', title:'Lake', description:'Keep a copy.',
-    items:[{label:'Add game'}], footer:[{key:'Enter',label:'Add game'},{key:'Esc',label:'Back'}]}})
+    items:[{label:'Add game'}], footer:[menuAction('select','Add game'),menuAction('back','Back')]}})
   assert.match(render(confirm), /A Add game.*B Back/)
 })
 
@@ -370,7 +466,7 @@ test('Xbox controls and status show only supported mappings and name physical ho
     const model = xboxModel(list)
     assert.match(model.description, /D-pad or left stick.*A confirms.*B goes back.*Menu for Start.*View for Select.*LS click/)
     assert.equal(model.description.includes('RT'), speeds.includes(4))
-    assert.equal(model.items.find(item => item.id === 'mute').action, 'Key M')
+    assert.equal(model.items.find(item => item.id === 'mute').action, undefined)
     const page = list.handle({type:'ui',key:{name:'return'}})
     const focus = inputFocus({owner:'pad'})
     focus.route({type:'focus',focused:true})
@@ -384,7 +480,7 @@ test('Xbox controls and status show only supported mappings and name physical ho
     assert.deepEqual(held.items.map(item => item.label), ['Select (View)','Pause (LS click)',
       speeds.includes(4) ? '4× speed (RT)' : 'Unassigned (RT)'])
     assert.deepEqual(held.shortcuts.full, [{key:'B',label:'Exit test'}])
-    const play = playScreen({settings:report, info:{speeds}, first:{status:{reasons:['wake']},audio:{}},
+    const play = playScreen({settings:report, info:{speeds}, first:{status:{reasons:['wake']},audio:{failed:true}},
       pane:{source:'kitty'}, now:() => 0, videoFor:() => ({})})
     const {label, shortLabel} = play.picture(true)
     for (const line of [label, shortLabel]) {
@@ -392,6 +488,8 @@ test('Xbox controls and status show only supported mappings and name physical ho
       assert.equal(line.includes('RT 4×'), speeds.includes(4))
     }
     assert.match(label, /Menu Start.*View Select/)
+    assert.doesNotMatch(label,/Key |Retry/)
+    assert.equal(play.picture(true).retryKey,null)
     assert.match(play.picture(false).label, /Press a key to resume.*Esc Pause/)
   }
 })

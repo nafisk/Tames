@@ -1,3 +1,4 @@
+import {menuAction} from '../controls/bindings.mjs'
 import {menu} from '../menu.mjs'
 import {homeArt} from '../home-art.mjs'
 
@@ -42,7 +43,7 @@ export function reviewAdd(preview, system = 'gba', changed = false) {
     items,
     requireDescription: true,
     warning: changed ? 'The selection changed. Review the new list before adding.' : undefined,
-    footer: [{key:'↑ ↓', label:'Review'}, {key:'Enter', label:'Choose'}, {key:'Esc', label:'Cancel'}],
+    footer: [menuAction('move','Review'), menuAction('select','Choose'), menuAction('back','Cancel')],
     hint: '↑ ↓ Review    Enter Choose    Esc Cancel'
   }, {
     decorate: item => ({
@@ -74,10 +75,10 @@ export function chooseMember({file, choices, choose, skip, cancel, changed, sign
   let busy = false
   const page = menu('import', {
     title:archive ? 'Choose a game' : 'Choose a console', subtitle:file, items,
-    footer:[{key:'↑ ↓',label:'Move'}, {key:'Enter',label:'Select'}, {key:'Esc',label:'Cancel'}]
+    footer:[menuAction('move','Move'), menuAction('select','Select'), menuAction('back','Cancel')]
   }, {
     decorate(item) {
-      if (busy) return {description:'Checking games…'}
+      if (busy) return {description:'Checking games…',footer:[menuAction('back','Cancel')]}
       if (item.id === 'member') {
         const parts = []
         if (Number.isInteger(item.index)) parts.push('File ' + (item.index + 1))
@@ -135,7 +136,7 @@ function importOutcome({count,selected,failures,restored},system,back) {
     title:count + ' added · ' + failures.length + ' skipped',
     items:[{id:'done',label:count ? 'View library' : 'Back to files'},
       ...failures.map(({label,reason}) => ({id:'file',label,reason}))],
-    footer:[{key:'↑ ↓',label:'Review'},{key:'Enter',label:'Choose'},{key:'Esc',label:'Done'}]
+    footer:[menuAction('move','Review'),menuAction('select','Choose'),menuAction('back','Done')]
   }, {select:item => item.id === 'done' ? leave() : undefined,
     decorate:item => ({description:item.reason ?? failures[0].reason})})
   const handle = page.handle
@@ -161,7 +162,7 @@ function confirmGame(item, directory, system) {
     description:'Tames keeps a copy. Your original stays in place.',
     aside:{art:cartridgeArt(chosen)},
     items:[{id:'confirm', label}],
-    footer:[{key:'Enter', label}, {key:'Esc', label:'Back'}]
+    footer:[menuAction('select',label), menuAction('back','Back')]
   }
 }
 
@@ -177,7 +178,7 @@ export function reviewSelections({rows, preview, folder, directory, system = 'gb
       title:folder ? 'Preview folder' : 'Preview game',
       subtitle:directory || scope, kickerRight:scope,
       items:[{id:'edit',label:direct ? 'Close' : 'Back to files'}, ...items],
-      footer:[{key:'↑ ↓',label:'Review'}, {key:'Esc',label:direct ? 'Close' : 'Back'}]
+      footer:[menuAction('move','Review'), menuAction('back',direct ? 'Close' : 'Back')]
     }, {select:item => item.id === 'edit' ? back() : undefined,
       decorate:item => ({description:item.reason ?? (rows.length ? items[0].reason : 'No matching files.')})})
     const handle = page.handle
@@ -192,7 +193,7 @@ export function reviewSelections({rows, preview, folder, directory, system = 'gb
     const page = menu('import', {
       title:'Already in your library', subtitle:preview.items[0].label,
       items:[{id:'show',label:'Show game'}],
-      footer:[{key:'Enter',label:'Show game'}, {key:'Esc',label:'Back'}]
+      footer:[menuAction('select','Show game'), menuAction('back','Back')]
     }, {select:() => ({kind:'library',system,selected:duplicate})})
     const handle = page.handle
     page.close = preview.cancel
@@ -234,17 +235,17 @@ export function reviewSelections({rows, preview, folder, directory, system = 'gb
     items,
     requireDescription:true,
     footer:[
-      {key:'↑ ↓', label:'Review'},
-      ...(folder && counts.new ? [{key:'End',label:'Go to Add'}] : []),
-      {key:'Enter', label:'Choose'},
-      {key:'Esc', label:counts.new ? 'Cancel' : 'Back'}
+      menuAction('move','Review'),
+      ...(folder && counts.new ? [menuAction('end','Go to Add')] : []),
+      menuAction('select','Choose'),
+      menuAction('back',counts.new ? 'Cancel' : 'Back')
     ]
   }, {
     decorate(item) {
       if (work) {
         return {
           description:controller.signal.aborted ? 'Cancelling…' : (counts.new === 1 ? 'Adding game…' : 'Adding games…'),
-          footer:[{key:'Esc', label:'Cancel'}]
+          footer:[menuAction('back','Cancel')]
         }
       }
       if (single) return

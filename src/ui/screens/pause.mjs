@@ -1,5 +1,4 @@
-import {fixedExitKeys} from '../../contracts/bindings.mjs'
-import {chord} from '../controls/bindings.mjs'
+import {chord, menuAction, menuCommand, menuKey} from '../controls/bindings.mjs'
 import {textField} from '../field.mjs'
 import {formatPlayTime, menu, menuShortcuts} from '../menu.mjs'
 import {decision} from '../decision.mjs'
@@ -31,7 +30,7 @@ export function candidatePauseMenu(options) {
   return buildPause(options, true)
 }
 
-function buildPause({title, system, consoleName, speeds, frame, activeMs = 0, legacy, focus, warning, snapshots = true}, candidate) {
+function buildPause({title, system, consoleName, speeds, frame, activeMs = 0, legacy, focus, warning, padWarning = warning, snapshots = true}, candidate) {
   let field, list
   const resume = {id:'resume', label:'Resume'}
   const home = snapshots ? {id:'return-home', label:'Save & return home'}
@@ -43,7 +42,7 @@ function buildPause({title, system, consoleName, speeds, frame, activeMs = 0, le
   if (candidate || snapshots) more.push({id:'settings', label:'Settings'})
   const available = [resume, home, exit, ...more]
   const actions = candidate ? [
-    {...resume, action:'Esc'}, {...home, action:'H'}, {...exit, action:'Ctrl+D'}, ...more
+    {...resume, action:menuKey('back')}, {...home, action:menuKey('home')}, {...exit, action:menuKey('detach')}, ...more
   ] : available
 
   function filter() {
@@ -54,8 +53,8 @@ function buildPause({title, system, consoleName, speeds, frame, activeMs = 0, le
     const elapsed = formatPlayTime(activeMs)
     const kicker = 'Paused · ' + elapsed
     const footer = field
-      ? [{key:'↑ ↓', label:'Move'}, {key:'Enter', label:'Choose'}, {key:'Esc', label:'Clear'}]
-      : [{key:'↑ ↓', label:'Move'}, {key:'Enter', label:'Choose'}, {key:'Esc', label:'Resume'}]
+      ? [menuAction('move','Move'), menuAction('select','Choose'), menuAction('back','Clear')]
+      : [menuAction('move','Move'), menuAction('select','Choose'), menuAction('back','Resume')]
     list = menu('pause', {
       title: title || (candidate ? 'Game' : 'Paused'),
       items,
@@ -69,7 +68,7 @@ function buildPause({title, system, consoleName, speeds, frame, activeMs = 0, le
         centerLeft: true,
         fixedNote: true,
         footer,
-        shortFooter: field ? [{key:'Esc', label:'Clear'}] : [{key:'Enter', label:'Choose'}, {key:'Esc', label:'Resume'}],
+        shortFooter: field ? [menuAction('back','Clear')] : [menuAction('select','Choose'), menuAction('back','Resume')],
         hint: field ? '↑ ↓ Move    Enter Choose    Esc Clear search' : '↑ ↓ Move    Enter Choose    Esc Resume',
         shortHint: field ? 'Esc Clear search' : 'Enter Choose    Esc Resume'
       })
@@ -96,15 +95,15 @@ function buildPause({title, system, consoleName, speeds, frame, activeMs = 0, le
       return {kind:'paint'}
     }
     const key = !field && command.type === 'ui' && command.key
-    const shortcut = candidate && key && !command.repeated && chord(key)
-    if (candidate ? shortcut === '/' : key && key.name === '/' && !key.ctrl && !key.meta) {
+    const shortcut = candidate && key && !command.repeated && menuCommand(['search','home','detach'],chord(key))
+    if (candidate ? shortcut === 'search' : key && key.name === '/' && !key.ctrl && !key.meta) {
       field = textField('', 128)
       focus.push('field')
       if (candidate) filter()
       return {kind:'paint'}
     }
-    const intent = shortcut === 'h' ? {kind:home.id}
-      : fixedExitKeys.includes(shortcut) ? {kind:exit.id}
+    const intent = shortcut === 'home' ? {kind:home.id}
+      : shortcut === 'detach' ? {kind:exit.id}
       : list.handle(command)
     if (field && intent && !['paint', 'resume'].includes(intent.kind)) {
       focus.back()
@@ -117,6 +116,7 @@ function buildPause({title, system, consoleName, speeds, frame, activeMs = 0, le
   }
   return {
     screen: 'pause',
+    xboxPrompts(model) { model.warning = padWarning },
     handle,
     painted: result => list.painted(result),
     get owner() { return field ? 'field' : 'pause' },

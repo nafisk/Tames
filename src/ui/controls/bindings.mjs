@@ -7,9 +7,46 @@ export const padBindings = Object.freeze({
   rightTrigger:'fastForward'
 })
 
-export const padNavigation = Object.freeze({
-  up:'up', down:'down', left:'left', right:'right', south:'return', east:'escape'
+// Menu actions use the same input names for dispatch and prompts. A letter
+// shortcut such as Add has no relationship to the controller's A button.
+const menuInputs = {
+  select: {key:'return', button:'south'}, back: {key:'escape', button:'east'},
+  highlightQuit: {button:'east'}, quit: {key:'escape'}, quickQuit: {key:'q'},
+  up: {key:'up', button:'up'}, down: {key:'down', button:'down'},
+  left: {key:'left', button:'left'}, right: {key:'right', button:'right'},
+  move: {keys:['up','down']}, adjust: {keys:['left','right']},
+  search: {key:'/'}, add: {key:'a'}, saves: {key:'b'}, sort: {key:'s'}, remove: {key:'r'},
+  path: {keys:['/','tab']}, places: {key:'p'}, folder: {key:'i'}, complete: {key:'tab'},
+  home: {key:'h'}, detach: {keys:fixedExitKeys}, clear: {key:'ctrl+u'},
+  reset: {key:'backspace'}, undo: {key:'u'}, end: {key:'end'}
+}
+const arrows = {up:'↑', down:'↓', left:'←', right:'→'}
+export const xboxButtons = Object.freeze({
+  ...arrows, south:'A', east:'B', west:'X', north:'Y', leftShoulder:'LB', rightShoulder:'RB',
+  menu:'Menu', options:'View', leftStick:'LS click', rightTrigger:'RT'
 })
+export const padNavigation = Object.freeze(Object.fromEntries(Object.values(menuInputs)
+  .filter(input => input.button && input.key).map(({button,key}) => [button,key])))
+
+export function menuKey(name, xbox = false) {
+  const {key, keys, button} = menuInputs[name] ?? {}
+  if (keys && (name === 'move' || name === 'adjust')) return keys.map(id => arrows[id]).join(' ')
+  if (xbox) return xboxButtons[button]
+  const id = key ?? keys?.[0]
+  return id && (arrows[id] ?? (id === 'backspace' ? '⌫' : label(id)))
+}
+
+export function menuAction(name, label) {
+  return {name, key:menuKey(name), label}
+}
+
+export function menuCommand(actions, key, button) {
+  for (const action of actions) {
+    const name = action.name ?? action
+    const input = menuInputs[name]
+    if (button ? input.button === button : key && (input.key === key || input.keys?.includes(key))) return name
+  }
+}
 
 // Kitty reports Alt as option plus meta, and Meta without option.
 // A legacy ESC-prefixed Alt stroke only sets meta.
