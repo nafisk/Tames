@@ -166,7 +166,7 @@ export function claimInventory(lease, original) {
 
 // These are the v0.1.0 file formats, independent of which systems can play.
 const profiles = Object.freeze({gba,gb,gbc})
-const releasedProfiles = Object.freeze({
+export const releasedProfiles = Object.freeze({
   has: system => Object.hasOwn(profiles,system),
   profile: system => profiles[system]
 })
@@ -187,7 +187,7 @@ function validReleasedCopy(dir, row) {
 
 // A released home already has permanent guards. Discover stores independently
 // of the catalog so unlisted games and dual-mode cartridges keep their locks.
-export function claimReleased(lease, verify) {
+export function claimReleasedSource(lease, verify) {
   assertPreparing(lease)
   const {dir} = lease
   const entries = inventoryTree(dir)
@@ -221,6 +221,11 @@ export function claimReleased(lease, verify) {
     return {game,listed:listed.has(key),revision:current?.revision ?? null,previous:previous?.revision ?? null}
   })
   if (!isDeepStrictEqual(entries,inventoryTree(dir))) fail('Storage changed before locking.')
-  const space = reserveSpace(dir,entries,'pre-m2')
+  return {entries,sessions,guards,stores,catalog}
+}
+
+export function claimReleased(lease, verify) {
+  const {entries,sessions,guards,stores,catalog} = claimReleasedSource(lease,verify)
+  const space = reserveSpace(lease.dir,entries,'pre-m2')
   return {entries,sessions,guards,stores,revision:catalog.revision,space}
 }

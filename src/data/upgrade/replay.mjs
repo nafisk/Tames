@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import {randomUUID} from 'node:crypto'
 import {dirname, join} from 'node:path'
 import {isDeepStrictEqual} from 'node:util'
 import {checksum} from '../../contracts/records.mjs'
@@ -44,17 +45,22 @@ function relock(lease, intent) {
   return {lease,intent,...held}
 }
 
-function marker(intent) {
-  const entries = new Map(protectedEntries(intent).map(item => [item.name,item]))
+function marker(items, version, operation, snapshot) {
+  const entries = new Map(items.map(item => [item.name,item]))
   const records = anchored.map(name => {
     const entry = entries.get(name)
     return entry.dir ? {...entry,mode:0o700} : entry
   })
-  const body = {version:intent.version+1,operation:intent.operation,snapshot:intent.seal?.digest ?? null,records}
+  const body = {version,operation,snapshot,records}
   return encode({...body,checksum:checksum(encode(body))})
 }
 
-function formatVersion(dir) {
+// A writable v0.1.0 copy has its own operation and no local rollback seal.
+export function copyMarker(entries) {
+  return marker(entries,2,randomUUID(),null)
+}
+
+export function formatVersion(dir) {
   let bytes, record
   try {
     bytes = readPrivate(join(dir,'format.json'),16384)
@@ -152,7 +158,7 @@ function installMarker(context) {
   const {lease,intent} = context
   const dest = join(lease.dir,'format.json')
   const temp = join(lease.dir,'.format-next')
-  const bytes = marker(intent)
+  const bytes = marker(protectedEntries(intent),intent.version+1,intent.operation,intent.seal?.digest ?? null)
   const original = intent.entries.find(item => item.name === 'format.json')
   const legacy = intent.version === 1
   const installed = legacy ? exists(dest) : intent.phase === 'finishing' ||
