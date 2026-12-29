@@ -10,19 +10,23 @@ import {createV1Homes, reopenV1} from '../../fixtures/v1-homes.mjs'
 import {storageFixture, snapshot} from '../../fixtures/storage.mjs'
 import {game, savedMoment} from '../../fixtures/records.mjs'
 import {mgba, nativeBuild} from '../../fixtures/mgba.mjs'
+import {recoverGbaHome} from '../../../src/app/recovery.mjs'
 import {boundaryIdentity} from '../../../src/contracts/records.mjs'
 import {testRom} from '../../../src/diagnostics/test-rom.mjs'
+import {stageBridge} from '../../../src/systems/adapter.mjs'
+import {createRegistry, v2Registry} from '../../../src/systems/registry.mjs'
 import {gba} from '../../../src/systems/profile.mjs'
 import {openCandidateAdapter} from '../../../src/systems/mgba/load.mjs'
-import {candidateBuild, generationSnapshot} from '../../../src/systems/mgba/compat.mjs'
+import {candidateBuild, expectedBuild, generationSnapshot} from '../../../src/systems/mgba/compat.mjs'
 import {captureMoment} from '../../../src/runtime/snapshot.mjs'
 import {hashPrivateFile} from '../../../src/data/files.mjs'
 import {libraryEntryV2} from '../../../src/data/library/catalog-records.mjs'
 import {gameKey, guardedCatalogV2, peekCatalogV2} from '../../../src/data/library/catalog.mjs'
 import {lockGame, lockUpgrade} from '../../../src/data/lock.mjs'
-import {recordOpenV2} from '../../../src/data/storage/activity.mjs'
+import {recordOpen, recordOpenV2} from '../../../src/data/storage/activity.mjs'
 import {initializeIndex, ownedIndexesV2} from '../../../src/data/storage/index.mjs'
 import {positionReader} from '../../../src/data/storage/read.mjs'
+import {upgradeAutomatic} from '../../../src/data/storage/trial.mjs'
 import {saveWriter, saveWriterV2} from '../../../src/data/storage/writer.mjs'
 import {copyHome} from '../../../src/data/upgrade/copy-home.mjs'
 import {inventoryTree} from '../../../src/data/upgrade/inventory.mjs'
@@ -67,7 +71,7 @@ test('rolling history upgrades lazily and a writable v1 duplicate stays independ
   assert.deepEqual(snapshot(join(sealed,'games')),original)
   const live = snapshot(root)
   const duplicate = join(f.root,'writable')
-  fs.cpSync(sealed,duplicate,{recursive:true})
+  assert.equal(recoverGbaHome(root,game,duplicate),fs.realpathSync(duplicate))
   const rollback = lockGame(game,duplicate)
   try {
     assert.equal(initializeIndex(rollback).revision,1)
@@ -75,6 +79,39 @@ test('rolling history upgrades lazily and a writable v1 duplicate stays independ
     assert.equal(initializeIndex(rollback).revision,2)
   } finally { rollback.close() }
   assert.deepEqual(snapshot(root),live)
+})
+
+test('v1 rollback verifies a managed activity path omitted from the seal', async t => {
+  const f = storageFixture(t)
+  fs.chmodSync(f.dir,0o700)
+  const root = fs.realpathSync(f.dir)
+  const bytes = testRom()
+  const id = gba.identify(bytes)
+  const name = join('roms',gameKey(id)+'.gba')
+  const path = join(root,name)
+  const owner = lockGame(id,root)
+  try {
+    recordOpen(owner,{order:1},{path,playedAt:1,initial:{...savedMoment(expectedBuild,1),game:id}})
+    await save(saveWriter(owner),'detach',savedMoment(expectedBuild,2))
+  } finally { owner.close() }
+  const upgraded = await openWriter(root)
+  upgraded.close()
+  assert.equal(fs.existsSync(join(root,'rollback/v1/roms')),false)
+  const dest = join(f.root,'duplicate')
+  assert.throws(() => recoverGbaHome(root,id,dest),{code:'ENOENT'})
+  fs.writeFileSync(path,Buffer.alloc(bytes.length),{mode:0o600})
+  assert.throws(() => recoverGbaHome(root,id,dest))
+  assert.equal(fs.existsSync(dest),false)
+  fs.writeFileSync(path,bytes)
+  const before = inventoryTree(root)
+  const copy = recoverGbaHome(root,id,dest)
+  assert.equal(fs.existsSync(join(copy,'format.json')),false)
+  assert.deepEqual(fs.readFileSync(join(copy,name)),bytes)
+  for (const file of ['game.json','game.previous.json']) {
+    const {record} = JSON.parse(fs.readFileSync(join(copy,'games',gameKey(id),file)))
+    assert.equal(record.activity.path,join(copy,name))
+  }
+  assert.deepEqual(inventoryTree(root),before)
 })
 
 // Run a real writer after owner death. No exception handlers can undo the
@@ -287,10 +324,43 @@ function releasedModules(f) {
     env:{...f.env,GIT_CONFIG_GLOBAL:'/dev/null',GIT_CONFIG_NOSYSTEM:'1',
       GIT_NO_LAZY_FETCH:'1',GIT_NO_REPLACE_OBJECTS:'1',GIT_ALLOW_PROTOCOL:'file'}})
   execFileSync('tar',['-xf','-'],{cwd,input,env:f.env})
+  const descriptor = v2Registry.resolve('gba')
+  const stage = stageBridge(descriptor)
+  try {
+    fs.mkdirSync(join(cwd,'.native'),{mode:0o700})
+    fs.copyFileSync(stage.path,join(cwd,'.native',descriptor.bridge),fs.constants.COPYFILE_EXCL)
+  } finally { stage.close() }
   return name => import(pathToFileURL(join(cwd,'src/data',name+'.mjs')))
 }
 
-test('a writable home opens a managed game and saves independently with the v0.1.0 writer',
+async function advanceAndReject(upgraded,id,bytes,saved) {
+  const key = gameKey(id)
+  const {sessions,guards} = upgraded.claim({games:[id],locks:['catalog'],existing:true})
+  const lock = sessions.get(key)
+  const positions = positionReader(candidateBuild)
+  const read = () => positions.read(lock.dir,ownedIndexesV2(lock).current)
+  const start = read()
+  const session = openCandidateAdapter(boundaryIdentity(id,candidateBuild),bytes)
+  try {
+    session.restore(generationSnapshot(start,start.ref))
+    for (let i=0;i<4;i++) session.step(['a'])
+    await save(saveWriterV2(lock,{positions}),'detach',captureMoment(session,timing(10)))
+  } finally { session.close() }
+  const live = read()
+  assert.equal(live.manifest.frameNumber,10)
+  assert.notDeepEqual(live.payloads.frame,saved.payloads.frame)
+  guardedCatalogV2(guards.catalog,catalog => { catalog.entries[0].favorite = true })
+  const before = inventoryTree(upgraded.dir)
+  const systems = createRegistry([{profile:gba,factory:'unavailable',bridge:null,
+    builds:[{...candidateBuild,options:'0'.repeat(64)}]}])
+  await assert.rejects(upgradeAutomatic(lock,{systems,rom:bytes,run:assert.fail,present:assert.fail}),
+    {code:'EINCOMPATIBLE'})
+  assert.deepEqual(inventoryTree(upgraded.dir),before)
+}
+
+for (const rollback of [false,true]) test(rollback
+  ? 'a rejected migration resumes the sealed managed game in a writable v0.1.0 rollback'
+  : 'a writable home opens a managed game and saves independently with the v0.1.0 writer',
   {skip:process.platform !== 'darwin' && 'The archived writer requires Mac storage'}, async t => {
     const f = storageFixture(t)
     fs.chmodSync(f.dir,0o700)
@@ -324,11 +394,27 @@ test('a writable home opens a managed game and saves independently with the v0.1
       writer.close({abandon:true})
     }
     const upgraded = await openWriter(source,{version:3})
-    upgraded.close()
+    const {operation} = JSON.parse(fs.readFileSync(join(source,'format.json')))
+    const seal = join(source,'rollback/pre-m2-'+operation)
+    const sealed = inventoryTree(seal)
+    try {
+      if (rollback) await advanceAndReject(upgraded,id,bytes,saved)
+    } finally { upgraded.close({abandon:true}) }
     const before = inventoryTree(source)
-    assert.ok(before.some(item => item.name.startsWith('rollback/pre-m2-')))
     const space = t.mock.method(fs,'statfsSync',() => assert.fail('Copy must not reserve source space'))
-    const dest = copyHome(source,join(f.root,'writable home'))
+    const destination = join(f.root,'writable home')
+    if (rollback) {
+      // Simulate a missing sealed file without touching either tree.
+      const list = fs.readdirSync
+      const missing = t.mock.method(fs,'readdirSync',(dir,...args) => {
+        const names = list(dir,...args)
+        return dir === seal ? names.filter(name => name !== 'format.json') : names
+      })
+      try { assert.throws(() => recoverGbaHome(source,id,destination),/Rollback evidence changed/) }
+      finally { missing.mock.restore() }
+      assert.equal(fs.existsSync(destination),false)
+    }
+    const dest = rollback ? recoverGbaHome(source,id,destination) : copyHome(source,destination)
     space.mock.restore()
     const copy = inventoryTree(dest)
     const original = new Set(before.filter(item => !item.dir).map(item => item.dev+':'+item.ino))
@@ -342,9 +428,12 @@ test('a writable home opens a managed game and saves independently with the v0.1
     const {ownedIndexesV2:readIndexes} = await load('storage/index')
     const {positionReader:reader} = await load('storage/read')
     const {saveWriterV2:saveOld} = await load('storage/writer')
+    const {openCandidateAdapter:openReleased} = await load('../systems/mgba/load')
+    const {generationSnapshot:restore,timedCapture} = await load('../contracts/snapshot')
     const old = await openOld(dest)
     try {
       const [row,link] = readCatalog(dest).entries
+      assert.equal(row.favorite,false)
       assert.equal(row.path,join(dest,'roms',key+'.gba'))
       assert.equal(link.path,external)
       assert.equal(verifyManagedOwnership(dest,row).verified,true)
@@ -354,15 +443,18 @@ test('a writable home opens a managed game and saves independently with the v0.1
       for (const index of [current,previous]) assert.equal(index.activity.path,row.path)
       const start = positions.read(lock.dir,current)
       assert.deepEqual(start.payloads,saved.payloads)
-      const session = openCandidateAdapter(identity,fs.readFileSync(row.path))
+      assert.equal(start.manifest.frameNumber,6)
+      const session = openReleased(identity,fs.readFileSync(row.path))
       try {
-        session.restore(generationSnapshot(start,start.ref))
+        session.restore(restore(start,start.ref))
+        assert.deepEqual(session.capture().payloads.frame,saved.payloads.frame)
         session.step([])
-        const next = captureMoment(session,timing(7))
+        const next = timedCapture(session.capture(),timing(7))
         await save(saveOld(lock,{positions}),'detach',next)
         assert.deepEqual(positions.read(lock.dir,readIndexes(lock).current).payloads,next.payloads)
       } finally { session.close() }
     } finally { old.close({abandon:true}) }
+    assert.deepEqual(inventoryTree(seal),sealed)
     assert.deepEqual(inventoryTree(source),before)
   })
 

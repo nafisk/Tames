@@ -29,6 +29,10 @@ import {pathField} from '../ui/decision.mjs'
 import {candidateRecoveryMenu,slotRecoveryMenu} from '../ui/screens/recovery.mjs'
 import {menu} from '../ui/menu.mjs'
 
+// Explicit recovery after a refused migration, once the game owner has
+// closed. The original writer can open only the returned destination.
+export {copyRollbackHome as recoverGbaHome} from '../data/upgrade/copy-home.mjs'
+
 // Private candidate only. Inspection must never initialize a root, upgrade
 // an older game or create a missing session lock.
 async function existingSave(root, entry, systems) {

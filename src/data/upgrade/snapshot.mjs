@@ -8,7 +8,7 @@ import {peekCatalog, peekCatalogV2} from '../library/catalog.mjs'
 import {inspectIndexes, inspectIndexesV2} from '../storage/index.mjs'
 import {advanceIntent} from './journal.mjs'
 import {protectedEntries, verifyGuards} from './guards.mjs'
-import {inventoryTree} from './inventory.mjs'
+import {inventoryTree, releasedProfiles} from './inventory.mjs'
 
 const exists = path => !!fs.lstatSync(path,{throwIfNoEntry:false})
 const conflict = () => { throw Error('Rollback evidence changed. Preserve both copies for inspection.') }
@@ -25,6 +25,28 @@ function directoryID(path) {
 function digest(entries) {
   return fingerprint(entries.map(({name,dir,mode,size,hash}) => [name,dir,mode,size,hash])
     .sort(([a],[b]) => a < b ? -1 : a > b ? 1 : 0))
+}
+
+// Use the same inventory that was pinned under the live lease. The marker
+// inside a pre-M2 seal describes the old home, not the archive's inodes.
+export function rollbackSource(root, live, version) {
+  const bytes = readPrivate(join(root,'format.json'),16384)
+  if (checksum(bytes) !== live.find(item => item.name === 'format.json')?.hash) conflict()
+  const marker = JSON.parse(bytes)
+  if (marker.version !== version || !marker.snapshot) conflict()
+  const legacy = version === 2
+  const prefix = legacy ? 'rollback/v1' : 'rollback/pre-m2-'+marker.operation
+  const entries = live.filter(item => item.name === prefix || item.name.startsWith(prefix+'/'))
+    .map(item => ({...item,name:item.name.slice(prefix.length+1)}))
+  if (!entries[0]?.dir || digest(entries) !== marker.snapshot) conflict()
+  const dir = join(root,prefix)
+  const catalog = legacy ? peekCatalog(dir) : peekCatalogV2(dir,{registry:releasedProfiles})
+  const stores = []
+  for (const {name} of entries) {
+    const match = /^games\/([^/]+)\/([a-f0-9]{64})$/.exec(name)
+    if (match) stores.push({game:{system:match[1],digest:match[2]}})
+  }
+  return {dir,entries,catalog,stores,legacy}
 }
 
 export function verifySealedHome(root, expected) {
