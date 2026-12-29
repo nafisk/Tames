@@ -218,12 +218,12 @@ test('Blocks magnifies both console sprites using only half blocks and solid cel
   for (const ink of [palette.base,'#ff586f','#ff393f']) assert.ok(colors.includes(ink.toLowerCase()))
 })
 
-test('Blocks enlarges each console heading and the live controls without covering the native details', async t => {
+test('Blocks enlarges console headings and centers live controls on one native row', async t => {
   const deck = consoleMenu({profiles:new Map([
     ['gba',{label:'Game Boy Advance',count:1}],
     ['nes',{label:'Nintendo Entertainment System',count:0}]
   ])})
-  for (const [columns,rows] of [[164,47],[252,63]]) {
+  for (const [columns,rows] of [[164,46],[252,63]]) {
     const pane = {columns,rows,protocol:'blocks'}
     const view = await createTestRenderer({width:columns,height:rows})
     t.after(() => view.dispose())
@@ -238,9 +238,9 @@ test('Blocks enlarges each console heading and the live controls without coverin
       await view.renderOnce()
       art.finish(true)
       const lines = view.captureCharFrame().split('\n')
-      const [gba,nes,footer] = page.lettering
-      assert.deepEqual([gba,nes].map(box => box.runs[0].text),['GBA','NES'])
-      for (const box of [gba,nes,footer]) {
+      const [gba,nes] = page.lettering
+      assert.deepEqual(page.lettering.map(box => box.runs[0].text),['GBA','NES'])
+      for (const box of page.lettering) {
         const pixels = lines.slice(box.top,box.top+box.height).map(row => row.slice(box.left,box.left+box.width))
         assert.ok(pixels.filter(row => row.includes('▀')).length >= 3)
       }
@@ -250,8 +250,13 @@ test('Blocks enlarges each console heading and the live controls without coverin
       assert.match(lines[page.selectedRow],/Game Boy Advance.*Nintendo Entertainment System/)
       assert.match(lines[page.selectedRow+1],/Ready · 1 game.*Ready · 0 games/)
       assert.match(lines[page.markRow],/━/)
-      assert.match(lines.slice(page.markRow+1,footer.top).join(''),/Check library/)
-      assert.match(page.plain[footer.row],xbox ? /← → Move .*A Open .*B Back/ : /← → Move .*Enter Open .*Esc Back/)
+      const footer = lines.findIndex(line => line.includes('Move'))
+      assert.ok(footer > page.markRow && footer < rows - 1)
+      assert.match(lines.slice(page.markRow+1,footer).join(''),/Check library/)
+      const hints = xbox ? '← → Move · A Open · B Back' : '← → Move · Enter Open · Esc Back'
+      assert.equal(lines[footer].trimEnd(), ' '.repeat(Math.floor((columns - hints.length) / 2)) + hints)
+      assert.deepEqual(page.lines[footer].map(run => run.tone),
+        ['keycap','hint','muted','keycap','hint','muted','keycap','hint'])
       deck.handle({type:'ui',key:{name:'right'}})
     }
   }
