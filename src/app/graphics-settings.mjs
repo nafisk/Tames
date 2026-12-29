@@ -29,13 +29,13 @@ export async function candidateSettings({root, pane, play, frame, flags = {}, sy
   })
   const access = play ? play.preferences : writer.command
   const image = play ? frame : calibrationFrame()
-  async function recheck(nextPane) {
+  async function recheck(nextPane, active = page) {
     const id = ++measurement
     pane = nextPane
     await page.drain?.()
     if (closing || id !== measurement) return
     const report = await access({op:'focus'})
-    if (!closing && id === measurement) page.sync?.(report)
+    if (!closing && id === measurement) page.sync?.(report, {active})
   }
   function close() {
     closing ??= Promise.resolve(page?.drain?.()).then(() => writer && writer.close())

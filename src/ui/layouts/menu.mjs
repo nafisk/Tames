@@ -9,8 +9,9 @@ function escapeHint(put, width, left, row, size, model) {
 }
 
 function pickerLayout(model,surface) {
-  const {columns,rows,width,put,putInput,finish,total,selected,wrap} = surface
-  const large = columns >= 120 && rows >= 32
+  const {columns,rows,width,put,putInput,finish,total,selected,wrap,menuSize = 'auto'} = surface
+  const compact = menuSize === 'compact'
+  const large = !compact && (menuSize === 'large' ? columns >= 80 && rows >= 22 : columns >= 120 && rows >= 32)
   const size = Math.min(large ? 96 : 72,columns-2), left = Math.floor((columns-size)/2)
   const types = model.extensions.join('  ')
   const room = size-width(types)-2
@@ -19,10 +20,12 @@ function pickerLayout(model,surface) {
   const split = width(full.map(p => p.key+' '+p.label).join(' · ')) > size && size >= 32
   const hint = model.busy ? 'Reading…' : model.empty && !warning.length
     ? 'No ' + model.extensions.join(' or ') + ' files here' : ''
-  const stride = large && total <= 12 ? 2 : 1
   const required = 3 + Number(split) + warning.length + Number(!!hint)
   const lead = model.prompt && rows >= required+3 ? (rows >= 14 ? 3 : 2) : Number(!model.locating)
   const overhead = required + lead
+  const stride = compact ? 1
+    : menuSize === 'large' && Math.floor((rows - overhead) / 2) >= Math.min(Math.max(1, total), 6) ? 2
+    : large && total <= 12 ? 2 : 1
   const capacity = Math.floor((rows-overhead)/stride)
   if (room < 5 || capacity < 1) {
     put(left,1,'Enlarge','hint',size)
@@ -71,15 +74,17 @@ function pickerLayout(model,surface) {
 
 export function menuLayout(model, surface, footer) {
   if (model.mode === 'picker') return pickerLayout(model,surface)
-  const {columns, rows, width, wrap, put, putPill, putInput, finish, selected, total} = surface
+  const {columns, rows, width, wrap, put, putPill, putInput, finish, selected, total, menuSize = 'auto'} = surface
   const {items} = model
+  const compact = menuSize === 'compact'
   const hasAside = !!model.aside && Boolean(model.aside.art || model.aside.lines?.length || model.aside.pairs?.length)
   const compactArt = columns >= 80 && columns < 96 && rows >= 22 && model.shortcuts && model.aside?.art &&
     model.color !== false && ['kitty','sixel'].includes(surface.protocol)
   const wide = Boolean(compactArt || (columns >= 96 && rows >= 22 && hasAside))
   const isForm = model.mode === 'form'
   const shortMenu = !model.libraryPreview && !wide && !isForm && items.length <= 6 && !model.field && !model.requireDescription
-  const large = model.shortcuts && columns >= 140 && rows >= 36
+  const large = !compact && model.shortcuts && (menuSize === 'large'
+    ? columns >= 110 && rows >= 28 : columns >= 140 && rows >= 36)
   const stageW = wide
     ? Math.min(columns - 4, large ? 124 : 100)
     : isForm ? Math.min(columns - 2, 56)
@@ -134,12 +139,12 @@ export function menuLayout(model, surface, footer) {
   }
 
   const fixedNoteRows = model.fixedNote ? 2 : 0
-  const headerGap = rows >= 16 ? 1 : 0
+  const headerGap = compact ? 0 : rows >= 16 ? 1 : 0
   const fieldRows = hasField ? 2 : 0
   const notice = model.notice && !fixedNoteRows ? wrap(clean(model.notice),size) : null
   const noticeRows = notice ? (model.catalog ? notice.length : 2) : 0
   if (compactArt && notice?.length > noticeRows) return enlarge()
-  const footerGap = rows >= 18 ? 3 : 2
+  const footerGap = compact ? (rows >= 18 ? 2 : 1) : rows >= 18 ? 3 : 2
   const maxContentRows = rows - 2 - footerGap - 1 - 1 - headerGap - details.length - fieldRows - fixedNoteRows - noticeRows
   if (maxContentRows < 1 || (model.consequence && maxContentRows < items.length)) return enlarge()
 

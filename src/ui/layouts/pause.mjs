@@ -3,10 +3,11 @@ import {renderFooter} from './footer.mjs'
 import {fitTitle} from './library.mjs'
 
 export function pauseLayout(model, surface) {
-  const {columns, rows, width, wrap, put, putPill, putInput, finish, selected, total} = surface
+  const {columns, rows, width, wrap, put, putPill, putInput, finish, selected, total, menuSize = 'auto'} = surface
   const {items, elapsed, field} = model
-  const large = columns >= 140 && rows >= 36
-  const size = Math.min(columns - 2, large ? 64 : 60)
+  const compact = menuSize === 'compact'
+  const large = !compact && (menuSize === 'large' ? columns >= 80 && rows >= 24 : columns >= 140 && rows >= 36)
+  const size = Math.min(columns - 2, compact ? 56 : large ? 64 : 60)
   const left = Math.floor((columns - size) / 2)
   const right = left + size - 1
   const warning = wrap(clean(model.warning), size)
@@ -22,8 +23,10 @@ export function pauseLayout(model, surface) {
     return finish({accepts:false})
   }
 
-  const gap = large && spare >= 4 ? 2 : spare >= 2 ? 1 : 0
-  const stride = rows >= 20 && spare >= total - 1 + gap * 2 ? 2 : 1
+  const gap = compact ? (spare >= 2 ? 1 : 0) : large && spare >= 4 ? 2 : spare >= 2 ? 1 : 0
+  const stride = compact ? 1
+    : menuSize === 'large' && spare >= total - 1 + gap * 2 ? 2
+    : rows >= 20 && spare >= total - 1 + gap * 2 ? 2 : 1
   const height = required + Math.max(0, total - 1) * (stride - 1) + gap * 2
   const beat = !field && (model.pauseBeat === 0 || model.pauseBeat === 1) ? model.pauseBeat : undefined
   const visible = beat === 0 ? Math.min(1, total) : beat === 1 ? Math.min(3, total) : total

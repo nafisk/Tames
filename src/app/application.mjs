@@ -1,4 +1,5 @@
 import {defaultTheme} from '../contracts/themes.mjs'
+import {defaultMenuSize} from '../data/settings.mjs'
 import {freshRoot, home} from '../data/root.mjs'
 import {openSettingsV2} from '../data/settings-writer.mjs'
 import {openCurrentWriter} from '../data/upgrade/replay.mjs'
@@ -50,10 +51,11 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
   const timer=frameTimer(frame,problem)
   let waitingForPane,lastHold,feedback
   const motion = menuMotion(() => redraw(true))
-  let theme = defaultTheme, reducedMotion = false
+  let theme = defaultTheme, menuSize = defaultMenuSize, reducedMotion = false
   const reduce = () => reducedMotion || process.env.TAMES_REDUCED_MOTION === '1'
   function appearance(actual) {
     theme = actual?.theme ?? theme
+    menuSize = actual?.menuSize ?? menuSize
     reducedMotion = actual?.reducedMotion ?? reducedMotion
   }
   if (pages.systems && initial.screen !== 'ready') {
@@ -101,9 +103,9 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     if (closing || checking || !pane || !focus.status().focused || waitingForPane && !focus.status().tiny) return
     if (!page && !focus.status().tiny) return
     const current=page
-    // Only an accepted setting follows the player out of Appearance.
+    // Only an accepted setting follows the player out of Appearance or Menu size.
     appearance(current?.report?.actual ?? play?.settings?.actual)
-    const model={theme,...current?.model,playing:!!play,canDetach:focus.canDetach() && !returningHome}
+    const model={theme,menuSize,...current?.model,playing:!!play,canDetach:focus.canDetach() && !returningHome}
     if (!model.items) model.items=[]
     if (model.warning || model.field != null || reduce()) motion.stop()
     else motion.decorate(model)
@@ -507,7 +509,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     checking=false
     focus.keyboard(pane.source,performance.now())
     if (!retained) play?.resize(pane)
-    if (page?.screen === 'settings') page.recheck?.(pane).catch(problem)
+    if (page?.screen === 'settings' || page?.screen === 'menu-size') page.recheck?.(pane).catch(problem)
     if (waitingForPane && usablePane()) return finishWait(pane)
     redraw()
   }

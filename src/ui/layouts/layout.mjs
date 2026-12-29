@@ -1,13 +1,13 @@
 import {StyledText, bold, bg, fg} from '@opentui/core'
 import {defaultPalette, themePalette} from '../../contracts/themes.mjs'
-import {cellTools, clean} from './width.mjs'
+import {cellTools, clean, defaultMenuSize, menuSizePlan, menuSizes, scaledGrid} from './width.mjs'
 import {compactHome, homeLayout} from './home.mjs'
 import {consoleLayout} from './consoles.mjs'
 import {confirmGameLayout} from './confirm-game.mjs'
 import {menuLayout} from './menu.mjs'
 import {pauseLayout} from './pause.mjs'
 
-export {cellTools, defaultPalette as palette}
+export {cellTools, defaultPalette as palette, menuSizePlan}
 
 export function layout(model, dimensions) {
   const {columns, rows, widthMethod, protocol} = dimensions
@@ -92,7 +92,9 @@ export function layout(model, dimensions) {
   const items = model.items
   const total = model.total ?? items.length
   const selected = Math.min(Math.max(0, total - 1), Math.max(0, model.selected ?? 0))
-  const surface = {columns, rows, width, wrap, put, putPill, putInput, finish, selected, total, protocol}
+  const menuSize = menuSizes.includes(model.menuSize) ? model.menuSize : defaultMenuSize
+  const scale = dimensions.scale ?? 1
+  const surface = {columns, rows, width, wrap, put, putPill, putInput, finish, selected, total, protocol, menuSize, scale, maxScale:dimensions.maxScale}
   if (model.mode === 'home') return model.shortcuts ? compactHome(model, surface) : homeLayout(model, surface)
   if (model.mode === 'deck') return consoleLayout(model, surface)
   if (model.mode === 'pause') return pauseLayout(model, surface)
@@ -107,54 +109,70 @@ export function layout(model, dimensions) {
 // fit before their text and artwork are enlarged. Keep native text underneath
 // for unsupported glyphs and for terminals that read back the character grid.
 export function menuPage(model, dimensions) {
-  const {columns,rows,protocol,widthMethod} = dimensions
-  const scale = Math.min(4,Math.floor(columns/80),Math.floor(rows/22))
-  if (scale < 2 || protocol !== 'kitty' || model.color === false || model.mode === 'home')
-    return layout(model, dimensions)
-  const cols = Math.max(96,Math.floor(columns/scale))
-  const page = layout(model,{...dimensions,columns:cols,rows:Math.floor(rows/scale)})
-  if (!page.accepts) return layout(model, dimensions)
+  const {columns,rows,widthMethod} = dimensions
+  const plan = menuSizePlan(model.menuSize, {
+    columns, rows, protocol:dimensions.protocol, color:model.color !== false,
+    hasPixels:dimensions.pixels !== null, maxScale:dimensions.maxScale
+  })
+  if (model.mode === 'home') {
+    const page = layout(model, {...dimensions, scale:1})
+    return {...page, menuScale:page.lettering ? Math.max(2, plan.scale) : 1, menuSize:plan.requested}
+  }
+  if (plan.scale < 2) {
+    const page = layout(model, {...dimensions, scale:1})
+    return {...page, menuScale:1, menuSize:plan.requested}
+  }
   const {width} = cellTools(widthMethod)
-  const x = col => Math.round(col*columns/cols)
-  const y = row => row*scale + Math.floor((rows%scale)/2)
-  const lines = Array.from({length:rows}, () => [])
-  const labels = []
-  for (const [row,runs] of page.lines.entries()) {
-    let col = 0, end = 0, label, last = 0
-    for (const run of runs) {
-      const styled = run.tone.startsWith('pill') || run.tone.startsWith('input')
-      const text = styled ? run.text : run.text.replace(/^ +/, '')
-      const start = col + run.text.length - text.length
-      col = start + width(text)
-      if (!text) continue
-      // Split distant columns so a text image never covers a preview between them.
-      if (!label || start-last >= 4) {
-        label = {left:x(start),top:y(row),width:0,height:scale,runs:[]}
-        labels.push(label)
-        if (label.left > end) lines[y(row)].push({text:' '.repeat(label.left-end),tone:'text'})
-        end = label.left
-        last = start
+  // Try smaller supported scales in bounded order when content cannot fit.
+  for (let scale = plan.scale; scale >= 2; scale--) {
+    const grid = scaledGrid(columns, rows, scale)
+    const cols = grid.columns
+    const page = layout(model, {...dimensions, columns:cols, rows:grid.rows, scale})
+    if (!page.accepts) continue
+    const x = col => Math.round(col * columns / cols)
+    const y = row => row * scale + Math.floor((rows % scale) / 2)
+    const lines = Array.from({length:rows}, () => [])
+    const labels = []
+    for (const [row,runs] of page.lines.entries()) {
+      let col = 0, end = 0, label, last = 0
+      for (const run of runs) {
+        const styled = run.tone.startsWith('pill') || run.tone.startsWith('input')
+        const text = styled ? run.text : run.text.replace(/^ +/, '')
+        const start = col + run.text.length - text.length
+        col = start + width(text)
+        if (!text) continue
+        // Split distant columns so a text image never covers a preview between them.
+        if (!label || start - last >= 4) {
+          label = {left:x(start), top:y(row), width:0, height:scale, runs:[]}
+          labels.push(label)
+          if (label.left > end) lines[y(row)].push({text:' '.repeat(label.left - end), tone:'text'})
+          end = label.left
+          last = start
+        }
+        const part = {tone:run.tone, text:' '.repeat(start - last) + text}
+        label.runs.push(part)
+        label.width = x(col) - label.left
+        lines[y(row)].push(part)
+        end += col - last
+        last = col
       }
-      const part = {tone:run.tone,text:' '.repeat(start-last)+text}
-      label.runs.push(part)
-      label.width = x(col)-label.left
-      lines[y(row)].push(part)
-      end += col-last
-      last = col
     }
-  }
-  for (const area of Object.values(page.art ?? {})) {
-    if (area.frame) {
-      const fx = x(area.frame.x)
-      area.frame = {x:fx, width:x(area.frame.x+area.frame.width)-fx}
+    for (const area of Object.values(page.art ?? {})) {
+      if (area.frame) {
+        const fx = x(area.frame.x)
+        area.frame = {x:fx, width:x(area.frame.x + area.frame.width) - fx}
+      }
+      area.width = x(area.x + area.width) - x(area.x)
+      area.x = x(area.x)
+      area.y = y(area.y)
+      area.height *= scale
     }
-    area.width = x(area.x+area.width)-x(area.x)
-    area.x = x(area.x)
-    area.y = y(area.y)
-    area.height *= scale
+    return {...page, columns, rows, lines, plain:lines.map(line => line.map(run => run.text).join('')),
+      labels, selectedRow:page.selectedRow == null ? undefined : y(page.selectedRow),
+      menuScale:scale, menuSize:plan.requested}
   }
-  return {...page,columns,rows,lines,plain:lines.map(line=>line.map(run=>run.text).join('')),
-    labels,selectedRow:page.selectedRow == null ? undefined : y(page.selectedRow)}
+  const page = layout(model, {...dimensions, scale:1})
+  return {...page, menuScale:1, menuSize:plan.requested}
 }
 
 export function screenText(page, color = true) {

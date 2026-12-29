@@ -18,6 +18,7 @@ import fs from 'node:fs'
 import {join} from 'node:path'
 import {storageFixture} from '../fixtures/storage.mjs'
 import {openView} from '../../src/app/controller.mjs'
+import {themePalette} from '../../src/contracts/themes.mjs'
 import {layout,cellTools,screenText} from '../../src/ui/layouts/layout.mjs'
 import {inputFocus} from '../../src/ui/controls/focus.mjs'
 import {memoryPaint} from '../fixtures/presentation.mjs'
@@ -84,7 +85,8 @@ function checkLayout(name,model,columns,rows,i) {
     assert.equal(line,page.plain[index],'plain row '+index)
     assert.doesNotMatch(line,/\x1b|\uFFFD/,'escape or broken character on row '+index+' '+JSON.stringify(line))
   }
-  const digest = createHash('sha256').update(JSON.stringify([page,plain,screenText(page,true)])).digest('hex')
+  const styled = screenText({...page,palette:themePalette('riptide')},true)
+  const digest = createHash('sha256').update(JSON.stringify([page,plain,styled])).digest('hex')
   if (digest!==snapshots[name][i]) {
     const art = Object.keys(page.art ?? {}).join(', ') || 'none'
     assert.fail('Layout snapshot changed with focus intact. Row '+row+' '+JSON.stringify(page.plain[row].trim())+
@@ -92,27 +94,28 @@ function checkLayout(name,model,columns,rows,i) {
   }
 }
 
-// Captured from 225d1f265ccaa5f84e0a4b628b0fbd1c32e617e4 before extraction.
+// The original 225d1f2 snapshots used Amber. Switching to Riptide changed only
+// foreground and background colors. Pin the palette across future default changes.
 const snapshots = {
   home:[
-    '89804fd8eac563f6dfec1a8136c067cea0ae84fa2c72c9fafdd7ac8ab659714b',
-    '1d8a0c9ba6a4b41140d08d9e6c7b6051d1be4f0e0ce6aa725c6f86479e586dc1'
+    'ac70a4c9eb798ce8b655da9b0825e0fd0ee8fff135b65e34d780e3a2c1720732',
+    '2e680a31aeec2bf20f8162823432d83dc71543590576c9340681da153b3606fb'
   ],
   consoles:[
-    '853feabd6256db8c60675d95d391bbed4691224291669680ddaae12e0923300e',
-    '88150883b46bb0d57c92deff4979fb2ed91033c714421534d2728aa48b821d6a'
+    '936def79b44df3979ee1a72fd715323bbb733584a9db068af5028198b416bb6e',
+    'ea72d8604a5d57bf8310f9371284b590c33799c5e219ccb111ba7b19dd15e68b'
   ],
   library:[
-    'f18e0f7bc1015891af36c86b2d41cccfb7bfbf0fa9ee5dd510154397ab15ca19',
-    'ca06ef34e57e2409f277a5e204465031c249f513e29ccd6ef6af77bc73c8e7a5'
+    '820c72232ad8b78983b9a5abfe2d624973d2d603591a24fcb1beee24f8b3d508',
+    '1a673e6795914d06c20c38bc6b54950caf6c117f8d1b40babf3b42df6bd837f3'
   ],
   settings:[
-    'd52077d5191496af41c3ac004ddf52a04caa0fa7ebd1c481b366fa972783ea4a',
-    '1185faf6d4cd9150a3901252a0cd690cbc7684e16f35b8fcff998183c0b06020'
+    'b339617b42d92764e2d19f488068d1215a38471cf8c9404cff657cb8b48e8258',
+    '4887f1fce5c7e77d35ce14fd081c56af04572baa4facf3740f46ec60c1a4175d'
   ],
   confirm:[
-    'b8585073a185ba74dabea5b135f948e68758725c2ad8dc5d3bb1a0fc302c680e',
-    '6fc58c9e1af20a0fd2bda540d584c0006782cb73d2a923990efa04639e1f550b'
+    '8c28765e0157b8819b9dcfcdf24bb4dce931010d50806497b15e0e9b84223153',
+    '29e26dec0d604f53cdaf58844e2d97945b84888c788747f96cee88c77978777b'
   ]
 }
 

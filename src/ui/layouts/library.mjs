@@ -23,15 +23,32 @@ export function fitTitle(title, room, width) {
 
 // The library sends a slice of a longer list. Keep focus and scroll in
 // absolute row numbers while indexing only the entries we received.
-export function listWindow(model, {rows, total, selected}, maxContentRows) {
+export function listWindow(model, {rows, total, selected, menuSize = 'auto', scale = 1}, maxContentRows) {
   const {items} = model
   const isForm = model.mode === 'form'
-  const hasGroups = items.some(item => item.groupBreak)
-  const stride = !model.libraryPreview && !isForm && !hasGroups && total > 0 && total <= 6 && maxContentRows >= total * 2 && rows >= 20 ? 2 : 1
+  const compact = menuSize === 'compact'
+  const large = menuSize === 'large'
+  const hasGroups = !compact && items.some(item => item.groupBreak)
   const groupGapCount = hasGroups ? items.filter(item => item.groupBreak).length : 0
+  let stride = 1
+  if (compact) {
+    stride = 1
+  } else if (large && total > 0) {
+    if (hasGroups) {
+      if ((items.length - 1) * 2 + 1 + groupGapCount <= maxContentRows) stride = 2
+    } else if (isForm) {
+      if ((items.length - 1) * 2 + 1 <= maxContentRows) stride = 2
+    } else {
+      const target = Math.min(total, 6)
+      if ((target - 1) * 2 + 1 <= maxContentRows && (rows >= 20 || scale >= 2)) stride = 2
+    }
+  } else if (!model.libraryPreview && !isForm && !hasGroups && total > 0 && total <= 6 &&
+      maxContentRows >= total * 2 && rows >= 20) {
+    stride = 2
+  }
   const capacity = hasGroups
-    ? Math.max(1, Math.min(items.length, maxContentRows - groupGapCount))
-    : Math.max(1, Math.min(items.length, Math.ceil(maxContentRows / stride)))
+    ? Math.max(1, Math.min(items.length, Math.floor((maxContentRows - groupGapCount - 1) / stride) + 1))
+    : Math.max(1, Math.min(items.length, Math.floor((maxContentRows - 1) / stride) + 1))
   // Reveal the dropdown without scrolling its focused row off the top.
   const end = model.revealThrough ?? selected
   const top = Math.max(model.itemOffset ?? 0, Math.min(Math.max(0, total - capacity), selected,
@@ -43,7 +60,7 @@ export function listWindow(model, {rows, total, selected}, maxContentRows) {
   let cursorRel = 0
   for (let i = top; i < top + count; ++i) {
     const item = items[i - (model.itemOffset ?? 0)]
-    if (i > top && item.groupBreak) cursorRel += 1
+    if (i > top && hasGroups && item.groupBreak) cursorRel += 1
     relOffsets.push(cursorRel)
     cursorRel += stride
   }

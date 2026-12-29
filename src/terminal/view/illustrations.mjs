@@ -159,19 +159,20 @@ export function illustrations(renderer) {
       entries.push({image, size, bounds, smooth, content, crop})
     }
 
-    // Either all Home rows use the same type treatment or all stay as text.
+    // Either all Home rows use the same type treatment or fail before placement
+    // so the view can retry a smaller size before falling back to native text.
     if (page.lettering) {
       const labels = []
       for (const {row, footer, ...bounds} of page.lettering) {
         const size = {width:Math.round(bounds.width * pane.pixels.width / pane.columns),
           height:Math.round(bounds.height * pane.pixels.height / pane.rows)}
         bytes += imageBytes(protocol, size.width, size.height)
-        if (bytes > budget.available) break
+        if (bytes > budget.available) return false
         const image = catalog.homeLine(page.lines[row], size, footer, palette)
-        if (!image) break
+        if (!image) return false
         labels.push({image, size, bounds, content:JSON.stringify([image.id, size, protocol])})
       }
-      if (labels.length === page.lettering.length) entries.push(...labels)
+      entries.push(...labels)
     }
 
     const departing = new Set(current), added = [], moved = [], next = []

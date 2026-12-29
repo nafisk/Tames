@@ -1,7 +1,7 @@
 import {clean} from './width.mjs'
 import {renderFooter} from './footer.mjs'
 
-export function confirmGameLayout(model, {columns, rows, width, wrap, put, finish, protocol}) {
+export function confirmGameLayout(model, {columns, rows, width, wrap, put, finish, protocol, menuSize = 'auto'}) {
   const image = model.aside?.art
   const artWidth = image && model.color !== false && ['kitty','sixel'].includes(protocol) &&
     columns >= 80 && rows >= 13 ? Math.min(42, Math.floor(columns/4), (rows-4)*2) : 0
@@ -33,7 +33,7 @@ export function confirmGameLayout(model, {columns, rows, width, wrap, put, finis
   const content = Math.max(footer, ...lines.map(({line})=>width(line)), ...note.map(width))
   const left = center(content + offset)
   const x = offset ? left + offset : center(content)
-  const gap = Math.min(rows >= 28 ? 2 : 1, Math.floor(spare/3))
+  const gap = Math.min(menuSize === 'compact' ? 1 : menuSize === 'large' || rows >= 28 ? 2 : 1, Math.floor(spare/3))
   let y = Math.floor((spare - gap * 3) / 2)
   let art
   if (artWidth) {

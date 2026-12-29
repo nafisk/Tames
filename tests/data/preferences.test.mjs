@@ -1063,3 +1063,121 @@ test('GBA shoulder swap survives a GB shortcut on the same key in either reopen 
     } finally { await current.close() }
   }
 })
+
+test('Menu size previews immediately, cancels cleanly, persists globally, inspects and recovers via last-good', async t => {
+  t.mock.property(process, 'env', {...process.env, NO_COLOR:''})
+  const {root} = settingsHome(t)
+  openSettings({root}).edit('user','volume',47)
+  const roomy = {protocol:'kitty', state:{columns:200, rows:56, capacity:8323072, pixels:{width:1600, height:896}}}
+  const small = {protocol:'kitty', state:{columns:80, rows:24, capacity:8323072, pixels:{width:640, height:384}}}
+  // Preview immediately, refresh help on pane resize while open, and cancel without writing.
+  const redraws = []
+  const settings = await candidateSettings({root, pane:roomy, redraw:(prev, next) => redraws.push([prev, next])})
+  t.after(() => settings.close())
+
+  const picker = await select(settings, 'menuSize')
+  assert.deepEqual(picker.model.items.map(item => item.id), ['auto','compact','standard','large'])
+  const largePick = key(picker, '4')
+  assert.equal(largePick.model.menuSize, 'large')
+  assert.match(largePick.model.description, /Largest readable/)
+  await largePick.recheck(small)
+  assert.equal(largePick.model.selected, 3)
+  assert.equal(largePick.model.menuSize, 'large')
+  assert.match(largePick.model.description, /Active: Standard .*smaller text until the window is larger/)
+  assert.deepEqual(redraws.at(-1), [largePick, largePick])
+  assertPair(root, 'config', {volume:47}, 1)
+  assert.equal(largePick.handle({type:'cancel'}), settings)
+  assert.equal(settings.model.menuSize, 'auto')
+  assert.equal(settings.preview.size, '552×368')
+  assertPair(root, 'config', {volume:47}, 1)
+
+  // Refresh while open on text-only pane, then Apply writes once and updates parent Settings.
+  const applyPick = key(await select(settings, 'menuSize'), '4')
+  await applyPick.recheck(denied)
+  assert.equal(applyPick.model.selected, 3)
+  assert.match(applyPick.model.description, /Text-only terminal cannot enlarge fonts/)
+  assertPair(root, 'config', {volume:47}, 1)
+  await key(applyPick, 'return')
+  assert.match(settings.model.items.find(item => item.id === 'menuSize').label, /Menu size · now Standard/)
+  assert.match(settings.preview.reasons.menuSize, /Text-only terminal cannot enlarge fonts/)
+  await settings.close()
+  assertPair(root, 'config', {volume:47, menuSize:'large'})
+  assert.match(inspectCandidateConfig({kind:'config', operation:'show'}, {root, registry:handhelds}).out, /menuSize\s+large \(user\)/)
+
+  async function startupMenuSize(homeRoot) {
+    let seen
+    const done = Promise.withResolvers()
+    const pane = {epoch:1, protocol:'blocks', source:'kitty', state:{columns:80, rows:24}}
+    await runApplication({kind:'menu'}, {
+      root:homeRoot, scripted:true,
+      pages:{systems:handhelds, async resolve() { return {screen:'home'} },
+        async openMenu() { return {screen:'home', model:{title:'Home', items:[{id:'play', label:'Play'}]}, handle() {}} }},
+      openSession({pane:hooks}) {
+        queueMicrotask(() => hooks.report(pane))
+        return Promise.resolve({
+          measured:Promise.resolve(), closed:done.promise, pane:{async refresh() {}}, setRunner() {},
+          async close() { done.resolve({code:0}); return {closed:true} }, async force() { done.resolve({code:0}) },
+          view:{async request(type, data) {
+            if (type === 'screen') { seen = data.model.menuSize; done.resolve({code:0}) }
+            return {submitted:true, accepts:true, tiny:false, columns:80, rows:24}
+          }}
+        })
+      }
+    })
+    return seen
+  }
+  assert.equal(await startupMenuSize(root), 'large')
+
+  // Resize and text-only fallbacks preserve requested Large and clear when roomy Kitty returns.
+  const reopened = await candidateSettings({root, pane:small, system:'gbc', registry:handhelds, create:handheldSettings})
+  t.after(() => reopened.close())
+  assert.match(reopened.model.items.find(item => item.id === 'menuSize').label, /Menu size · now Standard/)
+  await reopened.recheck(denied)
+  assert.match(reopened.preview.reasons.menuSize, /Text-only terminal cannot enlarge fonts/)
+  await reopened.recheck(roomy)
+  assert.equal(reopened.preview.actual.menuSize, 'large')
+  assert.equal(reopened.preview.reasons.menuSize, undefined)
+
+  // Pause Settings edits and resets global Menu size without changing game settings.
+  const lease = await openCurrentWriter(root)
+  t.after(() => lease.close())
+  const lock = lease.claim({games:[game]}).sessions.get(gameKey(game))
+  const owner = openSettingsV2({root, lease, lock})
+  t.after(() => owner.close())
+  await owner.command({op:'edit', scope:'game', field:'volume', value:25})
+  const frame = {width:240, height:160, pixels:new Uint32Array(240*160).fill(0xffffc269)}
+  const paused = await candidateSettings({root, pane:roomy, play:{preferences:owner.command}, frame})
+  t.after(() => paused.close())
+  assert.equal(paused.model.items.find(item => item.id === 'menuSize').label, 'Menu size · All games')
+  await key(key(await select(paused, 'menuSize'), '2'), 'return')
+  await paused.drain()
+  assert.equal(paused.scope, 'game')
+  assert.equal(paused.model.aside.frame, frame)
+  assertPair(root, 'config', {volume:47, menuSize:'compact'})
+  await select(paused, 'menuSize', 'backspace')
+  await paused.drain()
+  assert.equal(paused.report.source.menuSize, 'built-in')
+  assertPair(root, 'config', {volume:47})
+  assertPair(lock.dir, 'settings', {volume:25})
+  await paused.close()
+
+  // Last-good recovers valid menuSize; invalid config reports menuSize without leaking input.
+  const recovery = settingsHome(t)
+  ;(await openCurrentWriter(recovery.root)).close()
+  fs.writeFileSync(join(recovery.root, 'config.json'), '{broken', {mode:0o600})
+  fs.writeFileSync(join(recovery.root, 'config.last-good.json'), encodePreferenceRecord({volume:47, menuSize:'large'}, true, 2), {mode:0o600})
+  const recOwner = openSettingsV2({root:recovery.root, prepare:openCurrentWriter, registry:handhelds})
+  t.after(() => recOwner.close())
+  const chosenGood = await recOwner.command({op:'choose', value:'last-good'})
+  assert.equal(chosenGood.actual.menuSize, 'large')
+  const reset = await recOwner.command({op:'reset', scope:'user', confirmed:true, stamp:chosenGood.choices.user.stamp})
+  assert.equal(reset.actual.menuSize, 'large')
+  assertPair(recovery.root, 'config', {menuSize:'large'})
+
+  const bad = settingsHome(t)
+  fs.writeFileSync(join(bad.root, 'config.json'), encodePreferenceRecord({menuSize:'SECRET'}, false, 2), {mode:0o600})
+  const inspected = inspectCandidateConfig({kind:'config', operation:'check'}, {root:bad.root, registry:handhelds})
+  assert.match(inspected.error, /menuSize · invalid/)
+  assert.doesNotMatch(inspected.error, /SECRET/)
+  assert.equal(await startupMenuSize(bad.root), 'auto')
+})

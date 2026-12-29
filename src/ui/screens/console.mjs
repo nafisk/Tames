@@ -1,6 +1,5 @@
 import {menuAction} from '../controls/bindings.mjs'
 import {stepSelection} from '../menu.mjs'
-import {carouselStride} from '../layouts/consoles.mjs'
 import {homeArt} from '../home-art.mjs'
 
 // The installed v1 picker predates the registered player.
@@ -48,17 +47,14 @@ export function consoleMenu({
   let lastWide = hasGraphics
   let lastCols = null
   let lastRows = null
+  let lastStride = null
   let lastFrameKey = null
 
-  const visibleCount = Math.max(1, Math.min(3, items.length))
   const canAnimate = () => Boolean(profiles && changed && lastWide && !reducedMotion)
 
   function frameKey() {
-    const cols = lastCols ?? pane?.state?.columns ?? pane?.columns ?? 100
-    const rows = lastRows ?? pane?.state?.rows ?? pane?.rows ?? 24
-    const strideX = carouselStride(cols, rows, pane?.protocol ?? 'blocks', visibleCount)
-    const shift = Math.round(offset * strideX)
-    const mark = Math.round(slot * strideX)
+    const shift = lastStride ? Math.round(offset * lastStride) : offset
+    const mark = lastStride ? Math.round(slot * lastStride) : slot
     const display = clamp(Math.round(offset + slot), 0, items.length - 1)
     const leftArrow = offset > 1e-3 ? 1 : 0
     const rightArrow = offset < maxTop - 1e-3 ? 1 : 0
@@ -199,6 +195,7 @@ export function consoleMenu({
       const resized = lastCols !== null && (result.columns !== lastCols || result.rows !== lastRows)
       lastCols = result.columns
       lastRows = result.rows
+      lastStride = Number.isInteger(result.carouselStride) && result.carouselStride > 0 ? result.carouselStride : null
       lastWide = Boolean(result.wide && result.accepts)
       if (result.accepts && !result.wide) top = result.top
       if ((resized || !lastWide) && motion) {

@@ -1,10 +1,18 @@
-import {clean} from './width.mjs'
+import {clean, menuSizePlan} from './width.mjs'
 import {renderFooter} from './footer.mjs'
 import {listWindow} from './library.mjs'
 
 export function compactHome(model, surface) {
   const {columns, rows, width, wrap, put, putPill, finish, selected} = surface
   const {items, subtitle, title} = model
+  const plan = menuSizePlan(surface.menuSize ?? model.menuSize, {
+    columns, rows, protocol:surface.protocol, color:model.color !== false, maxScale:surface.maxScale
+  })
+  const density = plan.density
+  const capped = surface.maxScale != null
+  const tier = density === 'compact' ? 'compact'
+    : capped && plan.scale <= 2 ? 'standard'
+    : density
   const center = cells => Math.floor((columns - cells) / 2)
   const notes = (wrap(clean(model.warning), Math.min(columns - 2, 54)) ?? []).slice(0, rows - 2)
   const room = rows - notes.length - 1
@@ -12,25 +20,54 @@ export function compactHome(model, surface) {
   const minColumns = hasArt && ['kitty','sixel'].includes(surface.protocol) ? 80 : 94
   const roomy = !notes.length && columns >= minColumns && rows >= 22
   const graphics = roomy && hasArt
-  // Extend the lockup past its usual 72 × 14 only when both axes have room.
-  const limit = surface.protocol === 'kitty'
-    ? Math.max(14, Math.min(21, Math.floor(columns / 14), Math.floor(rows / 4))) : 14
+  // Share the global menu size policy across Home banner, row stride, and lettering.
+  const baseLimit = tier === 'compact' ? 7
+    : tier === 'standard' ? 14
+    : tier === 'large' && surface.protocol === 'kitty'
+      ? Math.max(16, Math.min(24, Math.floor(columns / 12), Math.floor(rows / 3.5)))
+    : surface.protocol === 'kitty'
+      ? Math.max(14, Math.min(21, Math.floor(columns / 14), Math.floor(rows / 4)))
+      : 14
+  const limit = capped && plan.scale === 3 ? Math.min(baseLimit, tier === 'large' ? 18 : 17) : baseLimit
+  const heightRatio = tier === 'large' ? 0.30 : 0.28
   const bannerH = graphics
-    ? Math.max(7, Math.min(limit, Math.floor(columns * 0.48 * 7 / 36), Math.floor(rows * 0.28)))
+    ? Math.max(7, Math.min(limit, Math.floor(columns * 0.48 * 7 / 36), Math.floor(rows * heightRatio)))
     : 0
   const bannerW = Math.round(bannerH * 36 / 7)
   const usable = Math.min(columns - 2, Math.max(54, bannerW))
   // Never split the wordmark from its subtitle. Give focus and Esc priority.
   const header = graphics ? bannerH : room >= 3 && width(subtitle) <= usable ? 2 : 0
-  const gap = !roomy ? (room >= header + 8 ? 2 : 0) : rows >= 42 ? 4 : rows >= 30 ? 3 : 2
+  const gap = tier === 'compact'
+    ? (roomy ? 1 : 0)
+    : !roomy ? (room >= header + (tier === 'large' ? 6 : 8) ? 2 : 0)
+    : rows >= 42 ? 4 : rows >= 30 ? 3 : 2
   const before = header + (header ? gap : 0) + notes.length + (gap && notes.length ? 1 : 0)
   const maxList = rows - 1 - before - gap
   let {top, count, stride, itemsSpan} = listWindow(model, surface, maxList)
-  if (roomy && count === items.length && count > 1 && stride === 2 && rows >= 34 && (count - 1) * 3 + 1 <= maxList) {
-    stride = Math.max(3, Math.ceil(bannerH / 5))
+  if (tier === 'compact') {
+    stride = 1
+    itemsSpan = count > 0 ? count : 0
+  } else if (tier === 'large' && count === items.length && count > 1) {
+    const target = graphics && plan.scale >= 3 ? Math.max(4, Math.ceil(bannerH / 4))
+      : graphics && plan.scale >= 2 ? Math.max(3, Math.ceil(bannerH / 4))
+      : 3
+    for (let s = target; s >= 2; s--) {
+      if ((count - 1) * s + 1 <= maxList - (s >= 4 ? Math.ceil(s / 2) : 0)) {
+        stride = s
+        itemsSpan = (count - 1) * stride + 1
+        break
+      }
+    }
+  } else if (roomy && count === items.length && count > 1 && stride === 2 && rows >= 34 && (count - 1) * 3 + 1 <= maxList) {
+    stride = tier === 'standard' ? 3 : Math.max(3, Math.ceil(bannerH / 5))
     itemsSpan = (count - 1) * stride + 1
   }
-  const y = Math.max(0, Math.floor((rows - before - itemsSpan - gap - 1) / 2))
+  const canLetter = graphics && surface.protocol === 'kitty' && surface.maxScale !== 1 && tier !== 'compact' &&
+    (tier === 'large' ? plan.scale >= 2 && bannerH >= 10 && stride >= 3
+      : tier === 'standard' ? plan.scale >= 2 && bannerH >= 11 && stride >= 3
+      : bannerH >= 11 && stride >= 3)
+  const tail = canLetter ? Math.ceil(stride / 2) : 1
+  const y = Math.max(0, Math.floor((rows - before - itemsSpan - gap - tail) / 2))
   const first = y + before
   let art
   if (graphics) {
@@ -49,17 +86,22 @@ export function compactHome(model, surface) {
   const labelW = Math.max(0, ...items.map(item => width(item.label)))
   const pill = roomy && model.color !== false
   const size = pill
-    ? Math.min(usable, Math.max(labelW + 10, graphics ? Math.round(bannerW * 0.5) : 32))
+    ? Math.min(usable, Math.max(labelW + (tier === 'compact' ? 6 : 10), graphics ? Math.round(bannerW * 0.5) : 32))
     : Math.min(usable, 2 + labelW)
   const left = center(size)
   // Reserve extra space for the controls at larger zooms. The original
   // rows remain available when a terminal cannot fit the graphics.
-  const lettering = graphics && surface.protocol === 'kitty' && bannerH >= 11 && stride >= 3 ? [] : null
+  const lettering = canLetter ? [] : null
   function largeText(row, footer = false) {
     if (!lettering) return
-    // A 104-pixel button at 3x needs 39 eight-pixel cells.
-    const width = footer ? Math.max(64, bannerW) : Math.max(39, Math.ceil(bannerW * 0.62))
-    lettering.push({row, footer, left:center(width), top:row - Math.floor(stride / 2), width, height:stride})
+    // A 104-pixel button at 3x needs 39 eight-pixel cells; 4x needs 52.
+    const buttonMin = tier === 'large' && stride >= 4 ? 52 : 39
+    const footerMin = tier === 'large' && stride >= 4 ? 88 : 64
+    const boxW = Math.min(columns, footer
+      ? Math.max(footerMin, tier === 'large' && stride >= 4 ? Math.ceil(bannerW * 1.15) : bannerW)
+      : Math.max(buttonMin, Math.ceil(bannerW * (tier === 'large' && stride >= 4 ? 0.65 : 0.62))))
+    const top = Math.max(0, Math.min(rows - stride, row - Math.floor(stride / 2)))
+    lettering.push({row, footer, left:center(boxW), top, width:boxW, height:stride})
   }
   for (let i = top; i < top + count; i++) {
     const row = first + (i - top) * stride
@@ -95,7 +137,7 @@ const textWordmark = [
   ['  █  ', ' ▀▄▄▀▄ █ █ █ ▀▄▄  ▄▄▀ ']
 ]
 
-export function homeLayout(model, {columns, rows, width, wrap, put, finish, selected}) {
+export function homeLayout(model, {columns, rows, width, wrap, put, finish, selected, menuSize = 'auto'}) {
   const {items} = model
   const hasArt = !!model.aside && model.aside.art === 'home' && !model.warning && columns >= 96 && rows >= 22
   if (hasArt) {
@@ -108,7 +150,7 @@ export function homeLayout(model, {columns, rows, width, wrap, put, finish, sele
     const rightX = left + leftW + gutter
     const rightW = stageW - leftW - gutter
     const bannerH = 7
-    const stride = 2
+    const stride = menuSize === 'compact' ? 1 : 2
     const menuH = Math.max(1, items.length * stride - 1)
     const bodyH = bannerH + 2 + menuH
     const footerGap = 3
@@ -142,7 +184,9 @@ export function homeLayout(model, {columns, rows, width, wrap, put, finish, sele
   const stageW = Math.min(columns - 2, warningLines.length ? 54 : 34)
   const left = Math.floor((columns - stageW) / 2)
   const bigBanner = rows >= 17 && stageW >= 28
-  const stride = rows >= 18 && !warningLines.length ? 2 : 1
+  const stride = menuSize === 'compact' ? 1
+    : menuSize === 'large' && !warningLines.length && rows >= 14 + items.length * 3 ? 3
+    : rows >= 18 && !warningLines.length ? 2 : 1
   const menuH = Math.max(1, items.length * stride - (stride > 1 ? 1 : 0))
   const headerH = (bigBanner ? 4 : 1) + 1 + (warningLines.length ? warningLines.length + 1 : 0)
   const footerGap = rows >= 20 ? 3 : 2

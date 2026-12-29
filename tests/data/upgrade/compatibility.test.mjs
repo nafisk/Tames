@@ -706,3 +706,32 @@ test('older games discovery uses settings and unlisted stores independently of l
   assert.equal(saved.verified,false)
   assert.ok(fs.existsSync(join(saved.destination,'games',gameKey(game),'session.lock')))
 })
+
+test('older-games export validates menuSize and strips only menuSize from exported config pairs', async t => {
+  const f = storageFixture(t)
+  fs.chmodSync(f.dir, 0o700)
+  const writer = await openWriter(f.dir, {version:3})
+  const root = writer.dir
+  writer.close()
+
+  // Valid menuSize is stripped from both config.json and config.last-good.json while keeping all other preferences.
+  const validUser = {volume:40, menuAudio:false, theme:'pocket', menuSize:'large', systems:{gb:{volume:42}}}
+  storePreferencesV2(preferenceFiles(root, 'config'), validUser)
+  const exported = copyOlderGames(root, join(f.root, 'older-valid'))
+  assert.equal(exported.verified, true)
+  const expected = {volume:40, menuAudio:false, theme:'pocket', systems:{gb:{volume:42}}}
+  for (const [file, backup] of [['config.json', false], ['config.last-good.json', true]]) {
+    const {overrides} = decodePreferenceRecord(readFileSync(join(exported.destination, file)), backup)
+    assert.deepEqual(overrides, expected)
+    assert.equal(Object.hasOwn(overrides, 'menuSize'), false)
+  }
+
+  // Invalid menuSize still fails verification on export.
+  storePreferencesV2(preferenceFiles(root, 'config'), {...validUser, menuSize:'huge'})
+  const invalid = copyOlderGames(root, join(f.root, 'older-invalid'))
+  assert.equal(invalid.verified, false)
+  for (const [file, backup] of [['config.json', false], ['config.last-good.json', true]]) {
+    const {overrides} = decodePreferenceRecord(readFileSync(join(invalid.destination, file)), backup)
+    assert.equal(Object.hasOwn(overrides, 'menuSize'), false)
+  }
+})

@@ -636,3 +636,41 @@ test('smoothing needs enlargement on both axes and unmeasured output uses cells'
   const unknown = previewSettings(report, {protocol:'kitty', state:{...state, pixels:null}}, frame)
   assert.equal(unknown.size, '40×11 cells')
 })
+
+test('Menu size validates globally, omits Auto, preserves game picture and explains fallbacks', t => {
+  t.mock.property(process, 'env', {...process.env, NO_COLOR:''})
+  const base = resolveSettingsV2()
+  assert.equal(base.actual.menuSize, 'auto')
+  assert.equal(base.source.menuSize, 'built-in')
+  for (const menuSize of ['compact', 'standard', 'large']) {
+    const user = editSettingsV2({}, {scope:'user', changes:{menuSize}})
+    assert.deepEqual(user, {menuSize})
+    assert.equal(resolveSettingsV2({user}, {}, 'gb').actual.menuSize, menuSize)
+    assert.deepEqual(editSettingsV2({user}, {scope:'user', changes:{menuSize:'auto'}}), {})
+  }
+  for (const menuSize of ['huge', null, 2])
+    assert.throws(() => resolveSettingsV2({user:{menuSize}}), {field:'menuSize', scope:'user'})
+  assert.throws(() => resolveSettingsV2({user:{systems:{gba:{menuSize:'large'}}}}), {field:'menuSize'})
+  assert.throws(() => editSettingsV2({}, {scope:'game', changes:{menuSize:'large'}}), {field:'menuSize'})
+  assert.throws(() => editSettingsV2({}, {scope:'shared', changes:{menuSize:'large'}}), {field:'menuSize'})
+
+  const frame = calibrationFrame()
+  const roomy = {protocol:'kitty', state:{columns:200, rows:56, capacity:8323072, pixels:{width:1600, height:896}}}
+  const autoPreview = previewSettings(base, roomy, frame)
+  for (const menuSize of ['compact', 'standard', 'large']) {
+    const next = previewSettings(resolveSettingsV2({user:{menuSize}}), roomy, frame)
+    assert.deepEqual([next.box, next.plan, next.size, next.caption], [autoPreview.box, autoPreview.plan, autoPreview.size, autoPreview.caption])
+    assert.equal(next.actual.menuSize, menuSize)
+    assert.equal(next.reasons.menuSize, undefined)
+  }
+
+  const large = resolveSettingsV2({user:{menuSize:'large'}})
+  assert.match(previewSettings(large, {protocol:'kitty', state:{columns:80, rows:24, capacity:8323072, pixels:{width:640, height:384}}}, frame).reasons.menuSize,
+    /smaller text until the window is larger/)
+  assert.match(previewSettings(large, {protocol:'blocks', state:{columns:200, rows:56}}, frame).reasons.menuSize,
+    /Text-only terminal cannot enlarge fonts.*roomier spacing/)
+  assert.match(previewSettings(large, {protocol:'blocks', state:{columns:60, rows:16}}, frame).reasons.menuSize,
+    /Text-only terminal cannot enlarge fonts.*No size increase fits/)
+  assert.match(previewSettings(large, {protocol:'sixel', state:roomy.state}, frame).reasons.menuSize,
+    /cannot enlarge menu fonts.*roomier spacing/)
+})
