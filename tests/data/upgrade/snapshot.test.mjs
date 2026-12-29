@@ -3,15 +3,24 @@ import {spawnSync} from 'node:child_process'
 import fs from 'node:fs'
 import {join} from 'node:path'
 import {test} from 'node:test'
+import {crc32} from 'node:zlib'
+import {handheld} from '../../fixtures/handhelds.mjs'
+import {v2Registry} from '../../../src/systems/registry.mjs'
 import {capture, game} from '../../fixtures/records.mjs'
 import {snapshot, storageFixture} from '../../fixtures/storage.mjs'
-import {libraryEntry, peekCatalog, updateCatalog} from '../../../src/data/library/catalog.mjs'
+import {libraryEntryV2} from '../../../src/data/library/catalog-records.mjs'
+import {captureManagedProof, managedRomPath} from '../../../src/data/library/managed.mjs'
+import {guardedCatalogV2, libraryEntry, peekCatalog, peekCatalogV2, updateCatalog} from '../../../src/data/library/catalog.mjs'
 import {lockGame} from '../../../src/data/lock.mjs'
-import {checkpointIndex, initializeIndex, publishIndex} from '../../../src/data/storage/index.mjs'
-import {stageGeneration} from '../../../src/data/storage/generation.mjs'
-import {beginUpgrade} from '../../../src/data/upgrade/convert.mjs'
+import {preferenceFiles, storePreferencesV2} from '../../../src/data/preferences.mjs'
+import {positionReader} from '../../../src/data/storage/read.mjs'
+import {checkpointIndex, initializeIndex, initializeIndexV2, publishIndex, publishIndexV2} from '../../../src/data/storage/index.mjs'
+import {prepareGenerationV2, stageGeneration} from '../../../src/data/storage/generation.mjs'
+import {beginUpgrade, publishConversion} from '../../../src/data/upgrade/convert.mjs'
 import {guardWriters} from '../../../src/data/upgrade/guards.mjs'
 import {inventoryTree} from '../../../src/data/upgrade/inventory.mjs'
+import {readIntent} from '../../../src/data/upgrade/journal.mjs'
+import {abortUpgrade, openWriter, prepareStorage, verifyFormat} from '../../../src/data/upgrade/replay.mjs'
 import {preparationLease} from '../../../src/data/upgrade/lease.mjs'
 import {sealSnapshot, verifySnapshot} from '../../../src/data/upgrade/snapshot.mjs'
 
@@ -33,7 +42,7 @@ function fixture(t) {
     const lease = acquire()
     return {lease,intent,...lease.claim({games:intent.stores.map(store => store.game)})}
   }
-  return {...f,path,resume,start:() => guardWriters(beginUpgrade(acquire()))}
+  return {...f,path,resume,acquire,start:() => guardWriters(beginUpgrade(acquire()))}
 }
 
 function save(dir) {
@@ -139,4 +148,118 @@ test('unexpected destination and late source changes are left for inspection', t
     if (late) assert.equal(fs.existsSync(f.path('rollback/v1')),false)
     context.lease.close()
   }
+})
+
+const released = {version:2,verify:verifyFormat}
+
+async function mixedHome(t) {
+  const f = fixture(t)
+  save(f.dir)
+  const writer = await openWriter(f.dir)
+  try {
+    const rom = handheld({model:'dual',sound:'silent'})
+    const gb = v2Registry.profile('gb').identify(rom)
+    const gbc = v2Registry.profile('gbc').identify(rom)
+    const {sessions,guards} = writer.claim({games:[gbc,gb],locks:['settings','catalog']})
+    const managed = managedRomPath(writer.dir,gb)
+    fs.mkdirSync(join(writer.dir,'roms/gb'),{mode:0o700})
+    fs.writeFileSync(managed,rom,{mode:0o600})
+    const proof = captureManagedProof(writer.dir,gb,managed)
+    const linked = join(f.root,'external.gbc')
+    fs.writeFileSync(linked,rom)
+    guardedCatalogV2(guards.catalog, catalog => {
+      catalog.entries.push(libraryEntryV2(gb,managed,2,{ordinal:1,managedCopy:proof,hidden:true}),
+        libraryEntryV2(gbc,linked,2,{ordinal:2}))
+    })
+    storePreferencesV2(preferenceFiles(writer.dir,'config'),{systems:{gb:{volume:37}}})
+    const lock = sessions.get('gb/'+gb.digest)
+    const base = initializeIndexV2(lock)
+    const build = v2Registry.resolve('gb').defaultBuild
+    const state = Buffer.alloc(0x11800)
+    state.writeUInt32LE(0x00400003)
+    state.writeUInt32LE(crc32(rom),4)
+    const shot = {...capture(),build,width:160,height:144,clock:'none',cartridge:'none',
+      payloads:{state,frame:Buffer.alloc(160*144*4,255)}}
+    const ref = prepareGenerationV2(shot,false,gb,positionReader(build))(lock)
+    publishIndexV2(lock,base,checkpointIndex(base,build,ref))
+    storePreferencesV2(preferenceFiles(lock.dir,'settings'),{smooth:true})
+    return {...f,gb,managed,linked,proof,frame:join(lock.dir,'generations',ref.id,'frame.bin')}
+  } finally { writer.close() }
+}
+
+test('pre-M2 seals a released mixed home without changing its v1 rollback, marker or links',
+  {skip:!v2Registry.has('gb')}, async t => {
+    const f = await mixedHome(t)
+    const lease = f.acquire()
+    const before = inventoryTree(lease.dir)
+    const files = f.snapshot().filter(([name]) => !name.startsWith('rollback/'))
+    const context = beginUpgrade(lease,released)
+    assert.deepEqual(context.intent.stores.map(({game}) => game.system),['gb','gba','gbc'])
+    const digest = sealSnapshot(context)
+    const intent = readIntent(lease,2)
+    assert.equal(intent.version,2)
+    assert.equal(intent.phase,'sealed')
+    assert.equal(intent.seal.final,'rollback/pre-m2-'+intent.operation)
+    assert.equal(verifySnapshot(lease.dir,intent),digest)
+    const target = join(lease.dir,intent.seal.final)
+    assert.deepEqual(snapshot(target),files)
+    const [owned,link] = peekCatalogV2(target).entries
+    assert.deepEqual(owned.managedCopy,f.proof)
+    assert.equal(link.path,f.linked)
+    assert.notEqual(fs.statSync(managedRomPath(target,f.gb)).ino,fs.statSync(f.managed).ino)
+    assert.throws(() => publishConversion(context),/Conversion evidence/)
+    assert.throws(() => prepareStorage(lease),/upgrade intent/)
+    lease.close()
+    assert.throws(() => abortUpgrade(f.dir),/upgrade intent/)
+    assert.deepEqual(inventoryTree(lease.dir,new Set(['upgrade.json',intent.seal.final])),before)
+    fs.unlinkSync(join(target,'config.last-good.json'))
+    assert.throws(() => verifySnapshot(lease.dir,intent),/evidence changed/)
+  })
+
+test('pre-M2 refuses busy and incomplete stores before publishing any intent',
+  {skip:!v2Registry.has('gb')}, async t => {
+    const f = await mixedHome(t)
+    function refuse(pattern) {
+      const before = f.snapshot()
+      const lease = f.acquire()
+      try { assert.throws(() => beginUpgrade(lease,released),pattern) }
+      finally { lease.close() }
+      assert.deepEqual(f.snapshot(),before)
+    }
+    const busy = lockGame(game,f.dir,undefined,true)
+    try { refuse({code:'EBUSY'}) } finally { busy.close() }
+    for (const [file,error] of [
+      [f.frame,{code:'ENOENT'}],
+      [f.path('config.last-good.json'),/settings/],
+      [f.path('library.backup.json'),{code:'ECATALOG'}],
+      [f.path('games/gb/'+f.gb.digest+'/session.lock'),{code:'ERECOVERY'}],
+      [f.path('rollback/v1/library.json'),/Rollback evidence/]
+    ]) {
+      const aside = join(f.root,'missing')
+      fs.renameSync(file,aside)
+      try { refuse(error) } finally { fs.renameSync(aside,file) }
+    }
+    fs.renameSync(f.managed,join(f.root,'original'))
+    fs.writeFileSync(f.managed,fs.readFileSync(f.linked),{mode:0o600})
+    refuse(/managed game copy/)
+  })
+
+test('pre-M2 checks marker bytes and pins its identity before copying', async t => {
+  const f = fixture(t)
+  const writer = await openWriter(f.dir)
+  writer.close()
+  const file = f.path('format.json')
+  const marker = fs.readFileSync(file)
+  fs.appendFileSync(file,' ')
+  const lease = f.acquire()
+  assert.throws(() => beginUpgrade(lease,released),{code:'ERECOVERY'})
+  lease.close()
+  assert.equal(fs.existsSync(f.path('upgrade.json')),false)
+  fs.writeFileSync(file,marker)
+  const context = beginUpgrade(f.acquire(),released)
+  fs.renameSync(file,join(f.root,'old-format'))
+  fs.writeFileSync(file,marker,{mode:0o600})
+  assert.throws(() => sealSnapshot(context),/Rollback evidence/)
+  assert.equal(fs.existsSync(f.path('rollback')),false)
+  assert.equal(readIntent(context.lease,2).phase,'guarded')
 })

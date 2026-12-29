@@ -2,8 +2,9 @@ import fs from 'node:fs'
 import {join} from 'node:path'
 import {isDeepStrictEqual} from 'node:util'
 import {checkPrivateDirectory, hashPrivate, readPrivate} from '../files.mjs'
-import {gameKey, peekCatalog} from '../library/catalog.mjs'
-import {inspectIndexes, verifyReferences} from '../storage/index.mjs'
+import {gameKey, peekCatalog, peekCatalogV2} from '../library/catalog.mjs'
+import {managedRomPath, verifyManagedCopy, verifyManagedOwnership} from '../library/managed.mjs'
+import {inspectIndexes, ownedIndexesV2, verifyReferences} from '../storage/index.mjs'
 import {verifyBarrier} from './legacy.mjs'
 
 const pending = new Set(['catalog.pending.json','transition.json','import.json'])
@@ -107,11 +108,17 @@ export function inventoryHome(lease) {
     settings ? 'settings' : 'new'
   const locks = Object.fromEntries(guards.map(name => [name,!has(name) ? 'absent' :
     files.get(name).size ? 'initialized' : 'empty']))
+  const space = reserveSpace(dir,entries,snapshot)
+  lease.assertHeld()
+  return {kind,snapshot,flat,settings,locks,revision:catalog.revision,stores,entries,space}
+}
+
+function reserveSpace(dir, entries, snapshot) {
   // Reserve a second copy plus space for both catalog and index successors,
-  // setup records and their atomic replacements. ROMs stay at their paths.
+  // setup records and their atomic replacements. Only v1 omits ROMs.
   let required = (1 << 20) + 3 * Buffer.byteLength(JSON.stringify(entries))
   for (const item of entries) {
-    if (item.name.startsWith('roms/')) continue
+    if (item.name.startsWith(snapshot === 'pre-m2' ? 'rollback/' : 'roms/')) continue
     if (snapshot) required += (item.size ?? 0) + 4096
     if (/(^|\/)(game(\.previous)?|library(\.backup)?|config(\.last-good)?)\.json$/.test(item.name))
       required += 3 * (item.size + 4096)
@@ -120,9 +127,7 @@ export function inventoryHome(lease) {
   const available = bavail*bsize
   if (!Number.isSafeInteger(required) || available < BigInt(required))
     throw Object.assign(Error('Free space before upgrading. Keep the original saves.'),{code:'ENOSPC'})
-  lease.assertHeld()
-  return {kind,snapshot,flat,settings,locks,revision:catalog.revision,stores,entries,
-    space:{required,available:String(available)}}
+  return {required,available:String(available)}
 }
 
 // Only first-use empty lock files may appear between the two observations.
@@ -155,4 +160,47 @@ export function claimInventory(lease, original) {
   }
   for (const lock of Object.values(held.guards)) lock.assertHeld()
   return {...held,entries}
+}
+
+// A released home already has permanent guards. Discover stores independently
+// of the catalog so unlisted games and dual-mode cartridges keep their locks.
+export function claimReleased(lease, verify) {
+  assertPreparing(lease)
+  const {dir} = lease
+  const entries = inventoryTree(dir)
+  const games = []
+  for (const {name,dir:isDir} of entries) {
+    const parts = name.split('/')
+    if (parts[0] === 'rollback') continue
+    if (pending.has(parts.at(-1)) || ['upgrade.json','.format-next'].includes(name) ||
+        /^\.(catalog|initial|import|upgrade|transition|settings|index|stage)-/.test(parts.at(-1)))
+      fail('Finish the pending operation before upgrading.')
+    if (parts[0] !== 'games' || parts.length > 3) continue
+    const [,system,digest] = parts
+    if (!isDir || system && !['gba','gb','gbc'].includes(system) || digest && !/^[a-f0-9]{64}$/.test(digest))
+      fail('Unrecognized game folder.')
+    if (digest) games.push({system,digest})
+  }
+  const {sessions,guards} = lease.claim({games,existing:true})
+  if (verify(dir) !== true) fail('Invalid storage marker.')
+  const catalog = peekCatalogV2(dir)
+  const listed = new Set()
+  for (const row of catalog.entries) {
+    listed.add(gameKey(row.game))
+    if (row.managedCopy ? !verifyManagedOwnership(dir,row).verified :
+        row.path?.startsWith(join(dir,'roms')+'/') && row.path === managedRomPath(dir,row.game) &&
+        !verifyManagedCopy(dir,row.game,row.path))
+      fail('Cannot verify the managed game copy.')
+  }
+  const stores = games.map(game => {
+    const key = gameKey(game)
+    const lock = sessions.get(key)
+    const {current,previous} = ownedIndexesV2(lock) ?? {}
+    if (current) verifyReferences(lock,current)
+    if (previous) verifyReferences(lock,previous)
+    return {game,listed:listed.has(key),revision:current?.revision ?? null,previous:previous?.revision ?? null}
+  })
+  if (!isDeepStrictEqual(entries,inventoryTree(dir))) fail('Storage changed before locking.')
+  const space = reserveSpace(dir,entries,'pre-m2')
+  return {entries,sessions,guards,stores,revision:catalog.revision,space}
 }

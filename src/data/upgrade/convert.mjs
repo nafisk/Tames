@@ -3,15 +3,15 @@ import {randomUUID} from 'node:crypto'
 import {isDeepStrictEqual} from 'node:util'
 import {basename, dirname, join} from 'node:path'
 import {verifyGuards, protectedEntries} from './guards.mjs'
-import {verifySnapshot} from './snapshot.mjs'
+import {verifyPreviousSeal, verifySnapshot} from './snapshot.mjs'
 import {advanceIntent, writeIntent} from './journal.mjs'
 export {writeIntent} from './journal.mjs'
-import {decodePreferences} from '../preferences.mjs'
-import {validateSettings} from '../settings.mjs'
+import {decodePreferences, preferenceFiles} from '../preferences.mjs'
+import {decodeSettingsV2, resolveSettingsV2, validateSettings} from '../settings.mjs'
 import {upgradeIndexCopies} from '../storage/index.mjs'
 import {checksum} from '../../contracts/records.mjs'
 import {finishStaged, readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
-import {claimInventory, inventoryHome, inventoryTree} from './inventory.mjs'
+import {claimInventory, claimReleased, inventoryHome, inventoryTree} from './inventory.mjs'
 import {gameKey, peekCatalog, upgradeCatalogCopies} from '../library/catalog.mjs'
 import {convertCatalogV1ToV2, emptyCatalogV1, validateCatalogV2} from '../library/catalog-records.mjs'
 import {retireStarters} from './starters.mjs'
@@ -47,7 +47,36 @@ export function convertLibrary(record, context) {
   return validateCatalogV2(retireStarters(catalog,context))
 }
 
-export function beginUpgrade(lease) {
+function releasedPreferences(root, stores) {
+  function pair(dir, name, scope, user, system) {
+    const {main,good} = preferenceFiles(dir,name)
+    if (main.bytes === null && good.bytes === null) return {}
+    const values = decodeSettingsV2(main.bytes,scope)
+    const backup = decodeSettingsV2(good.bytes,scope,true)
+    for (const settings of [values,backup]) {
+      const result = resolveSettingsV2({user,[scope]:settings},{},system)
+      if (result.inactiveErrors.length) changed()
+    }
+    return values
+  }
+  const user = pair(root,'config','user')
+  for (const {game} of stores) pair(join(root,'games',gameKey(game)),'settings','game',user,game.system)
+}
+
+// Reuse the released marker verifier from the caller without importing replay.
+export function beginUpgrade(lease, {version = 1, verify} = {}) {
+  if (version === 2) {
+    const {sessions,guards,...inventory} = claimReleased(lease,verify)
+    const operation = randomUUID()
+    const intent = {version,operation,phase:'guarded',snapshot:'pre-m2-'+operation,...inventory}
+    const context = {lease,sessions,guards,intent}
+    verifyGuards(context)
+    verifyPreviousSeal(lease.dir)
+    releasedPreferences(lease.dir,intent.stores)
+    context.intent = writeIntent(lease,null,intent)
+    return context
+  }
+  if (version !== 1) changed()
   const inventory = inventoryHome(lease)
   const {entries,sessions,guards} = claimInventory(lease,inventory)
   for (const lock of [...sessions.values(),...Object.values(guards)]) {
@@ -207,7 +236,7 @@ function verifyPreferences({lease,intent,guards}) {
 
 export function publishConversion(context) {
   const {lease,intent} = context
-  if (!['sealed','converting','converted'].includes(intent.phase)) changed()
+  if (intent.version !== 1 || !['sealed','converting','converted'].includes(intent.phase)) changed()
   verifyGuards(context)
   verifySnapshot(lease.dir,intent)
   const plan = conversion(context)

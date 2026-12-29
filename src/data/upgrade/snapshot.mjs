@@ -4,8 +4,8 @@ import {isDeepStrictEqual} from 'node:util'
 import {checksum} from '../../contracts/records.mjs'
 import {archivePrivate, checkPrivateDirectory, finishStaged, readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
 import {emptyCatalogV1, encodeCatalogV1} from '../library/catalog-records.mjs'
-import {peekCatalog} from '../library/catalog.mjs'
-import {inspectIndexes} from '../storage/index.mjs'
+import {peekCatalog, peekCatalogV2} from '../library/catalog.mjs'
+import {inspectIndexes, inspectIndexesV2} from '../storage/index.mjs'
 import {advanceIntent} from './journal.mjs'
 import {protectedEntries, verifyGuards} from './guards.mjs'
 import {inventoryTree} from './inventory.mjs'
@@ -34,15 +34,24 @@ export function verifySealedHome(root, expected) {
   return true
 }
 
+export function verifyPreviousSeal(root) {
+  const {snapshot} = JSON.parse(readPrivate(join(root,'format.json'),16384))
+  if (snapshot === null) return
+  const folder = exists(join(root,'rollback/v1')) ? 'v1' : 'config-v1'
+  if (digest(inventoryTree(join(root,'rollback',folder))) !== snapshot) conflict()
+}
+
 // Derive the digest from the verified input, never from whatever happened
 // to be present at the destination. A settings-only copy has no catalog.
 function plan(intent) {
-  if (!['v1','config-v1'].includes(intent.snapshot) ||
+  const released = intent.version === 2
+  if (!(released ? intent.snapshot === 'pre-m2-'+intent.operation : ['v1','config-v1'].includes(intent.snapshot)) ||
       !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(intent.operation)) conflict()
   const entries = []
   for (const item of protectedEntries(intent)) {
     const {name,dir} = item
-    if (name === 'upgrade.lock' || name === 'roms' || name.startsWith('roms/')) continue
+    if (released ? name === 'rollback' || name.startsWith('rollback/') :
+        name === 'upgrade.lock' || name === 'roms' || name.startsWith('roms/')) continue
     if (name && intent.snapshot === 'config-v1' &&
         !['config.json','config.last-good.json'].includes(name)) continue
     if (name && name.split('/').some(part => !part || part === '.' || part === '..')) conflict()
@@ -97,7 +106,14 @@ function copy(root, target, entries) {
 function verifyCopy(dir, intent, expected) {
   const entries = inventoryTree(dir)
   if (digest(entries) !== expected.digest) conflict()
-  if (intent.snapshot === 'v1') {
+  if (intent.version === 2) {
+    if (peekCatalogV2(dir).revision !== intent.revision) conflict()
+    for (const {game,revision,previous} of intent.stores) {
+      const pair = inspectIndexesV2(join(dir,'games',game.system,game.digest),game)
+      if ((pair?.current.revision ?? null) !== revision || (pair?.previous?.revision ?? null) !== previous)
+        conflict()
+    }
+  } else if (intent.snapshot === 'v1') {
     if (peekCatalog(dir).revision !== (intent.revision || 1)) conflict()
     for (const {game,revision} of intent.stores) {
       const state = inspectIndexes(join(dir,'games',game.system,game.digest),game)
@@ -110,7 +126,7 @@ function verifyCopy(dir, intent, expected) {
 
 export function verifySnapshot(root, intent) {
   if (!intent.snapshot) {
-    if (intent.snapshot !== null || intent.seal) conflict()
+    if (intent.version === 2 || intent.snapshot !== null || intent.seal) conflict()
     return null
   }
   const expected = plan(intent)
@@ -130,7 +146,7 @@ export function sealSnapshot(context) {
   if (context.intent.phase === 'sealed') return verifySnapshot(root,context.intent)
   if (!['guarded','copying','publishing'].includes(context.intent.phase)) conflict()
   if (!context.intent.snapshot) {
-    if (context.intent.phase !== 'guarded') conflict()
+    if (context.intent.version === 2 || context.intent.phase !== 'guarded') conflict()
     inspectSource(context)
     advanceIntent(context,{phase:'sealed',seal:null})
     return null
