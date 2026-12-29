@@ -466,6 +466,42 @@ for (const protocol of ['kitty', 'sixel']) {
   })
 }
 
+test('macOS Ghostty uses Display P3 menu canvases and compares transparency in cell colors', async t => {
+  const pane = {columns:120, rows:45, pixels:{width:960,height:810}, protocol:'kitty', capacity:rendererLimit}
+  const view = await createTestRenderer({width:pane.columns, height:pane.rows})
+  const {renderer} = view
+  const caps = {kitty_graphics:true, multiplexer:'none', terminal:{name:'ghostty'}}
+  const art = illustrations(renderer)
+  t.after(async () => { art.clear(); await view.dispose() })
+  t.mock.property(process, 'platform', 'darwin')
+  Object.defineProperty(renderer, 'resolution', {get:() => pane.pixels})
+  Object.defineProperty(renderer, 'capabilities', {get:() => caps})
+  Object.defineProperty(renderer, 'paletteDetectionStatus', {get:() => 'cached'})
+  let background = '#191919'
+  renderer.getPalette = async () => ({defaultBackground:background})
+  const home = homeMenu({art:true}, homeShortcuts).model
+  const deck = makeCatalogDeck().model
+  async function paint(model) {
+    assert.ok(await art.place(layout(model, pane), pane))
+    await view.renderOnce()
+    art.finish(true)
+    return renderer.root.getChildren().map(node => node.image.raw().data)
+  }
+  // Ghostty 1.4 rendered the unadjusted [0,28,52] Kitty canvas as [0,29,54].
+  for (const [theme, expected] of [['riptide',[7,27,50,255]], ['sakura',[253,241,246,255]]]) {
+    const [banner] = await paint({...home, theme, cursorHidden:theme === 'sakura'})
+    assert.deepEqual([...banner.subarray(-4)], expected)
+    const cards = await paint({...deck, theme})
+    assert.equal(cards.length, 3)
+    for (const pixels of cards) assert.deepEqual([...pixels.subarray(0,4)], expected)
+  }
+  background = '#001c34'
+  assert.deepEqual([...(await paint(deck))[0].subarray(0,4)], [0,0,0,0])
+  caps.terminal.name = 'rex'
+  const [banner] = await paint(home)
+  assert.deepEqual([...banner.subarray(-4)], [0,28,52,255])
+})
+
 test('compact graphics keep Settings, library and save actions beside their previews', () => {
   const {width} = cellTools()
   const shortcuts = {full:[{key:'Enter',label:'Load'},{key:'Esc',label:'Back'}],short:[]}
