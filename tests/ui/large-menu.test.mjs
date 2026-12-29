@@ -286,10 +286,39 @@ for (const protocol of ['kitty', 'sixel']) {
         assert.equal(homeSurfaces[0].width, 71)
         assert.equal(homeSurfaces[0].height, 14)
         const base = imageBudget(pane).reserve + imageBytes('kitty',568,224)
-        assert.equal(await art.place(homePage, {...pane, capacity:base + imageBytes('kitty',360,48)}), true)
+        const tight = {...pane, capacity:base + imageBytes('kitty',360,48)}
+        // Incomplete lettering fails before placement so view.mjs retries smaller layouts, then native.
+        assert.equal(await art.place(homePage, tight), false)
+        assert.equal(renderer.root.getChildren().length, 5)
+        assert.equal(await art.place(layout(home.model, {...pane, scale:1, maxScale:1}), tight), true)
         await view.renderOnce()
         art.finish(true)
         assert.deepEqual(renderer.root.getChildren(), [homeSurfaces[0]])
+
+        // Large Home fails over budget before placement, steps down to Standard lettering, and fails on missing glyphs.
+        const largeModel = {...home.model, menuSize:'large'}
+        const largePage = menuPage(largeModel, pane)
+        const stdRetry = menuPage(largeModel, {...pane, maxScale:2})
+        assert.equal(largePage.menuScale, 3)
+        assert.equal(stdRetry.menuScale, 2)
+        assert.equal(stdRetry.art.banner.height, 14)
+        assert.equal(stdRetry.stride, 3)
+        const stdCost = imageBudget(pane).reserve + imageBytes('kitty', 568, 224) +
+          stdRetry.lettering.reduce((sum, box) => sum + imageBytes('kitty', box.width * 8, box.height * 16), 0)
+        const stdPane = {...pane, capacity:stdCost}
+        assert.equal(await art.place(largePage, stdPane), false)
+        assert.equal(await art.place(stdRetry, stdPane), true)
+        await view.renderOnce()
+        art.finish(true)
+        assert.equal(renderer.root.getChildren().length, 5)
+        assert.equal(renderer.root.getChildren()[0].height, 14)
+
+        const badGlyph = {...home.model, items:[{id:'console', label:'Play π'}, {id:'quit', label:'Quit'}]}
+        assert.equal(await art.place(menuPage(badGlyph, pane), pane), false)
+        assert.equal(await art.place(layout(badGlyph, {...pane, scale:1, maxScale:1}), pane), true)
+        await view.renderOnce()
+        art.finish(true)
+        assert.equal(renderer.root.getChildren().length, 1)
       }
       assert.equal(art.failed, false)
 

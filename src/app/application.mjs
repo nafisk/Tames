@@ -505,7 +505,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     checking=false
     focus.keyboard(pane.source,performance.now())
     if (!retained) play?.resize(pane)
-    if (page?.screen === 'settings') page.recheck?.(pane).catch(problem)
+    if (page?.screen === 'settings' || page?.screen === 'menu-size') page.recheck?.(pane).catch(problem)
     if (waitingForPane && usablePane()) return finishWait(pane)
     redraw()
   }

@@ -285,6 +285,8 @@ export async function settingsMenu({playing, olderGames, speeds, frame, access, 
       shortFooter:[menuAction('select','Apply'), menuAction('back','Cancel')]
     }, {
       decorate:item => {
+        const applied = activeMenuSize(report)
+        for (const entry of items) entry.action = entry.id === applied ? 'Applied' : ''
         const next = previewFor({...report,
           requested:{...report.requested, menuSize:item.id},
           actual:{...report.actual, menuSize:item.id}})
@@ -293,9 +295,9 @@ export async function settingsMenu({playing, olderGames, speeds, frame, access, 
         const description = reason
           ? (active && active !== item.id ? 'Active: ' + capitalize(active) + ' · ' : '') + reason
           : menuSizeNotes[item.id]
-        return {menuSize:item.id, description}
+        return {theme:activeTheme(report), menuSize:item.id, description}
       },
-      select:item => item.id === current && !report.temporaryOnly ? render('menuSize')
+      select:item => item.id === activeMenuSize(report) && !report.temporaryOnly ? render('menuSize')
         : change({op:'edit', scope:'user', field:'menuSize', value:item.id}, 'menuSize'),
       shortcut({name}) {
         if (name === 'backspace') return menuSizePicker(defaultIndex)
@@ -304,6 +306,7 @@ export async function settingsMenu({playing, olderGames, speeds, frame, access, 
     })
     const handle = preview.handle
     preview.handle = command => command?.type === 'cancel' ? render('menuSize') : handle(command)
+    if (project) preview.recheck = nextPane => stable?.page.recheck?.(nextPane, preview)
     return preview
   }
 
@@ -330,13 +333,17 @@ export async function settingsMenu({playing, olderGames, speeds, frame, access, 
     return JSON.stringify([text, aside?.label, aside?.pairs, page.preview, page.report.choices.user.values])
   }
 
-  function sync(next, {problem, confirmation} = {}) {
+  function sync(next, {problem, confirmation, active} = {}) {
     if (writing || next.current === false) return
     const previous = stable.page
     const before = confirmation && editView(previous)
     const {items, selected} = previous.model
     report = next
     const page = render(items[selected]?.id, problem)
+    if (active && active !== previous) {
+      if (report.needsChoice) return redraw?.(active, page)
+      return redraw?.(active, active)
+    }
     // Keep the acknowledged controls live when only the disk stamp changed.
     if (confirmation && previous === page && before === editView(page)) return
     redraw?.(previous, page)

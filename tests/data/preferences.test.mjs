@@ -1070,46 +1070,76 @@ test('Menu size previews immediately, cancels cleanly, persists globally, inspec
   openSettings({root}).edit('user','volume',47)
   const roomy = {protocol:'kitty', state:{columns:200, rows:56, capacity:8323072, pixels:{width:1600, height:896}}}
   const small = {protocol:'kitty', state:{columns:80, rows:24, capacity:8323072, pixels:{width:640, height:384}}}
-  const settings = await candidateSettings({root, pane:roomy})
+  // Preview immediately, refresh help on pane resize while open, and cancel without writing.
+  const redraws = []
+  const settings = await candidateSettings({root, pane:roomy, redraw:(prev, next) => redraws.push([prev, next])})
   t.after(() => settings.close())
 
-  // Preview immediately and cancel without writing.
   const picker = await select(settings, 'menuSize')
   assert.deepEqual(picker.model.items.map(item => item.id), ['auto','compact','standard','large'])
-  assert.equal(key(picker, '4').model.menuSize, 'large')
-  assert.equal(picker.handle({type:'cancel'}), settings)
+  const largePick = key(picker, '4')
+  assert.equal(largePick.model.menuSize, 'large')
+  assert.match(largePick.model.description, /Largest readable/)
+  await largePick.recheck(small)
+  assert.equal(largePick.model.selected, 3)
+  assert.equal(largePick.model.menuSize, 'large')
+  assert.match(largePick.model.description, /Active: Standard .*smaller text until the window is larger/)
+  assert.deepEqual(redraws.at(-1), [largePick, largePick])
+  assertPair(root, 'config', {volume:47}, 1)
+  assert.equal(largePick.handle({type:'cancel'}), settings)
   assert.equal(settings.model.menuSize, 'auto')
+  assert.equal(settings.preview.size, '552×368')
   assertPair(root, 'config', {volume:47}, 1)
 
-  // Apply Large, persist, inspect, and check startup propagation.
-  await key(key(await select(settings, 'menuSize'), '4'), 'return')
+  // Refresh while open on text-only pane, then Apply writes once and updates parent Settings.
+  const applyPick = key(await select(settings, 'menuSize'), '4')
+  await applyPick.recheck(denied)
+  assert.equal(applyPick.model.selected, 3)
+  assert.match(applyPick.model.description, /Text-only terminal cannot enlarge fonts/)
+  assertPair(root, 'config', {volume:47}, 1)
+  await key(applyPick, 'return')
+  assert.match(settings.model.items.find(item => item.id === 'menuSize').label, /Menu size · now Standard/)
+  assert.match(settings.preview.reasons.menuSize, /Text-only terminal cannot enlarge fonts/)
   await settings.close()
   assertPair(root, 'config', {volume:47, menuSize:'large'})
   assert.match(inspectCandidateConfig({kind:'config', operation:'show'}, {root, registry:handhelds}).out, /menuSize\s+large \(user\)/)
 
-  async function startupMenuSize(homeRoot) {
-    let seen
+  // Verify runApplication propagates menuSize on startup and invokes recheck while Menu size picker is open.
+  async function startupMenuSize(homeRoot, {resizeTo} = {}) {
+    let seen, rechecked
     const done = Promise.withResolvers()
     const pane = {epoch:1, protocol:'blocks', source:'kitty', state:{columns:80, rows:24}}
+    let reportPane
+    const menuPage = resizeTo
+      ? {screen:'menu-size', model:{title:'Menu size', items:[{id:'auto', label:'Auto'}]}, handle() {},
+        async recheck(next) { rechecked = next; done.resolve({code:0}) }}
+      : {screen:'home', model:{title:'Home', items:[{id:'play', label:'Play'}]}, handle() {}}
     await runApplication({kind:'menu'}, {
       root:homeRoot, scripted:true,
       pages:{systems:handhelds, async resolve() { return {screen:'home'} },
-        async openMenu() { return {screen:'home', model:{title:'Home', items:[{id:'play', label:'Play'}]}, handle() {}} }},
+        async openMenu() { return menuPage }},
       openSession({pane:hooks}) {
+        reportPane = hooks.report
         queueMicrotask(() => hooks.report(pane))
         return Promise.resolve({
           measured:Promise.resolve(), closed:done.promise, pane:{async refresh() {}}, setRunner() {},
           async close() { done.resolve({code:0}); return {closed:true} }, async force() { done.resolve({code:0}) },
           view:{async request(type, data) {
-            if (type === 'screen') { seen = data.model.menuSize; done.resolve({code:0}) }
+            if (type === 'screen') {
+              seen = data.model.menuSize
+              if (resizeTo) queueMicrotask(() => reportPane(resizeTo))
+              else done.resolve({code:0})
+            }
             return {submitted:true, accepts:true, tiny:false, columns:80, rows:24}
           }}
         })
       }
     })
-    return seen
+    return resizeTo ? rechecked : seen
   }
   assert.equal(await startupMenuSize(root), 'large')
+  const resized = {...small, epoch:2, source:'kitty'}
+  assert.equal(await startupMenuSize(root, {resizeTo:resized}), resized)
 
   // Resize and text-only fallbacks preserve requested Large and clear when roomy Kitty returns.
   const reopened = await candidateSettings({root, pane:small, system:'gbc', registry:handhelds, create:handheldSettings})

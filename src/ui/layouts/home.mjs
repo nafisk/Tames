@@ -9,6 +9,10 @@ export function compactHome(model, surface) {
     columns, rows, protocol:surface.protocol, color:model.color !== false, maxScale:surface.maxScale
   })
   const density = plan.density
+  const capped = surface.maxScale != null
+  const tier = density === 'compact' ? 'compact'
+    : capped && plan.scale <= 2 ? 'standard'
+    : density
   const center = cells => Math.floor((columns - cells) / 2)
   const notes = (wrap(clean(model.warning), Math.min(columns - 2, 54)) ?? []).slice(0, rows - 2)
   const room = rows - notes.length - 1
@@ -17,14 +21,15 @@ export function compactHome(model, surface) {
   const roomy = !notes.length && columns >= minColumns && rows >= 22
   const graphics = roomy && hasArt
   // Share the global menu size policy across Home banner, row stride, and lettering.
-  const limit = density === 'compact' ? 7
-    : density === 'standard' ? 14
-    : density === 'large' && surface.protocol === 'kitty'
+  const baseLimit = tier === 'compact' ? 7
+    : tier === 'standard' ? 14
+    : tier === 'large' && surface.protocol === 'kitty'
       ? Math.max(16, Math.min(24, Math.floor(columns / 12), Math.floor(rows / 3.5)))
     : surface.protocol === 'kitty'
       ? Math.max(14, Math.min(21, Math.floor(columns / 14), Math.floor(rows / 4)))
       : 14
-  const heightRatio = density === 'large' ? 0.30 : 0.28
+  const limit = capped && plan.scale === 3 ? Math.min(baseLimit, tier === 'large' ? 18 : 17) : baseLimit
+  const heightRatio = tier === 'large' ? 0.30 : 0.28
   const bannerH = graphics
     ? Math.max(7, Math.min(limit, Math.floor(columns * 0.48 * 7 / 36), Math.floor(rows * heightRatio)))
     : 0
@@ -32,17 +37,17 @@ export function compactHome(model, surface) {
   const usable = Math.min(columns - 2, Math.max(54, bannerW))
   // Never split the wordmark from its subtitle. Give focus and Esc priority.
   const header = graphics ? bannerH : room >= 3 && width(subtitle) <= usable ? 2 : 0
-  const gap = density === 'compact'
+  const gap = tier === 'compact'
     ? (roomy ? 1 : 0)
-    : !roomy ? (room >= header + (density === 'large' ? 6 : 8) ? 2 : 0)
+    : !roomy ? (room >= header + (tier === 'large' ? 6 : 8) ? 2 : 0)
     : rows >= 42 ? 4 : rows >= 30 ? 3 : 2
   const before = header + (header ? gap : 0) + notes.length + (gap && notes.length ? 1 : 0)
   const maxList = rows - 1 - before - gap
   let {top, count, stride, itemsSpan} = listWindow(model, surface, maxList)
-  if (density === 'compact') {
+  if (tier === 'compact') {
     stride = 1
     itemsSpan = count > 0 ? count : 0
-  } else if (density === 'large' && count === items.length && count > 1) {
+  } else if (tier === 'large' && count === items.length && count > 1) {
     const target = graphics && plan.scale >= 3 ? Math.max(4, Math.ceil(bannerH / 4))
       : graphics && plan.scale >= 2 ? Math.max(3, Math.ceil(bannerH / 4))
       : 3
@@ -54,12 +59,12 @@ export function compactHome(model, surface) {
       }
     }
   } else if (roomy && count === items.length && count > 1 && stride === 2 && rows >= 34 && (count - 1) * 3 + 1 <= maxList) {
-    stride = density === 'standard' ? 3 : Math.max(3, Math.ceil(bannerH / 5))
+    stride = tier === 'standard' ? 3 : Math.max(3, Math.ceil(bannerH / 5))
     itemsSpan = (count - 1) * stride + 1
   }
-  const canLetter = graphics && surface.protocol === 'kitty' && surface.maxScale !== 1 && density !== 'compact' &&
-    (density === 'large' ? plan.scale >= 2 && bannerH >= 10 && stride >= 3
-      : density === 'standard' ? plan.scale >= 2 && bannerH >= 11 && stride >= 3
+  const canLetter = graphics && surface.protocol === 'kitty' && surface.maxScale !== 1 && tier !== 'compact' &&
+    (tier === 'large' ? plan.scale >= 2 && bannerH >= 10 && stride >= 3
+      : tier === 'standard' ? plan.scale >= 2 && bannerH >= 11 && stride >= 3
       : bannerH >= 11 && stride >= 3)
   const tail = canLetter ? Math.ceil(stride / 2) : 1
   const y = Math.max(0, Math.floor((rows - before - itemsSpan - gap - tail) / 2))
@@ -81,7 +86,7 @@ export function compactHome(model, surface) {
   const labelW = Math.max(0, ...items.map(item => width(item.label)))
   const pill = roomy && model.color !== false
   const size = pill
-    ? Math.min(usable, Math.max(labelW + (density === 'compact' ? 6 : 10), graphics ? Math.round(bannerW * 0.5) : 32))
+    ? Math.min(usable, Math.max(labelW + (tier === 'compact' ? 6 : 10), graphics ? Math.round(bannerW * 0.5) : 32))
     : Math.min(usable, 2 + labelW)
   const left = center(size)
   // Reserve extra space for the controls at larger zooms. The original
@@ -90,11 +95,11 @@ export function compactHome(model, surface) {
   function largeText(row, footer = false) {
     if (!lettering) return
     // A 104-pixel button at 3x needs 39 eight-pixel cells; 4x needs 52.
-    const buttonMin = density === 'large' && stride >= 4 ? 52 : 39
-    const footerMin = density === 'large' && stride >= 4 ? 88 : 64
+    const buttonMin = tier === 'large' && stride >= 4 ? 52 : 39
+    const footerMin = tier === 'large' && stride >= 4 ? 88 : 64
     const boxW = Math.min(columns, footer
-      ? Math.max(footerMin, density === 'large' && stride >= 4 ? Math.ceil(bannerW * 1.15) : bannerW)
-      : Math.max(buttonMin, Math.ceil(bannerW * (density === 'large' && stride >= 4 ? 0.65 : 0.62))))
+      ? Math.max(footerMin, tier === 'large' && stride >= 4 ? Math.ceil(bannerW * 1.15) : bannerW)
+      : Math.max(buttonMin, Math.ceil(bannerW * (tier === 'large' && stride >= 4 ? 0.65 : 0.62))))
     const top = Math.max(0, Math.min(rows - stride, row - Math.floor(stride / 2)))
     lettering.push({row, footer, left:center(boxW), top, width:boxW, height:stride})
   }
