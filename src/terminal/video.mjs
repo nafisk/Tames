@@ -12,12 +12,12 @@ function installedLimit() {
 export const rendererLimit = installedLimit()
 const positive = n => Number.isSafeInteger(n) && n > 0
 
-export function imageBytes(protocol, width, height) {
+export function imageBytes(protocol, width, height, alpha = false) {
   if (![width, height].every(positive) || width * height > 1_500_000) return Infinity
   if (protocol === 'kitty') {
-    // Opaque RGB24, zlib expansion allowance, padded base64, APC headers.
-    const rgb = width * height * 3
-    const encoded = 4 * Math.ceil((rgb + Math.ceil(rgb / 100) + 64) / 3)
+    // RGB24 or RGBA32, zlib expansion allowance, padded base64, APC headers.
+    const bytes = width * height * (alpha ? 4 : 3)
+    const encoded = 4 * Math.ceil((bytes + Math.ceil(bytes / 100) + 64) / 3)
     return encoded + 128 * Math.ceil(encoded / 4096)
   }
   if (protocol === 'sixel') {
