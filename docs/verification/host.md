@@ -37,11 +37,11 @@ The gamepad helper was blocked. No focus or controller events were injected. Phy
 
 ## T241 NES software qualification
 
-**Blocked on missing-core guidance, 2026-12-29.** The player protected progress. Restoring the original core recovered the exact saved picture and position. Both the launcher and console picker recommended a build command that cannot restore this core. Playback, keyboard, picture, offline samples and regional timing passed the checks below. NES remains private.
+**Passed locally on 2026-12-29 at `74a55ee042ce3f0bfab1d28fe841e7dbafb1aced`.** The corrected launcher and picker gave a working recovery step. The saved picture and position survived the missing core. This verdict covers private software qualification only. The offline timing helper also reported a scheduling gap, detailed below.
 
 ### Candidate and limits
 
-The run used a disposable copy of `d60cb4c86609dac047bf856c001bd8c9797b9a24` on Apple silicon with Node 26.13.0, the T240 trial and the production two-image loader. The prepared mGBA source matched `0756cfb071bf1031b60777cfa02efa360a015c32`. The scripted pseudo-terminal used 8 × 16 pixel cells, Kitty key releases and simulated graphics replies. A temporary home, private file permissions and offline audio isolated the run. Networking and physical device helpers were blocked.
+The initial run used a disposable copy of `d60cb4c86609dac047bf856c001bd8c9797b9a24` on Apple silicon with Node 26.13.0, the T240 trial and the production two-image loader. The prepared mGBA source matched `0756cfb071bf1031b60777cfa02efa360a015c32`. The scripted pseudo-terminal used 8 × 16 pixel cells, Kitty key releases and simulated graphics replies. A temporary home, private file permissions and offline audio isolated the run. Networking and physical device helpers were blocked.
 
 | Input | Revision or SHA-256 |
 | --- | --- |
@@ -58,7 +58,7 @@ The profile accepts plain NTSC iNES mapper 0 with 16 or 32 KiB PRG and 0 or 8 Ki
 
 1. In `tames --menu --video fast`, select Nintendo Entertainment System, add Pulse through folder review and play the managed copy. Both managed games matched their original bytes. Read the eight tiles at x = 40 + 24i, least significant bit first. The button row at y = 80 and counter rows at y = 120 and 160 used blue `205cdc` for zero and white `ffffff` for one.
 2. Z, X, Backspace, Enter, Up, Down, Left and Right produced A, B, Select, Start and the four matching directions. The observed masks were `0 1 0 2 0 4 0 8 0 16 0 32 0 64 0 128 0`. Each release reached neutral as the counter advanced from 32 to 208. Resize, press Esc and choose **Save & detach**. The launcher exited 0, restored terminal settings and left no child in its process group. Frame 263 held counter 259 and neutral input.
-3. With the core absent, `tames --resume-paused --video fast` exited 1 with “Emulator unavailable.” The picker showed “Core not installed” and “The NES emulator is missing.” The spawn trace recorded only a GBA probe across both attempts. No NES probe, trial or runner started. All 17 data files retained identical paths and SHA-256 hashes. Both messages directed the player to `npm run core`. Inspection of `package.json` and `build-core.sh` confirmed that this builds mGBA and does not supply FCEUmm. The command was not run. Recheck both messages after correcting the guidance.
+3. On the initial build with the core absent, `tames --resume-paused --video fast` exited 1 with “Emulator unavailable.” The picker showed “Core not installed” and “The NES emulator is missing.” The spawn trace recorded only a GBA probe across both attempts. No NES probe, trial or runner started. All 17 data files retained identical paths and SHA-256 hashes. Both messages directed the player to `npm run core`. Inspection of `package.json` and `build-core.sh` confirmed that this builds mGBA and does not supply FCEUmm. The command was not run. This advice blocked the initial qualification.
 4. With the same pinned core available, `termgba --resume-paused --video fast` presented frame 263. The first placed RGB24 transfer matched every decoded save pixel, SHA-256 `bc2f7016cbb1354c48f6971a99fbc25a55827d2a333e363a5bda37a2e1dac71c`. Wake with J, then press and release Z. A appeared at counter 265 and cleared at 280. Every observed picture matched the saved background with the expected button and counter tiles.
 5. Use **Save & return home**, add and play North, then return home and resume Pulse in the same controller. North reached GBA frame 29 with 28 neutral keypad samples. NES frame 297 stayed intact. Its first returning picture matched the saved RGB bytes at counter 293, SHA-256 `f7a65c3dadfa3cc0b3f75a361532204dae334f49c95cf8912d71dcdcb1be39e2`. Input stayed neutral through play. Detach saved frame 319 at counter 315.
 
@@ -71,3 +71,20 @@ One 1× runner window used the [NESdev cycle chart](https://www.nesdev.org/wiki/
 The offline sink drained the real queue on writes. All 2,879,882 measured stereo pairs had nonzero samples on both channels. The stream stayed unchanged with zero drops and underruns. From the first signal during warm-up through the end of the run, at most one consecutive pair had a zero channel. The helper exited 1 after logging the window because the largest interval between PCM-producing steps was 109.254 ms, above its 100 ms diagnostic. This gap measures producer scheduling and is a separate diagnostic. The assertion stopped the helper before its normal close and receipt checks. The launcher sessions verified clean detach separately. No second window was taken. Device playback and audible continuity remain unverified.
 
 Earlier shared checks cover duplicate raw and ZIP imports (T213), rejected builds (T237), invalid frames (T238), stalls (T218), failed writes (T222) and incompatible saves (T223 and T239). These checks were reused.
+
+### Recovery recheck
+
+The correction changed only guidance and its regression test. We compared all 170 source files in the disposable copy with the corresponding revisions before and after updating the five affected modules. Only the T240 registration differed. The six native files, both launchers and the generator and terminal fixtures matched. The input, display, timing, audio, storage and switching paths were unchanged, so the keyboard sweep, resize sessions, timing window and GBA round trip above were retained.
+
+With the core absent again, `tames --resume-paused --video fast` exited 1 before a probe or runner started. In `tames --menu --video fast`, **Select console** showed “Core not installed” for NES and “Ready” for GBA. Both the CLI and the picker said “Restore this Tames build with its original emulator and retry.” Only the GBA probe ran. All 32 files in the two-game home kept their paths and SHA-256 hashes.
+
+After restoring the identical pinned core, `termgba --resume-paused --video fast` started one NES probe and one runner. The first picture matched frame 415 byte for byte, RGB24 SHA-256 `2038e49859d4ea7d420f57aeee1ce203514028cbe206c241583a4e504ddf9597`. Ctrl+D preserved frame 415, counter 411, neutral input and 6,916 active milliseconds. Exit status was 0, terminal settings were restored and the process group was empty.
+
+The regression first reproduced the bad advice. All eight focused checks then passed, including missing and incompatible builds, Library and save actions, and the GBA rebuild advice. The boundary check covered 200 modules. Layout step 240 and the inventory of 407 tracked and 11 native files passed.
+
+```sh
+node --experimental-ffi --test --test-concurrency=1 --test-name-pattern='^(a separately supplied emulator|missing and broken enabled cores|an unavailable emulator|candidate launch problems|offline libraries allow|recovery exports the active battery|explicit launch failures|candidate unavailable systems)' tests/ui/console-menu.test.mjs tests/ui/ui.test.mjs tests/ui/library.test.mjs tests/app/cli.test.mjs
+node scripts/verify-boundaries.mjs
+node scripts/verify-layout.mjs
+node scripts/inspect-content.mjs
+```
