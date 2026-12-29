@@ -30,6 +30,7 @@ export function menuShortcuts(screen, model) {
   if (!full) {
     const back = esc(model.hint?.includes('Esc Cancel') ? 'Cancel' : 'Back')
     if (screen === 'pad') full = [esc('Exit test')]
+    else if (screen === 'setup') full = [{key:'↑ ↓', label:'Details'}, enter('Retry checks'), back]
     else if (screen === 'capture') full = [back]
     else if (screen === 'controls') full = item?.id === 'pad' ? [enter('Test'), back]
       : [enter('Change'), {key:'Backspace', label:'Reset'}, back]
@@ -69,8 +70,8 @@ export function menuShortcuts(screen, model) {
 // Translate action pairs before measuring the footer. A and B in the
 // library are keyboard shortcuts, separate from the controller buttons.
 const xboxKeys = new Map([
-  ['Enter','A'], ['Esc','B'], ['↑ ↓','D-pad/LS'], ['← →','LS ← →'], ['←→','LS ←→'],
-  ['↑','LS ↑'], ['↓','LS ↓'], ['←','LS ←'], ['→','LS →']
+  ['Enter','A'], ['Esc','B'], ['↑ ↓','D-pad/LS'],
+  ...['← →','←→','↑','↓','←','→'].map(key => [key,'D-pad/LS '+key])
 ])
 
 // Only the per-paint model changes. Keep the page's keyboard bindings and
