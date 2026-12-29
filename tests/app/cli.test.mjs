@@ -14,6 +14,7 @@ import {inspectCandidateConfig, inspectCommand} from '../../src/app/inspection.m
 import {openRunner} from '../fixtures/legacy-runner.mjs'
 import {keypadRom} from '../fixtures/keypad.mjs'
 import {commandHelp,parseCommand,parseCandidateCommand} from '../../src/app/cli.mjs'
+import {gb as gbProfile, gbc as gbcProfile} from '../../src/systems/gb-profile.mjs'
 import {createRegistry,registry,v2Registry} from '../../src/systems/registry.mjs'
 import {recover} from '../../src/app/app.mjs'
 import {verifyFormat} from '../../src/data/upgrade/replay.mjs'
@@ -277,7 +278,13 @@ test('candidate config groups resolved values, sources and fallback reasons by c
     systems: {gba: {volume: 72, bindings: {a: 'm', mute: 'z'}}, gb: {bindings: {mute: 'a'}}}}
   writeFileSync(join(f.dir, 'config.json'), JSON.stringify({version: 2, overrides}), {mode: 0o600})
   const before = f.snapshot()
-  const options = {root: f.dir, systems: ['gba', 'gb', 'gbc']}
+  // Disabled profiles allow config inspection without enabling playback.
+  const inspectionRegistry = createRegistry([
+    v2Registry.resolve('gba'),
+    {profile: gbProfile, status: 'disabled'},
+    {profile: gbcProfile, status: 'disabled'}
+  ])
+  const options = {root: f.dir, registry: inspectionRegistry, systems: ['gba', 'gb', 'gbc']}
   assert.deepEqual(inspectCandidateConfig(checkConfig, options), {out: 'Configuration OK.'})
   const {out} = inspectCandidateConfig(showConfig, options)
   const groups = out.split('\n\n')
