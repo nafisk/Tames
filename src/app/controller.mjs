@@ -137,7 +137,7 @@ async function connect(systems, spawn, {purpose = 'play', scripted = false, onSa
     : spawnWithBridge(local.verifyBoundary(identity).descriptor,launch)
   const pending = new Map()
   const trials = controllerTrials(child,session,branch,identity,local === registry ? runTrial : runPlayerTrial)
-  let writerBranch, retryAction
+  let writerBranch, retryAction, currentPicture
   let sequence = 0, last = 0, closing = false, shutdown
   // An IPC-only fork may exit without emitting close after both ends
   // disconnect together. The exit event proves the game lock was released.
@@ -214,6 +214,15 @@ async function connect(systems, spawn, {purpose = 'play', scripted = false, onSa
       stop()
       throw Error('Game process did not keep up with input.')
     }
+    // Keep the live pane check in the parent. A superseded view cannot
+    // redeem its ticket even before the replacement reaches the runner.
+    if (action === 'picture' && data?.first) {
+      const {current, ...picture} = data
+      currentPicture = current
+      data = picture
+    }
+    if (action === 'event' && data?.type === 'presented' && currentPicture && !currentPicture())
+      throw Object.assign(Error('Stale first picture.'), {type:'failure', action, code:'EPICTURE'})
     last = at
     const seq = ++sequence
     const request = {session, branch, sequence: seq, action, at}
@@ -231,6 +240,12 @@ async function connect(systems, spawn, {purpose = 'play', scripted = false, onSa
     }
     try { child.send({...request, data}, failed) }
     catch (error) { failed(error) }
+    if (action === 'event' && data?.type === 'presented') {
+      const check = currentPicture
+      const result = await op.promise
+      if (currentPicture === check) currentPicture = undefined
+      return result
+    }
     return op.promise
   }
 

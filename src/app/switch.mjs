@@ -1,6 +1,6 @@
 import {openRunner as productionRunner} from './controller.mjs'
 import {resolveLaunch, launchResolved, videoOptions} from './launch.mjs'
-import {presentFirst} from './startup.mjs'
+import {acquirePane, pictureDeadline, presentFirst} from './startup.mjs'
 import {recoveryFailure} from '../data/storage/recovery.mjs'
 
 const switching = new WeakSet()
@@ -9,18 +9,20 @@ const switching = new WeakSet()
 // A new measurement can supersede a write, but a failed current write is fatal.
 async function restoreSource({runner,delivery,settings}, {pane,view,rollbackPane}) {
   delivery.invalidate()
+  const deadline = pictureDeadline(10000)
   const {status,audio} = await runner.request('rollback')
   if (!rollbackPane && status.reasons.some(reason => reason === 'blur' || reason === 'tiny'))
     return {presented:false,deferred:true,status,audio}
+  const limit = {deadline:Math.min(deadline, pictureDeadline())}
   for (;;) {
-    const current = rollbackPane ? await rollbackPane() : pane
+    const current = rollbackPane ? await acquirePane(limit, rollbackPane) : pane
     if (!current) throw Error('Terminal closed during rollback.')
     try {
-      const first = await presentFirst(runner,delivery,videoOptions(settings,current))
+      const first = await presentFirst(runner,delivery,videoOptions(settings,current),limit)
       if (first.presented) return first
       throw Error('Source presentation changed.')
     } catch (error) {
-      if (!rollbackPane || view.paneRevision === undefined || view.paneRevision === current.epoch) throw error
+      if (error.expired || !rollbackPane || view.paneRevision === undefined || view.paneRevision === current.epoch) throw error
     }
   }
 }
