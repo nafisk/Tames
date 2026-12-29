@@ -2,7 +2,8 @@
 <#
 Use the same absolute local paths and approved recipe digest as preflight.ps1.
 -Core all checks both consoles. Omit one archive to stage the other independently.
-The result is an unpublished input stage, never a player or a save destination.
+The unpublished stage includes tames.exe for private launcher checks only.
+Keep the post-link executable digest outside the pinned registration.
 #>
 [CmdletBinding()]
 param(
@@ -82,6 +83,8 @@ try {
         throw 'Windows staging timed out.'
     }
     if ($child.ExitCode -ne 0) { throw 'Windows staging failed.' }
+    $launcher = Get-FileHash -LiteralPath (Join-Path $stage 'tames.exe') -Algorithm SHA256
+    Write-Verbose ("Private launcher SHA256 " + $launcher.Hash)
     Write-Output $stage
 } finally {
     $child.Dispose()

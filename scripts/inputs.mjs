@@ -1,7 +1,7 @@
 import {audioFiles, audioOptions, expectedAudioBuild} from '../src/systems/audio-compat.mjs'
 import {execFileSync} from 'node:child_process'
 import {createHash} from 'node:crypto'
-import {lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync} from 'node:fs'
+import {lstatSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync} from 'node:fs'
 import {basename, dirname, join} from 'node:path'
 import {checksum} from '../src/contracts/records.mjs'
 import {checkWindowsRegistration, imageReaderInputs, windowsBuild, windowsImages} from '../src/systems/registry.mjs'
@@ -151,7 +151,7 @@ function boundRegistry(pin) {
 
 // Compare the complete private tree against what the builder wrote. Neither
 // the registry nor its digest can be included in its own input inventory.
-export function verifyWindowsStage(stage, pin) {
+export function verifyWindowsStage(stage, pin, launcher) {
   const bytes = readSource(join(stage,'registration.json'))
   if (readSource(join(stage,registryFile)).toString() !== boundRegistry(pin))
     throw Error('Changed Windows registration.')
@@ -164,11 +164,14 @@ export function verifyWindowsStage(stage, pin) {
       const path = join(dir,entry.name)
       if (entry.isDirectory()) visit(path,name + '/')
       else if (!entry.isFile() || lstatSync(path).nlink !== 1) throw Error('Expected a private Windows file.')
-      else if (name !== registryFile && name !== 'registration.json') files[name] = checksum(readSource(path))
+      else if (name === 'tames.exe' && launcher) {
+        if (checksum(readSource(path)) !== launcher) throw Error('Changed Windows launcher.')
+        launcher = null
+      } else if (name !== registryFile && name !== 'registration.json') files[name] = checksum(readSource(path))
     }
   }
   visit(stage,'')
-  if (inputDigest(files) !== JSON.parse(bytes).inventory) throw Error('Changed or incomplete Windows stage.')
+  if (launcher || inputDigest(files) !== JSON.parse(bytes).inventory) throw Error('Changed or incomplete Windows stage.')
   return pin
 }
 
@@ -206,6 +209,13 @@ export function registerWindowsStage(stage, {common,plans,files,verifier = null}
 const imageFlags = ['-std=c11','-m64','-O2','-Wall','-Wextra','-Werror','-ffreestanding',
   '-fno-stack-protector','-nostdlib','-shared','-Wl,--entry,0','-Wl,--no-insert-timestamp']
 
+function compileWindows(stage, bin, flags) {
+  const cwd = join(stage,'inputs'), {SystemRoot} = process.env
+  execFileSync(join(bin,'gcc.exe'),flags,{
+    cwd,windowsHide:true,timeout:30000,env:{SystemRoot,PATH:bin+';'+join(SystemRoot,'System32'),TEMP:cwd,TMP:cwd}
+  })
+}
+
 function buildReader(stage, bin, common, put) {
   const source = readSource(join(root,'native/windows/images.c'))
   const inputs = inputDigest({'images.c':source,'images.options':JSON.stringify(imageFlags)})
@@ -217,13 +227,59 @@ function buildReader(stage, bin, common, put) {
       throw Error('Changed Windows build tool: ' + name)
   }
   put('inputs/images.c',source)
-  const cwd = join(stage,'inputs'), {SystemRoot} = process.env
-  execFileSync(join(bin,'gcc.exe'),[...imageFlags,'images.c','-o','../images/images.dll'],{
-    cwd,windowsHide:true,timeout:30000,env:{SystemRoot,PATH:bin+';'+join(SystemRoot,'System32'),TEMP:cwd,TMP:cwd}
-  })
+  compileWindows(stage,bin,[...imageFlags,'images.c','-o','../images/images.dll'])
   const bytes = readSource(join(stage,'images/images.dll'))
   if (!bytes.length) throw Error('Empty Windows image reader.')
   return {abi:1,inputs,digest:checksum(bytes)}
+}
+
+export const launcherFlags = Object.freeze(['-std=c11','-m64','-O2','-Wall','-Wextra','-Werror',
+  '-municode','-static-libgcc','-Wl,--no-insert-timestamp','launcher.c','-o','tames.exe','-ladvapi32'])
+
+export function launcherSource() {
+  const source = readSource(join(root,'native/windows/launcher.c'))
+  if (inputDigest({'launcher.c':source,'launcher.options':JSON.stringify(launcherFlags)}) !==
+      '1b30de078da2caead3bc7a3644e3957e7cf27543dcc2f517e33119a75ce7d974') throw Error('Unexpected Windows launcher source or flags.')
+  return source
+}
+
+// Seal the complete module resolution tree, including package metadata.
+// Input archives and component DLLs are checked separately by their owners.
+export function bootstrapHeader(files) {
+  const dirs = new Map([['',3]]) // inputs, images and the executable itself
+  const rows = []
+  const wide = name => 'L'+JSON.stringify(name && '\\'+name.replaceAll('/','\\'))
+  for (const name of Object.keys(files).sort()) {
+    if (name.startsWith('inputs/') || name.startsWith('images/')) continue
+    if (!/^[a-zA-Z0-9_@.+/-]+$/.test(name) || !/^[0-9a-f]{64}$/.test(files[name]))
+      throw Error('Unexpected Windows bootstrap input.')
+    let parent = ''
+    for (const item of name.split('/').slice(0,-1)) {
+      const dir = parent ? parent+'/'+item : item
+      if (!dirs.has(dir)) {
+        dirs.set(parent,dirs.get(parent)+1)
+        dirs.set(dir,0)
+      }
+      parent = dir
+    }
+    dirs.set(parent,dirs.get(parent)+1)
+    rows.push('{'+wide(name)+',"'+files[name]+'",0},')
+  }
+  return [...Array.from(dirs,([name,count]) => '{'+wide(name)+',NULL,'+count+'},'),
+    ...['inputs','images'].map(name => '{'+wide(name)+',NULL,MAXDWORD},'), ...rows].join('\n')+'\n'
+}
+
+function buildLauncher(stage, bin, files, pin) {
+  const header = join(stage,'inputs/bootstrap.h'), output = join(stage,'inputs/tames.exe')
+  writeNew(header,bootstrapHeader({...files,'registration.json':pin,[registryFile]:checksum(boundRegistry(pin))}))
+  try {
+    compileWindows(stage,bin,launcherFlags)
+    const bytes = readSource(output)
+    if (!bytes.length) throw Error('Empty Windows launcher.')
+    writeNew(join(stage,'tames.exe'),bytes)
+    unlinkSync(output)
+    return checksum(bytes)
+  } finally { unlinkSync(header) }
 }
 
 // Copy only the dependency tree verified from the locked Windows archives.
@@ -296,9 +352,16 @@ export function stageWindows(stage, {Reports,Core,Recipe,Packages,MgbaTar,Fceumm
   }
   mkdirSync(join(stage,'images'))
   // Input-only stages have no verifier and cannot authorize a native load.
-  if (UcrtBin !== undefined) stageViewPackages(put)
+  if (UcrtBin !== undefined) {
+    put('inputs/launcher.c',launcherSource())
+    stageViewPackages(put)
+  }
   const verifier = UcrtBin === undefined ? null : buildReader(stage,UcrtBin,common,put)
-  return registerWindowsStage(stage,{common,plans,files,verifier})
+  const pin = registerWindowsStage(stage,{common,plans,files,verifier})
+  // The executable embeds registration and registry pins. Check its own
+  // post-link digest outside that inventory to avoid a self-reference.
+  if (verifier) verifyWindowsStage(stage,pin,buildLauncher(stage,UcrtBin,files,pin))
+  return pin
 }
 
 export function verifyInputs(root) {

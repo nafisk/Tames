@@ -19,6 +19,7 @@ function gamePath(value, extensions, paths) {
     if (path.length < 2 || path.at(-1) !== path[0]) usage('Finish quoting the path.')
     path = path.slice(1, -1)
   }
+  if (!extensions.length) usage('No consoles are enabled in this build.')
   const suffix = paths.extname(path).toLowerCase()
   if (!extensions.includes(suffix)) usage('Choose one game file (' + extensions.join(', ') + ').')
   return path
@@ -124,7 +125,7 @@ export function commandHelp(registry = v2Registry) {
     'Hold Space for 4×. M mutes or retries sound. Minus and plus adjust game volume.',
     'Esc (or F1 / ?) opens Pause for saves, settings and Return home.',
     'Ctrl+D (or ⌘D where forwarded) saves and detaches.',
-    'Use termgba for the same commands and saves.'
+    ...(process.platform === 'win32' ? [] : ['Use termgba for the same commands and saves.'])
   ].join('\n')
 }
 

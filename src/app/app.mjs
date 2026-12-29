@@ -61,7 +61,7 @@ export function runController(argv) {
 
 if (import.meta.main) {
   const [role,...args]=process.argv.slice(2)
-  if (role==='controller' && !process.send) await runController(args)
+  if (role==='controller' && process.platform!=='win32' && !process.send) await runController(args)
   else if (process.send && !args.length && role==='recovery') {
     const {startRecovery}=await import('./recovery.mjs')
     startRecovery()

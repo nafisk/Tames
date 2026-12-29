@@ -7,7 +7,7 @@ import {setTimeout as delay} from 'node:timers/promises'
 import {prepareBoundary as legacyBoundary} from '../fixtures/mgba.mjs'
 import {openRunner} from '../fixtures/legacy-runner.mjs'
 import {matchesReply, openView, claimKeyboard} from '../../src/app/controller.mjs'
-import {closeSync, openSync, readFileSync} from 'node:fs'
+import fs, {closeSync, openSync, readFileSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {PassThrough} from 'node:stream'
@@ -418,3 +418,223 @@ test('recovery refuses an unknown game or a changed identity before performing a
     await exit
   }
 })
+
+test('Windows launcher pins the runtime tree and preserves the previous layout', async () => {
+  const {launcherSource,bootstrapHeader} = await import('../../scripts/inputs.mjs')
+  const {layoutAt} = await import('../../scripts/verify-layout.mjs')
+  const file = 'native/windows/launcher.c'
+  assert.deepEqual(layoutAt(253).added,[...layoutAt(252).added,file])
+  assert.deepEqual(launcherSource(),readFileSync(file))
+  const digest = 'a'.repeat(64)
+  const files = {'node.exe':digest,'terminal.mjs':digest,'registration.json':digest,
+    'src/systems/registry.mjs':digest,'node_modules/@opentui/core/package.json':digest,'inputs/archive':digest}
+  const header = bootstrapHeader(files)
+  assert.match(header,/^\{L"",NULL,8\},/)
+  for (const name of Object.keys(files).slice(0,-1))
+    assert.ok(header.includes('L'+JSON.stringify('\\'+name.replaceAll('/','\\'))+',"'+digest+'"'))
+  assert.doesNotMatch(header,/archive|tames\.exe/)
+  assert.throws(() => bootstrapHeader({'node.exe':'wrong'}),/bootstrap/)
+})
+
+test('Windows terminal dispatches in process and keeps inspection outside the controller', t => {
+  const {root,env} = storageFixture(t)
+  const entry = fileURLToPath(new URL('../../terminal.mjs',import.meta.url))
+  const preload = join(root,'windows.mjs')
+  writeFileSync(preload, `
+    import {registerHooks} from 'node:module'
+    Object.defineProperty(process,'platform',{value:'win32'})
+    process.stdin.isTTY = process.stdout.isTTY = true
+    registerHooks({load(url,context,next) {
+      if (url.endsWith('/src/app/app.mjs')) return {shortCircuit:true,format:'module',
+        source:'export function runController(argv) { console.log(JSON.stringify(argv)) }'}
+      if (url.endsWith('/src/app/inspection.mjs')) return {shortCircuit:true,format:'module',
+        source:'export function inspectCommand(req) { return {out:req.kind} }'}
+      if (url.endsWith('/src/terminal/inspection.mjs')) throw Error('Unix terminal probe')
+      return next(url,context)
+    }})
+  `)
+  for (const [args,expected] of [
+    [['--menu'],JSON.stringify([entry,'--menu'])], [['doctor'],'doctor'],
+    [['list','--json'],'list'], [['config','show'],'config']
+  ]) {
+    const result = spawnSync(process.execPath,['--import',preload,entry,...args],{env,encoding:'utf8',timeout:5000})
+    assert.equal(result.status,0,result.stderr)
+    assert.equal(result.stdout.trim(),expected)
+  }
+})
+
+if (process.platform === 'win32') test('Windows launcher contains a private console tree and rejects tampering', async () => {
+  const {Stage:stage,UcrtBin:bin,SystemRoot} = process.env
+  const {bootstrapHeader,launcherFlags,launcherSource,stageWindows,verifyWindowsStage} =
+    await import('../../scripts/inputs.mjs')
+  const {checksum} = await import('../../src/contracts/records.mjs')
+  const {execFileSync} = await import('node:child_process')
+  const pin = stageWindows(stage,process.env,process.execPath)
+  const exe = join(stage,'tames.exe'), cwd = join(stage,'inputs')
+  const env = {SystemRoot,PATH:join(SystemRoot,'System32')}
+  const launch = (...args) => spawnSync(exe,args,{cwd,encoding:'utf8',timeout:15000,
+    env:{...env,NODE_OPTIONS:'--require=absent',NODE_PATH:cwd,OPENTUI_LIB_PATH:'bad',OTUI_ASSET_ROOT:cwd}})
+  const hash = checksum(readFileSync(exe))
+  console.log('Private launcher SHA256',hash)
+  assert.throws(() => verifyWindowsStage(stage,pin,'0'.repeat(64)),/launcher/)
+  verifyWindowsStage(stage,pin,hash)
+  const help = launch('--help')
+  assert.equal(help.status,0,help.stderr)
+  assert.match(help.stdout,/Tames/)
+  assert.doesNotMatch(help.stdout,/\x1b/)
+  const path = 'C:\\A game & games\\雪.gba'
+  const game = launch('--',path)
+  assert.equal(game.status,1,game.stderr)
+  assert.match(game.stderr,/No consoles are enabled in this build|Start Tames in Windows Terminal/)
+  for (const file of ['terminal.mjs','src/app/cli.mjs','src/systems/registry.mjs','registration.json',
+    'node_modules/@opentui/core/package.json','node.exe']) {
+    const target = join(stage,file)
+    const bytes = readFileSync(target)
+    fs.appendFileSync(target,' ')
+    const result = launch('--help')
+    assert.equal(result.status,125,file+' '+result.stderr)
+    assert.match(result.stderr,/bootstrap verification/)
+    fs.writeFileSync(target,bytes)
+  }
+
+  // Fixture-only re-link. Keep the real terminal, controller and native
+  // admission on the console path. Replace gameplay before any library use.
+  function compile(...args) {
+    execFileSync(join(bin,'gcc.exe'),args,{cwd,timeout:30000,
+      env:{...env,PATH:bin+';'+env.PATH,TMP:cwd,TEMP:cwd}})
+  }
+  const terminal = join(stage,'terminal.mjs')
+  fs.writeFileSync(terminal,`
+    import {writeFileSync} from 'node:fs'
+    writeFileSync('inputs/entered','yes')
+    if (!process.stdin.isTTY) {
+      writeFileSync(1,JSON.stringify({argv:process.argv.slice(2),cwd:process.cwd(),env:process.env}))
+      process.exit(37)
+    }
+  `+readFileSync(terminal,'utf8').replace(/^#!.*\n/,''))
+  fs.writeFileSync(join(stage,'src/app/application.mjs'),`
+    import {spawn} from 'node:child_process'
+    import {once} from 'node:events'
+    import {writeFileSync,renameSync} from 'node:fs'
+    export async function runApplicationV2(request) {
+      if (request.kind !== 'home') throw Error('Expected menu.')
+      const stop = once(process,'SIGINT')
+      const child = spawn(process.execPath,['-e',
+        "process.on('SIGINT',()=>{});process.stdout.write('ready');setInterval(()=>{},1000)"],
+        {stdio:['ignore','pipe','ignore']})
+      await once(child.stdout,'data')
+      writeFileSync('inputs/pending',process.pid+' '+child.pid)
+      renameSync('inputs/pending','inputs/ready')
+      await stop
+      process.exit(23)
+    }
+  `)
+  const files = {}
+  for (const name of fs.readdirSync(stage,{recursive:true})) {
+    const id = name.replaceAll('\\','/')
+    if (id !== 'tames.exe' && !/^(inputs|images)\//.test(id) && fs.statSync(join(stage,name)).isFile())
+      files[id] = checksum(readFileSync(join(stage,name)))
+  }
+  fs.writeFileSync(join(cwd,'bootstrap.h'),bootstrapHeader(files))
+  function link(source) {
+    fs.writeFileSync(join(cwd,'launcher.c'),source)
+    compile(...launcherFlags)
+    fs.copyFileSync(join(cwd,'tames.exe'),exe)
+  }
+  const source = launcherSource().toString()
+  link(source.replace('&job, sizeof job','&cancel, sizeof job'))
+  const denied = launch('--help')
+  assert.equal(denied.status,125,denied.stderr)
+  assert.match(denied.stderr,/contained Windows controller/)
+  assert.ok(!fs.existsSync(join(cwd,'entered')))
+  link(source)
+  const args = [path,'','--require','one "quote"','ends in \\','a\\\\"b','%PATH%','$(echo no)']
+  const result = launch(...args)
+  assert.equal(result.status,37,result.stderr)
+  const report = JSON.parse(result.stdout)
+  assert.deepEqual(report.argv,args)
+  assert.equal(report.cwd,stage)
+  for (const key of ['NODE_OPTIONS','NODE_PATH','OPENTUI_LIB_PATH','OTUI_ASSET_ROOT'])
+    assert.equal(report.env[key],undefined)
+  assert.equal(report.env.PATH.toLowerCase(),env.PATH.toLowerCase())
+
+  fs.writeFileSync(join(cwd,'console.c'),consoleFixture)
+  compile('-std=c11','-m64','-O2','-Wall','-Wextra','-Werror','-static-libgcc','console.c','-o','console.exe')
+  for (const mode of ['cancel','kill']) {
+    const run = spawnSync(join(cwd,'console.exe'),[mode],{cwd,env,timeout:25000,encoding:'utf8'})
+    assert.equal(run.status,0,mode+' console check '+run.status+' '+(run.error ?? run.stderr))
+  }
+})
+
+// The harness gets a new console even when the QA agent has no console.
+// Only the four known fixture processes may receive its Ctrl+C.
+const consoleFixture = String.raw`
+#include <windows.h>
+#include <stdio.h>
+#include <string.h>
+
+static BOOL WINAPI consume(DWORD type) { return type == CTRL_C_EVENT; }
+
+int main(int argc, char **argv) {
+  FreeConsole();
+  DWORD members[4];
+  if (argc != 2 || !AllocConsole() || GetConsoleProcessList(members,4) != 1 ||
+      members[0] != GetCurrentProcessId() || !SetConsoleCtrlHandler(consume, TRUE)) return 10;
+  SECURITY_ATTRIBUTES sa = {sizeof sa,NULL,TRUE};
+  HANDLE in = CreateFileW(L"CONIN$",GENERIC_READ|GENERIC_WRITE,3,&sa,OPEN_EXISTING,0,NULL);
+  HANDLE out = CreateFileW(L"CONOUT$",GENERIC_READ|GENERIC_WRITE,3,&sa,OPEN_EXISTING,0,NULL);
+  DWORD beforeIn, beforeOut;
+  CONSOLE_CURSOR_INFO cursor;
+  if (!GetConsoleMode(in,&beforeIn) || !GetConsoleMode(out,&beforeOut) ||
+      !GetConsoleCursorInfo(out,&cursor)) return 11;
+  STARTUPINFOW si = {0};
+  si.cb = sizeof si;
+  si.dwFlags = STARTF_USESTDHANDLES;
+  si.hStdInput = in;
+  si.hStdOutput = si.hStdError = out;
+  PROCESS_INFORMATION p;
+  WCHAR command[] = L"tames.exe --menu";
+  DeleteFileW(L"ready");
+  WCHAR launcher[MAX_PATH];
+  DWORD length = GetFullPathNameW(L"..\\tames.exe",MAX_PATH,launcher,NULL);
+  if (!length || length >= MAX_PATH ||
+      !CreateProcessW(launcher,command,NULL,NULL,TRUE,0,NULL,NULL,&si,&p)) return 12;
+  CloseHandle(p.hThread);
+  int result = 13;
+  FILE *ready = NULL;
+  for (int i = 0; i < 500 && !(ready = fopen("ready","r")); i++)
+    if (WaitForSingleObject(p.hProcess,20) != WAIT_TIMEOUT) goto done;
+  DWORD controller, helper;
+  if (!ready || fscanf(ready,"%lu %lu",&controller,&helper) != 2) goto done;
+  fclose(ready);
+  result = 14;
+  if (GetConsoleProcessList(members,4) != 4) goto done;
+  for (int i = 0; i < 4; i++)
+    if (members[i] != GetCurrentProcessId() && members[i] != p.dwProcessId &&
+        members[i] != controller && members[i] != helper) goto done;
+  HANDLE owner = OpenProcess(SYNCHRONIZE|PROCESS_TERMINATE,FALSE,controller);
+  HANDLE child = OpenProcess(SYNCHRONIZE,FALSE,helper);
+  result = 15;
+  CONSOLE_CURSOR_INFO hidden = {cursor.dwSize,!cursor.bVisible};
+  if (!owner || !child || !SetConsoleMode(in,beforeIn & ~ENABLE_ECHO_INPUT) ||
+      !SetConsoleMode(out,beforeOut ^ ENABLE_WRAP_AT_EOL_OUTPUT) ||
+      !SetConsoleCursorInfo(out,&hidden)) goto done;
+  result = 16;
+  BOOL kill = !strcmp(argv[1],"kill");
+  if (kill ? !TerminateProcess(owner,1) : !GenerateConsoleCtrlEvent(CTRL_C_EVENT,0)) goto done;
+  result = 17;
+  DWORD code, afterIn, afterOut;
+  if (WaitForSingleObject(p.hProcess,13000) != WAIT_OBJECT_0 ||
+      !GetExitCodeProcess(p.hProcess,&code) || code != (kill ? 1u : 23u)) goto done;
+  result = 18;
+  if (WaitForSingleObject(owner,0) != WAIT_OBJECT_0 || WaitForSingleObject(child,0) != WAIT_OBJECT_0) goto done;
+  result = 19;
+  if (!GetConsoleMode(in,&afterIn) || !GetConsoleMode(out,&afterOut) ||
+      beforeIn != afterIn || beforeOut != afterOut || !GetConsoleCursorInfo(out,&hidden) ||
+      cursor.bVisible != hidden.bVisible || cursor.dwSize != hidden.dwSize) goto done;
+  result = 0;
+done:
+  if (result) TerminateProcess(p.hProcess,99);
+  return result;
+}
+`

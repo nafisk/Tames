@@ -182,7 +182,7 @@ export function verifyBoundaries(files) {
     done.add(file)
   }
   for (const file of graph.keys()) visit(file)
-  for (const entry of [...windowsCallers,windowsLoader]) {
+  for (const entry of ['terminal.mjs',...windowsCallers,windowsLoader]) {
     if (!graph.has(entry)) continue
     const eager = new Set([entry])
     for (const file of eager) {

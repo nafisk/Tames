@@ -14,11 +14,12 @@ function requireImage(ok, step) {
 const root = join(import.meta.dirname,'../..')
 const view = process.argv[1] === join(root,'src/terminal/view/view.mjs') && process.argv.length === 2 &&
   process.connected && process.channel && process.send
-const controller = process.argv[1] === join(root,'src/app/app.mjs') && process.argv[2] === 'controller' &&
-  !process.send && !process.channel
+const controller = process.argv[1] === join(root,'terminal.mjs') &&
+  !process.send && !process.channel && !process.connected
 requireImage(windowsView && isMainThread && !process.permission && (view || controller) &&
   process.execPath === join(root,'node.exe') && /^[A-Z]:\\/i.test(root) &&
-  process.execArgv.every(arg => ['--experimental-ffi','--no-global-search-paths'].includes(arg)) &&
+  process.execArgv.length === 2 && process.execArgv[0] === '--experimental-ffi' &&
+  process.execArgv[1] === '--no-global-search-paths' &&
   !process.env.NODE_OPTIONS && !process.env.NODE_PATH, 'private entry')
 
 const wide = text => Buffer.from(text+'\0','utf16le')
@@ -30,6 +31,7 @@ const nullHandle = 0n, systemOnly = 0x800
 const {functions:k} = dlopen('kernel32.dll',{
   GetSystemDirectoryW:fn(u32,buf,u32),
   GetCurrentProcess:fn(ptr),
+  QueryInformationJobObject:fn(u32,ptr,u32,buf,u32,ptr),
   K32EnumProcessModules:fn(u32,ptr,buf,u32,buf),
   GetModuleFileNameW:fn(u32,ptr,buf,u32),
   GetModuleHandleExW:fn(u32,u32,ptr,buf),
@@ -42,6 +44,12 @@ const {functions:k} = dlopen('kernel32.dll',{
   ReadFile:fn(u32,ptr,buf,u32,buf,ptr)
 })
 const current = k.GetCurrentProcess()
+if (controller) {
+  // Null selects the immediate job. Require the launcher's kill-on-close limit.
+  const limits = Buffer.alloc(144)
+  requireImage(k.QueryInformationJobObject(nullHandle,9,limits,limits.length,nullHandle) &&
+    (limits.readUInt32LE(16) & 0x2000), 'controller job')
+}
 function readPath(read) {
   const out = Buffer.alloc(65536), size = read(out,32768)
   requireImage(size && size < 32768,'canonical path')
