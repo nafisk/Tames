@@ -66,6 +66,38 @@ export function menuShortcuts(screen, model) {
   return {full, short}
 }
 
+// Translate action pairs before measuring the footer. A and B in the
+// library are keyboard shortcuts, separate from the controller buttons.
+const xboxKeys = new Map([
+  ['Enter','A'], ['Esc','B'], ['↑ ↓','D-pad/LS'], ['← →','LS ← →'], ['←→','LS ←→'],
+  ['↑','LS ↑'], ['↓','LS ↓'], ['←','LS ←'], ['→','LS →']
+])
+
+// Only the per-paint model changes. Keep the page's keyboard bindings and
+// shortcut arrays intact for the next input source.
+export function xboxMenu(page, model) {
+  const {screen} = page
+  const {full, short} = model.shortcuts ?? menuShortcuts(screen, model)
+  const translate = ({key,label}) => ({key:xboxKeys.get(key) ?? 'Key '+key, label})
+  let actions = full.map(translate)
+  let compact = short.filter(pair => xboxKeys.has(pair.key)).map(translate)
+  if (screen === 'pause' && !model.field) {
+    model.items = model.items.map(item => ({...item, action:item.id === 'resume' ? 'B' : undefined}))
+    compact = [{key:'A', label:'Select'}, {key:'B', label:'Resume'}]
+    actions = [{key:'D-pad/LS', label:'Move'}, ...compact, {key:'Key /', label:'Search'}]
+  } else if (screen === 'home' && !model.shortcuts) {
+    compact = [{key:'A',label:'Choose'}, {key:'B',label:'Quit'}]
+    actions = [{key:'D-pad/LS', label:'Move'}, ...compact]
+  }
+  model.xbox = true
+  if (model.shortcuts) model.shortcuts = {full:actions, short:compact,
+    minimal:model.shortcuts.minimal?.filter(pair => xboxKeys.has(pair.key)).map(translate)}
+  model.footer = actions
+  model.shortFooter = compact
+  model.hint = model.shortHint = undefined
+  page.xboxPrompts?.(model)
+}
+
 // A menu emits intents. The controller owns screen changes and I/O.
 export function menu(screen, model, {back='home',select,shortcut,decorate} = {}) {
   let selected = Math.min(Math.max(0,model.selected ?? 0),Math.max(0,model.items.length-1))

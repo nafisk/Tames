@@ -8,6 +8,7 @@ import {openGamepad, shortcutWarning} from './supervisor.mjs'
 import {openRunner as productionRunner,openVerified} from './controller.mjs'
 import {resolveLaunch,launchResolved,videoOptions} from './launch.mjs'
 import {switchGame} from './switch.mjs'
+import {xboxMenu} from '../ui/menu.mjs'
 import {textField} from '../ui/field.mjs'
 import {inputFocus} from '../ui/controls/focus.mjs'
 import {menuMotion, paintScreen} from '../ui/screen.mjs'
@@ -43,7 +44,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     writer.close()
   }
   let owner,game,play,pane,page,interrupted,question,closing=false,checking=true,returningHome=false
-  let searchDraft
+  let searchDraft, usingPad=false
   let failed=explicit && !!initial.error,padTimer,fatal,queue=Promise.resolve()
   const timer=frameTimer(frame,problem)
   let waitingForPane,lastHold,feedback
@@ -106,6 +107,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     if (model.warning || model.field != null || reduce()) motion.stop()
     else motion.decorate(model)
     if (current && pages.shortcuts) model.shortcuts ??= pages.shortcuts(current.screen, model)
+    if (current && usingPad) xboxMenu(current,model)
     if (pane.protocol==='blocks' || request.flags?.video==='blocks') {
       model.graphics=false
       if (model.aside?.art) model.aside=undefined
@@ -118,7 +120,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
   async function frame() {
     if (checking || page || !play || closing || focus.status().owner!=='play') return
     const current=play
-    const result=await current.draw()
+    const result=await current.draw(usingPad)
     if (result) return {fps:result.fps ?? current.info.fps,protocol:current.output.protocol,outcome:result.outcome}
   }
   function show(next) {
@@ -136,8 +138,8 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
       page=next
       // Never let the expiry timer supersede an unacknowledged first
       // picture or the first repaint after a resize or focus change.
-      if (page?.owner==='pad') padTimer=setInterval(()=>{
-        if (focus.status().visible) redraw()
+      if (page?.expire) padTimer=setInterval(()=>{
+        if (focus.status().visible && page.expire()) redraw()
       },150)
     }
     if (next || focus.status().owner!=='play') focus.show(next ? next.owner ?? 'menu' : 'play')
@@ -408,14 +410,24 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     if (closing) return
     const accepted=performance.now()
     const commands=focus.gamepad(snapshot)
+    // A valid disconnect opens Pause during play and clears the current page elsewhere.
+    if (commands.length && !snapshot.held) usingPad=false
     onGamepad?.(snapshot)
     if (game?.runner.stopping) return
     for (const command of commands) {
       if (command.type==='disconnect') {
         page?.clear?.()
         redraw()
-      } else dispatch(command,accepted,focus.status().inputEpoch)
+      } else dispatch(command,accepted,snapshot.held ? focus.status().inputEpoch : undefined)
     }
+  }
+  function updateSource(command,padEpoch) {
+    const edge=command.data ?? command
+    if (edge.down===false || edge.repeated || command.key?.repeated || command.key?.eventType==='repeat') return false
+    const next=padEpoch!==undefined
+    if (usingPad===next) return false
+    usingPad=next
+    return true
   }
   function dispatch(command,accepted,padEpoch) {
     const active=play,source=page
@@ -426,17 +438,20 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
       return
     }
     if (question && source===question.page && ['ui','cancel'].includes(command.type)) {
+      const switched=updateSource(command,padEpoch)
       const {answer}=question
       const cue=feedback?.begin(source,command,accepted)
       Promise.resolve(source.handle(command)).then(result=>{
         cue?.(result,page)
         if (typeof result==='boolean') answer.resolve(result)
         else if (result?.kind==='paint') redraw()
+        else if (switched && source===page) redraw(true)
       }).catch(error=>{answer.resolve(false);problem(error)})
       return
     }
     if (command.type==='event' || command.type==='key') {
       if (!active) return
+      updateSource(command,padEpoch)
       active.dispatch(command,game.runner.now()).then(next=>{
         if (!next || active!==play) return
         enqueue(async()=>{
@@ -457,6 +472,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
       if (source!==page || active!==play) return
       if (padEpoch!==undefined && padEpoch!==focus.status().inputEpoch) return
       const cue=feedback?.begin(source,command,accepted)
+      const switched=updateSource(command,padEpoch)
       const moving = pages.systems && !reduce() && !command.repeated &&
         (source.screen === 'home' || source.screen === 'pause' && source.owner === 'pause') &&
         ['up', 'down'].includes(command.key?.name)
@@ -465,7 +481,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
       if (moving && intent?.kind === 'paint' && before !== source.model.selected && source === page)
         motion.begin('nudge')
       if (intent) await action(intent)
-      else if (settling) redraw(true)
+      else if (settling || switched) redraw(true)
       else if (!focus.status().visible) show(source)
       if (!closing) cue?.(intent,page)
     })
