@@ -399,7 +399,7 @@ test('only three console images are placed, proportional and centered over their
   assert.equal(layout(page.model,{columns:79,rows:24}).art,undefined)
 })
 
-test('the console window clamps, slides once and keeps count and focus across resize',async () => {
+test('the console window wraps and keeps count and focus across resize',async () => {
   const page = await candidatePicker(undefined,{pane:{protocol:'blocks'}})
   const wide = {columns:80,rows:22,protocol:'kitty'}
   function check(i) {
@@ -429,11 +429,17 @@ test('the console window clamps, slides once and keeps count and focus across re
     assert.equal(page.model.selected,i)
     assert.deepEqual(layout(page.model,wide).art,window.art)
   }
-  assert.equal(hit(page,'left'),undefined)
+  hit(page,'left')
+  check(16)
+  hit(page,'right')
   check(0)
   for (let i=1; i<17; i++) { hit(page,'right'); check(i) }
-  assert.equal(hit(page,'down',{repeated:true}),undefined)
-  assert.equal(hit(page,'right'),undefined)
+  assert.equal(page.handle({type:'ui',key:{name:'down'},repeated:true}),undefined)
+  check(16)
+  hit(page,'down')
+  check(0)
+  hit(page,'up')
+  check(16)
   for (let i=15; i>=0; i--) { hit(page,'up'); check(i) }
   hit(page,'end')
   check(16)
@@ -966,74 +972,30 @@ test('focused console art lifts by one row when vertical space allows and stays 
   page.close()
 })
 
-test('console 90ms end bump avoids needless redraws, respects reducedMotion and preserves rapid input', async t => {
+test('console wraps settle immediately and held directions stop at either edge', async t => {
   t.mock.timers.enable({apis:['setTimeout','Date']})
-  const pane = {columns:100, rows:24, protocol:'kitty'}
-  let paints = 0
-  const page = await candidatePicker(undefined, {pane, now:Date.now, changed() { paints++ }})
-  const frame = () => layout(page.model, pane)
-  const rest = frame()
-  const restMark = rest.plain[rest.markRow].indexOf('━')
-
-  // Left-edge bump starts immediately, stays in bounds, settles at 90ms with minimal redraws.
-  assert.deepEqual(hit(page, 'left'), {kind:'paint'})
-  assert.equal(page.animating, true)
-  const startBump = frame()
-  assert.ok(startBump.plain[startBump.markRow].indexOf('━') < restMark)
-  assert.ok(Object.values(startBump.art).every(c => c.x >= startBump.left && c.x + c.width <= pane.columns - startBump.left))
-  t.mock.timers.tick(32)
-  const peak = frame()
-  assert.ok(peak.plain[peak.markRow].indexOf('━') < restMark)
-  t.mock.timers.tick(57)
-  assert.equal(page.animating, true)
-  t.mock.timers.tick(1)
-  assert.equal(page.animating, false)
-  assert.equal(frame().plain[rest.markRow].indexOf('━'), restMark)
-  assert.ok(paints > 0 && paints <= 4, `expected <=4 redraws for 90ms bump, got ${paints}`)
-  const afterLeft = paints
-  t.mock.timers.tick(200)
-  assert.equal(paints, afterLeft)
-
-  // Repeated key at edge and Home at 0 do not re-trigger bump.
-  assert.equal(page.handle({type:'ui', key:{name:'left'}, repeated:true}), undefined)
-  assert.equal(page.animating, false)
-  assert.equal(hit(page, 'home'), undefined)
-  assert.equal(page.animating, false)
-
-  // Rapid reversal during left bump cancels bump and slides cleanly to index 1.
-  assert.deepEqual(hit(page, 'left'), {kind:'paint'})
-  assert.equal(page.animating, true)
-  t.mock.timers.tick(20)
-  assert.deepEqual(hit(page, 'right'), {kind:'paint'})
-  assert.equal(page.model.selected, 1)
-  assert.equal(page.model.carousel.bump, undefined)
-  const beforeSlide = paints
-  t.mock.timers.tick(215)
-  assert.equal(page.animating, false)
-  const slidePaints = paints - beforeSlide
-  assert.ok(slidePaints > 0 && slidePaints < 14, `expected tail redraws skipped on slide, got ${slidePaints}`)
-
-  // Right-edge bump at Wii (index 16) nudges right within bounds and settles on Return.
-  hit(page, 'end')
-  assert.equal(page.animating, false)
-  const endRest = frame()
-  const endMark = endRest.plain[endRest.markRow].indexOf('━')
-  assert.deepEqual(hit(page, 'right'), {kind:'paint'})
-  assert.equal(page.animating, true)
-  assert.ok(frame().plain[endRest.markRow].indexOf('━') > endMark)
-  assert.deepEqual(hit(page, 'return'), {kind:'paint'})
-  assert.equal(page.animating, false)
-  assert.match(page.model.notice, /Wii is coming soon/)
-  page.close()
-
-  // Reduced motion skips the end bump completely.
-  const reduced = await candidatePicker(undefined, {pane, now:Date.now, reducedMotion:true, changed() { paints++ }})
-  assert.equal(hit(reduced, 'left'), undefined)
-  assert.equal(reduced.animating, false)
-  hit(reduced, 'end')
-  assert.equal(hit(reduced, 'right'), undefined)
-  assert.equal(reduced.animating, false)
-  reduced.close()
+  for (const reducedMotion of [false,true]) {
+    let paints = 0
+    const page = await candidatePicker(undefined,{reducedMotion,now:Date.now,changed(){ paints++ }})
+    const repeat = name => page.handle({type:'ui',key:{name},repeated:true})
+    hit(page,'right')
+    repeat('left')
+    repeat('left')
+    assert.equal(page.model.selected,0)
+    hit(page,'left')
+    assert.equal(page.model.selected,16)
+    assert.deepEqual(page.model.carousel,{offset:14,slot:2,animating:false})
+    assert.equal(repeat('right'),undefined)
+    assert.equal(hit(page,'return').kind,'paint')
+    assert.match(page.model.notice,/Wii is coming soon/)
+    assert.equal(page.selectedSystem,'gba')
+    hit(page,'right')
+    assert.equal(page.model.selected,0)
+    assert.deepEqual(page.model.carousel,{offset:0,slot:0,animating:false})
+    t.mock.timers.tick(500)
+    assert.equal(paints,0)
+    assert.deepEqual(hit(page,'return'),{kind:'library',system:'gba'})
+  }
 })
 
 test('libraryV2 avoids cartridge flashes between previews without showing wrong game', async () => {

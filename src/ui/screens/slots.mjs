@@ -1,6 +1,6 @@
 import {decision} from '../decision.mjs'
 import {textField} from '../field.mjs'
-import {menu} from '../menu.mjs'
+import {menu, stepSelection} from '../menu.mjs'
 import {portableMenu} from './portable.mjs'
 import {slotRecoveryMenu} from './recovery.mjs'
 
@@ -267,7 +267,7 @@ async function openSlots(play,{selected,warning,pathField,recover,restart,manual
       shortcut:({name})=>{
         if (!candidate) return
         if (name==='left' || name==='right') {
-          manual=!manual
+          manual=Boolean(stepSelection(Number(manual),name==='left'?-1:1,2))
           selected=undefined
           warning=undefined
           return list()
