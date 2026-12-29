@@ -3,6 +3,19 @@ import {videoCounters as counters} from '../../src/contracts/metrics.mjs'
 import {frameDelivery} from '../../src/runtime/frames.mjs'
 import {presentFirst} from '../../src/app/startup.mjs'
 
+// The forked renderer must see the same terminal as the in-process probe.
+export function terminalEnvironment(t, program = 'xterm') {
+  for (const key of ['TERM_PROGRAM','TERM','TMUX','STY','ZELLIJ','OPENTUI_GRAPHICS']) {
+    const previous = process.env[key]
+    t.after(() => {
+      if (previous === undefined) delete process.env[key]
+      else process.env[key] = previous
+    })
+    delete process.env[key]
+  }
+  Object.assign(process.env, {TERM_PROGRAM:program, TERM:'xterm-256color'})
+}
+
 export function memoryPaint(message) {
   const {action, epoch, paneRevision, sequence, session, branch, geometry, ticket, kind} = message
   const {columns, rows} = message.pane?.state ?? {columns: 80, rows: 24}

@@ -8,24 +8,13 @@ import {openView} from '../../src/app/view-channel.mjs'
 import {supervise} from '../../src/app/supervisor.mjs'
 import {terminalProbes, graphicsProbe, directAppleTerminal} from '../../src/terminal/probes.mjs'
 import {execFileSync} from 'node:child_process'
+import {terminalEnvironment} from '../fixtures/presentation.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
 import {inspectAudio} from '../../src/app/probe.mjs'
 import {measurePane, measureCandidatePane} from '../../src/terminal/pane.mjs'
 import {openMeasuredTerminal} from '../../src/terminal/session.mjs'
 import {launchPreview} from '../../src/diagnostics/preview.mjs'
 import {playback} from '../../src/runtime/playback.mjs'
-
-function terminalEnvironment(t, program) {
-  for (const key of ['TERM_PROGRAM', 'TERM', 'TMUX', 'STY', 'ZELLIJ', 'OPENTUI_GRAPHICS']) {
-    const old = process.env[key]
-    t.after(() => {
-      if (old === undefined) delete process.env[key]
-      else process.env[key] = old
-    })
-    delete process.env[key]
-  }
-  Object.assign(process.env, {TERM_PROGRAM:program, TERM:'xterm-256color'})
-}
 
 test('only direct Apple Terminal skips mode and Kitty queries, including passive probes', async t => {
   terminalEnvironment(t, 'Apple_Terminal')
