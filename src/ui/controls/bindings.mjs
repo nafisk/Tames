@@ -16,7 +16,7 @@ const menuInputs = {
   up: {key:'up', button:'up'}, down: {key:'down', button:'down'},
   left: {key:'left', button:'left'}, right: {key:'right', button:'right'},
   move: {keys:['up','down']}, adjust: {keys:['left','right']},
-  search: {key:'/'}, add: {key:'a'}, saves: {key:'b'}, sort: {key:'s'}, remove: {key:'r'},
+  search: {key:'/', button:'north'}, editText: {button:'north'}, add: {key:'a'}, saves: {key:'b'}, sort: {key:'s'}, remove: {key:'r'},
   path: {keys:['/','tab']}, places: {key:'p'}, folder: {key:'i'}, complete: {key:'tab'},
   home: {key:'h'}, detach: {keys:fixedExitKeys}, clear: {key:'ctrl+u'},
   reset: {key:'backspace'}, undo: {key:'u'}, end: {key:'end'}
@@ -27,7 +27,7 @@ export const xboxButtons = Object.freeze({
   menu:'Menu', options:'View', leftStick:'LS click', rightTrigger:'RT'
 })
 export const padNavigation = Object.freeze(Object.fromEntries(Object.values(menuInputs)
-  .filter(input => input.button && input.key && input !== menuInputs.actions).map(({button,key}) => [button,key])))
+  .filter(input => input.button && input.key && input !== menuInputs.actions && input !== menuInputs.search).map(({button,key}) => [button,key])))
 
 export function menuKey(name, xbox = false) {
   const {key, keys, button} = menuInputs[name] ?? {}

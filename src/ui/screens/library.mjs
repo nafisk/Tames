@@ -143,6 +143,16 @@ export function library(options) {
   async function handle(command) {
     if (!command || closed) return
     const row = current()
+    if (command.type === 'search-draft' && field) {
+      field = command.field
+      reset(row?.key)
+      return paint
+    }
+    if (command.type === 'search') return (field ?? textField('',256)).edit('Search games', draft => {
+      field = draft
+      notice = undefined
+      reset(row?.key)
+    })
     if (command.type === 'cancel') {
       if (field) { field = undefined; reset(row?.key); return paint }
       await remember()
@@ -237,7 +247,7 @@ export function library(options) {
       warning: preview?.details && options.unavailable ? options.unavailable : warning,
       notice,
       subtitle: field && !n ? 'No matching games' : undefined,
-      field: field?.cursor,
+      field: field?.cursor, editable:!!field,
       placeholder: field ? 'Filter games…' : undefined,
       items,
       itemOffset: start,
@@ -611,11 +621,15 @@ export function libraryV2({system, consoleName, extensions, available = true, bl
     }
     const {name, ctrl, meta} = command.key ?? {}
     const {commands,secondary} = actions()
+    if (!warning && command.type === 'search' && (field || rows.length)) return editSearch()
+    if (command.type === 'search-draft' && field) {
+      field = command.field
+      return refresh()
+    }
     if (secondary.length && wantsActions(command)) {
-      const items = secondary.filter(item => command.type !== 'actions' || item.name !== 'search')
-      choices = actionMenu(items, name => {
+      choices = actionMenu(secondary, name => {
         choices = undefined
-        return run(name)
+        return name === 'search' && command.type === 'actions' ? editSearch() : run(name)
       })
       return paint
     }
@@ -653,7 +667,11 @@ export function libraryV2({system, consoleName, extensions, available = true, bl
     return run(action)
   }
 
-  function run(action) {
+  function editSearch() {
+    return (field ?? textField('',256)).edit('Search games', draft => run('search',draft))
+  }
+
+  function run(action,draft) {
     if (action === 'left') return branch ? collapse() : toggleUnlinked()
     if (rows[index]?.unlinked && (action === 'select' || action === 'right')) return toggleUnlinked()
     if (action === 'right') return expand()
@@ -664,8 +682,8 @@ export function libraryV2({system, consoleName, extensions, available = true, bl
       collapse()
       unlinkedOpen = false
       warning = undefined
-      anchor = {selectedKey:key(), scroll, count}
-      field = textField('', 256)
+      if (!field) anchor = {selectedKey:key(), scroll, count}
+      field = draft ?? textField('', 256)
       return refresh()
     }
     if (action === 'sort') {
@@ -731,7 +749,7 @@ export function libraryV2({system, consoleName, extensions, available = true, bl
       revealThrough:branch && index + visibleChildren.length,
       subtitle:!rows.length ? (field ? 'No matching games' : available ? 'Choose a ' +
         (extensions?.join(' or ') ?? '.'+system)+' file.' : undefined) : undefined,
-      field:field?.cursor, placeholder:'Filter games…',
+      field:field?.cursor, editable:!!field && !warning, placeholder:'Filter games…',
       libraryPreview:true, aside, notice:notice || (!available ? unavailable : blocked || undefined),
       footer:commands, shortcuts
     }

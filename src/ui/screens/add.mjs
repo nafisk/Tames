@@ -130,6 +130,7 @@ export function addGameScreen({system = 'gba', parse, inspect, previewAt, value 
 
   function handle(command) {
     if (busy || !command) return
+    if (command.type === 'search') return field.edit('Enter path', () => { notice = undefined })
     if (command.type === 'cancel') return {kind:back, system}
     if (command.type === 'ui' && !command.key.ctrl && !command.key.meta &&
         command.key.name === 'return' && !command.repeated) {
@@ -154,7 +155,7 @@ export function addGameScreen({system = 'gba', parse, inspect, previewAt, value 
         title: 'Add game',
         description: 'Paste a path to a ' + ext + ' file. Tames keeps a copy for ' + consoleName + '. Your original stays where it is.',
         warning: notice,
-        field: field.cursor,
+        field: field.cursor, editable:!busy,
         placeholder: '~/Games/Emerald' + ext,
         items: [{id:'submit', label:'Review path'}],
         selected: 0,

@@ -52,6 +52,7 @@ export function picker(mode,options={}) {
   }
   function handle(command) {
     if (busy || !command) return
+    if (command.type==='search') return field.edit('Enter path',()=>{ warning=undefined })
     if (command.type==='cancel') return {kind:back}
     if (command.type==='ui' && !command.key.ctrl && !command.key.meta) {
       const {name}=command.key
@@ -74,7 +75,7 @@ export function picker(mode,options={}) {
     get value(){return field.value},
     get model(){
       const page=listing.model
-      return {...page,warning,field:field.cursor,
+      return {...page,warning,field:field.cursor,editable:!busy,
         ...(field.value && {items:[{label:adding?'Preview this path':mode==='locate'?'Check this game':'Open this game'}],
           selected:0,top:0})}
     }}
@@ -205,6 +206,10 @@ export function directoryPicker({browser,extensions,resolve,display,review,chang
       choices = undefined
       return paint
     }
+    if (command.type === 'search' && started && !pending) return field.edit('Enter path', () => {
+      toPrompt()
+      warning = undefined
+    })
     if (command.type === 'actions' && !command.repeated) {
       const {secondary} = actions()
       if (!secondary.length) return
@@ -301,7 +306,7 @@ export function directoryPicker({browser,extensions,resolve,display,review,chang
         prompt:!browsing,locating,
         places:!!places,empty:started && browsing && !places && !hasFiles,
         items,total:list.length,itemOffset:start,selected:index,top:browsing ? top : 0,
-        pickerActions:secondary.length > 0,shortcuts}
+        editable:started && !pending,pickerActions:secondary.length > 0,shortcuts}
     }}
   page.ready = browser.start(preferred).then(result => {
     started = true

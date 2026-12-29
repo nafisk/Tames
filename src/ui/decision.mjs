@@ -43,6 +43,7 @@ export function pathField({title,description,initial='',parse,submit,cancel}) {
   let warning,busy=false
   async function handle(command) {
     if (busy || !command) return
+    if (command.type==='search') return field.edit(title,()=>{ warning=undefined })
     if (command.type==='cancel') return cancel()
     if (command.type==='ui' && command.key.name==='return' &&
         !command.key.ctrl && !command.key.meta && !command.repeated) {
@@ -58,7 +59,7 @@ export function pathField({title,description,initial='',parse,submit,cancel}) {
     return {kind:'paint'}
   }
   return {screen:'path',owner:'field',handle,get model(){
-    return {title,description,warning,field:field.cursor,items:[{label:'Continue'}],
+    return {title,description,warning,field:field.cursor,editable:!busy,items:[{label:'Continue'}],
       hint:'Enter Continue    Ctrl+U Clear    Esc Cancel'}
   }}
 }

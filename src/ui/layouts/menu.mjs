@@ -75,7 +75,37 @@ function pickerLayout(model,surface) {
   return finish({accepts:true,top,count,selected,first,left,stride,selectedRow:first+(selected-top)*stride})
 }
 
+function editorLayout(model, {columns,rows,width,put,putInput,finish}) {
+  const {grid,row,column,warning} = model
+  if (columns < 24 || rows < grid.length+2) {
+    put(0,1,'Enlarge to edit','hint')
+    if (!model.xbox) put(0,rows-1,'Esc Cancel','hint')
+    return finish({accepts:false})
+  }
+  const size = Math.min(columns,72)
+  const left = Math.floor((columns-size)/2)
+  const header = Number(rows >= grid.length+3)
+  const gap = Number(rows >= grid.length+5)
+  const top = Math.floor((rows-grid.length-2-header-2*gap)/2)
+  if (header) put(left,top,warning || model.title,warning ? 'error' : 'title',size)
+  putInput(left,top+header,size,model.field)
+  const first = top+header+1+gap
+  for (const [y,keys] of grid.entries()) {
+    const cell = size/keys.length
+    for (const [x,key] of keys.entries()) {
+      const active = y===row && x===column
+      const label = active ? '['+key+']' : key
+      put(left+Math.floor((x+0.5)*cell-width(label)/2),first+y,label,active ? 'pill' : 'text')
+    }
+  }
+  const bottom = first+grid.length+gap
+  if (!header && warning) put(left,bottom,warning,'error',size)
+  else renderFooter(put,width,left,bottom,size,model)
+  return finish({accepts:true,selectedRow:first+row})
+}
+
 export function menuLayout(model, surface, footer) {
+  if (model.mode === 'editor') return editorLayout(model,surface)
   if (model.mode === 'picker') return pickerLayout(model,surface)
   const {columns, rows, width, wrap, put, putPill, putInput, finish, selected, total, menuSize = 'auto'} = surface
   const {items} = model

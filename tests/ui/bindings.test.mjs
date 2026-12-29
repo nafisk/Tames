@@ -6,7 +6,7 @@ import {setImmediate as nextTurn} from 'node:timers/promises'
 import {runApplication} from '../../src/app/application.mjs'
 import {memoryPaint} from '../fixtures/presentation.mjs'
 import {menuShortcuts, xboxMenu} from '../../src/ui/menu.mjs'
-import {layout} from '../../src/ui/layouts/layout.mjs'
+import {layout, menuPage} from '../../src/ui/layouts/layout.mjs'
 import {libraryV2} from '../../src/ui/screens/library.mjs'
 import {directoryPicker} from '../../src/ui/screens/picker.mjs'
 import {recoveryMenu} from '../../src/ui/screens/recovery.mjs'
@@ -14,6 +14,8 @@ import {consoleMenu} from '../../src/ui/screens/console.mjs'
 import {homeMenu, homeShortcuts} from '../../src/ui/screens/home.mjs'
 import {candidatePauseMenu} from '../../src/ui/screens/pause.mjs'
 import {settingsMenu} from '../../src/ui/screens/settings.mjs'
+import {pathField} from '../../src/ui/decision.mjs'
+import {candidateSlotsMenu} from '../../src/ui/screens/slots.mjs'
 import {playScreen} from '../../src/ui/screens/play.mjs'
 import {parseKeypress} from '@opentui/core'
 import {storageFixture} from '../fixtures/storage.mjs'
@@ -159,19 +161,19 @@ test('discrete settings wrap in both directions and zero volume stays at zero', 
   assert.deepEqual(edits,[['layout','integer'],['layout','fit']])
 })
 
-async function menuSession(t, openMenu) {
+async function menuSession(t, openMenu, pages = {}) {
   const closed = Promise.withResolvers()
   const screens = []
   let input, receive, sequence = 0
   const run = runApplication({kind:'home'}, {
-    pages:{resolve:() => ({screen:'home'}), openMenu},
+    pages:{resolve:() => ({screen:'home'}), openMenu,...pages},
     openPad:callback => { receive = callback },
     openSession({onInput, pane}) {
       input = onInput
       const measured = Promise.resolve().then(() => pane.report({epoch:1, source:'kitty', state:{columns:80, rows:24}}))
-      return {measured, closed:closed.promise, view:{request(type, message) {
+      return {measured, closed:closed.promise, force:()=>closed.resolve({clean:false}), view:{request(type, message) {
         screens.push(message.model)
-        return memoryPaint(message)
+        return {...memoryPaint(message),top:0,count:12}
       }}}
     }
   })
@@ -380,8 +382,8 @@ test('the displayed selection and Back work on keyboard and Xbox in Library and 
       index:0,sort:'last-played',scroll:0}),read:()=>({action:'Resume',ref:{id:1},frame:{capturedAt:1}})})
     await library.ready
     assert.match(view(library),xbox ? /A Resume.*B Back/ : /Enter Resume.*Esc Back/)
-    assert.match(render(xboxModel(library)),/A Resume · → Saves · X Actions · B Back/)
-    assert.doesNotMatch(render(xboxModel(library)),/Key |D-pad\/LS|Add game|Search|Sort/)
+    assert.match(render(xboxModel(library)),/A Resume · → Saves · X Actions · Y Search · B Back/)
+    assert.doesNotMatch(render(xboxModel(library)),/Key |D-pad\/LS|Add game|Sort/)
     assert.equal((await send(library,'right','right')).kind,'paint')
     assert.match(view(library),xbox ? /B Close/ : /Esc Close/)
     await send(library,'escape','east')
@@ -391,7 +393,7 @@ test('the displayed selection and Back work on keyboard and Xbox in Library and 
     focus.presented(focus.beginPaint())
     const pause = candidatePauseMenu({title:'Lake',focus})
     assert.match(view(pause),xbox ? /A Select.*B Resume/ : /Esc[\s\S]*Enter Select/)
-    if (xbox) assert.doesNotMatch(view(pause), /Esc|Ctrl\+D|Enter|home +H|Key |Search/)
+    if (xbox) assert.doesNotMatch(view(pause), /Esc|Ctrl\+D|Enter|home +H|Key /)
     send(pause,'down','down')
     assert.equal(send(pause,'return','south').kind,'return-home')
     const back = xbox ? sample(['east'])[0] : focus.route({type:'key',key:{name:'escape'}},2)
@@ -511,7 +513,7 @@ test('Xbox Actions preserves the chosen library row through Remove and Locate', 
     return page.handle(command)
   }
   await press('west')
-  assert.deepEqual(page.model.items.map(item=>item.label),['Add game','Saves','Sort','Locate','Remove'])
+  assert.deepEqual(page.model.items.map(item=>item.label),['Add game','Saves','Sort','Search','Locate','Remove'])
   await press('up')
   await press('south')
   assert.equal(page.model.items[page.model.selected].id,'cancel')
@@ -568,4 +570,102 @@ test('Pause retries only failed outputs without sending gameplay keys or changin
   assert.deepEqual(input,['retry-audio'])
   assert.ok(!(await play.retryVideo()).model.items.some(row=>row.id.startsWith('retry-')))
   assert.equal(play.settings,settings)
+})
+
+test('Y filters the library on Done and a separate A opens the result', async t => {
+  let selected
+  const rows = ['Hill','Lake'].map(key=>({key,label:key}))
+  const page = libraryV2({system:'gba',query:({search=''})=>({
+    rows:rows.filter(r=>r.key.includes(search)),index:0,sort:'last-played',scroll:0}),
+    read:()=>({action:'Locate'}),rememberView(){},locate:row=>{ selected=row.key; return {kind:'paint'} }})
+  const {input,sample,screens} = await menuSession(t,()=>page)
+  input({type:'focus',focused:true})
+  sample([])
+  const press = async button => { sample([button]); sample([]); await nextTurn(); return screens.at(-1) }
+  const editor = await press('north')
+  assert.equal(editor.mode,'editor')
+  const draw = (columns,rows) => menuPage({...editor,menuSize:'large'},{columns,rows,protocol:'kitty'})
+  const compact = draw(24,10)
+  assert.ok(compact.accepts)
+  const text = compact.plain.join(' ')
+  assert.match(text,/\[a\].*ABC.*Space.*Delete.*Done.*Clear.*Cancel.*A Select · B Cancel/)
+  assert.doesNotMatch(text,/Hill|Lake/)
+  assert.ok(!draw(23,10).accepts)
+  assert.doesNotMatch(draw(23,10).plain.join(' '),/Esc|Cancel/)
+  assert.equal((await press('south')).field.before,'a')
+  await press('up')
+  const result = await press('south')
+  assert.deepEqual(result.items.map(item=>item.label),['Lake'])
+  assert.match(render(result),/Y Edit/)
+  await press('north')
+  await press('south')
+  assert.deepEqual((await press('east')).field,{before:'a',after:''})
+  assert.equal(selected,undefined)
+  await press('south')
+  assert.equal(selected,'Lake')
+})
+
+test('Home Y carries both cursor halves and pending typing across an asynchronous catalog read', async t => {
+  const ready = Promise.withResolvers()
+  const home = homeMenu({},homeShortcuts)
+  const {input,sample,screens} = await menuSession(t,request=>request.kind==='home' ? home : ready.promise,
+    {library:({search})=>libraryV2({system:'gba',search,
+      query:()=>({rows:[],index:0,sort:'last-played',scroll:0})})})
+  input({type:'focus',focused:true})
+  sample([])
+  const press = async button => { sample([button]); sample([]); await nextTurn() }
+  await press('north')
+  await press('east')
+  assert.equal(screens.at(-1).mode,'home')
+  await press('north')
+  await press('south')
+  input({type:'paste',text:'bc'})
+  input({type:'key',key:{name:'left'}})
+  await nextTurn()
+  assert.match(render(screens.at(-1)),/Enter Done · Esc Cancel/)
+  await press('up')
+  await press('south')
+  input({type:'key',key:{name:'x'}})
+  ready.resolve({screen:'library',system:'gba'})
+  await nextTurn()
+  assert.deepEqual(screens.at(-1).field,{before:'abx',after:'c'})
+})
+
+test('controller text cancels a path, edits a slot and filters Pause without submitting', async () => {
+  const y = {type:'search'}
+  const pad = (editor,action) => editor.handle({type:'grid',action})
+  const enter = {type:'ui',key:{name:'return'}}
+  const path = pathField({title:'Backup',initial:'abc',parse:assert.fail,submit:assert.fail,cancel:assert.fail})
+  await path.handle({type:'ui',key:{name:'left'}})
+  const edit = await path.handle(y)
+  pad(edit,'select')
+  pad(edit,'up')
+  pad(edit,'left')
+  assert.equal(pad(edit,'select').kind,'end-edit')
+  assert.deepEqual(path.model.field,{before:'ab',after:'c'})
+
+  const slots = [1,2,3,4].map(number=>({number,ref:null}))
+  const writes = []
+  const list = await candidateSlotsMenu({support:{enabled:true},slots(command) {
+    if (command.action!=='read') { writes.push(command); return {status:'committed'} }
+    return {status:'ready',revision:1,stamp:'stamp',slots}
+  }},{manual:true})
+  const name = list.handle(enter)
+  const editor = name.handle(y)
+  for (const key of ['up','up','select','down','down','select']) pad(editor,key)
+  assert.equal(editor.model.field.before,'A')
+  editor.handle({type:'paste',text:'bc'})
+  editor.handle({type:'ui',key:{name:'d'}})
+  assert.equal(editor.handle(enter).kind,'end-edit')
+  assert.deepEqual(writes,[])
+  await name.handle(enter)
+  assert.equal(writes[0].name,'Abcd')
+  const pause = candidatePauseMenu({focus:inputFocus({paused:true})})
+  assert.match(render(xboxModel(pause)),/Y Search/)
+  const search = pause.handle(y)
+  search.handle({type:'paste',text:'resume'})
+  assert.equal(search.handle(enter).kind,'end-edit')
+  assert.equal(pause.owner,'field')
+  assert.deepEqual(pause.model.items.map(item=>item.id),['resume'])
+  assert.equal(pause.handle(enter).kind,'resume')
 })

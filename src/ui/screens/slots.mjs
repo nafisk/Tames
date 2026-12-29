@@ -26,10 +26,11 @@ function nameField(slot,save,back) {
   const field=textField(slot.name,128)
   let warning
   return {screen:'slot-name',owner:'field',get model(){
-    return {title:'Name slot '+slot.number,field:field.cursor,warning,items:[{label:'Save name'}],
+    return {title:'Name slot '+slot.number,field:field.cursor,editable:true,warning,items:[{label:'Save name'}],
       hint:'Enter Save    Ctrl+U Clear    Esc Cancel'}
   },handle(command){
     if (command?.type==='cancel') return back()
+    if (command?.type==='search') return field.edit('Name slot '+slot.number,()=>{ warning=undefined })
     if (command?.type==='actions') return
     if (command?.type==='ui' && command.key.name==='return' && !command.repeated) {
       if (Buffer.byteLength(field.value)<=128) return save(field.value)
