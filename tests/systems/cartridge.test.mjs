@@ -13,6 +13,7 @@ import {encodeRecord} from '../../src/data/storage/schema.mjs'
 import {cartridgeEvidence, inspectCartridge} from '../../src/data/storage/portable.mjs'
 import {keypadLog, keypadRom} from '../fixtures/keypad.mjs'
 import {mgba, openGame, restoreCheckpoint} from '../fixtures/mgba.mjs'
+import {openCandidateAdapter} from '../../src/systems/mgba/load.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
 import {openRunner} from '../fixtures/legacy-runner.mjs'
 import {presentToMemory} from '../fixtures/presentation.mjs'
@@ -78,6 +79,23 @@ test('NES accepts exact NROM sizes and rejects trainers and variants before impo
     await assert.rejects(inspectSelection(file, {registry}), {code:'EIO'})
     assert.deepEqual(snapshot(), [])
   }
+})
+
+test('playable NROM fixtures require their own CHR ROM or RAM state layout', () => {
+  const {profile} = nesTrial
+  const layout = (rom, size) => profile.save.layout('none', 'none', 0, size, rom)
+  for (const [chrRam, size, wrong, digest] of [
+    [false, 25272, 33472, '1e2fecc8ece24917f997dc007d796e58dfcf0ed412b6eb93027c8a66052b112b'],
+    [true, 33472, 25272, 'c4045c9f0cda5803e72ffeadafacaba985fbf743bbaf70d17872e69eb9ec6388']
+  ]) {
+    const rom = nesRom({chrRam})
+    assert.equal(rom.length, chrRam ? 16400 : 24592)
+    assert.deepEqual([...rom.subarray(4, 7)], [1, chrRam ? 0 : 1, 0])
+    assert.equal(profile.identify(rom).digest, digest)
+    assert.equal(layout(rom, size), size)
+    assert.throws(() => layout(rom, wrong), /state length/)
+  }
+  assert.throws(() => nesRom({mmc3:true, chrRam:true}), /requires CHR ROM/)
 })
 
 test('NES bounds MMC3 banks, board options and state size independently of NROM', () => {
@@ -156,6 +174,34 @@ for (const {id, type, size} of cartridges) {
     } finally { resumed.close() }
   })
 }
+
+test('clockless SRAM distinguishes the next input, game frame and a battery-only boot', () => {
+  const rom = cartridgeRom('sram')
+  const {identity} = registry.prepareBoundary({system:'gba', rom})
+  // mGBA v11 stores the first three Mode 3 VRAM halfwords at $1000.
+  const markers = ({payloads:{state}}) => [0x1000, 0x1002, 0x1004].map(at => state.readUInt16LE(at))
+  const game = openCandidateAdapter(identity, rom)
+  let battery
+  try {
+    for (let i = 0; i < 12; i++) game.step()
+    assert.equal(game.describe().clock, false)
+    game.step(['a'])
+    battery = game.readMemory()
+    assert.deepEqual([battery.length, battery[0], battery[1], battery.at(-1)], [32768, 1, 0x3c, 0x6d])
+    const saved = game.capture()
+    assert.deepEqual(saved.payloads.battery, battery)
+    assert.deepEqual(markers(saved), [1, 12, 1])
+    game.step(['b', 'right'])
+    assert.deepEqual(markers(game.capture()), [1, 13, 0x12])
+  } finally { game.close() }
+  const cold = openCandidateAdapter(identity, rom)
+  try {
+    cold.seedMemory(battery)
+    for (let i = 0; i < 12; i++) cold.step()
+    assert.deepEqual(markers(cold.capture()), [2, 11, 0])
+    assert.equal(cold.readMemory()[1], 0x3c)
+  } finally { cold.close() }
+})
 
 test('each VBlank logs one complete ten-bit KEYINPUT value, including separate shoulders', () => {
   const player = mgba.open(keypadRom())
