@@ -1,3 +1,4 @@
+import {menuAction} from '../controls/bindings.mjs'
 import {decision} from '../decision.mjs'
 import {textField} from '../field.mjs'
 import {menu, stepSelection} from '../menu.mjs'
@@ -101,7 +102,7 @@ function backupMenu(target,slot,run,cancel) {
     : [{id:'restore',label:'Restore'},{id:'dismiss-reset',label:'Dismiss'}]
   function choose() {
     return choices(target,{title,subtitle,aside,items,
-      footer:[{key:'Enter',label:'Review'},{key:'Esc',label:'Back'}]},cancel,({id,label})=>{
+      footer:[menuAction('select','Review'),menuAction('back','Back')]},cancel,({id,label})=>{
       if (undo) return confirmUndo(slot,id,run,choose)
       return decision({title,label,aside,cancel:choose,accept:()=>run({action:id,confirmed:id}),
         consequence:id==='restore'
@@ -259,10 +260,10 @@ async function openSlots(play,{selected,warning,pathField,recover,restart,manual
         const preview={aside:picture(slot),subtitle}
         if (!candidate) return preview
         const verb=history && slot?.number ? slot.damaged || slot.incompatible ? 'Details' : 'Open' : 'Choose'
-        const enter=disabled?[]:[{key:'Enter',label:verb}]
-        const exit={key:'Esc',label:'Back'}, switchTab={key:'← →',label:'Switch'}
-        return {...preview,kickerRight:subtitle,footer:[switchTab,{key:'↑ ↓',label:'Move'},...enter,
-          ...(undo?[{key:'U',label:'Undo Load'}]:[]),exit],shortFooter:[{key:'←→',label:'Tab'},...enter,exit]}
+        const enter=disabled?[]:[menuAction('select',verb)]
+        const exit=menuAction('back','Back'), switchTab=menuAction('adjust','Switch')
+        return {...preview,kickerRight:subtitle,footer:[switchTab,menuAction('move','Move'),...enter,
+          ...(undo?[menuAction('undo','Undo Load')]:[]),exit],shortFooter:[{...menuAction('adjust','Tab'),key:'←→'},...enter,exit]}
       },
       shortcut:({name})=>{
         if (!candidate) return

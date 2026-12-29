@@ -1,3 +1,4 @@
+import {menuAction, menuCommand} from '../controls/bindings.mjs'
 import {textField} from '../field.mjs'
 import {formatPlayTime, listSelection, menu, menuShortcuts} from '../menu.mjs'
 import {decision, libraryDecision} from '../decision.mjs'
@@ -16,7 +17,7 @@ export function differentGame(review) {
     description: 'This file does not match. Keep the original save and add a separate game?',
     requireDescription: true,
     items: [{id:'library', label:'Cancel'}, {id:'add', label:'Review addition'}],
-    footer: [{key:'Enter', label:'Choose'}, {key:'Esc', label:'Cancel'}]
+    footer: [menuAction('select','Choose'), menuAction('back','Cancel')]
   }, {
     back: 'library',
     select: item => item.id === 'add' ? review() : {kind:'library'}
@@ -36,7 +37,7 @@ function confirmRemove(row, remove, system, duplicateName) {
       {id:'cancel', label:'Cancel'},
       {id:'remove', label: row.managed ? 'Remove copy' : 'Remove from library'}
     ],
-    footer: [{key:'Enter', label:'Choose'}, {key:'Esc', label:'Cancel'}],
+    footer: [menuAction('select','Choose'), menuAction('back','Cancel')],
     hint: 'Enter Choose    Esc Cancel'
   }, {
     back: 'library',
@@ -215,18 +216,18 @@ export function library(options) {
     const enterAction = addFocused ? 'Add' : preview?.blocked ? 'Details' : (preview?.action ?? initialAction(row))
     const footer = field
       ? (n > 0
-          ? [{key:'↑ ↓', label:'Move'}, {key:'Enter', label:enterAction}, {key:'Esc', label:'Clear'}]
-          : [{key:'Esc', label:'Clear search'}])
+          ? [menuAction('move','Move'), menuAction('select',enterAction), menuAction('back','Clear')]
+          : [menuAction('back','Clear search')])
       : [
-          ...(n ? [{key:'↑ ↓', label:'Move'}] : []),
-          {key:'Enter', label:enterAction},
-          {key:'A', label:'Add'},
-          ...(row ? [{key:'R', label:'Remove'}, {key:'/', label:'Search'}] : []),
-          {key:'Esc', label:'Back'}
+          ...(n ? [menuAction('move','Move')] : []),
+          menuAction('select',enterAction),
+          menuAction('add','Add'),
+          ...(row ? [menuAction('remove','Remove'), menuAction('search','Search')] : []),
+          menuAction('back','Back')
         ]
     const shortFooter = field
-      ? (n > 0 ? [{key:'Enter', label:enterAction}, {key:'Esc', label:'Clear'}] : [{key:'Esc', label:'Clear'}])
-      : [{key:'Enter', label:enterAction}, {key:'A', label:'Add'}, {key:'Esc', label:'Back'}]
+      ? (n > 0 ? [menuAction('select',enterAction), menuAction('back','Clear')] : [menuAction('back','Clear')])
+      : [menuAction('select',enterAction), menuAction('add','Add'), menuAction('back','Back')]
 
     return {
       title: consoleTitles[system] ?? system.toUpperCase(),
@@ -549,6 +550,35 @@ export function libraryV2({system, consoleName, extensions, available = true, bl
     return result ?? (skipped ? paint : undefined)
   }
 
+  function primary(row) {
+    if (row?.unlinked) return {verb:unlinkedOpen ? 'Close' : 'Open'}
+    return row ? libraryDecision(preview) : !field && available ? {verb:'Add'} : {}
+  }
+
+  function actions() {
+    if (warning) {
+      const retry = [menuAction('select','Retry'),menuAction('back','Leave anyway')]
+      return {full:retry,short:retry}
+    }
+    const row = rows[index], child = branch?.children[branch.offset-1]
+    const action = primary(row)
+    const enter = action.verb && menuAction('select',child?.verb ?? action.verb)
+    const expanded = branch || unlinkedOpen
+    const exit = menuAction('back',expanded ? 'Close' : field ? 'Clear search' : 'Back')
+    const toggle = expanded ? menuAction('left','Close')
+      : row?.unlinked ? menuAction('right','Open')
+      : !field && positions(preview).length ? menuAction('right','Saves') : undefined
+    const backup = !field && action.kind === 'locate' && menuAction('saves','Saves')
+    const add = available && !field && !child && menuAction('add','Add game')
+    const search = !field && menuAction('search','Search')
+    const removal = canRemove() && menuAction('remove','Remove')
+    return {
+      full:[enter,toggle,backup,add,add && menuAction('sort','Sort'),search,removal,exit].filter(Boolean),
+      short:[enter,toggle,backup,add,removal,exit].filter(Boolean),
+      minimal:add ? [enter,add,exit].filter(Boolean) : undefined
+    }
+  }
+
   async function dispatch(command) {
     if (prompt) {
       if (command.repeated && prompt.owner === 'confirm') return
@@ -574,16 +604,19 @@ export function libraryV2({system, consoleName, extensions, available = true, bl
       return leave({kind:back})
     }
     const {name, ctrl, meta} = command.key ?? {}
+    const action = command.type === 'ui' && !ctrl && !meta && !command.repeated && menuCommand(actions().full,name)
+    if (warning) {
+      if (action !== 'select') return
+      await remember()
+      return paint
+    }
     if (field && !['up','down','pageup','pagedown','return'].includes(name) &&
         field.handle(command) !== undefined) return refresh()
     if (command.type !== 'ui' || ctrl || meta) return
-    if (!field && !warning && !command.repeated) {
-      if (name === 'left' && unlinkedOpen) return toggleUnlinked()
-      if (rows[index]?.unlinked && (name === 'return' || name === 'right')) return toggleUnlinked()
-    }
-    if (name === 'right' && !branch && !command.repeated) return expand()
+    if (action === 'left') return branch ? collapse() : toggleUnlinked()
+    if (rows[index]?.unlinked && (action === 'select' || action === 'right')) return toggleUnlinked()
+    if (action === 'right') return expand()
     if (branch) {
-      if (name === 'left') return collapse()
       const offset = branch.offset + (name === 'down' ? 1 : name === 'up' ? -1 : 0)
       if (offset !== branch.offset && offset >= 0 && offset <= branch.children.length) {
         warning = notice = undefined
@@ -605,16 +638,10 @@ export function libraryV2({system, consoleName, extensions, available = true, bl
       inspect()
       return paint
     }
-    if (command.repeated) return
-    if (warning && name === 'return') {
-      await remember()
-      return paint
-    }
-    if (name === 'return' && rows.length) return select()
-    if (field) return
-    if (name === 'b' && preview?.action === 'Locate') return {kind:'recovery',entry:rows[index]}
-    if (name === 'r' && canRemove()) return reviewRemoval(rows[index])
-    if (name === '/') {
+    if (action === 'select' && rows.length) return select()
+    if (action === 'saves') return {kind:'recovery',entry:rows[index]}
+    if (action === 'remove') return reviewRemoval(rows[index])
+    if (action === 'search') {
       collapse()
       unlinkedOpen = false
       warning = undefined
@@ -622,12 +649,11 @@ export function libraryV2({system, consoleName, extensions, available = true, bl
       field = textField('', 256)
       return refresh()
     }
-    if (branch?.offset || !available) return
-    if (name === 's') {
+    if (action === 'sort') {
       collapse()
       choices = menu('sort', {
         title:'Sort games', items:sorts, selected:sorts.findIndex(item => item.id === sort),
-        footer:[{key:'Enter', label:'Choose'}, {key:'Esc', label:'Cancel'}]
+        footer:[menuAction('select','Choose'), menuAction('back','Cancel')]
       }, {async select(item) {
         choices = undefined
         refresh(item.id)
@@ -636,14 +662,14 @@ export function libraryV2({system, consoleName, extensions, available = true, bl
       }})
       return paint
     }
-    if (name === 'a' || (!rows.length && name === 'return')) return leave({kind:'add', system})
+    if (action === 'add' || action === 'select') return leave({kind:'add', system})
   }
 
   function model() {
     sampleOpen()
     if (prompt) {
       const model = prompt.model
-      return prompt.screen === 'confirm' ? {...model,shortcuts:menuShortcuts(prompt.screen,model)} : model
+      return {...model,shortcuts:menuShortcuts(prompt.screen,model)}
     }
     if (choices) return choices.model
     const radius = Math.max(64, count)
@@ -654,9 +680,8 @@ export function libraryV2({system, consoleName, extensions, available = true, bl
       ...(row.unlinked && {action:unlinkedOpen ? '↓' : '→'})
     }))
     const row = rows[index]
-    const action = row?.unlinked ? {verb:unlinkedOpen ? 'Close' : 'Open'}
-      : row ? libraryDecision(preview) : !field && available ? {verb:'Add'} : {}
-    if (row && !row.unlinked) items[index-start].action = branch ? '↓' : action.label
+    const action = primary(row)
+    if (row && !row.unlinked && !warning) items[index-start].action = branch ? '↓' : action.label
     if (!row && !field && available) items.push({label:'+ Add game', accent:true})
     const child = branch?.children[branch.offset-1]
     const visibleChildren = branch ? branch.children.slice(0, branch.revealed ?? branch.children.length) : []
@@ -677,16 +702,7 @@ export function libraryV2({system, consoleName, extensions, available = true, bl
       : row ? {art:cartridgeArt(system),
         ...(pendingPreview && {pending:true}),
         label:available && (row.unlinked || action.kind === 'locate') ? 'Locate the matching game file' : undefined} : undefined
-    const enter = action.verb && {key:'Enter',label:child?.verb ?? action.verb}
-    const expanded = branch || unlinkedOpen
-    const exit = {key:'Esc',label:expanded ? 'Close' : field ? 'Clear search' : 'Back'}
-    const toggle = expanded ? {key:'←',label:'Close'} : !field && positions(preview).length ? {key:'→',label:'Saves'} : undefined
-    const backup = !field && action.kind === 'locate' && {key:'B',label:'Saves'}
-    const add = available && !field && row && !child && {key:'A',label:'Add game'}
-    const search = !field && row && {key:'/',label:'Search'}
-    const removal = canRemove() && {key:'R',label:'Remove'}
-    const footer = warning ? [{key:'Enter', label:'Retry'}, {key:'Esc', label:'Leave anyway'}] :
-      [enter, toggle, backup,add,add && {key:'S',label:'Sort'},search,removal,exit].filter(Boolean)
+    const shortcuts = actions()
     return {
       title:consoleName ?? system.toUpperCase(),
       kickerRight:sorts.find(item => item.id === sort).label, warning,
@@ -696,9 +712,8 @@ export function libraryV2({system, consoleName, extensions, available = true, bl
       subtitle:!rows.length ? (field ? 'No matching games' : available ? 'Choose a ' +
         (extensions?.join(' or ') ?? '.'+system)+' file.' : undefined) : undefined,
       field:field?.cursor, placeholder:'Filter games…',
-      libraryPreview:true, aside, notice:notice || (!available ? unavailable : blocked || undefined), footer,
-      shortcuts:{full:footer,short:warning ? footer : [enter,toggle,backup,add,removal,exit].filter(Boolean),
-        minimal:!warning && add ? [enter,add,exit].filter(Boolean) : undefined}
+      libraryPreview:true, aside, notice:notice || (!available ? unavailable : blocked || undefined),
+      footer:shortcuts.full, shortcuts
     }
   }
 

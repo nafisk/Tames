@@ -23,8 +23,8 @@ export function playScreen({title, info, session, snapshots, resumed, first, war
     if (status.reasons.includes('storage')) warnings.push('Save failed')
     if (audio.failed) {
       const key=keys.name('mute')
-      warnings.push(paused ? 'Audio off · Resume, then press key '+key+' to retry'
-        : 'Audio off · '+(usingPad?'Key ':'')+key+' Retry')
+      warnings.push(usingPad ? 'Audio off' : paused ? 'Audio off · Resume, then press key '+key+' to retry'
+        : 'Audio off · '+key+' Retry')
     }
     if (settings.temporaryOnly) warnings.push('Temporary settings · '+settings.errors[0].field)
     if (gameWarning) warnings.push(gameWarning)
@@ -43,7 +43,7 @@ export function playScreen({title, info, session, snapshots, resumed, first, war
     const shortLabel=[error,sign,video.video==='Blocks'?'Blocks':'',shortHelp]
       .filter(Boolean).join('  ')
     return {...video,hideHud:video.hideHud && !error && !wake,force,label,
-      shortLabel,toast:feedback,retryKey:(usingPad?'Key ':'')+keys.name('video')}
+      shortLabel,toast:feedback,retryKey:usingPad ? null : keys.name('video')}
   }
   function update(reply) {
     if (reply.sequence<latest) return
@@ -87,7 +87,7 @@ export function playScreen({title, info, session, snapshots, resumed, first, war
     const frame={...shot.result,id:frames.id(shot.sequence)}
     return openPause({title,system:info?.system,speeds:info?.speeds,focus,frame,
       activeMs:status.activeMs,legacy:pane.source!=='kitty',
-      warning:notice ?? warning({paused:true}),snapshots})
+      warning:notice ?? warning({paused:true}),padWarning:notice ?? warning({paused:true,usingPad:true}),snapshots})
   }
   function resize(next) {
     pane=next

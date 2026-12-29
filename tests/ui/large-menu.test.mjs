@@ -166,7 +166,7 @@ test('Home enlarges the glyphs, focus and shortcuts together while keeping the k
           const model = menu.model
           xboxMenu(menu, model)
           const xbox = layout(model, pane)
-          assert.match(xbox.plain[box.row], /D-pad\/LS Move .*B Quit/)
+          assert.match(xbox.plain[box.row], /↑ ↓ Move .*B Highlight Quit/)
           assert.ok(homeLine(xbox.lines[box.row], size, true))
         }
         const active = box.row === page.selectedRow

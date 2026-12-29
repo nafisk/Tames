@@ -4,16 +4,19 @@ export function renderFooter(put, width, x, y, usable, model, overrideFooter) {
   const {shortcuts} = model
   const separator = ' · '
   const gap = shortcuts ? width(separator) : 3
-  let exit = model.xbox && model.footer?.find(pair => pair.key === 'B')
+  const exitKey = model.xbox ? 'B' : 'Esc'
+  let exit = model.footer?.find(pair => pair.key === exitKey)
   let specs = [!model.xbox && overrideFooter, model.footer, model.shortFooter, exit && [exit]]
   if (shortcuts) {
     const {full, short} = shortcuts
-    exit ||= short.find(pair => pair.key === 'Esc') ?? full.find(pair => pair.key === 'Esc')
+    exit = short.find(pair => pair.key === exitKey) ?? full.find(pair => pair.key === exitKey)
+    const primary = full.find(pair => pair.key === (model.xbox ? 'A' : 'Enter'))
     // The live deck layout knows which direction its cards move.
     const wide = overrideFooter?.[0]?.key === '← →'
     const pairs = wide ? full.map(pair => pair.key === '↑ ↓' ? {...pair, key:'← →'} : pair) : full
-    specs = [pairs, model.libraryPreview && !model.xbox && pairs.map(pair => pair.key === 'A' ? {...pair,label:'Add'} : pair),
-      short, shortcuts.minimal, exit && [exit]]
+    specs = [pairs, model.libraryPreview && !model.xbox && pairs.map(pair => pair.name === 'add' ? {...pair,label:'Add'} : pair),
+      short, shortcuts.minimal, primary && [primary,exit].filter(Boolean),
+      model.xbox && primary && [{...primary,label:'Select'},exit].filter(Boolean), exit && [exit]]
   }
   for (const entries of specs) {
     if (!Array.isArray(entries) || !entries.length) continue
@@ -40,7 +43,7 @@ export function renderFooter(put, width, x, y, usable, model, overrideFooter) {
   }
   if (exit && width(exit.key) <= usable) put(x, y, exit.key, 'keycap', usable)
   if (shortcuts || model.xbox) return
-  const hints = [model.hint, model.shortHint, 'Enter Choose   Esc Back', 'Enter  Esc'].filter(Boolean)
+  const hints = [model.hint, model.shortHint].filter(Boolean)
   const hint = hints.find(text => width(clean(text)) <= usable)
   if (hint) put(x, y, hint, 'hint', usable)
 }

@@ -1,15 +1,10 @@
-import {bindings,chord,padBindings,proposeBinding} from './bindings.mjs'
+import {bindings,chord,padBindings,proposeBinding,xboxButtons} from './bindings.mjs'
 import {menu} from '../menu.mjs'
 
 const labels={a:'A',b:'B',x:'X',y:'Y',l:'L',r:'R',select:'Select',start:'Start',up:'Up',down:'Down',
   left:'Left',right:'Right',fastForward:'4× speed',layout:'Size',video:'Video',statusRow:'Status row',
   smooth:'Smooth',quieter:'Quieter',louder:'Louder',mute:'Mute',detach:'Detach'}
 
-const xboxButtons = {
-  up:'D-pad/LS ↑', down:'D-pad/LS ↓', left:'D-pad/LS ←', right:'D-pad/LS →',
-  south:'A', east:'B', west:'X', north:'Y', leftShoulder:'LB', rightShoulder:'RB',
-  menu:'Menu', options:'View', leftStick:'LS click', rightTrigger:'RT'
-}
 export const xboxActions = Object.fromEntries(Object.entries(padBindings).map(([button,action]) => [action,xboxButtons[button]]))
 
 function xboxHelp(map) {
@@ -134,9 +129,9 @@ export function controls(report,{scope,speeds,change,legacy,selected,warning}) {
   page.xboxPrompts=model=>{
     const selected=items[model.selected]
     model.description=selected.id==='pad' ? xboxHelp(map.actual.bindings)
-      : 'A changes the keyboard binding only. Current key is '+selected.action+'.'
+      : 'A changes the keyboard binding only. Xbox buttons are fixed.'
     model.items=items.map(item=>item.id==='pad' ? item :
-      {...item,action:xboxActions[item.id] ?? 'Key '+item.action})
+      {...item,action:xboxActions[item.id]})
   }
   return page
 }

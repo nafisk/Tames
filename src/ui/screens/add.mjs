@@ -1,3 +1,4 @@
+import {menuAction} from '../controls/bindings.mjs'
 import {reviewAdd} from './import.mjs'
 import {textField} from '../field.mjs'
 import {menu} from '../menu.mjs'
@@ -56,7 +57,7 @@ function confirmSingle(preview, system, back) {
       {id:'edit', label:'Edit path'},
       {id:'cancel', label:'Cancel'}
     ],
-    footer: [{key:'Enter', label:'Choose'}, {key:'Esc', label:'Cancel'}],
+    footer: [menuAction('select','Choose'), menuAction('back','Cancel')],
     hint: 'Enter Choose    Esc Cancel'
   }, {
     back,
@@ -158,11 +159,11 @@ export function addGameScreen({system = 'gba', parse, inspect, previewAt, value 
         items: [{id:'submit', label:'Review path'}],
         selected: 0,
         footer: [
-          {key:'Enter', label:'Review'},
-          {key:'Ctrl+U', label:'Clear'},
-          {key:'Esc', label:'Cancel'}
+          menuAction('select','Review'),
+          menuAction('clear','Clear'),
+          menuAction('back','Cancel')
         ],
-        shortFooter: [{key:'Enter', label:'Review'}, {key:'Esc', label:'Cancel'}],
+        shortFooter: [menuAction('select','Review'), menuAction('back','Cancel')],
         hint: 'Enter Review    Ctrl+U Clear    Esc Cancel',
         shortHint: 'Enter Review    Esc Cancel'
       }

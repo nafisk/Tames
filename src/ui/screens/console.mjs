@@ -1,3 +1,4 @@
+import {menuAction} from '../controls/bindings.mjs'
 import {stepSelection} from '../menu.mjs'
 import {carouselStride} from '../layouts/consoles.mjs'
 import {homeArt} from '../home-art.mjs'
@@ -221,11 +222,11 @@ export function consoleMenu({
         notice: notice || available.get(items[index]?.id)?.repair || undefined,
         aside: profiles ? {art:'deck', protocol:pane?.protocol ?? 'blocks'} : hasGraphics ? {art:'deck'} : undefined,
         footer: [
-          ...(items.length > 1 ? [{key:'↑ ↓', label:'Move'}] : []),
-          {key:'Enter', label:'Choose'},
-          {key:'Esc', label:'Back'}
+          ...(items.length > 1 ? [menuAction('move','Move')] : []),
+          menuAction('select','Choose'),
+          menuAction('back','Back')
         ],
-        shortFooter: [{key:'Enter', label:'Choose'}, {key:'Esc', label:'Back'}],
+        shortFooter: [menuAction('select','Choose'), menuAction('back','Back')],
         hint: (items.length > 1 ? '↑ ↓ Move    ' : '') + 'Enter Choose    Esc Back',
         shortHint: 'Enter Choose    Esc Back'
       }
