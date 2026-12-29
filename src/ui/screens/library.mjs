@@ -1,6 +1,6 @@
 import {menuAction, menuCommand} from '../controls/bindings.mjs'
 import {textField} from '../field.mjs'
-import {formatPlayTime, listSelection, menu, menuShortcuts} from '../menu.mjs'
+import {actionMenu, formatPlayTime, listSelection, menu, menuShortcuts, wantsActions} from '../menu.mjs'
 import {decision, libraryDecision} from '../decision.mjs'
 import {cartridgeArt} from './import.mjs'
 import {libraryPositionMenu} from './slots.mjs'
@@ -558,7 +558,7 @@ export function libraryV2({system, consoleName, extensions, available = true, bl
   function actions() {
     if (warning) {
       const retry = [menuAction('select','Retry'),menuAction('back','Leave anyway')]
-      return {full:retry,short:retry}
+      return {full:retry,short:retry,commands:retry,secondary:[]}
     }
     const row = rows[index], child = branch?.children[branch.offset-1]
     const action = primary(row)
@@ -570,12 +570,18 @@ export function libraryV2({system, consoleName, extensions, available = true, bl
       : !field && positions(preview).length ? menuAction('right','Saves') : undefined
     const backup = !field && action.kind === 'locate' && menuAction('saves','Saves')
     const add = available && !field && !child && menuAction('add','Add game')
+    const sort = add && menuAction('sort','Sort')
     const search = !field && menuAction('search','Search')
     const removal = canRemove() && menuAction('remove','Remove')
+    const recover = !field && !child && ['locate','recovery','retry'].includes(action.kind) && enter
+    const saves = toggle?.name === 'right' && !row.unlinked ? toggle : backup
+    const more = (add || saves || recover || removal) && menuAction('actions','Actions')
+    const secondary = more ? [add,saves,row && sort,row && search,recover,removal].filter(Boolean) : []
     return {
-      full:[enter,toggle,backup,add,add && menuAction('sort','Sort'),search,removal,exit].filter(Boolean),
-      short:[enter,toggle,backup,add,removal,exit].filter(Boolean),
-      minimal:add ? [enter,add,exit].filter(Boolean) : undefined
+      commands:[enter,toggle,backup,add,sort,search,removal,exit].filter(Boolean),
+      secondary,
+      full:[enter,toggle,more,row && search,exit].filter(Boolean),
+      short:[enter,more,exit].filter(Boolean)
     }
   }
 
@@ -604,7 +610,16 @@ export function libraryV2({system, consoleName, extensions, available = true, bl
       return leave({kind:back})
     }
     const {name, ctrl, meta} = command.key ?? {}
-    const action = command.type === 'ui' && !ctrl && !meta && !command.repeated && menuCommand(actions().full,name)
+    const {commands,secondary} = actions()
+    if (secondary.length && wantsActions(command)) {
+      const items = secondary.filter(item => command.type !== 'actions' || item.name !== 'search')
+      choices = actionMenu(items, name => {
+        choices = undefined
+        return run(name)
+      })
+      return paint
+    }
+    const action = command.type === 'ui' && !ctrl && !meta && !command.repeated && menuCommand(commands,name)
     if (warning) {
       if (action !== 'select') return
       await remember()
@@ -613,9 +628,6 @@ export function libraryV2({system, consoleName, extensions, available = true, bl
     if (field && !['up','down','pageup','pagedown','return'].includes(name) &&
         field.handle(command) !== undefined) return refresh()
     if (command.type !== 'ui' || ctrl || meta) return
-    if (action === 'left') return branch ? collapse() : toggleUnlinked()
-    if (rows[index]?.unlinked && (action === 'select' || action === 'right')) return toggleUnlinked()
-    if (action === 'right') return expand()
     if (branch) {
       const offset = branch.offset + (name === 'down' ? 1 : name === 'up' ? -1 : 0)
       if (offset !== branch.offset && offset >= 0 && offset <= branch.children.length) {
@@ -638,6 +650,13 @@ export function libraryV2({system, consoleName, extensions, available = true, bl
       inspect()
       return paint
     }
+    return run(action)
+  }
+
+  function run(action) {
+    if (action === 'left') return branch ? collapse() : toggleUnlinked()
+    if (rows[index]?.unlinked && (action === 'select' || action === 'right')) return toggleUnlinked()
+    if (action === 'right') return expand()
     if (action === 'select' && rows.length) return select()
     if (action === 'saves') return {kind:'recovery',entry:rows[index]}
     if (action === 'remove') return reviewRemoval(rows[index])
@@ -702,7 +721,8 @@ export function libraryV2({system, consoleName, extensions, available = true, bl
       : row ? {art:cartridgeArt(system),
         ...(pendingPreview && {pending:true}),
         label:available && (row.unlinked || action.kind === 'locate') ? 'Locate the matching game file' : undefined} : undefined
-    const shortcuts = actions()
+    const {commands,full,short} = actions()
+    const shortcuts = {full,short}
     return {
       title:consoleName ?? system.toUpperCase(),
       kickerRight:sorts.find(item => item.id === sort).label, warning,
@@ -713,7 +733,7 @@ export function libraryV2({system, consoleName, extensions, available = true, bl
         (extensions?.join(' or ') ?? '.'+system)+' file.' : undefined) : undefined,
       field:field?.cursor, placeholder:'Filter games…',
       libraryPreview:true, aside, notice:notice || (!available ? unavailable : blocked || undefined),
-      footer:shortcuts.full, shortcuts
+      footer:commands, shortcuts
     }
   }
 

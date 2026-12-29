@@ -355,6 +355,13 @@ async function dispatch(command) {
         break
       }
       case 'status': break
+      case 'retry-audio': {
+        const {reasons} = life.status()
+        // A failed stream uses the existing mute retry without editing preferences.
+        if (reasons.includes('menu') && !reasons.includes('storage') && !saves?.status().failed && audio.status().failed)
+          audio.action('mute')
+        break
+      }
       case 'settings': {
         if (!saves?.preparation || !life.status().reasons.includes('menu') || saves.status().failed)
           throw Error('Pause before editing settings.')

@@ -284,10 +284,10 @@ export async function settingsMenu({playing, olderGames, speeds, frame, access, 
         return {footer, shortFooter, description:notes.length ? notes.join(' · ') : undefined}
       },
       select: item => adjust(item.id, 1),
+      reset: ({id}) => (Object.hasOwn(fields,id) || id === 'menuSize') &&
+        (() => change({op:'edit', scope:id === 'menuSize' ? 'user' : fieldScope(id), field:id}, id)),
       shortcut(key) {
         const id = items[page.model.selected].id
-        if (key.name === 'backspace' && (Object.hasOwn(fields, id) || id === 'menuSize'))
-          return change({op:'edit', scope:id === 'menuSize' ? 'user' : fieldScope(id), field:id}, id)
         if (['left', 'right'].includes(key.name) && (id === 'scope' || Object.hasOwn(fields, id)))
           return adjust(id, key.name === 'left' ? -1 : 1)
       }
@@ -328,8 +328,8 @@ export async function settingsMenu({playing, olderGames, speeds, frame, access, 
       decorate:item => ({theme:item.id}),
       select:item => item.id === current && !report.temporaryOnly ? render('appearance')
         : change({op:'edit', scope:'user', field:'theme', value:item.id}, 'appearance'),
+      reset: () => () => appearance(defaultIndex),
       shortcut({name}) {
-        if (name === 'backspace') return appearance(defaultIndex)
         if (/^[1-9]$/.test(name)) return appearance(Number(name) - 1)
       }
     })
@@ -367,8 +367,8 @@ export async function settingsMenu({playing, olderGames, speeds, frame, access, 
       },
       select:item => item.id === activeMenuSize(report) && !report.temporaryOnly ? render('menuSize')
         : change({op:'edit', scope:'user', field:'menuSize', value:item.id}, 'menuSize'),
+      reset: () => () => menuSizePicker(defaultIndex),
       shortcut({name}) {
-        if (name === 'backspace') return menuSizePicker(defaultIndex)
         if (/^[1-4]$/.test(name)) return menuSizePicker(Number(name) - 1)
       }
     })

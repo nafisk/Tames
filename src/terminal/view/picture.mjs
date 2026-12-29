@@ -42,7 +42,7 @@ export function pictures(renderer, state, metrics) {
       }
       const blockToast = hideHud && info.protocol==='blocks' && !!toast
       const method = info.reason && (retryKey ? info.method.replace('retry G','retry '+retryKey)
-        : info.method.replace(' · retry G',''))
+        : info.method.replace('retry G','Pause to retry'))
       const feedback = [method,
         info.box.reason || (info.box.gridAdjusted?'Adjusted to grid':'')].filter(Boolean).join(' · ')
       const tools=cellTools(renderer.widthMethod)
@@ -50,7 +50,8 @@ export function pictures(renderer, state, metrics) {
       if (!blockToast && shortLabel && tools.width(text)>renderer.width) {
         // Keep wake, pause and detach readable before spending cells on grid rounding.
         const tight = [method || info.box.reason, shortLabel].filter(Boolean).join(' ')
-        const retry = method && retryKey && info.protocol === 'blocks' && 'Blocks · retry '+retryKey+' '+shortLabel
+        const retry = method && info.protocol === 'blocks' &&
+          'Blocks · '+(retryKey ? 'retry '+retryKey : 'Pause to retry')+' '+shortLabel
         text = tools.width(tight) <= renderer.width ? tight
           : retry && tools.width(retry) <= renderer.width ? retry : shortLabel
       }

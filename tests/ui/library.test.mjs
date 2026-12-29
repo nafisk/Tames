@@ -73,14 +73,14 @@ test('one verified action drives the row, footer and dispatch at minimum size', 
   }
 })
 
-test('a populated library keeps Play or Resume and Add visible', async () => {
+test('a populated library keeps Play or Resume and Actions visible', async () => {
   for (const preview of [resume,{action:'Play'}]) {
     const page = library({read:() => preview})
     await page.ready
     for (const [columns,rows] of [[41,14],[64,20],[80,24]]) {
       const text = layout(page.model,{columns,rows}).plain.join(' ')
-      assert.match(text,/Enter (Play|Resume).*A Add.*Esc Back/)
-      if (columns === 80) assert.match(text,/S Sort.*\/ Search.*R Remove/)
+      assert.match(text,/Enter (Play|Resume).*Tab Actions.*Esc Back/)
+      if (columns === 80) assert.match(text,/Tab Actions.*\/ Search/)
     }
     page.close()
   }
@@ -344,7 +344,9 @@ test('Remove is confined to a ready parent and cancellation keeps its saves open
   }
   await blocked()
   await page.ready
-  assert.match(draw(page),/R Remove/)
+  await press(page,'tab')
+  assert.deepEqual(page.model.items.map(item => item.label),['Add game','Saves','Sort','Search','Remove'])
+  await cancel(page)
   await repeat('r')
   assert.equal(page.owner,'menu')
   await press(page,'right')

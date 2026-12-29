@@ -30,7 +30,7 @@ export function candidatePauseMenu(options) {
   return buildPause(options, true)
 }
 
-function buildPause({title, system, consoleName, speeds, frame, activeMs = 0, legacy, focus, warning, padWarning = warning, snapshots = true}, candidate) {
+function buildPause({title, system, consoleName, speeds, frame, activeMs = 0, legacy, focus, warning, padWarning = warning, snapshots = true, retryAudio, retryVideo}, candidate) {
   let field, list
   const resume = {id:'resume', label:'Resume'}
   const home = snapshots ? {id:'return-home', label:'Save & return home'}
@@ -40,6 +40,8 @@ function buildPause({title, system, consoleName, speeds, frame, activeMs = 0, le
   if (snapshots) more.push({id:'slots', label:candidate ? 'Saves' : 'Save slots'})
   if (candidate && snapshots) more.push({id:'restart', label:'Restart…'})
   if (candidate || snapshots) more.push({id:'settings', label:'Settings'})
+  if (retryAudio) more.push({id:'retry-audio', label:'Retry audio'})
+  if (retryVideo) more.push({id:'retry-video', label:'Retry graphics'})
   const available = [resume, home, exit, ...more]
   const actions = candidate ? [
     {...resume, action:menuKey('back')}, {...home, action:menuKey('home')}, {...exit, action:menuKey('detach')}, ...more

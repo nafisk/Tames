@@ -322,7 +322,9 @@ for (const [fault, publish, reason, skipped] of [
     'Blocks should show the game color in the middle row')
 
   frame.pixels[0] = 0xabcdef
-  assert.equal((await play.draw()).protocol,'blocks')
+  assert.equal((await play.draw(true)).protocol,'blocks')
+  assert.match(footer(),/Pause to retry/)
+  assert.doesNotMatch(footer(),/retry G/)
   assert.ok(!image())
   const action = await play.input({type:'key',key:{name:'g'}})
   assert.deepEqual(command,['key','video',true],'G should request a retry from the runner')

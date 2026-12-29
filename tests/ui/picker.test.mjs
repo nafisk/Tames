@@ -5,7 +5,7 @@ import {chooseMember,reviewSelections} from '../../src/ui/screens/import.mjs'
 import {previewFiles} from '../../src/app/selection.mjs'
 import {cancelSelection} from '../../src/data/library/selection.mjs'
 import {menuShortcuts} from '../../src/ui/menu.mjs'
-import {candidatePages,libraryPages} from '../../src/app/library.mjs'
+import {candidateLibrary,candidatePages,libraryPages} from '../../src/app/library.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import {join} from 'node:path'
@@ -552,6 +552,72 @@ async function rejectChangedFile(review,file,root) {
   assert.deepEqual(previewCatalogV2(root).entries,[])
   assert.deepEqual(fs.readdirSync(join(root,'roms','gba')),[])
 }
+
+test('controller Actions reaches Add, folder review, import, Play, Pause, an unnamed save and Resume',async t => {
+  const f = importFolder(t)
+  f.write('Hill.gba')
+  const library = () => candidateLibrary({root:f.dir,catalog:previewCatalogV2(f.dir),system:'gba',
+    tagFor:row=>row.key,read:()=>({action:'Play'})})
+  const focus = inputFocus({owner:'menu'})
+  focus.route({type:'focus',focused:true})
+  let sequence = 0
+  const sample = held => focus.gamepad({device:1,sequence:++sequence,held})
+  sample([])
+  function press(page,button) {
+    focus.show(page?.owner ?? (page ? 'menu' : 'play'))
+    focus.presented(focus.beginPaint())
+    const [command] = sample([button])
+    sample([])
+    return page ? page.handle(command) : command
+  }
+  const empty = library()
+  await press(empty,'west')
+  assert.equal((await press(empty,'south')).kind,'add')
+  empty.close()
+  const files = await f.open()
+  press(files,'west')
+  assert.deepEqual(files.model.items.map(item=>item.label),['Places','Enter path','Review folder'])
+  press(files,'south')
+  assert.ok(files.model.places)
+  press(files,'east')
+  press(files,'west')
+  press(files,'down')
+  press(files,'south')
+  assert.ok(files.model.listing)
+  press(files,'west')
+  press(files,'down')
+  press(files,'south')
+  assert.ok(files.model.prompt)
+  press(files,'south')
+  press(files,'west')
+  press(files,'up')
+  const review = await press(files,'south')
+  assert.equal(review.model.title,'Preview folder')
+  press(review,'up')
+  assert.equal((await press(review,'south')).added,1)
+  const games = library()
+  await games.ready
+  assert.equal((await press(games,'south')).kind,'play')
+  games.close()
+
+  focus.replace({owner:'play'})
+  assert.equal(press(null,'leftStick').data.action,'menu')
+  const pages = candidatePages({settingsMenu:assert.fail})
+  const pause = pages.pauseMenu({focus,system:'gba',snapshots:true})
+  for (let n=0;n<3;n++) press(pause,'down')
+  assert.equal(press(pause,'south').kind,'slots')
+  const writes = []
+  const slots = await pages.slotsMenu({support:{enabled:true},slots(command) {
+    if (command.action !== 'read') { writes.push(command); return {status:'committed'} }
+    return {status:'ready',stamp:'s',revision:1,slots:[1,2,3,4].map(number=>({number,ref:null}))}
+  }})
+  const manual = press(slots,'right')
+  const saved = await press(press(manual,'south'),'south')
+  assert.deepEqual(writes,[{action:'save',number:1,name:'',revision:1,stamp:'s'}])
+  assert.equal(press(saved,'east').kind,'pause')
+  assert.equal(press(pages.pauseMenu({focus}),'south').kind,'resume')
+  assert.equal(focus.resume().data.type,'resume')
+})
 
 test('one valid game has an explicit, uncluttered confirmation and remembers only a successful import',async t => {
   const f = importFolder(t)
