@@ -262,6 +262,30 @@ test('Home enlarges the glyphs, focus and shortcuts together while keeping the k
   assert.equal(homeLine([{text:'π',tone:'text'}],{width:360,height:48}),undefined)
 })
 
+test('Blocks console cards grow only when both pane dimensions allow it', () => {
+  const profiles = new Map([['gba',{label:'Game Boy Advance',count:1}],['nes',{label:'NES',count:0}]])
+  const {model} = consoleMenu({profiles, pane:{protocol:'blocks'}})
+  for (const menuSize of ['standard','large','auto']) {
+    for (const [columns, rows, minW, maxW, minH, maxH] of [
+      [164, 47, 68, 74, 23, 25],
+      [252, 63, 96, 110, 32, 36],
+      [252, 24, 26, 40, 9, 13],
+      [80, 63, 32, 38, 11, 14]
+    ]) {
+      const page = menuPage({...model,menuSize}, {columns,rows,protocol:'blocks'})
+      assertFitsPane(page, columns, rows)
+      const [first, last] = Object.values(page.art)
+      assert.ok(Math.abs(first.x - (columns - last.x - last.width)) <= 1)
+      assert.ok(first.x + first.width < last.x)
+      for (const card of [first,last]) {
+        assert.ok(card.width >= minW && card.width <= maxW)
+        assert.ok(card.height >= minH && card.height <= maxH)
+        assert.ok(card.y + card.height <= page.selectedRow)
+      }
+    }
+  }
+})
+
 test('Console deck scales cards up at 200x56, preserves all 17 proportions, labels and notices', () => {
   const deck = makeCatalogDeck('kitty')
   const pane = largePane('kitty')
