@@ -10,6 +10,7 @@ const audioLoader = 'src/systems/audio.mjs'
 const loader = 'src/systems/mgba/load.mjs'
 const retroLoader = 'src/systems/libretro.mjs'
 const windowsLoader = 'src/systems/windows.mjs'
+const fileBinding = 'src/systems/windows-files.mjs'
 const view = 'src/terminal/view/view.mjs'
 const windowsCallers = new Set([view,'src/app/app.mjs'])
 const nativeLoaders = new Set([loader,retroLoader,audioLoader,windowsLoader])
@@ -56,7 +57,7 @@ function dependencies(file, code, staticUI) {
     ts.forEachChild(node,aliases)
   }
   aliases(tree)
-  function add(spec,kind) {
+  function add(spec,kind,call) {
     if (!spec) fail('Expected a literal ' + kind + ' target')
     if (isBuiltin(spec) || spec.startsWith('node:')) {
       if (owner(file) === 'contracts' && builtin(spec) !== 'crypto') fail('Impure contract')
@@ -75,6 +76,15 @@ function dependencies(file, code, staticUI) {
     if (to.startsWith('../')) fail('Module outside source')
     if (to === windowsLoader && (!windowsCallers.has(file) || kind !== 'dynamic'))
       fail('Unauthorized Windows loader caller')
+    if (to === fileBinding) {
+      const expected = file === windowsLoader ? '{installFileService}' :
+        file === 'src/systems/identity.mjs' ? '{verifiedWindowsFiles}' : null
+      const declaration = call?.parent.parent
+      if (!expected || kind !== 'dynamic' || call.arguments.length !== 1 ||
+          !ts.isAwaitExpression(call.parent) || !ts.isVariableDeclaration(declaration) ||
+          declaration.initializer !== call.parent || declaration.name.getText() !== expected)
+        fail('Unauthorized Windows file binding')
+    }
     if (to === view && (file !== 'src/app/view-channel.mjs' || kind !== 'fork'))
       fail('Unauthorized view caller')
     if (to === audioLoader && (![stagedRunner,'src/runtime/runner-entry.mjs','src/app/probe.mjs','src/app/menu-audio.mjs'].includes(file) || kind !== 'dynamic'))
@@ -114,14 +124,18 @@ function dependencies(file, code, staticUI) {
       const callee = node.expression
       const name = member(callee)
       const arg = node.arguments?.[0]
-      if (callee.kind === ts.SyntaxKind.ImportKeyword) add(literal(arg),'dynamic')
+      if (callee.kind === ts.SyntaxKind.ImportKeyword) add(literal(arg),'dynamic',node)
       if (name === 'require' || name === 'createRequire') fail('Expected direct ESM imports')
       if (roles.has(name)) processTarget(arg,roles.get(name))
       if (name === 'URL' && file === 'terminal.mjs' && literal(arg)?.endsWith('.mjs'))
         processTarget(node,'exec')
       if (file === windowsLoader && name === 'dlopen' &&
-          (callee.getText() !== 'dlopen' || !["'kernel32.dll'",'security','reader'].includes(arg?.getText()) ||
+          (callee.getText() !== 'dlopen' || !["'kernel32.dll'",'security','reader','files'].includes(arg?.getText()) ||
            node.arguments.length !== 2 || !ts.isObjectLiteralExpression(node.arguments[1]))) fail('Unverified Windows load')
+      if (file === windowsLoader && name === 'dlopen' && arg.getText() === 'files' &&
+          node.arguments[1].properties.map(p => p.name?.text).join() !==
+          'tames_files_abi,tames_file_open,tames_file_check,tames_file_read,tames_file_append,tames_file_close')
+        fail('Unexpected Windows file interface')
       if (file === windowsLoader && name === 'LoadLibraryExW' &&
           node.getText() !== 'k.LoadLibraryExW(wide(path),nullHandle,systemOnly)') fail('Unsafe Windows search')
       if ((file === loader || file === retroLoader) && name === 'dlopen' && (!arg || !ts.isCallExpression(arg) ||

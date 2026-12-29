@@ -452,9 +452,10 @@ export {openView} from './view-channel.mjs'
 
 const readers = new WeakSet()
 export function claimKeyboard(input, onBytes) {
-  if (!input.isTTY || !input.setRawMode || input.listenerCount('data') || readers.has(input))
+  if (!input.isTTY || !input.setRawMode || input.listenerCount('data') ||
+      input.listenerCount('readable') || readers.has(input))
     throw Error('Terminal input is unavailable or already in use.')
-  const raw = !!input.isRaw, flowing = input.readableFlowing === true
+  const raw = input.rawMode ?? !!input.isRaw, flowing = input.readableFlowing === true
   function release() {
     if (!readers.delete(input)) return
     input.off('data', onBytes)
@@ -464,6 +465,8 @@ export function claimKeyboard(input, onBytes) {
   readers.add(input)
   try {
     input.setRawMode(true)
+    // Node can signal a mode failure through the supervisor's error listener.
+    if (input.isRaw === false) throw Error('Terminal raw input is unavailable.')
     input.on('data', onBytes)
     input.resume()
     return release

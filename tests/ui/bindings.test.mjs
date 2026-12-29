@@ -162,6 +162,11 @@ test('discrete settings wrap in both directions and zero volume stays at zero', 
   assert.equal(last.handle({type:'ui',key:{name:'right'},repeated:true}),undefined)
   await last.handle({type:'ui',key:{name:'right'}})
   assert.deepEqual(edits,[['layout','integer'],['layout','fit']])
+  const speed = legacy => settingsMenu({access,selected:'speedMode',legacy,project:access,previewFor:r=>r})
+  assert.match((await speed(true)).model.description,/150 ms without repeats.*Toggle/)
+  assert.doesNotMatch((await speed(false)).model.description,/150 ms/)
+  user.speedMode = 'toggle'
+  assert.match((await speed(true)).model.description,/Press once to toggle/)
 })
 
 async function menuSession(t, openMenu, pages = {}) {

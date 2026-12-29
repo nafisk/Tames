@@ -215,6 +215,27 @@ test('scripted play checkpoints at five active seconds, on blur and at clean clo
   await second.close()
 })
 
+test('keyboard ownership rejects competing readers and a silent raw mode failure', () => {
+  const modes = []
+  const input = Object.assign(new PassThrough(), {isTTY:true, isRaw:false,
+    setRawMode(mode) { modes.push(mode) }})
+  for (const event of ['readable', 'data']) {
+    input.on(event, assert.fail)
+    assert.throws(() => claimKeyboard(input, assert.fail), /already in use/)
+    input.off(event, assert.fail)
+  }
+  assert.throws(() => claimKeyboard(input, assert.fail), /raw input/)
+  assert.deepEqual(modes, [true, false])
+  assert.equal(input.listenerCount('data'), 0)
+  input.rawMode = 'io'
+  input.isRaw = true
+  input.setRawMode = mode => { modes.push(mode); input.isRaw = !!mode }
+  const release = claimKeyboard(input, assert.fail)
+  assert.equal(input.listenerCount('data'), 1)
+  release()
+  assert.deepEqual(modes, [true, false, true, 'io'])
+})
+
 test('a stopped OpenTUI child cannot block controller input or a real GBA tap', {timeout: 12000}, async t => {
   terminalEnvironment(t)
   const {root, dir} = storageFixture(t)

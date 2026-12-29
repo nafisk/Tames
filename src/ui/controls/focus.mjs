@@ -243,7 +243,10 @@ export function inputFocus(router = {}) {
     const id = key.name
     if (!id || modifier.test(id)) return
     for (const [name, entry] of held) if (entry.until <= at) held.delete(name)
-    const previous = held.get(id), down = key.eventType !== 'release'
+    // A recent D must not swallow Ctrl+D on repeat-only terminals. Keep
+    // other holds keyed by name across modifier changes and confirmations.
+    const token = source === 'legacy' && fixedExitKeys.includes(chord(key)) ? 'detach' : id
+    const previous = held.get(token), down = key.eventType !== 'release'
     const repeated = down && (!!previous || !!key.repeated || key.eventType === 'repeat')
     const entry = previous ?? {action: router.resolve?.(key), source}
     // Legacy repeats can extend an existing hold. A repeat by itself can
@@ -251,8 +254,8 @@ export function inputFocus(router = {}) {
     if (!previous && (!down || repeated)) return
     if (down) {
       entry.until = entry.source === 'legacy' ? at + 150 : Infinity
-      held.set(id, entry)
-    } else held.delete(id)
+      held.set(token, entry)
+    } else held.delete(token)
     if (entry.blocked || exiting) return
     if (down) stopRepeat()
     const {action} = entry
