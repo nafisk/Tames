@@ -1,4 +1,6 @@
 import {spawn, spawnSync} from 'node:child_process'
+import {userInfo} from 'node:os'
+import {pathToFileURL} from 'node:url'
 import {join} from 'node:path'
 import {checksum} from '../contracts/records.mjs'
 import {openSync, writeSync, closeSync, constants, fstatSync, lstatSync, statSync, readFileSync} from 'node:fs'
@@ -7,25 +9,79 @@ import {claimKeyboard} from './controller.mjs'
 
 export const gamepadImage = '5ddc089c0a3adf0fbdacd134b2164d822084575b2663f8300b1904db048761d9'
 
+const rexApp = '/Applications/Rex.app/Contents/MacOS/Rex'
+const rexServer = '/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex'
+const rexRequirement = 'anchor apple generic and certificate leaf[subject.OU] = "AG92C3PT77" and identifier "com.superlogical.rex.server"'
+
+function rexClient(run, server, block, image, options) {
+  if (!/^block:[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(block)) return false
+  const {uid, homedir} = userInfo()
+  const config = {...options, timeout:700, maxBuffer:256*1024, env:{HOME:homedir, LC_ALL:'C'}}
+  if (run('/usr/bin/codesign', ['--verify','--strict','-R='+rexRequirement,rexServer], config).status !== 0)
+    return false
+  function query(...args) {
+    const result = run(rexServer, ['--autostart=false','--timeout','400ms',...args], config)
+    if (result.status !== 0) return
+    try { return JSON.parse(result.stdout) } catch { return }
+  }
+  const who = query('whoami','--json')
+  const socket = pathToFileURL(join(homedir,'Library/Application Support/rex/server.sock')).pathname
+  if (who?.pid !== Number(server) || who.endpoint !== 'unix://' + socket ||
+      who.tailscale?.state !== 'disabled' || who.tailscale.allow_tailnet_members !== false) return false
+  if (query('block','call','-b',block,'process')?.foreground?.pid !== process.pid) return false
+  const {active_window_id, windows, clients} = query('session','inspect',block,'--json') ?? {}
+  if (typeof active_window_id !== 'string' || !active_window_id ||
+      !Array.isArray(windows) || !Array.isArray(clients)) return false
+  const active = windows.filter(w => w?.window_id === active_window_id)
+  if (active.length !== 1 || active[0].focused_block_id !== block) return false
+  // The inspecting CLI is itself a client. Every peer must be local.
+  let pid
+  for (const client of clients) {
+    const {principal, info, connection_state} = client ?? {}
+    if (principal?.kind !== 'peer' || principal.transport !== 'unix' ||
+        principal.uid !== uid || !Number.isSafeInteger(principal.pid) || principal.pid <= 1 ||
+        info?.platform !== 'macos') return false
+    // Rex retains the previous local app after a restart.
+    if (connection_state === 'lost' && info.kind === 'app') continue
+    if (connection_state !== 'connected') return false
+    if (info.kind === 'cli') continue
+    if (info.kind !== 'app' || pid) return false
+    pid = principal.pid
+  }
+  if (!pid || image(pid) !== rexApp) return false
+  function front() {
+    const tool = '/usr/bin/lsappinfo'
+    const app = run(tool, ['front'], options)
+    const asn = app.stdout?.trim()
+    if (app.status !== 0 || !/^ASN:0x[\da-f]+-0x[\da-f]+:$/i.test(asn)) return false
+    const info = run(tool, ['info','-only','pid',asn], options)
+    return info.status === 0 && /^\s*pid\s*=\s*(\d+)(?=\s|$)/m.exec(info.stdout)?.[1] === String(pid)
+  }
+  return {pid, front}
+}
+
 // ps provides the controlling TTY and parent, but comm can be a login
 // shell name or a forged argv[0]. Query the running image by PID instead.
-export function localTerminal(run = spawnSync, terminal = name => statSync('/dev/' + name).rdev) {
-  const options = {encoding:'utf8', timeout:250, maxBuffer:4096, env:{LC_ALL:'C'}}
+export function localTerminal(run = spawnSync, terminal = name => statSync('/dev/' + name).rdev, block) {
+  const options = {encoding:'utf8', timeout:250, killSignal:'SIGKILL', maxBuffer:4096, env:{LC_ALL:'C'}}
   function inspect(pid) {
     const {status, stdout} = run('/bin/ps', ['-p', String(pid), '-o', 'ppid=,state=,tty='], options)
     return status === 0 ? stdout.trim().split(/\s+/) : []
+  }
+  // Display mode reports the executable on stderr, including for root-owned login.
+  function image(pid) {
+    const {status, stderr} = run('/usr/bin/codesign', ['-d', String(pid)], options)
+    if (status === 0) return /^Executable=([^\n]+)\n$/.exec(stderr)?.[1]
   }
   let [pid, state, tty] = inspect(process.pid)
   if (!state?.includes('+') || !/^ttys\d+$/.test(tty) || terminal(tty) !== fstatSync(0).rdev) return false
   for (let depth = 0; depth < 5 && pid > 1; depth++) {
     const [parent, , name] = inspect(pid)
     if (!name) return false
-    // Display mode reports the executable on stderr, including for root-owned login.
-    const {status, stderr} = run('/usr/bin/codesign', ['-d', pid], options)
-    if (status !== 0) return false
-    const path = /^Executable=([^\n]+)\n$/.exec(stderr)?.[1]
+    const path = image(pid)
+    if (path === rexServer) return rexClient(run, pid, block, image, options)
     if (['/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal',
-      '/Applications/Ghostty.app/Contents/MacOS/ghostty', '/Applications/Rex.app/Contents/MacOS/Rex',
+      '/Applications/Ghostty.app/Contents/MacOS/ghostty', rexApp,
       '/Applications/iTerm.app/Contents/MacOS/iTerm2'].includes(path)) return true
     if (name !== tty || !['/bin/zsh','/bin/bash','/bin/sh','/usr/bin/login'].includes(path)) return false
     pid = parent
@@ -47,12 +103,19 @@ const buttons = new Set(['up','down','left','right','south','east','west','north
   'leftShoulder','rightShoulder','menu','options','leftStick','rightTrigger'])
 
 export function openGamepad(snapshot, {platform = process.platform, env = process.env,
-  input = process.stdin, output = process.stdout, local = localTerminal, launch = spawnGamepad} = {}) {
+  input = process.stdin, output = process.stdout, local = () => localTerminal(spawnSync, undefined, env.REX_BLOCK),
+  launch = spawnGamepad, initialFocus} = {}) {
   if (platform !== 'darwin' || !input.isTTY || !output.isTTY ||
       ['SSH_TTY','SSH_CONNECTION','SSH_CLIENT','TMUX','STY','MOSH_CONNECTION'].some(key => key in env)) return
-  let child
+  let child, client, focused
   try {
-    if (fstatSync(input.fd).rdev !== fstatSync(output.fd).rdev || local() !== true) return
+    if (fstatSync(input.fd).rdev !== fstatSync(output.fd).rdev) return
+    const result = local()
+    if (result !== true) {
+      if (!Number.isSafeInteger(result?.pid) || result.pid <= 1) return
+      client = result.pid
+      focused = initialFocus && result.front()
+    }
     child = launch()
   } catch { return }
   if (!child) return
@@ -66,8 +129,13 @@ export function openGamepad(snapshot, {platform = process.platform, env = proces
   }
   child.once('error', close).once('close', close)
   if (!pipe) return close()
+  if (focused) initialFocus()
   pipe.once('error', close).once('end', close).once('close', close)
   pipe.setEncoding('utf8').on('data', chunk => {
+    // The server can outlive the Mac app. Check on input, never on a timer.
+    if (client) {
+      try { process.kill(client, 0) } catch { return close() }
+    }
     const lines = (pending + chunk).split('\n')
     pending = lines.pop()
     if (pending.length > 256) return close()
