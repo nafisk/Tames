@@ -28,6 +28,7 @@ import {gba, systemProfile} from '../../src/systems/profile.mjs'
 import {createRegistry, gbaDescriptor, nesTrial} from '../../src/systems/registry.mjs'
 import {expectedSystems} from '../../scripts/verify-release.mjs'
 import {archive} from '../fixtures/archive.mjs'
+import {nesRom} from '../fixtures/cartridges.mjs'
 import {simulated, testRegistry} from '../fixtures/console.mjs'
 import {keypadRom} from '../fixtures/keypad.mjs'
 import {savedMoment} from '../fixtures/records.mjs'
@@ -51,6 +52,29 @@ function fixture(t) {
     zip: entries => put('games.ZiP', archive(entries).bytes), snapshot: () => snapshot(root)}
 }
 
+test('NES MMC3 raw and ZIP imports confirm the same exact cartridge', async t => {
+  const {put, zip, snapshot} = fixture(t)
+  const registry = createRegistry([nesTrial])
+  const data = nesRom({mmc3:true})
+  assert.equal(data.length,393232)
+  assert.equal(data.subarray(0,16).toString('hex'),'4e45531a101040000000000000000000')
+  const file = put('Probe.nes',data)
+  const {identity} = nesTrial.profile.probe(file)
+  const entry = {name:'Probe.nes',data,method:8}
+  const packed = zip([entry])
+  const before = snapshot()
+  for (const path of [file,packed]) {
+    const ready = await inspectSelection(path,{registry,system:'nes'})
+    assert.deepEqual(ready.game,identity)
+    assert.deepEqual((await confirmSelection(ready)).rom,data)
+  }
+  assert.deepEqual(snapshot(),before)
+  await assert.rejects(inspectSelection(zip([{...entry,crc:0}]),{registry}),{code:'EZIP'})
+  for (const invalid of [data.subarray(0,-1),Buffer.concat([data,Buffer.alloc(1)])])
+    for (const path of [put(entry.name,invalid),zip([{...entry,data:invalid}])])
+      await assert.rejects(inspectSelection(path,{registry}),{code:'EIO'})
+})
+
 test('Add explains wrong consoles and unsupported NES mappers without accepting damaged files', async t => {
   const {dir, put, zip} = fixture(t)
   const registry = createRegistry([gbaDescriptor,nesTrial])
@@ -63,7 +87,13 @@ test('Add explains wrong consoles and unsupported NES mappers without accepting 
   }
   await reject(put('Wrong.gba',rom), /Different console.*Game Boy Advance/)
   await reject(zip([game]), /Different console.*Game Boy Advance/)
-  for (const banks of [1,16]) {
+  for (const flags of [0x10,0x42,0x44]) {
+    const data = Buffer.concat([nesRom({mmc3:true}),Buffer.alloc(flags & 4 ? 512 : 0)])
+    data[6] = flags
+    for (const path of [put('Demo.nes',data),zip([{name:'Demo.nes',data,method:8}])])
+      await reject(path,flags === 0x10 ? /mapper 1.*mapper 0 or 4/ : /mapper 4 layout/)
+  }
+  for (const banks of [1,16,64]) {
     const data = Buffer.alloc(16+banks*16384)
     data.set([0x4e,0x45,0x53,0x1a,banks,0,0x40])
     const entry = {name:'Demo.nes',data,method:8}

@@ -106,9 +106,9 @@ function openCore(descriptor, rom, game) {
     const {maxima} = save
     const maxStateBytes = host.host_state_size(maxima.state)
     if (maxStateBytes < save.stateBase) throw RangeError('Invalid libretro state size.')
-    // Only query devices declared by the profile. Zero means absent.
-    const hasRam = profile.memory.some(kind => kind !== 'none')
-    const ramSize = () => hasRam ? host.host_memory_size(0,maxima.battery) : 0
+    // FCEUmm can infer a battery from the payload despite a clear header bit.
+    // A zero limit rejects unexpected save RAM before the host reads any bytes.
+    const ramSize = () => host.host_memory_size(0,maxima.battery)
     const rtcSize = () => maxima.clock ? host.host_memory_size(1,maxima.clock) : 0
     const ram = ramSize(), rtc = rtcSize()
     const kinds = profile.memory.filter(kind => (kind === 'none') === (ram === 0) &&
@@ -117,7 +117,7 @@ function openCore(descriptor, rom, game) {
       throw Error('Invalid libretro memory size.')
     const [memory] = kinds
     const clock = rtc ? save.clockFormat : 'none'
-    if (save.layout(memory,clock,ram,maxStateBytes) !== maxStateBytes)
+    if (save.layout(memory,clock,ram,maxStateBytes,rom) !== maxStateBytes)
       throw RangeError('Unexpected libretro state length.')
     const info = {...av,build,memory,clock:!!rtc,maxStateBytes}
     let cold = true

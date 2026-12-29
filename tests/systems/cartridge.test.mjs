@@ -38,14 +38,14 @@ test('NES requires the private registration and pins the pair, controls and exac
   const save = trial.saveProfile('nes', defaultBuild)
   assert.equal(save.portable('none'), false)
   assert.deepEqual(save.maxima, {state:33472, frame:245760, battery:0, clock:0})
-  for (const size of [25272, 33472]) assert.equal(save.layout('none', 'none', 0, size), size)
-  for (const size of [25271, 25273, 33471, 33473])
+  for (const size of [25272, 25351, 33472]) assert.equal(save.layout('none', 'none', 0, size), size)
+  for (const size of [25271, 25273, 25350, 25352, 33471, 33473])
     assert.throws(() => save.layout('none', 'none', 0, size), /state length/)
   assert.throws(() => save.layout('none', 'none', 1, 25272), /cartridge/)
   assert.throws(() => save.layout('none', 'rtc', 0, 25272), /cartridge/)
 })
 
-test('NES accepts exact NROM sizes and rejects trainers, other boards and variants before import', async t => {
+test('NES accepts exact NROM sizes and rejects trainers and variants before import', async t => {
   const {root, snapshot} = storageFixture(t)
   const file = join(root, 'probe.NES')
   const registry = createRegistry([nesTrial])
@@ -78,6 +78,29 @@ test('NES accepts exact NROM sizes and rejects trainers, other boards and varian
     await assert.rejects(inspectSelection(file, {registry}), {code:'EIO'})
     assert.deepEqual(snapshot(), [])
   }
+})
+
+test('NES bounds MMC3 banks, board options and state size independently of NROM', () => {
+  const {profile} = nesTrial
+  const layout = (rom, size) => profile.save.layout('none','none',0,size,rom)
+  const make = (prg, chr, flags = 0x40) => {
+    const bytes = Buffer.alloc(16 + prg * 16384 + chr * 8192)
+    bytes.set([0x4e,0x45,0x53,0x1a,prg,chr,flags])
+    return bytes
+  }
+  for (const rom of [make(2,1), nesRom({mmc3:true}), make(32,32,0x41)]) {
+    profile.validate(rom)
+    assert.equal(layout(rom, 25351), 25351)
+  }
+  for (const [prg, chr] of [[1,1],[3,1],[64,1],[2,0],[2,3],[2,64]])
+    assert.throws(() => profile.validate(make(prg,chr)))
+  for (const [offset, value] of [[6,0x42],[6,0x48],[7,1],[7,8],[7,16],[8,1],[9,1],[15,1]]) {
+    const invalid = make(2,1)
+    invalid[offset] = value
+    assert.throws(() => profile.validate(invalid))
+  }
+  assert.throws(() => layout(nesRom(), 25351), /state length/)
+  for (const size of [25272,33472]) assert.throws(() => layout(make(2,1), size), /state length/)
 })
 
 for (const {id, type, size} of cartridges) {
