@@ -116,13 +116,11 @@ export function consoleLayout(model, surface) {
 
   const offset = clamp(Number.isFinite(model.carousel?.offset) ? model.carousel.offset : baseTop, 0, maxTop)
   const slot = clamp(Number.isFinite(model.carousel?.slot) ? model.carousel.slot : selected - offset, 0, Math.max(0, count - 1))
-  const bump = clamp(Number.isFinite(model.carousel?.bump) ? model.carousel.bump : 0, -1, 1)
-  const bumpCells = Math.round(bump * 2)
   const top = clamp(Math.round(offset), 0, maxTop)
   const displaySelected = clamp(Math.round(offset + slot), 0, items.length - 1)
   const kicker = (displaySelected + 1) + ' / ' + items.length
   const strideX = colW + gutter
-  const shift = Math.round(offset * strideX) - bumpCells
+  const shift = Math.round(offset * strideX)
   const stageRight = left + stageW
   const lift = headerGap >= 3 && artTop - topY >= 3 ? 1 : 0
 
@@ -175,7 +173,7 @@ export function consoleLayout(model, surface) {
 
   const markRow = subRow + 1
   const markW = Math.max(4, Math.min(10, Math.round(colW * 0.27)))
-  const markCenterX = left + Math.round(slot * strideX) + bumpCells + Math.floor(colW / 2)
+  const markCenterX = left + Math.round(slot * strideX) + Math.floor(colW / 2)
   const markX = clamp(markCenterX - Math.floor(markW / 2), left, stageRight - markW)
   put(markX, markRow, '━'.repeat(markW), 'selected', markW)
 

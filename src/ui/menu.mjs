@@ -99,9 +99,30 @@ export function xboxMenu(page, model) {
   page.xboxPrompts?.(model)
 }
 
+// Only a fresh single step can cross an edge. Paging always stays bounded.
+export function stepSelection(index, direction, length, bounded = false) {
+  if (length < 2) return index
+  const next = index + direction
+  if (next >= 0 && next < length) return next
+  return bounded ? index : direction < 0 ? length - 1 : 0
+}
+
+export function listSelection(index, length, count, name, bounded) {
+  if (!length) return
+  switch (name) {
+    case 'up': return stepSelection(index, -1, length, bounded)
+    case 'down': return stepSelection(index, 1, length, bounded)
+    case 'pageup': return Math.max(0, index - count)
+    case 'pagedown': return Math.min(length - 1, index + count)
+    case 'home': return 0
+    case 'end': return length - 1
+  }
+}
+
 // A menu emits intents. The controller owns screen changes and I/O.
 export function menu(screen, model, {back='home',select,shortcut,decorate} = {}) {
   let selected = Math.min(Math.max(0,model.selected ?? 0),Math.max(0,model.items.length-1))
+  const confirmation = 'consequence' in model || screen === 'add-confirm' || screen === 'mismatch'
   let top = 0, count = 1
   function state() {
     const item = model.items[selected]
@@ -117,15 +138,14 @@ export function menu(screen, model, {back='home',select,shortcut,decorate} = {})
     if (command?.type !== 'ui') return
     const {name,ctrl,meta} = command.key
     if (ctrl || meta) return
-    const last = model.items.length-1
-    const next = {up:selected-1,down:selected+1,pageup:selected-count,pagedown:selected+count,
-      home:0,end:last}
-    if (last >= 0 && Object.hasOwn(next,name)) {
-      selected = Math.max(0,Math.min(last,next[name]))
+    if (confirmation && command.repeated) return
+    const next = listSelection(selected, model.items.length, count, name, command.repeated || confirmation)
+    if (next !== undefined) {
+      selected = next
       return {kind:'paint'}
     }
     if (command.repeated) return
-    if (name === 'return' && last >= 0) {
+    if (name === 'return' && model.items.length) {
       const item = model.items[selected]
       if (item.disabled) return
       return select ? select(item,selected) : {kind:item.id}

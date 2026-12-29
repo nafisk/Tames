@@ -113,6 +113,48 @@ test('a broken saved binding falls back to fixed exits and swaps remain temporar
   assert.deepEqual(f.snapshot(), before)
 })
 
+test('Home wraps fresh arrows and holds stop until release', () => {
+  const page = homeMenu({},homeShortcuts)
+  const focus = inputFocus({owner:'menu',source:'kitty'})
+  focus.presented(focus.beginPaint())
+  const send = (name,eventType) => page.handle(focus.route({type:'key',key:{name,eventType}},0))
+  for (const [name,edge,opposite] of [['up',0,2],['down',2,0]]) {
+    send(name,'press')
+    assert.equal(page.model.selected,opposite)
+    send(name,'repeat')
+    assert.equal(page.model.selected,1)
+    send(name,'repeat')
+    send(name,'repeat')
+    assert.equal(page.model.selected,edge)
+    send(name,'release')
+    send(name,'press')
+    assert.equal(page.model.selected,opposite)
+    send(name,'release')
+  }
+})
+
+test('discrete settings wrap in both directions and zero volume stays at zero', async () => {
+  const user = {volume:0,layout:'fit'}
+  const edits = []
+  function access({op,field,value}) {
+    if (op === 'edit') {
+      edits.push([field,value])
+      user[field] = value
+    }
+    const report = resolveSettings({user})
+    return {...report,choices:{user:{values:report.actual}},errors:[]}
+  }
+  const open = selected => settingsMenu({access,selected,previewFor:report => report})
+  const volume = await open('volume')
+  assert.equal(volume.handle({type:'ui',key:{name:'left'}}),undefined)
+  assert.equal(volume.model.items[volume.model.selected].action,'0%')
+  const layout = await open('layout')
+  const last = await layout.handle({type:'ui',key:{name:'left'}})
+  assert.equal(last.handle({type:'ui',key:{name:'right'},repeated:true}),undefined)
+  await last.handle({type:'ui',key:{name:'right'}})
+  assert.deepEqual(edits,[['layout','integer'],['layout','fit']])
+})
+
 test('Xbox hints follow accepted presses, ignore idle samples and reset on disconnect', async t => {
   const closed = Promise.withResolvers()
   const screens = []

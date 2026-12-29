@@ -318,6 +318,14 @@ test('Saves shows the selected capture, counted tabs and safe actions through co
   let page = await candidateSlotsMenu(play)
   assert.match(compactMenu(page),/Saves .*\[Autosaves 5\/5\] Manual slots 2\/4.*10 sec ago Latest.*50 sec ago/)
   assert.equal(page.handle({type:'ui',key:{name:'right'},repeated:true}),undefined)
+  page = press(page,'left')
+  assert.equal(page.model.items[0].id,1)
+  page = press(page,'right')
+  assert.equal(page.model.items[0].id,'autosave:1')
+  press(page,'up')
+  assert.equal(page.model.selected,4)
+  press(page,'down')
+  assert.equal(page.model.selected,0)
   press(page,'end')
   const draw = (page,columns,rows) => {
     const {screen,model} = page
