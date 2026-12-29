@@ -3,28 +3,37 @@ import fs from 'node:fs'
 import {join} from 'node:path'
 import {test} from 'node:test'
 import {setImmediate as nextTurn} from 'node:timers/promises'
-import {storageFixture} from '../fixtures/storage.mjs'
+import {crc32} from 'node:zlib'
+import {snapshot, storageFixture} from '../fixtures/storage.mjs'
+import {handheld} from '../fixtures/handhelds.mjs'
 import {randomUUID} from 'node:crypto'
 import {consoleSorts, convertCatalogV1ToV2, decodeCatalogV1, decodeCatalogV2, emptyCatalogV2,
   encodeCatalogV1, encodeCatalogV2, libraryEntryV2, nextOrdinal, validateCatalogV2} from '../../src/data/library/catalog-records.mjs'
 import {editCatalogV2, gameKey, guardedCatalogV2, libraryEntry, peekCatalog, peekCatalogV2, readCatalog,
-  readCatalogV2, repairCatalog, repairCatalogV2, updateCatalog, updateCatalogV2} from '../../src/data/library/catalog.mjs'
-import {rememberConsoleView, rememberLastPlayableSystem, resolveLastPlayableSystem} from '../../src/data/library/query.mjs'
+  readCatalogV2, repairCatalog, repairCatalogV2, retiredContent, updateCatalog, updateCatalogV2} from '../../src/data/library/catalog.mjs'
+import {browse, consoleQuery, rememberConsoleView, rememberLastPlayableSystem, resolveId,
+  resolveLastPlayableSystem, saveConsoleView} from '../../src/data/library/query.mjs'
 import {captureManagedProof, copyManagedRom, verifyManagedOwnership} from '../../src/data/library/managed.mjs'
-import {checksum} from '../../src/contracts/records.mjs'
+import {checksum, fingerprintId} from '../../src/contracts/records.mjs'
 import {systemProfile} from '../../src/systems/profile.mjs'
 import {createRegistry, gbaDescriptor, systemDescriptor} from '../../src/systems/registry.mjs'
-import {expectedBuild} from '../../src/systems/mgba/compat.mjs'
+import {gb, gbc} from '../../src/systems/gb-profile.mjs'
+import {candidateBuild, expectedBuild, gbBuild} from '../../src/systems/mgba/compat.mjs'
+import {validatePosition} from '../../src/systems/mgba/state.mjs'
 import {expectedSystems} from '../../scripts/verify-release.mjs'
 import {lockGame, lockGuard} from '../../src/data/lock.mjs'
+import {hashPrivateFile} from '../../src/data/files.mjs'
 import {openWriter} from '../../src/data/upgrade/replay.mjs'
-import {finishTargetV2, hideGame, recordActivityV2, reserveOrderV2} from '../../src/data/library/activity.mjs'
-import {reserveLaunch, finishLaunch, reservePath, repairLibrary, rebuildRecents} from '../../src/data/launch.mjs'
-import {capture} from '../fixtures/records.mjs'
+import {finishTargetV2, hideGame, recordActivityV2, removeGameV2, reserveOrderV2} from '../../src/data/library/activity.mjs'
+import {reserveLaunch, finishLaunch, reservePath, repairActivityV2, repairLibrary, rebuildRecents} from '../../src/data/launch.mjs'
+import {capture, fixturePosition, savedMoment} from '../fixtures/records.mjs'
+import {preferenceFiles, storePreferencesV2} from '../../src/data/preferences.mjs'
+import {recordOpenV2} from '../../src/data/storage/activity.mjs'
+import {positionReader} from '../../src/data/storage/read.mjs'
 import {checkpointIndex, initializeIndex, publishIndex} from '../../src/data/storage/index.mjs'
 import {stageGeneration} from '../../src/data/storage/generation.mjs'
 import {libraryStatus} from '../../src/data/library/repair.mjs'
-import {loadPreview} from '../../src/data/preview.mjs'
+import {loadPreview, previewServiceV2} from '../../src/data/preview.mjs'
 import {readGba} from '../../src/systems/identity.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
 import {mgba, nativeBuild} from '../fixtures/mgba.mjs'
@@ -1276,6 +1285,137 @@ test('persistent managed copy ownership proof distinguishes path, owner, device,
     verified: false,
     reason: 'missing-path'
   })
+})
+
+const retiredRegistry = createRegistry([gbaDescriptor, ...[gb, gbc].map(profile =>
+  ({profile, status:'retired', builds:[gbBuild]}))])
+
+test('retired content is discovered without visible rows or a current settings file', t => {
+  const root = fs.realpathSync(storageFixture(t).dir)
+  const catalog = emptyCatalogV2()
+  const discover = () => retiredContent(catalog, {root, registry:retiredRegistry}).systems
+  const digest = 'a'.repeat(64)
+  assert.deepEqual(discover(), [])
+  catalog.entries.push(libraryEntryV2({system:'gb',digest}, '/old/hidden.gb', 1, {ordinal:1,hidden:true}))
+  assert.deepEqual(discover(), ['gb'])
+  catalog.entries = []
+  catalog.views.gbc = {sort:'alphabetical',selectedKey:null,scroll:0}
+  assert.deepEqual(discover(), ['gbc'])
+  catalog.views = {}
+  storePreferencesV2(preferenceFiles(root,'config'), {systems:{gbc:{volume:45}}})
+  assert.deepEqual(discover(), ['gbc'])
+  fs.writeFileSync(join(root,'config.json'), 'broken')
+  assert.deepEqual(discover(), ['gbc'])
+  storePreferencesV2(preferenceFiles(root,'config'), {systems:{gba:{volume:25}}})
+  assert.deepEqual(discover(), [])
+  fs.mkdirSync(join(root,'games','gb',digest,'generations'), {recursive:true,mode:0o700})
+  assert.deepEqual(discover(), ['gb'])
+  fs.mkdirSync(join(root,'roms','gbc'), {recursive:true,mode:0o700})
+  fs.writeFileSync(join(root,'roms','gbc',digest+'.gbc'), handheld({model:'dual'}), {mode:0o600})
+  assert.deepEqual(discover(), ['gb','gbc'])
+})
+
+test('GBA progress preserves both retired identities, selections, proofs and saves on reopen', async t => {
+  const root = fs.realpathSync(storageFixture(t).dir)
+  fs.chmodSync(root, 0o700)
+  const options = {registry:retiredRegistry}
+  const rom = handheld({model:'dual',sound:'silent'})
+  const games = [gb.identify(rom), gbc.identify(rom)]
+  const gbaBytes = gbaRom(1)
+  const active = gbaIdentity(gbaBytes)
+  const path = join(root,'roms','gba',active.digest+'.gba')
+  const first = await openWriter(root, {version:3})
+  try {
+    const {sessions} = first.claim({games})
+    fs.writeFileSync(path, gbaBytes, {mode:0o600})
+    const entries = [libraryEntryV2(active,path,1,{ordinal:1})]
+    const views = {}
+    for (const [i, game] of games.entries()) {
+      const {system, digest} = game
+      const key = gameKey(game)
+      const dir = join(root,'roms',system)
+      fs.mkdirSync(dir, {mode:0o700})
+      const file = join(dir,digest+'.'+system)
+      fs.writeFileSync(file, rom, {mode:0o600})
+      const managedCopy = hashPrivateFile(file,rom.length)
+      const activity = {order:i+1,playedAt:100+i}
+      entries.push(libraryEntryV2(game,file,1,{ordinal:i+2,managedCopy,activity,importId:randomUUID(),
+        title:'Dual cartridge',favorite:true}))
+      views[system] = {sort:consoleSorts[i],selectedKey:key,scroll:i}
+      const state = Buffer.alloc(0x11800)
+      state.writeUInt32LE(0x00400003)
+      state.writeUInt32LE(crc32(rom),4)
+      state[8] = system === 'gb' ? 0 : 0x80
+      const initial = {...capture(i+1),game,build:gbBuild,width:160,height:144,clock:'none',cartridge:'none',
+        payloads:{state,frame:Buffer.alloc(160*144*4,255)}}
+      const lock = sessions.get(key)
+      recordOpenV2(lock,{key,order:activity.order,visibility:1},{path:file,playedAt:activity.playedAt,initial},
+        {destination:fingerprintId(gbBuild),check:(_, {manifest,payloads}) => validatePosition(manifest,payloads)})
+      assert.equal(fixturePosition(lock).manifest.frameNumber,i+1)
+    }
+    await editCatalogV2(first, data => {
+      Object.assign(data, {entries,views,nextOrder:3,lastPlayableSystem:'gbc',target:{key:gameKey(games[1]),order:2}})
+    })
+  } finally { first.close() }
+
+  const before = peekCatalogV2(root, options)
+  const stores = () => games.map(game => snapshot(join(root,'games',gameKey(game))))
+  const saved = stores()
+  assert.equal(games[0].digest, games[1].digest)
+  assert.deepEqual(retiredContent(before,options), {systems:['gb','gbc'],target:{...before.target,game:games[1]}})
+  assert.equal(resolveLastPlayableSystem(before,options),'gba')
+  assert.equal(before.lastPlayableSystem,'gbc')
+  assert.equal(before.target.key,gameKey(games[1]))
+  const page = browse(before,options)
+  assert.deepEqual(page.systems,['gba'])
+  assert.deepEqual(page.counts,{gba:1})
+  assert.equal(page.showConsolePicker,false)
+  assert.deepEqual(page.rows.map(row => row.game),[active])
+  for (const search of ['gb:', 'gbc:', 'Dual cartridge'])
+    assert.deepEqual(browse(before,{...options,search}).rows,[])
+  for (const view of ['recent','favorites']) assert.deepEqual(browse(before,{...options,view}).rows,[])
+  assert.equal(consoleQuery(before,'gba',options)().selectedKey,gameKey(active))
+  assert.throws(() => consoleQuery(before,'gbc',options),{code:'EUNSUPPORTED'})
+  assert.throws(() => resolveId(before,'gb:'+games[0].digest,options),{code:'ENOENT'})
+  const preview = previewServiceV2(root,options)
+  assert.equal(preview.tagFor(before.entries[1]),'unavailable')
+  assert.deepEqual(preview.read(before.entries[1]),{action:'Unavailable'})
+
+  const lease = await openWriter(root,{version:3})
+  try {
+    await assert.rejects(removeGameV2(lease,before.entries[1],options),{code:'EUNSUPPORTED'})
+    await assert.rejects(editCatalogV2(lease, data => {
+      data.entries = data.entries.filter(row => row.game.system === 'gba')
+      data.views = {}
+      data.target = null
+    },options),{code:'ECATALOG'})
+    const lock = lease.claim({games:[active]}).sessions.get(gameKey(active))
+    await saveConsoleView(lease,'gba',{sort:'alphabetical',selectedKey:gameKey(active),scroll:0},options)
+    const ticket = await reserveOrderV2(lease,lock,{...options,path,direct:false,fresh:true})
+    assert.deepEqual(peekCatalogV2(root,options).target,before.target)
+    const initial = {...savedMoment(candidateBuild,7),game:active}
+    initial.payloads.state.writeUInt32LE(crc32(gbaBytes),8)
+    initial.payloads.frame.fill(255)
+    recordOpenV2(lock,ticket,{path,playedAt:300,initial},positionReader(candidateBuild))
+    assert.equal((await recordActivityV2(lease,lock,ticket,300,options)).status,'target')
+    assert.equal((await repairActivityV2(lease,lock,positionReader(candidateBuild),options)).status,'stale')
+  } finally { lease.close() }
+
+  const reopened = await openWriter(root,{version:3})
+  try {
+    const after = peekCatalogV2(root,options)
+    paired(root)
+    assert.deepEqual(after.target,{key:gameKey(active),order:3})
+    assert.equal(after.lastPlayableSystem,'gba')
+    assert.deepEqual(after.entries.slice(1),before.entries.slice(1))
+    assert.deepEqual(stores(),saved)
+    const lock = reopened.claim({games:[active]}).sessions.get(gameKey(active))
+    assert.equal(fixturePosition(lock).manifest.frameNumber,7)
+    for (const row of after.entries.slice(1)) {
+      assert.deepEqual(after.views[row.game.system],before.views[row.game.system])
+      assert.deepEqual(hashPrivateFile(row.path,rom.length),row.managedCopy)
+    }
+  } finally { reopened.close() }
 })
 
 test('per-console views persist independently without changing activity', async t => {

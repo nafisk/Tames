@@ -28,9 +28,10 @@ import {generationSnapshot} from '../systems/mgba/compat.mjs'
 export const rebuildRecents = root => rebuild(readActivity, root)
 export const repairLibrary = root => repair(readActivity, root)
 
-export async function repairActivityV2(lease, lock, positions) {
+export async function repairActivityV2(lease, lock, positions, {registry = v2Registry} = {}) {
   const game = ownedGame(lock)
-  positions ??= positionReader(v2Registry.resolve(game.system).defaultBuild)
+  const descriptor = registry.resolve(game.system)
+  positions ??= positionReader(descriptor.defaultBuild)
   if (dirname(dirname(dirname(lock.dir))) !== lease.dir) throw Error('Wrong library owner.')
   // Verify the complete checkpoint outside the shared catalog lock. The
   // game lock stays held while we wait and recheck the committed index.
@@ -41,7 +42,7 @@ export async function repairActivityV2(lease, lock, positions) {
     const current = ownedIndexesV2(lock)?.current
     if (!isDeepStrictEqual(current, index)) throw Error('Saved game changed during repair.')
     return activityForVisibility(current, visibility)
-  })
+  }, {registry})
 }
 
 // Candidate launch and offline restore use the same identity and lock order.

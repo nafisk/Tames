@@ -119,7 +119,9 @@ function managedPathShape(filePath, game, registry = defaultRegistry) {
   if (posix.basename(romsDir) !== 'roms' || posix.basename(sysDir) !== game.system) return false
   const ext = posix.extname(file)
   if (!/^\.[a-z0-9]{1,10}$/.test(ext) || file !== game.digest + ext) return false
-  if (registry?.has(game.system) && ext !== registry.profile(game.system).extension) return false
+  const profile = registry?.has(game.system) ? registry.profile(game.system) :
+    registry?.descriptors?.find(entry => entry.system === game.system)?.profile
+  if (profile && ext !== profile.extension) return false
   return true
 }
 
@@ -345,8 +347,7 @@ export function convertCatalogV1ToV2(v1Record, {registry = defaultRegistry, last
   let resolvedLast = lastPlayableSystem
   if (resolvedLast === undefined) {
     if (v1Record.target) {
-      const targetSystem = byKey.get(v1Record.target.key).game.system
-      resolvedLast = registry.has(targetSystem) ? targetSystem : null
+      resolvedLast = byKey.get(v1Record.target.key).game.system
     } else {
       const entrySystem = entries.find(entry => registry.has(entry.game.system))?.game.system
       const viewSystem = Object.keys(views).find(system => registry.has(system))

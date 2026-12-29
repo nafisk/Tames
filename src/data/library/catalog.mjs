@@ -2,15 +2,80 @@ import fs from 'node:fs'
 import {randomUUID} from 'node:crypto'
 import {dirname, join} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
+import {isDeepStrictEqual} from 'node:util'
 import {lockCatalog, lockGuard} from '../lock.mjs'
 import {home} from '../root.mjs'
-import {readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
+import {checkPrivateDirectory, readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
+import {decodePreferenceRecord, preferenceFiles} from '../preferences.mjs'
+import {v2Registry} from '../../systems/registry.mjs'
 import {checksum} from '../../contracts/records.mjs'
 import {catalogLimit as limit, emptyCatalogV1, emptyCatalogV2, encodeCatalogV1, encodeCatalogV2,
   convertCatalogV1ToV2, decodeCatalogV1, decodeCatalogV2, requireValid, gameKey} from './catalog-records.mjs'
 export {gameKey, libraryEntry} from './catalog-records.mjs'
 
 const primary = 'library.json', mirror = 'library.backup.json', pending = 'catalog.pending.json'
+
+function retiredSystems(registry = v2Registry) {
+  return registry.descriptors?.filter(entry => entry.status === 'retired').map(entry => entry.system) ?? []
+}
+
+// Discovery is independent of the playable view. A managed ROM or a game
+// store (including its saves and preferences) can outlive its catalog row.
+function hasStoredGame(root, folder, system) {
+  const parent = join(root, folder)
+  const dir = join(parent, system)
+  try {
+    checkPrivateDirectory(parent)
+    checkPrivateDirectory(dir)
+    return fs.readdirSync(dir, {withFileTypes:true}).some(item => folder === 'games'
+      ? item.isDirectory() && /^[a-f0-9]{64}$/.test(item.name)
+      : item.isFile() && /^[a-f0-9]{64}\.[a-z0-9]{1,10}$/.test(item.name))
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+    return false
+  }
+}
+
+export function retiredContent(catalog, {root, registry} = {}) {
+  const retired = retiredSystems(registry)
+  if (!retired.length) return {systems:[], target:null}
+  const known = new Set([catalog.lastPlayableSystem, ...Object.keys(catalog.views)])
+  let target = null
+  for (const {game} of catalog.entries) {
+    known.add(game.system)
+    if (catalog.target?.key === gameKey(game) && retired.includes(game.system))
+      target = {...catalog.target, game:{...game}}
+  }
+  if (root && fs.lstatSync(root, {throwIfNoEntry:false})?.isDirectory()) {
+    root = fs.realpathSync(root)
+    const {main, good} = preferenceFiles(root, 'config')
+    for (const file of [main, good]) {
+      if (!file.bytes) continue
+      // Either valid copy can contain the only remaining system override.
+      let record
+      try { record = decodePreferenceRecord(file.bytes, file === good) }
+      catch { continue }
+      if (record.version === 2)
+        for (const id of Object.keys(record.overrides?.systems ?? {})) known.add(id)
+    }
+    for (const id of retired) {
+      if (!known.has(id) && (hasStoredGame(root, 'games', id) || hasStoredGame(root, 'roms', id)))
+        known.add(id)
+    }
+  }
+  return {systems:retired.filter(id => known.has(id)), target}
+}
+
+// Never publish a playable projection as the next complete catalog.
+function preserveRetired(before, after, registry) {
+  for (const id of retiredSystems(registry)) {
+    const belongs = row => row.game.system === id
+    const rows = before.entries.filter(belongs)
+    if (rows.length) requireValid(isDeepStrictEqual(rows, after.entries.filter(belongs)))
+    if (before.views[id]) requireValid(isDeepStrictEqual(before.views[id], after.views[id]))
+    if (before.target?.key.startsWith(id + '/')) requireValid(after.target?.order >= before.target.order)
+  }
+}
 
 // Conversion is a single successor to the exact archived catalog. The
 // root transaction publishes both mirrors while holding the catalog guard.
@@ -50,7 +115,7 @@ function importDecision(operation, key, record) {
   return decision
 }
 
-function catalogStore({emptyRecord, encode, decode, strictMarker = false}) {
+function catalogStore({emptyRecord, encode, decode, checkEdit, strictMarker = false}) {
   function inspectCopy(dir, name, options) {
     let bytes
     try {
@@ -178,6 +243,7 @@ function catalogStore({emptyRecord, encode, decode, strictMarker = false}) {
     next.revision = revision + 1
     next.parent = base.bytes ? checksum(base.bytes) : null
     const bytes = encode(next, options)
+    checkEdit?.(base.record, next, options.registry)
     let decision = bytes
     if (copying) {
       const {operation, key, path} = copying
@@ -237,6 +303,7 @@ const v2Store = catalogStore({
   emptyRecord: emptyCatalogV2,
   encode: encodeCatalogV2,
   decode: decodeCatalogV2,
+  checkEdit: preserveRetired,
   strictMarker: true
 })
 

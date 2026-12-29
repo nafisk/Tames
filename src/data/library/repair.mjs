@@ -1,10 +1,12 @@
 import {realpathSync} from 'node:fs'
 import {home} from '../root.mjs'
+import {v2Registry} from '../../systems/registry.mjs'
 import {editCatalogV2, gameKey, readCatalog, repairCatalog, updateCatalog, writeRecents} from './catalog.mjs'
 
 // Repair only an existing visible row. Never infer a title or a new path
 // from a checkpoint, or mint a play order to work around a missing receipt.
-export async function repairPlayedGame(lease, game, verifiedActivity) {
+export async function repairPlayedGame(lease, game, verifiedActivity, {registry = v2Registry} = {}) {
+  registry.resolve(game.system)
   const key = gameKey(game)
   let status = 'stale'
   await editCatalogV2(lease, data => {
@@ -22,7 +24,7 @@ export async function repairPlayedGame(lease, game, verifiedActivity) {
       data.lastPlayableSystem = game.system
       status = 'target'
     }
-  })
+  }, {registry})
   return {status}
 }
 

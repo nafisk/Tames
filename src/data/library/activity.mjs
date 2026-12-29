@@ -106,8 +106,9 @@ export function finishTargetV1(lock, ticket, destination) {
   return finishTarget(lock, ticket, destination, edit => updateCatalog(rootOf(lock), edit))
 }
 
-export function finishTargetV2(lease, lock, ticket, destination) {
-  return finishTarget(lock, ticket, destination, edit => editCatalogV2(lease, edit))
+export function finishTargetV2(lease, lock, ticket, destination, {registry = v2Registry} = {}) {
+  registry.resolve(ownedGame(lock).system)
+  return finishTarget(lock, ticket, destination, edit => editCatalogV2(lease, edit, {registry}))
 }
 
 export function hideGame(root, game) {
@@ -188,8 +189,9 @@ function selectedEntry(catalog, key, selected) {
   return entry
 }
 
-export async function removeGameV2(lease,selected) {
+export async function removeGameV2(lease,selected,{registry = v2Registry} = {}) {
   const {game} = selected
+  registry.resolve(game.system)
   const key = gameKey(game)
   const lock = lease.claim({games:[game]}).sessions.get(key)
   let guard, prior
@@ -212,7 +214,7 @@ export async function removeGameV2(lease,selected) {
       }
       const view = data.views[game.system]
       if (view?.selectedKey === key) view.selectedKey = null
-    })
+    }, {registry})
     // The hide is durable. Failure here must leave the saved game hidden
     // and report the remaining file, never retry using an old proof.
     try { return {removed:true,...removeOwnedCopy(guard,lock,prior,catalog.revision)} }
@@ -220,10 +222,10 @@ export async function removeGameV2(lease,selected) {
   } finally { guard.close() }
 }
 
-export async function locateGameV2(lease,selected,path) {
+export async function locateGameV2(lease,selected,path,{registry = v2Registry} = {}) {
   const {game} = selected
   const key = gameKey(game)
-  const profile = v2Registry.profile(game.system)
+  const profile = registry.profile(game.system)
   if (extname(path).toLowerCase() !== profile.extension) return {status:'mismatch'}
   const check = sourceGuard(path)
   const file = profile.probe(path,{noFollow:true})
@@ -239,7 +241,7 @@ export async function locateGameV2(lease,selected,path) {
     if (keep) return false
     entry.path = file.location
     entry.managedCopy = entry.importId = null
-  })
+  }, {registry})
   return {status:'located',key}
 }
 
@@ -255,8 +257,9 @@ export function reserveInCatalog(catalog, key, {path, direct, fresh}) {
 
 // The game lock outlives each short catalog edit. A reservation can leave a
 // gap in nextOrder, but never changes the visible library or resume target.
-export async function reserveOrderV2(lease, lock, {path, direct, fresh}) {
+export async function reserveOrderV2(lease, lock, {path, direct, fresh, registry = v2Registry}) {
   const game = ownedGame(lock)
+  registry.resolve(game.system)
   const key = gameKey(game)
   const managed = direct && managedRomPath(lease.dir,game)
   let ticket
@@ -266,12 +269,13 @@ export async function reserveOrderV2(lease, lock, {path, direct, fresh}) {
     // Publication verifies its bytes before recording activity.
     if (managed && lookup(catalog,key)?.path === managed) path = managed
     ticket = reserveInCatalog(catalog,key,{path,direct,fresh})
-  })
+  }, {registry})
   return ticket
 }
 
-export async function recordActivityV2(lease, lock, ticket, playedAt) {
+export async function recordActivityV2(lease, lock, ticket, playedAt, {registry = v2Registry} = {}) {
   const game = ownedGame(lock)
+  registry.resolve(game.system)
   const {key, path, order, visibility, direct} = ticket
   if (key !== gameKey(game) || ticket.unlisted) throw Error('Wrong launch ticket.')
   let status = 'stale'
@@ -293,6 +297,6 @@ export async function recordActivityV2(lease, lock, ticket, playedAt) {
       catalog.lastPlayableSystem = game.system
       status = 'target'
     }
-  })
+  }, {registry})
   return {status}
 }
