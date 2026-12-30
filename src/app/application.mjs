@@ -18,6 +18,9 @@ import {leaveDecision} from '../ui/screens/pause.mjs'
 import {libraryPages} from './library.mjs'
 import {navigation, playSession} from './routes.mjs'
 
+const windows = process.platform === 'win32'
+const dropPrefix = windows ? /^['"]?(?:[a-z]:[\\/]|file:\/\/\/)/i : /^['"]?(?:\/|file:\/\/)/i
+
 function usage(publicMessage) {
   throw Object.assign(Error('Launch failed.'),{publicMessage})
 }
@@ -134,7 +137,8 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
       pathTarget = result.accepts && literalText() ? current : undefined
       const waiting = pendingText
       pendingText = undefined
-      if (waiting && pathTarget === waiting.page) input(waiting.event)
+      if (waiting?.text && pathTarget === waiting.page && (!waiting.drop || dropPrefix.test(waiting.text)))
+        input({type:waiting.type,text:waiting.text})
     })
   }
   function redraw(keepFocus = false) { paint(keepFocus)?.catch(problem) }
@@ -368,6 +372,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     if (closing || !next) return
     // Editing borrows the display without replacing or closing the source page.
     if (next.screen==='editor') {
+      pathTarget = pendingText = undefined
       editor=next
       focus.show(editor.owner)
       return redraw()
@@ -409,6 +414,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
         return
       case 'paint':
         if (editor) return redraw()
+        if (!literalText()) pathTarget = pendingText = undefined
         if (focus.status().owner!==(page.owner ?? 'menu')) focus.show(page.owner ?? 'menu')
         return redraw(!!page?.animating)
       case 'retry-audio': return action(await play.retryAudio())
@@ -459,16 +465,25 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     if (padHint && event.type==='key' && event.key.eventType!=='release') guidance()
     if (event.key?.ctrl && event.key.name==='c' && event.key.eventType!=='release') return owner.force('SIGINT')
     if (game?.runner.stopping) return
-    // Finder can deliver the path before or alongside focus-in. Only the
-    // same visible Add field may receive it. Never queue key presses.
+    // Explorer and Finder can split a drop across focus-in. Replay only
+    // literal text after the same field paints again, never key presses.
     if ((event.type === 'text' || event.type === 'paste') && literalText() && pathTarget === page) {
       const state = focus.status()
       if (!state.visible && !state.tiny && !checking && state.owner === 'field') {
         if (event.type === 'paste' || !pendingText) {
-          if (!state.focused && !/^['"]?(?:\/|file:\/\/)/i.test(event.text)) return
-          pendingText = {page,event:{...event}}
+          pendingText = {page,drop:!state.focused,type:windows && !state.focused ? 'paste' : event.type,text:''}
         }
-        else if (pendingText.event.text.length <= 16384) pendingText.event.text += event.text
+        // Leave room for the field's optional CRLF. Never replay a truncated path.
+        if (pendingText.text === undefined) return
+        if (pendingText.text.length + event.text.length > 16384 + 2) pendingText.text = undefined
+        else {
+          pendingText.text += event.text
+          if (pendingText.drop && !dropPrefix.test(pendingText.text)) {
+            const prefix = pendingText.text.replace(/^['"]/,'')
+            if (!windows || !/^[a-z]:?$/i.test(prefix) && !'file:///'.startsWith(prefix.toLowerCase()))
+              pendingText = undefined
+          }
+        }
         return
       }
     }

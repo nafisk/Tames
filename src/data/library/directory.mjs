@@ -1,7 +1,33 @@
+import {readdir} from 'node:fs/promises'
 import {homedir} from 'node:os'
-import {join} from 'node:path'
+import {extname,join} from 'node:path'
 import {Worker} from 'node:worker_threads'
-import {encodePath, parseFilePath} from './paths.mjs'
+import {openWindowsFile} from '../../systems/identity.mjs'
+import {encodePath, parseFilePath, parseWindowsPath} from './paths.mjs'
+
+const windows = process.platform === 'win32'
+
+// Keep the local NTFS parent chain pinned through enumeration. The general
+// browser follows directory links, which Find games must never visit.
+async function windowsGames(directory,extensions,signal) {
+  const folder = openWindowsFile(directory,'directory')
+  try {
+    const items = await readdir(directory,{withFileTypes:true})
+    signal.throwIfAborted()
+    folder.check()
+    const accepted = extensions.map(ext => ext.toLowerCase())
+    const entries = []
+    for (const item of items) {
+      const {name} = item
+      if (item.isFile() && accepted.includes(extname(name).toLowerCase()) &&
+          parseWindowsPath(directory+'\\'+name).kind === 'path')
+        entries.push({name,directory:false})
+    }
+    const order = new Intl.Collator('en',{numeric:true,sensitivity:'base'})
+    entries.sort((a,b) => order.compare(a.name,b.name))
+    return {kind:'listing',directory,entries}
+  } finally { folder.close() }
+}
 
 function scan(request,signal) {
   return new Promise((resolve,reject) => {
@@ -25,6 +51,7 @@ function callerDirectory() {
 // worker may already have posted its reply when the player presses Esc.
 export function directoryBrowser({cwd = callerDirectory(), home = homedir(), recent, extensions, read = scan}) {
   let view, pending, closed = false
+  const downloadsPath = () => windows ? home+'\\Downloads' : join(home,'Downloads')
   function cancel() {
     pending?.abort()
     pending = undefined
@@ -36,7 +63,11 @@ export function directoryBrowser({cwd = callerDirectory(), home = homedir(), rec
     const directory = view?.directory ?? cwd ?? home
     let reply
     try {
-      reply = await read({kind,input,directory,home,extensions},job.signal)
+      if (windows && !navigate) {
+        if (!input || (input !== downloadsPath() && input !== recent) || parseWindowsPath(input).path !== input)
+          throw Error('Expected a local game folder.')
+        reply = {result:await windowsGames(input,extensions,job.signal)}
+      } else reply = await read({kind,input,directory,home,extensions},job.signal)
     } catch {
       reply = {result:{kind:'error',message:'Could not read the folder. Try again.'}}
     }
@@ -53,7 +84,7 @@ export function directoryBrowser({cwd = callerDirectory(), home = homedir(), rec
     filePath:input => parseFilePath(input,cwd ?? home,home),
     fileInput:(directory,name) => encodePath(join(directory,name)),
     get gameFolders() {
-      const downloads = join(home,'Downloads')
+      const downloads = downloadsPath()
       const folders = [{name:'Downloads',path:downloads}]
       if (recent && recent !== downloads) folders.unshift({name:'Last import',path:recent})
       return folders
@@ -72,7 +103,7 @@ export function directoryBrowser({cwd = callerDirectory(), home = homedir(), rec
     },
     async start(browse = false) {
       if (!browse) return request('start')
-      const downloads = join(home,'Downloads')
+      const downloads = downloadsPath()
       const result = await request('open',recent ?? downloads)
       if (result?.kind === 'error' && recent && recent !== downloads) return request('open',downloads)
       return result
