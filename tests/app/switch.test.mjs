@@ -2,8 +2,11 @@ import {openRunner} from '../fixtures/legacy-runner.mjs'
 import {memoryPaint} from '../fixtures/presentation.mjs'
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
+import {execFileSync} from 'node:child_process'
 import fs from 'node:fs'
-import {join} from 'node:path'
+import {join,relative} from 'node:path'
+import {checksum} from '../../src/contracts/records.mjs'
+import {nesRom} from '../fixtures/cartridges.mjs'
 import {resolveLaunchV2} from '../../src/app/launch.mjs'
 import {openVerified,openPlayerRunner} from '../../src/app/controller.mjs'
 import {launchPagesV2} from '../../src/app/library.mjs'
@@ -503,3 +506,236 @@ for (const rollback of [false,true]) test('shutdown during '+(rollback?'rollback
       await Promise.all([a.runner.disconnect(),destination?.disconnect()])
     }
   })
+
+// These helpers run in the sealed QA controller. Use keyboard actions and
+// the real clock, with an in-memory view acknowledging the first picture.
+async function playAndSave({runner,first},layout,number) {
+  assert.equal(first.audio.running,false)
+  assert.equal(first.status.speed,1)
+  assert.equal((await runner.request('key',{action:'a',down:true})).result,'posted')
+  const until = performance.now()+3000
+  while ((await runner.request('status')).status.frameNumber < first.status.frameNumber+12) {
+    assert.ok(performance.now() < until,'No gameplay progress')
+    await delay(20)
+  }
+  assert.equal((await runner.request('key',{action:'menu',down:true})).result,'menu')
+  const edit = await runner.request('settings',{op:'edit',scope:'game',field:'layout',value:layout})
+  assert.equal(edit.settings.requested.layout,layout)
+  const {result:{revision,stamp,status}} = await runner.request('slots',{action:'read'})
+  assert.equal(status,'ready')
+  const save = await runner.request('slots',{action:'save',confirmed:'save',number,revision,stamp})
+  assert.equal(save.result.status,'committed')
+  const held = await runner.request('picture',{geometry:1})
+  assert.equal(held.status.paused,true)
+  return [held.status.frameNumber,checksum(held.result.pixels)]
+}
+
+async function resumeChoice(pages,root,game,number,exact) {
+  const page = await pages.library({root,system:game.system,catalog:peekCatalogV2(root),reducedMotion:true})
+  const press = name => page.handle({type:'ui',key:{name}})
+  try {
+    await page.ready
+    assert.equal(page.selected,gameKey(game))
+    assert.equal(checksum(page.model.aside.frame.pixels),exact[1])
+    await press('right')
+    const {items} = page.model
+    assert.equal(items[0].tree,'expanded')
+    assert.deepEqual(items.map(item => [item.action,item.target]),
+      [['Resume',undefined],['Load',number],['Review','backups']])
+    assert.ok(items.slice(1).every(item => item.treeChild))
+    for (const target of [number,'backups']) {
+      await press('down')
+      assert.equal(page.model.items[page.model.selected].target,target)
+    }
+    await press('left')
+    assert.equal(page.model.items.length,1)
+    assert.equal(page.model.items[0].tree,'collapsed')
+    const request = await press('return')
+    assert.equal(request.kind,'play')
+    assert.equal(request.id,game.system+':'+game.digest)
+    assert.ok(request.ref && request.revision)
+    return request
+  } finally { page.close() }
+}
+
+async function keyboardSwitch() {
+  await windowsController()
+  assert.deepEqual(registry.ids,['gba','nes'])
+  assert.equal(windowsAudio,null)
+  assert.equal(windowsView.gamepad,undefined)
+  const {pages,openRunner} = await playerServices()
+  const root = join(import.meta.dirname,'inputs','library')
+  const open = system => ({kind:'open',path:join(import.meta.dirname,'inputs','Generated.'+system),system})
+  const busy = game => sessionBusy(game,root)
+  const target = () => peekCatalogV2(root).target?.key
+  let owner, painted
+  const view = {request(type,data) {
+    assert.equal(type,'frame')
+    painted = [data.frameNumber,checksum(data.frame.pixels)]
+    return memoryPaint(data)
+  }}
+  const options = {root,resolve:pages.resolve,openRunner,pane:{epoch:1},view,setRunner(next) { owner = next }}
+  function restored(session,layout,exact) {
+    assert.equal(session.runner.ready.resumed,true)
+    assert.equal(session.settings.requested.layout,layout)
+    assert.equal(session.first.status.frameNumber,exact[0])
+    assert.deepEqual(painted,exact)
+  }
+  async function finish({runner,game}) {
+    assert.equal((await runner.close({destination:'home'})).code,0)
+    assert.equal(runner.receipt.outcome,'committed')
+    assert.equal(busy(game),false)
+    assert.equal(target(),undefined)
+  }
+  if (process.argv[2]) {
+    const blocked = await pages.resolve(open('nes'),{root})
+    assert.equal(blocked.screen,'setup')
+    assert.equal(blocked.report.system,'nes')
+    const gba = await openVerified(open('gba'),options)
+    assert.equal(gba.screen,'game',gba.message)
+    restored(gba,'fill',JSON.parse(process.argv[2]))
+    await finish(gba)
+    process.stdout.write('GBA only')
+    return
+  }
+
+  const source = await openVerified(open('gba'),options)
+  assert.equal(source.screen,'game',source.message)
+  owner = source.runner
+  const gba = source.game, gbaExact = await playAndSave(source,'fill',1)
+  const nes = registry.profile('nes').probe(open('nes').path).identity
+  const locks = () => [busy(gba),busy(nes)]
+  let parked
+  const rollback = await switchGame(source,open('nes'),{...options,view:{async request(type,data) {
+    if (data.session === source.runner.ready.session) return view.request(type,data)
+    const state = await source.runner.request('status')
+    parked = [state.parked,state.status.paused,state.audio.running,...locks()]
+    return {...memoryPaint(data),submitted:false}
+  }}})
+  assert.deepEqual(parked,[true,true,false,true,true])
+  assert.equal(rollback.switched,false)
+  assert.equal(rollback.runner,source.runner)
+  assert.equal(owner,source.runner)
+  assert.equal(rollback.first.presented,true)
+  assert.deepEqual(rollback.first.status.reasons,['wake'])
+  assert.equal(rollback.first.status.speed,1)
+  assert.deepEqual(painted,gbaExact)
+  assert.deepEqual(locks(),[true,false])
+  assert.equal(target(),gameKey(gba))
+
+  const next = await switchGame(rollback,open('nes'),options)
+  assert.equal(next.switched,true,next.failure?.message)
+  assert.equal(next.screen,'game')
+  assert.equal(next.runner,owner)
+  assert.deepEqual(next.game,nes)
+  assert.equal((await source.runner.closed).code,0)
+  assert.deepEqual(locks(),[false,true])
+  assert.equal(target(),gameKey(nes))
+  assert.equal(next.settings.requested.layout,'fit')
+  const nesExact = await playAndSave(next,'integer',4)
+  const resume = await resumeChoice(pages,root,gba,1,gbaExact)
+
+  // Hold a write-capable handle across the accepted picture. NTFS must
+  // reject fallback replacement before the launch activity can commit.
+  let blocker, returning, during
+  try {
+    returning = await switchGame(next,resume,{...options,view:{request(type,data) {
+      during = locks()
+      blocker = openWindowsFile(join(root,'games','gba',gba.digest,'game.previous.json'),'sync')
+      return view.request(type,data)
+    }}})
+    assert.ok(blocker)
+    assert.deepEqual(during,[true,true])
+    assert.equal(returning.switched,true,returning.failure?.message)
+    assert.equal(returning.screen,'recovery')
+    assert.equal(returning.report.reason,'save-failed')
+    assert.equal(returning.first.presented,true)
+    assert.equal(returning.runner,owner)
+    assert.deepEqual(returning.game,gba)
+    restored(returning,'fill',gbaExact)
+    assert.equal((await next.runner.closed).code,0)
+    assert.deepEqual(locks(),[true,false])
+    assert.equal(target(),gameKey(nes))
+    const held = await owner.request('key',{action:'a',down:true})
+    assert.equal(held.result,'paused')
+    assert.equal(held.saves.failed,true)
+    assert.equal(held.status.frameNumber,gbaExact[0])
+  } finally { blocker?.close() }
+  const retry = await owner.request('recover',{action:'retry'})
+  assert.equal(retry.activity.status,'target')
+  assert.equal(retry.saves.failed,false)
+  assert.deepEqual(locks(),[true,false])
+  assert.equal(target(),gameKey(gba))
+  await finish(returning)
+
+  const reopened = await openVerified(await resumeChoice(pages,root,nes,4,nesExact),options)
+  assert.equal(reopened.screen,'game',reopened.message)
+  restored(reopened,'integer',nesExact)
+  await finish(reopened)
+  process.stdout.write(JSON.stringify(gbaExact))
+}
+
+const switchController = `
+  import assert from 'node:assert/strict'
+  import {join} from 'node:path'
+  import {setTimeout as delay} from 'node:timers/promises'
+  import {playerServices,windowsController} from './src/app/app.mjs'
+  import {openVerified} from './src/app/controller.mjs'
+  import {switchGame} from './src/app/switch.mjs'
+  import {gameKey,peekCatalogV2} from './src/data/library/catalog.mjs'
+  import {sessionBusy} from './src/data/lock.mjs'
+  import {openWindowsFile} from './src/systems/identity.mjs'
+  import {registry,windowsAudio,windowsView} from './src/systems/registry.mjs'
+  import {checksum} from './src/contracts/records.mjs'
+  ${memoryPaint}
+  ${playAndSave}
+  ${resumeChoice}
+  await (${keyboardSwitch})()
+`
+
+test('private keyboard combined staging requires both consoles and excludes devices',async t => {
+  const {stageWindows} = await import('../../scripts/inputs.mjs')
+  const {dir} = storageFixture(t)
+  const inputs = {Core:'all',Gba:'1',Nes:'1',KeyboardBoth:'1',MgbaTar:'gba.tar',FceummTar:'nes.tar'}
+  for (const change of [{Core:'gba'},{Core:'nes'},{Gba:undefined},{Nes:undefined},{KeyboardBoth:'0'},
+    {KeyboardGba:'1'},{Audio:'1'},{MgbaTar:''},{FceummTar:''}])
+    assert.throws(() => stageWindows(dir,{...inputs,...change},process.execPath),/private keyboard/)
+  assert.deepEqual(fs.readdirSync(dir),[])
+  execFileSync(process.execPath,['--input-type=module','--check'],{input:switchController,timeout:5000})
+})
+
+if (process.platform === 'win32') test('Windows registered keyboard GBA and NES switch',async () => {
+  const {stageWindows,bootstrapHeader,launcherFlags} = await import('../../scripts/inputs.mjs')
+  const {Stage:stage,UcrtBin:bin,SystemRoot} = process.env
+  const pin = stageWindows(stage,{...process.env,Core:'all',Gba:'1',Nes:'1',KeyboardBoth:'1'},process.execPath)
+  const cwd = join(stage,'inputs'), exe = join(stage,'tames.exe')
+  assert.deepEqual(fs.readdirSync(join(stage,'images')).sort(),
+    ['bridge.dll','fceumm.dll','files.dll','images.dll','libretro-host.dll','restrict.dll'])
+  const entry = join(stage,'terminal.mjs')
+  assert.deepEqual(fs.readFileSync(entry),fs.readFileSync(new URL('../../terminal.mjs',import.meta.url)))
+  // Re-seal only a disposable QA controller. Leave the registered runner,
+  // worker, probe, restore and image admission unchanged.
+  fs.writeFileSync(entry,switchController)
+  fs.writeFileSync(join(cwd,'Generated.gba'),testRom(),{flag:'wx'})
+  fs.writeFileSync(join(cwd,'Generated.nes'),nesRom({chrRam:true}),{flag:'wx'})
+  const files = {}
+  for (const file of fs.readdirSync(stage,{recursive:true,withFileTypes:true})) {
+    if (!file.isFile()) continue
+    const path = join(file.parentPath,file.name)
+    const name = relative(stage,path).replaceAll('\\','/')
+    if (name !== 'tames.exe' && !/^(inputs|images)\//.test(name)) files[name] = checksum(fs.readFileSync(path))
+  }
+  assert.equal(files['registration.json'],pin)
+  const env = {SystemRoot,PATH:join(SystemRoot,'System32')}
+  fs.writeFileSync(join(cwd,'bootstrap.h'),bootstrapHeader(files),{flag:'wx'})
+  execFileSync(join(bin,'gcc.exe'),launcherFlags,{cwd,timeout:30000,
+    env:{...env,PATH:bin+';'+env.PATH,TMP:cwd,TEMP:cwd}})
+  fs.copyFileSync(join(cwd,'tames.exe'),exe)
+  const run = (...args) => execFileSync(exe,args,{cwd,env,encoding:'utf8',timeout:75000})
+  const exact = run()
+  assert.match(exact,/^\[\d+,"[a-f0-9]{64}"\]$/)
+  const core = join(stage,'images','fceumm.dll'), removed = join(cwd,'removed-fceumm.dll')
+  fs.renameSync(core,removed)
+  try { assert.equal(run(exact),'GBA only') }
+  finally { fs.renameSync(removed,core) }
+})

@@ -4,7 +4,7 @@ import {basename, dirname, join} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {getEnvironmentData, isMainThread, parentPort, setEnvironmentData, workerData} from 'node:worker_threads'
 import {checksum} from '../contracts/records.mjs'
-import {registry, windowsAudio, windowsCores, windowsImages, windowsView} from './registry.mjs'
+import {bridgeRecord, registry, windowsAudio, windowsCores, windowsImages, windowsView} from './registry.mjs'
 import {windowsChannel, windowsRole} from './windows-role.mjs'
 import {checkAudioImports, checkFileImports, checkGamepadImage, gamepadImports, checkImageReader, checkViewImports, checkWindowsImports} from './adapter.mjs'
 
@@ -26,18 +26,19 @@ const probe = isMainThread && standalone && entry === join(root,'src/systems/aud
 // A registered descriptor is separately required before any emulator load.
 const restricted = process.permission && windowsChannel({system:process.argv[2]},
   entry === join(root,'src/app/probe.mjs') ? 'probe' : 'trial',process)
-const session = entry === join(root,'src/runtime/runner-entry.mjs') &&
-  registry.descriptors.find(d => d.defaultBuildId === process.env.TAMES_CORE_STAMP)
-const runner = session && windowsRole(session,'runner')
 const storage = !isMainThread && standalone && parentPort && argc === 2 &&
   entry === join(root,'src/data/player-worker.mjs')
+const session = (storage || entry === join(root,'src/runtime/runner-entry.mjs')) &&
+  registry.descriptors.find(d => registry.has(d.system) && d.defaultBuildId === process.env.TAMES_CORE_STAMP)
+const runner = !storage && session && windowsRole(session,'runner')
 const writer = storage && getEnvironmentData('tames.storage')
 if (runner || storage) {
-  requireImage(!windowsAudio && !windowsView?.gamepad && !windowsCores?.nes &&
-    registry.has('gba') && registry.resolve('gba').defaultBuildId === process.env.TAMES_CORE_STAMP,
-    'private keyboard build')
+  requireImage(!windowsAudio && !windowsView?.gamepad && registry.has('gba') &&
+    session && bridgeRecord(session) === session,'private keyboard build')
   if (storage) requireImage(writer && writer.session === workerData?.session &&
-    workerData.identity?.system === 'gba' && workerData.identity.buildId === process.env.TAMES_CORE_STAMP,
+    writer.system === session.system && workerData.identity?.system === session.system &&
+    workerData.identity.buildId === session.defaultBuildId && Array.isArray(writer.images) &&
+    writer.images.length === windowsImages[session.system].length,
     'runner storage channel')
 }
 const audioOwner = windowsAudio && (menu || probe || runner)
@@ -88,7 +89,6 @@ const same = (a,b) => a.toLowerCase() === b.toLowerCase()
 // can select just one of several loaded copies.
 const reader = join(root,'images/images.dll'), library = join(root,'inputs/opentui.dll')
 const files = join(root,'images/files.dll'), audio = join(root,'images/audio.dll')
-const bridge = join(root,'images',windowsImages.gba[0])
 const restriction = join(root,'images/restrict.dll'), gamepad = join(root,'images/gamepad.dll')
 const privateNames = new Set(['images.dll','opentui.dll','files.dll','audio.dll','restrict.dll','gamepad.dll',
   ...Object.values(windowsImages).flat()])
@@ -131,10 +131,15 @@ function preload(path) {
   pinModule(path,k.LoadLibraryExW(wide(path),nullHandle,systemOnly))
 }
 
-// A storage isolate must see exactly the mappings pinned by its own runner.
+// Reconstruct paths and digests from the worker's own registration. The
+// runner supplies only the handles, in the selected console's fixed order.
+const storageImages = storage && windowsImages[session.system].map((name,index) => ({
+  path:join(root,'images',name), handle:writer.images[index], digest:windowsCores[session.system].images[name]
+}))
 if (storage) {
   const shared = new Map([[reader,[writer.reader,windowsView.verifier.digest]],
-    [files,[writer.files,windowsView.files.digest]], [bridge,[writer.bridge,windowsCores.gba.images[windowsImages.gba[0]]]]])
+    [files,[writer.files,windowsView.files.digest]]])
+  for (const {path,handle,digest} of storageImages) shared.set(path,[handle,digest])
   checkModules(shared)
   requireImage(!shared.size,'runner images')
 }
@@ -213,7 +218,7 @@ function image(path,digest) {
 
 requireImage(checksum(pinFile(process.execPath,false,true)) === windowsView.node,'private Node')
 checkImageReader(image(reader,windowsView.verifier.digest))
-if (storage) image(bridge,windowsCores.gba.images[windowsImages.gba[0]])
+if (storage) for (const {path,digest} of storageImages) image(path,digest)
 if (menu) {
   image(library,windowsView.opentui)
   image(files,windowsView.files.digest)
@@ -368,8 +373,8 @@ export function prepareWindowsCore(descriptor, role) {
     // Validate the entire group before loading either the host or its core.
     for (const name of dependencies) preload(join(system,name))
     for (const path of paths) preload(path)
-    if (runner) setEnvironmentData('tames.storage',{session:process.argv[3],
-      reader:pinned.get(reader),files:pinned.get(files),bridge:pinned.get(bridge)})
+    if (runner) setEnvironmentData('tames.storage',{session:process.argv[3],system:descriptor.system,
+      reader:pinned.get(reader),files:pinned.get(files),images:paths.map(path => pinned.get(path))})
     prepared = descriptor
   }
   requireImage(prepared === descriptor,'core identity')
