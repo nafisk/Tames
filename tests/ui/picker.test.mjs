@@ -1182,8 +1182,10 @@ function pickerFiles(base) {
   fs.writeFileSync(join(downloads,'sub','Deep.gba'),testRom())
   fs.writeFileSync(join(downloads,'Other.nes'),'')
   fs.writeFileSync(join(downloads,'Bad.gba'),'bad')
+  const other = testRom()
+  other[other.length - 1] ^= 1
   fs.writeFileSync(join(downloads,'Pack.ZIP'),archive([
-    {name:'one.gba',data:keypadRom()},{name:'two.gba',data:testRom()}
+    {name:'one.gba',data:other},{name:'two.gba',data:testRom()}
   ]).bytes)
   fs.writeFileSync(join(base,'Games','Forest Quest 森.gba'),testRom())
 }
