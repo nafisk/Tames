@@ -19,6 +19,7 @@ import {cancelSelection, chooseSelection, confirmSelection,
 import {prepareGenerationV2} from '../../src/data/storage/generation.mjs'
 import {initializeIndexV2, publishIndexV2} from '../../src/data/storage/index.mjs'
 import {positionReader} from '../../src/data/storage/read.mjs'
+import {verifiedProgress} from '../../src/data/preview.mjs'
 import {inventoryTree} from '../../src/data/upgrade/inventory.mjs'
 import {openCurrentWriter} from '../../src/data/upgrade/replay.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
@@ -334,11 +335,10 @@ test('Locate accepts only the selected game and leaves a damaged private copy in
   await enter(other)
   assert.match(locate.model.warning,/Different game/)
   assert.deepEqual(inventoryTree(dir),before)
-  await locate.handle({type:'cancel'})
-  const result = await enter(path)
+  const result = await enter(dir + '/../' + basename(path))
   assert.equal(result.selected,selected)
   assert.equal(result.kind,'library')
-  assert.deepEqual(row(),{...first,path,managedCopy:null,importId:null})
+  assert.deepEqual(row(),{...first,path:fs.realpathSync.native(path),managedCopy:null,importId:null})
   assert.equal(fs.readFileSync(first.path,'utf8'),'changed')
   await assert.rejects(link(),stale)
   await withCatalogWriter(dir,lease => removeGameV2(lease,row(),{confirmed:true}))
@@ -394,8 +394,8 @@ test('removal holds the game through the durable hide and keeps a file swapped d
   assert.equal(peekCatalogV2(dir).entries[0].managedCopy,null)
 })
 
-test('re-add reports restored progress only after reading the saved position and every payload', async t => {
-  const {dir,put} = await prepared(t)
+async function savedImport(t) {
+  const {dir,put,zip} = await prepared(t)
   const path = put('Original.gba',rom)
   const add = async () => previewImports(dir,[await candidate(path)]).confirm()
   const {selected:key} = await add()
@@ -410,7 +410,55 @@ test('re-add reports restored progress only after reading the saved position and
     recordOpenV2(lock,ticket,{path:row().path,playedAt:10,initial},positionReader(candidateBuild))
     assert.equal((await recordActivityV2(lease,lock,ticket,10)).status,'target')
   })
-  const session = join(dir,'games',key)
+  return {dir,zip,path,add,key,row,session:join(dir,'games',key)}
+}
+
+// Also run inside the registered Windows driver with its original checkpoint.
+async function repairFromZip(root,selected,zip,key,rom) {
+  const result = await withCatalogWriter(root,lease => locateGameV2(lease,selected,zip))
+  assert.deepEqual(result,{status:'located',key})
+  fs.renameSync(zip,zip+'.away')
+  const catalog = await withCatalogWriter(root,lease => {
+    lease.claim({games:[selected.game]})
+    return peekCatalogV2(root)
+  })
+  const [row] = catalog.entries
+  assert.notEqual(row.importId,selected.importId)
+  assert.deepEqual(row,{...selected,importId:row.importId,managedCopy:row.managedCopy})
+  assert.equal(verifyManagedOwnership(root,row).verified,true)
+  assert.deepEqual(fs.readFileSync(row.path),rom)
+  assert.equal(verifiedProgress(root,row),true)
+  fs.renameSync(zip+'.away',zip)
+  return catalog
+}
+
+test('ZIP Locate repairs only one exact match and reopens with the same progress', async t => {
+  const {dir,zip,key,row,session} = await savedImport(t)
+  const selected = row()
+  const locate = entries => withCatalogWriter(dir,lease => locateGameV2(lease,selected,zip(entries)))
+  const before = snapshot(dir)
+  assert.deepEqual(await locate([game]),{status:'located',key})
+  assert.deepEqual(snapshot(dir),before)
+
+  fs.renameSync(selected.path,selected.path+'.away')
+  const missing = snapshot(dir)
+  const wrong = {name:game.name,data:keypadRom()}
+  const match = {...game,name:'moved.gba'}
+  assert.deepEqual(await locate([wrong]),{status:'mismatch'})
+  assert.deepEqual(snapshot(dir),missing)
+  await assert.rejects(locate([game,match]),{code:'EAMBIGUOUS'})
+  assert.deepEqual(snapshot(dir),missing)
+
+  const saves = snapshot(session)
+  const {target} = peekCatalogV2(dir)
+  const repaired = await repairFromZip(dir,selected,zip([wrong,match]),key,rom)
+  assert.deepEqual(repaired.target,target)
+  assert.deepEqual(snapshot(session),saves)
+  assert.deepEqual(fs.readFileSync(selected.path+'.away'),rom)
+})
+
+test('re-add reports restored progress only after reading the saved position and every payload', async t => {
+  const {dir,path,add,key,row,session} = await savedImport(t)
   const [id] = fs.readdirSync(join(session,'generations'))
   const saves = snapshot(session)
   const remove = () => withCatalogWriter(dir,lease => removeGameV2(lease,row(),{confirmed:true}))
@@ -922,7 +970,8 @@ if (process.platform === 'win32') test('Windows registered managed import and re
     import {checksum} from './src/contracts/records.mjs'
     import {v2Registry} from './src/systems/registry.mjs'
     import {probeImport} from './src/systems/adapter.mjs'
-    import {previewImports} from './src/app/reconcile.mjs'
+    import {previewImports,withCatalogWriter} from './src/app/reconcile.mjs'
+    import {locateGameV2} from './src/data/library/activity.mjs'
     import {readWindowsRecord,writeNew} from './src/data/files.mjs'
     import {openCurrentWriter} from './src/data/upgrade/replay.mjs'
     import {chooseSelection,inspectSelection} from './src/data/library/selection.mjs'
@@ -935,6 +984,7 @@ if (process.platform === 'win32') test('Windows registered managed import and re
     await import('./src/systems/windows.mjs')
     ${capture}
     ${savedMoment}
+    ${repairFromZip}
     const [mode,cut] = process.argv.slice(2)
     const base = join(import.meta.dirname,'inputs'), root = join(base,cut)
     const raw = join(base,'選択 game.gba'), zip = join(base,'games.zip')
@@ -994,11 +1044,14 @@ if (process.platform === 'win32') test('Windows registered managed import and re
       assert.deepEqual(peek(),catalog)
       assert.deepEqual(record(save),before)
       assert.equal(verifiedProgress(root,row),true)
+      fs.renameSync(row.path,row.path+'.away')
+      const repaired = await repairFromZip(root,row,zip,key,rom)
+      assert.deepEqual(record(save),before)
       fs.renameSync(row.path,row.path+'.original')
       writeNew(row.path,rom)
-      assert.equal(verifyManagedOwnership(root,row).verified,false)
+      assert.equal(verifyManagedOwnership(root,repaired.entries[0]).verified,false)
       assert.equal((await (await preview(raw)).confirm()).status,'failed')
-      assert.deepEqual(peek(),catalog)
+      assert.deepEqual(peek(),repaired)
       assert.deepEqual(record(row.path).bytes,rom)
     } else if (mode === 'cut') {
       const stop = code => { fs.writeSync(1,'cut '+cut); process.exit(code) }

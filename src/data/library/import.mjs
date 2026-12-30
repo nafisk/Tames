@@ -7,8 +7,8 @@ import {home} from '../root.mjs'
 import {additionTime, gameKey, libraryEntry, peekCatalog, peekCatalogV2, previewCatalogV2, updateCatalog} from './catalog.mjs'
 import {libraryEntryV2, nextOrdinal} from './catalog-records.mjs'
 import {copyManagedRom, displayNameForPath, isManagedCopy, managedRomPath, readManagedCopy, stageManagedImport} from './managed.mjs'
-import {cancelSelection, confirmSelection} from './selection.mjs'
-import {sourceGuard} from './source.mjs'
+import {cancelSelection, confirmSelection, inspectSelection} from './selection.mjs'
+import {probePath, sourceGuard} from './source.mjs'
 import {importFileInfo} from './import-intent.mjs'
 import {parseWindowsPath} from './paths.mjs'
 
@@ -44,7 +44,7 @@ function stage(path, expectedSystem) {
     if (!profile) return {path, status: 'unsupported', reason: 'Unsupported file type'}
     if (expectedSystem && profile.id !== expectedSystem)
       return {path, status: 'unsupported', reason: 'Different console (' + profile.name + ')'}
-    const {identity, rom} = profile.probe(path, {noFollow: true})
+    const {identity, rom} = profile.probe(probePath(path), {noFollow: true})
     const after = fs.lstatSync(path, {bigint: true})
     if (stat.dev !== after.dev || stat.ino !== after.ino || stat.ctimeNs !== after.ctimeNs)
       throw Error('File changed')
@@ -53,6 +53,11 @@ function stage(path, expectedSystem) {
   } catch {
     return {path, status: 'skipped', reason: 'Missing, unreadable or invalid game'}
   }
+}
+
+function archiveFile({path, game, name, bytes, consoleName, rom}) {
+  const title = displayNameForPath(name) || game.digest.slice(0,8)
+  return {path, game, title, bytes, consoleName, rom}
 }
 
 function stripRom(item) {
@@ -105,38 +110,52 @@ function preview(root, input, folder, rows, options) {
   }))
   const counts = {new: 0, duplicate: 0, unsupported: 0, skipped: 0}
   for (const item of items) counts[item.status]++
+  const checkSource = !folder && items[0]?.game ? sourceGuard(items[0].path) : undefined
   const firstDuplicate = items.find(item => item.status === 'duplicate' && item.existingKey)?.existingKey ?? null
   let decision
   function cancel() {
+    if (!decision && options.archive) cancelSelection(options.archive)
     decision ??= Promise.resolve({status: 'cancelled'})
     return decision
+  }
+  function changed(latest) {
+    // An archive token is consumed by confirmation. Require a fresh check.
+    if (options.archive) throw Object.assign(Error('Selection changed.'),{code:'ESTALE'})
+    return {status: 'changed', preview: preview(root, input, folder, latest, options)}
   }
   async function merge() {
     checkFolder(folder)
     // Re-probe only the original paths, even when a folder contains new
     // arrivals. Hashing and ROM copy I/O stay outside catalog.lock.
-    const files = items.map(item => stage(item.path, system))
+    const files = options.archive
+      ? [archiveFile(await confirmSelection(options.archive))]
+      : items.map(item => stage(item.path, system))
     checkFolder(folder)
     const catalogBefore = peekCatalog(root)
     const precheck = classify(files, catalogBefore, root, options)
     if (JSON.stringify(precheck.map(stripRom)) !== JSON.stringify(items)) {
-      return {status: 'changed', preview: preview(root, input, folder, precheck, options)}
+      return changed(precheck)
     }
+    checkSource?.()
     const stagedCopies = new Map()
+    let checkCopy
     if (copy) {
       for (const file of precheck) {
         if (file.status !== 'new') continue
         const dest = copyManagedRom(root, file.game, file.rom)
         stagedCopies.set(gameKey(file.game), dest)
+        if (!folder) checkCopy = sourceGuard(dest)
       }
     }
     let result
     await updateCatalog(root, catalog => {
       const latest = classify(files, catalog, root, options)
       if (JSON.stringify(latest.map(stripRom)) !== JSON.stringify(items)) {
-        result = {status: 'changed', preview: preview(root, input, folder, latest, options)}
+        result = changed(latest)
         return false
       }
+      checkSource?.()
+      checkCopy?.()
       const additions = latest.filter(item => item.status === 'new')
       const selected = additions.length ? gameKey(additions[0].game) : null
       const restored = additions.some(item => item.restored)
@@ -167,15 +186,24 @@ function preview(root, input, folder, rows, options) {
 
 // A directory entry is already an exact path. Never reinterpret its
 // quotes, spaces or backslashes as a second paste.
-export function previewSelection(readPreview, path, input = path, root = home, {system, copy = true} = {}) {
+export async function previewSelection(readPreview, path, input = path, root = home,
+  {system, copy = true, single = false, signal} = {}) {
   const options = {system, copy, readPreview}
   if (!isAbsolute(path)) throw Error('Choose a file or folder.')
   const stat = fs.lstatSync(path, {bigint: true, throwIfNoEntry: false})
   if (!stat) throw Object.assign(Error('File or folder not found. Edit the path and retry.'), {input})
   const folder = stat.isDirectory() ? {path, dev: stat.dev, ino: stat.ino} : null
-  const paths = folder ? fs.readdirSync(path).sort().map(name => join(path, name)) : [path]
-  checkFolder(folder)
-  const files = paths.map(item => stage(item, system))
+  if (single && folder) throw Error('Choose a single game file.')
+  let files
+  if (copy && stat.isFile() && extname(path).toLowerCase() === '.zip') {
+    options.archive = await inspectSelection(path,{system,signal})
+    signal?.throwIfAborted()
+    files = [archiveFile(options.archive)]
+  } else {
+    const paths = folder ? fs.readdirSync(path).sort().map(name => join(path, name)) : [path]
+    checkFolder(folder)
+    files = paths.map(item => stage(item, system))
+  }
   const catalog = peekCatalog(root)
   return preview(root, input, folder, classify(files, catalog, root, options), options)
 }

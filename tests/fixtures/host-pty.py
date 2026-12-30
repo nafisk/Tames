@@ -135,7 +135,7 @@ def check(home):
         return_home(p)
         # Replay the incremental paint. Locate can reuse the final e of Resume.
         p.step("enter","▸ Bridge Locate","Enter Locate")
-        p.step("enter","Choose the original file")
+        p.step("enter","Locate game","Bridge","Paste or drop a .gba or .zip","↵")
         p.step("esc","▸ Bridge Locate","Enter Locate")
         p.step("esc","Select console","▸ Game Boy Advance")
         p.step("esc","Settings")
