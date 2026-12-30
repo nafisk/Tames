@@ -4,8 +4,9 @@ import {basename, dirname, join} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {getEnvironmentData, isMainThread, parentPort, setEnvironmentData, workerData} from 'node:worker_threads'
 import {checksum} from '../contracts/records.mjs'
-import {windowsAudio, windowsCores, windowsView} from './registry.mjs'
-import {checkAudioImports, checkFileImports, checkImageReader, checkViewImports} from './adapter.mjs'
+import {registry, windowsAudio, windowsCores, windowsImages, windowsView} from './registry.mjs'
+import {windowsChannel, windowsRole} from './windows-role.mjs'
+import {checkAudioImports, checkFileImports, checkImageReader, checkViewImports, checkWindowsImports} from './adapter.mjs'
 
 function requireImage(ok, step) {
   if (!ok) throw Error('Windows native check failed at ' + step + '.')
@@ -21,16 +22,19 @@ const menu = !isMainThread && standalone && parentPort && workerData?.menuAudio 
   entry === join(root,'src/app/menu-audio.mjs') && argc === 2
 const probe = isMainThread && standalone && entry === join(root,'src/systems/audio.mjs') &&
   (argc === 2 || (argc === 3 && process.argv[2] === 'endpoint'))
-const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
-const runner = isMainThread && ipc && entry === join(root,'src/runtime/runner-entry.mjs') &&
-  argc === 5 && process.argv[2] === 'runner' && uuid.test(process.argv[3]) && uuid.test(process.argv[4]) &&
-  process.env.TAMES_CORE_STAMP && Object.values(windowsCores ?? {}).some(core => core.images)
+// Even a build without a linked emulator can restrict an exact child.
+// A registered descriptor is separately required before any emulator load.
+const restricted = process.permission && windowsChannel({system:process.argv[2]},
+  entry === join(root,'src/app/probe.mjs') ? 'probe' : 'trial',process)
+const session = entry === join(root,'src/runtime/runner-entry.mjs') &&
+  registry.descriptors.find(d => d.defaultBuildId === process.env.TAMES_CORE_STAMP)
+const runner = session && windowsRole(session,'runner')
 const audioOwner = windowsAudio && (menu || probe || runner)
-requireImage(windowsView && !process.permission && (view || controller || audioOwner) &&
-  process.execPath === join(root,'node.exe') && /^[A-Z]:\\/i.test(root) &&
-  process.execArgv.length === 2 && process.execArgv[0] === '--experimental-ffi' &&
-  process.execArgv[1] === '--no-global-search-paths' &&
-  !process.env.NODE_OPTIONS && !process.env.NODE_PATH, 'private entry')
+requireImage(windowsView && process.execPath === join(root,'node.exe') && /^[A-Z]:\\/i.test(root) &&
+  !process.env.NODE_OPTIONS && !process.env.NODE_PATH &&
+  (restricted ? windowsView.restriction : !process.permission && (view || controller || runner || audioOwner) &&
+    process.execArgv.length === 2 && process.execArgv[0] === '--experimental-ffi' &&
+    process.execArgv[1] === '--no-global-search-paths'), 'private entry')
 
 const wide = text => Buffer.from(text+'\0','utf16le')
 const fn = (result,...args) => ({arguments:args,return:result})
@@ -54,7 +58,7 @@ const {functions:k} = dlopen('kernel32.dll',{
   ReadFile:fn(u32,ptr,buf,u32,buf,ptr)
 })
 const current = k.GetCurrentProcess()
-if (controller || audioOwner) {
+if (controller || audioOwner || restricted || runner) {
   // Null selects the immediate job. Require the launcher's kill-on-close limit.
   const limits = Buffer.alloc(144)
   requireImage(k.QueryInformationJobObject(nullHandle,9,limits,limits.length,nullHandle) &&
@@ -73,6 +77,9 @@ const same = (a,b) => a.toLowerCase() === b.toLowerCase()
 // can select just one of several loaded copies.
 const reader = join(root,'images/images.dll'), library = join(root,'inputs/opentui.dll')
 const files = join(root,'images/files.dll'), audio = join(root,'images/audio.dll')
+const restriction = join(root,'images/restrict.dll')
+const privateNames = new Set(['images.dll','opentui.dll','files.dll','audio.dll','restrict.dll',
+  ...Object.values(windowsImages).flat()])
 const pinned = new Map(), length = Buffer.alloc(4)
 const menuPins = menu && getEnvironmentData('tames.audio')
 function checkModules(shared) {
@@ -92,7 +99,7 @@ function checkModules(shared) {
       continue
     }
     requireImage(same(dirname(path),system) &&
-      !['images.dll','opentui.dll','files.dll','audio.dll'].includes(basename(path).toLowerCase()),
+      !privateNames.has(basename(path).toLowerCase()),
       'loaded module')
   }
 }
@@ -194,6 +201,19 @@ const {functions:inspect} = dlopen(reader,{
 })
 requireImage(inspect.tames_images_abi() === windowsView.verifier.abi,'verifier ABI')
 const names = Buffer.alloc(8192)
+if (restricted) {
+  const data = image(restriction,windowsView.restriction.digest)
+  checkWindowsImports(names,inspect.tames_image_imports(data,data.length,names,names.length),data)
+  for (const name of ['kernel32.dll','ntdll.dll']) preload(join(system,name))
+  preload(restriction)
+  const {functions:guard} = dlopen(restriction,{
+    tames_restrict_abi:fn('int32'),tames_restrict:fn('int32','int32')
+  })
+  checkModules()
+  requireImage(guard.tames_restrict_abi() === windowsView.restriction.abi &&
+    guard.tames_restrict(restricted === 'probe' ? 1 : 0) === 1,'child restriction')
+}
+
 if (view || controller) {
   const bytes = image(library,windowsView.opentui)
   checkViewImports(names,inspect.tames_image_imports(bytes,bytes.length,names,names.length))
@@ -225,6 +245,7 @@ if (controller) {
     tames_file_check:fn(u32,ptr,u32),
     tames_file_read:fn(u32,ptr,'uint64',buf,u32),
     tames_file_append:fn(u32,ptr,buf,u32),
+    tames_lock_mark:fn(u32,ptr,buf,u32),
     tames_file_close:fn('void',ptr)
   })
   requireImage(binding.functions.tames_files_abi() === windowsView.files.abi,'file service ABI')
@@ -257,4 +278,31 @@ export function checkedAudio() {
     audioReady = true
   } else checkModules()
   return audio
+}
+
+// No emulator import set is approved until its own Windows build is verified.
+const coreImports = new Map()
+let prepared
+export function prepareWindowsCore(descriptor, role) {
+  requireImage((restricted || runner) && role === (restricted || runner) && windowsRole(descriptor,role) === role,'core role')
+  if (!prepared) {
+    const {images} = windowsCores[descriptor.system]
+    const dependencies = new Set()
+    const paths = windowsImages[descriptor.system].map(name => {
+      const path = join(root,'images',name)
+      const data = image(path,images[name])
+      const expected = coreImports.get(name)
+      requireImage(expected,'core import policy')
+      checkWindowsImports(names,inspect.tames_image_imports(data,data.length,names,names.length),data,expected)
+      for (const dependency of expected) dependencies.add(dependency)
+      return path
+    })
+    // Validate the entire group before loading either the host or its core.
+    for (const name of dependencies) preload(join(system,name))
+    for (const path of paths) preload(path)
+    prepared = descriptor
+  }
+  requireImage(prepared === descriptor,'core identity')
+  checkModules()
+  return true
 }

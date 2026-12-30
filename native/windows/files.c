@@ -14,7 +14,10 @@
 #define OBJ_DONT_REPARSE 0x00001000
 #endif
 
-enum Mode { SOURCE, PRIVATE_READ, PRIVATE_SYNC, CREATE_FILE, RESUME_FILE, DIRECTORY, CREATE_DIR };
+enum Mode { SOURCE, PRIVATE_READ, PRIVATE_SYNC, CREATE_FILE, RESUME_FILE, DIRECTORY, CREATE_DIR,
+            SHARED_LOCK, EXCLUSIVE_LOCK, NEW_SHARED_LOCK, NEW_EXCLUSIVE_LOCK };
+
+static BOOL isDirectory(DWORD mode) { return mode == DIRECTORY || mode == CREATE_DIR; }
 typedef struct {
     FILE_ID_INFO id;
     LARGE_INTEGER size, written, changed;
@@ -208,7 +211,7 @@ static BOOL canonical(File *f, HANDLE h, DWORD length, BOOL directory, BOOL reso
 static BOOL snapshot(File *f, HANDLE h, Stamp *stamp, BOOL resolveCase) {
     FILE_STANDARD_INFO standard;
     FILE_BASIC_INFO basic;
-    BOOL dir = f->mode >= DIRECTORY;
+    BOOL dir = isDirectory(f->mode);
     if (!canonical(f, h, lstrlenW(f->name), dir, resolveCase) ||
         !GetFileInformationByHandleEx(h, FileIdInfo, &stamp->id, sizeof(stamp->id)) ||
         !GetFileInformationByHandleEx(h, FileStandardInfo, &standard, sizeof(standard)) ||
@@ -230,6 +233,17 @@ static BOOL same(const Stamp *a, const Stamp *b) {
 #define SHARE_ALL (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
 #define STALE ERROR_FILE_INVALID
 
+// A PID can be stale or change under a live lease. Only its file identity
+// matters. Keep full stamp checks for catalog markers and ordinary files.
+static BOOL matches(File *f, Stamp current) {
+    if (f->mode >= SHARED_LOCK && lstrcmpW(f->leaf, L"catalog.lock")) {
+        current.size = f->stamp.size;
+        current.written = f->stamp.written;
+        current.changed = f->stamp.changed;
+    }
+    return same(&current, &f->stamp);
+}
+
 EXPORT DWORD tames_file_check(File *f, DWORD flush) {
     Stamp current;
     WCHAR device[128];
@@ -238,15 +252,17 @@ EXPORT DWORD tames_file_check(File *f, DWORD flush) {
     if (CompareStringOrdinal(device, length, f->name, length, FALSE) != CSTR_EQUAL ||
         f->name[length] != L'\\') return STALE;
     if (flush && !FlushFileBuffers(f->file)) return ERROR_WRITE_FAULT;
-    if (!snapshot(f, f->file, &current, FALSE) || !same(&current, &f->stamp)) return STALE;
+    if (!snapshot(f, f->file, &current, FALSE) || !matches(f, current)) return STALE;
     HANDLE reopened;
-    DWORD error = openAt(f->parents[f->depth-1], f->leaf, lstrlenW(f->leaf), f->mode >= DIRECTORY,
+    DWORD error = openAt(f->parents[f->depth-1], f->leaf, lstrlenW(f->leaf), isDirectory(f->mode),
         FALSE, f->mode == SOURCE ? 0 : READ_CONTROL, SHARE_ALL, NULL, &reopened);
     if (error) return STALE;
-    BOOL ok = snapshot(f, reopened, &current, FALSE) && same(&current, &f->stamp);
+    BOOL ok = snapshot(f, reopened, &current, FALSE) && matches(f, current);
     CloseHandle(reopened);
     return ok ? ERROR_SUCCESS : STALE;
 }
+
+#include "locks.c"
 
 static DWORD walk(File *f, DWORD root, const WCHAR *sid) {
     DWORD mode = f->mode;
@@ -270,7 +286,7 @@ static DWORD walk(File *f, DWORD root, const WCHAR *sid) {
         end = (DWORD)(f->leaf - f->name);
         while (f->name[end] && f->name[end] != L'\\') ++end;
         BOOL last = !f->name[end];
-        BOOL store = last && mode != SOURCE && mode < DIRECTORY;
+        BOOL store = last && mode != SOURCE && !isDirectory(mode);
         if (source) {
             // FileCaseSensitiveInfo (23). Never fold a child name in a
             // case-sensitive namespace, or guess when the query fails.
@@ -280,7 +296,8 @@ static DWORD walk(File *f, DWORD root, const WCHAR *sid) {
         } else if (!protectedObject(f, *h, store, !parent)) return ERROR_ACCESS_DENIED;
         if (last) break;
     }
-    BOOL directory = mode >= DIRECTORY;
+    if (mode >= SHARED_LOCK) return openLock(f, sid);
+    BOOL directory = isDirectory(mode);
     BOOL writable = mode == CREATE_FILE || mode == RESUME_FILE;
     BOOL create = mode == CREATE_FILE || mode == CREATE_DIR;
     DWORD access = mode == SOURCE ? 0 : READ_CONTROL;
@@ -299,7 +316,7 @@ static DWORD walk(File *f, DWORD root, const WCHAR *sid) {
 
 // On success return the verified spelling in the caller's same-length buffer.
 EXPORT DWORD tames_file_open(WCHAR *path, DWORD length, DWORD mode, Result *out) {
-    if (mode > CREATE_DIR || !validPath(path, length)) return ERROR_INVALID_NAME;
+    if (mode > NEW_EXCLUSIVE_LOCK || !validPath(path, length)) return ERROR_INVALID_NAME;
     WCHAR device[128];
     if (!fixedDrive(path, device)) return ERROR_BAD_NETPATH;
     DWORD prefix = lstrlenW(device), capacity = prefix + length + 1;
@@ -337,7 +354,7 @@ done:
 EXPORT DWORD tames_file_read(File *f, uint64_t at, BYTE *buffer, DWORD size) {
     LARGE_INTEGER position;
     position.QuadPart = at;
-    if (f->mode >= DIRECTORY || position.QuadPart < 0 || position.QuadPart > f->stamp.size.QuadPart ||
+    if (isDirectory(f->mode) || position.QuadPart < 0 || position.QuadPart > f->stamp.size.QuadPart ||
         size > f->stamp.size.QuadPart - position.QuadPart) return ERROR_INVALID_PARAMETER;
     if (!SetFilePointerEx(f->file, position, NULL, FILE_BEGIN)) return ERROR_READ_FAULT;
     while (size) {

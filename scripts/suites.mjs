@@ -37,6 +37,7 @@ const serial = [
   // These create a fresh guarded home or run its archived writer. A v1
   // process in another test is visible even when the homes are separate.
   'tests/build/boundaries.test.mjs',
+  'tests/systems/windows-role.test.mjs',
   'tests/runtime/sound.test.mjs',
   'tests/app/cli.test.mjs',
   'tests/data/catalog.test.mjs',

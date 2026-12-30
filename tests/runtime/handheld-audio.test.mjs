@@ -3,15 +3,104 @@ import {test} from 'node:test'
 import {expectedSystems} from '../../scripts/verify-release.mjs'
 import {menuStream} from '../../src/app/menu-audio.mjs'
 import {boundaryIdentity} from '../../src/contracts/records.mjs'
+import {resolveSettingsV2} from '../../src/data/settings.mjs'
 import {gameAudio, stereoOutput} from '../../src/runtime/audio.mjs'
+import {lifecycle} from '../../src/runtime/lifecycle.mjs'
+import {inputTimeline} from '../../src/runtime/playback.mjs'
+import {gameRunner} from '../../src/runtime/runner.mjs'
 import {adapterFor} from '../../src/systems/adapter.mjs'
 import {systemProfile} from '../../src/systems/profile.mjs'
-import {simulated, testRegistry} from '../fixtures/console.mjs'
+import {simulated, testConsole, testRegistry} from '../fixtures/console.mjs'
 import {loadCandidateAudio} from '../../src/systems/audio.mjs'
 import {loadCandidateAdapter} from '../../src/systems/mgba/load.mjs'
 import {audioRom} from '../../tools/checks/audio-fixture.mjs'
 import {reference} from '../../tools/checks/timing.mjs'
 import {handheld} from '../fixtures/handhelds.mjs'
+
+test('Windows endpoint loss keeps input and save capture live until an explicit fresh retry', async t => {
+  const {adapter} = testConsole({save:true})
+  const player = adapter.open(simulated.probe('memory.sim').rom)
+  const starts = [], queue = []
+  let lost = false, available = true, time = 0
+  const output = stereoOutput('device', () => ({lib:{close() {}}, functions:{
+    sound_endpoint:assert.fail, sound_menu_start:assert.fail,
+    sound_start(kind, rate, level, speed) {
+      starts.push([kind, rate, level, speed])
+      lost = false
+      return available ? 0 : -1
+    },
+    sound_device_changed:() => lost,
+    sound_room:() => 8192,
+    sound_submit(bytes) { queue.push(bytes.readInt16LE()); return 0 },
+    sound_close() { queue.length = 0 }
+  }}))
+  output.metrics = () => null
+  const now = () => time
+  const audio = gameAudio(player, {output, now})
+  t.after(() => { try { audio.close() } finally { player.close() } })
+  const runner = gameRunner(player, {now, input:inputTimeline(simulated), canStep:audio.canStep,
+    onFrame:frame => audio.write(frame.samples)})
+  const life = lifecycle(runner, {resetAudio:audio.pause, control:audio.control})
+  const press = action => life.key({action, down:true, at:time})
+  const step = () => runner.advance(time += 17)
+  const settings = resolveSettingsV2({user:{volume:40}, game:{volume:80, muteFastForward:true}})
+  audio.configure(settings.actual, settings.audioLimits)
+  life.event('presented')
+  await step()
+  assert.deepEqual(queue,[100])
+  assert.deepEqual(starts,[[2,30000,12,1]])
+
+  lost = true
+  await step()
+  assert.equal(audio.status().message,'Audio off · M Retry')
+  assert.deepEqual(queue,[])
+  assert.equal(press('jump'),'posted')
+  await step()
+  assert.equal(press('menu'),'menu')
+  const {state,battery} = player.capture().payloads
+  assert.deepEqual([state[0],battery[0]],[3,1])
+  assert.deepEqual(queue,[])
+  assert.equal(starts.length,1)
+  audio.action('mute') // Pause's Retry audio arms the next resume.
+  assert.equal(starts.length,1)
+  life.event('resume')
+  await step()
+  assert.deepEqual(starts,[[2,30000,12,1],[2,30000,12,1]])
+  assert.deepEqual(queue,[400])
+  assert.equal(audio.status().failed,false)
+  audio.speed(4)
+  await step()
+  assert.deepEqual(queue,[])
+  audio.speed(1)
+  await step()
+  assert.deepEqual(queue,[600])
+  assert.equal(press('mute'),'control')
+  assert.deepEqual(queue,[])
+  assert.equal(press('mute'),'control')
+  await step()
+  assert.deepEqual(queue,[700])
+  life.event('menu')
+  assert.deepEqual(queue,[])
+  const quieter = resolveSettingsV2({user:{volume:40}, game:{volume:20}})
+  audio.configure(quieter.actual, quieter.audioLimits)
+  life.event('resume')
+  await step()
+  assert.deepEqual(starts.at(-1),[2,30000,6,1])
+  assert.deepEqual(queue,[800])
+  lost = true
+  await step()
+  available = false
+  const attempts = starts.length
+  assert.equal(press('mute'),'control')
+  available = true
+  await step()
+  assert.equal(starts.length,attempts + 1)
+  assert.equal(audio.status().failed,true)
+  assert.deepEqual(queue,[])
+  assert.equal(press('mute'),'control')
+  await step()
+  assert.deepEqual(queue,[1100])
+})
 
 test('offline stereo stays continuous across resize and fps changes, then primes only new-rate samples', t => {
   const initial = {width:2, height:2, aspect:1, sampleRate:30000, fps:60, channels:2}

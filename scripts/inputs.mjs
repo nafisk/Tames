@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto'
 import {lstatSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync} from 'node:fs'
 import {basename, dirname, join} from 'node:path'
 import {checksum} from '../src/contracts/records.mjs'
-import {checkWindowsRegistration, fileServiceInputs, imageReaderInputs, windowsBuild, windowsImages} from '../src/systems/registry.mjs'
+import {checkWindowsRegistration, fileServiceInputs, imageReaderInputs, restrictionInputs, windowsBuild, windowsImages} from '../src/systems/registry.mjs'
 import {layoutAt, recordedStep} from './verify-layout.mjs'
 import {fileURLToPath} from 'node:url'
 import {abi3Inputs, abi4Inputs, bridgeFlags, bridgeFrameworks, candidateBuild, candidateFlags, candidateFrameworks,
@@ -179,11 +179,12 @@ export function verifyWindowsStage(stage, pin, launcher) {
 
 // Only fixed output names are eligible. An unlinked plan has no artifact digests.
 // Component recipes opt in after linking, never by discovering a DLL on disk.
-export function registerWindowsStage(stage, {common,plans,files,verifier = null,fileService = null,audio = null}, linked = []) {
+export function registerWindowsStage(stage, {common,plans,files,verifier = null,fileService = null,restriction = null,audio = null}, linked = []) {
   const cores = {}
   const pending = new Set(readdirSync(join(stage,'images')))
-  if (!!verifier !== !!fileService || (audio && !verifier)) throw Error('Incomplete Windows helpers.')
+  if (!!verifier !== !!fileService || ((audio || restriction) && !verifier)) throw Error('Incomplete Windows helpers.')
   const helpers = verifier ? [['images.dll',verifier],['files.dll',fileService]] : []
+  if (restriction) helpers.push(['restrict.dll',restriction])
   if (audio) helpers.push(['audio.dll',audio])
   for (const [name,record] of helpers) {
     const path = 'images/' + name
@@ -205,7 +206,7 @@ export function registerWindowsStage(stage, {common,plans,files,verifier = null,
   }
   if (pending.size || linked.some(system => !Object.hasOwn(cores,system))) throw Error('Unexpected Windows images.')
   const bytes = JSON.stringify({common,cores,verifier,...(fileService && {files:fileService}),
-    ...(audio && {audio}),inventory:inputDigest(files)})
+    ...(restriction && {restriction}),...(audio && {audio}),inventory:inputDigest(files)})
   const pin = checksum(bytes)
   checkWindowsRegistration(bytes,pin,'win32-x64')
   writeNew(join(stage,'registration.json'),bytes)
@@ -232,17 +233,20 @@ function buildHelpers(stage, bin, common, put) {
   }
   function build(name, expected, libraries = []) {
     const file = name+'.c', output = 'images/'+name+'.dll'
-    const source = readSource(join(root,'native/windows',file))
-    const inputs = inputDigest({[file]:source,[name+'.options']:JSON.stringify([...imageFlags,...libraries])})
+    const sources = {[file]:readSource(join(root,'native/windows',file))}
+    if (name === 'files') sources['locks.c'] = readSource(join(root,'native/windows/locks.c'))
+    const inputs = inputDigest({...sources,[name+'.options']:JSON.stringify([...imageFlags,...libraries])})
     if (inputs !== expected) throw Error('Unexpected Windows helper source or flags: '+name)
-    put('inputs/'+file,source)
+    for (const [id,bytes] of Object.entries(sources)) put('inputs/'+id,bytes)
     compileWindows(stage,bin,[...imageFlags,file,'-o','../'+output,...libraries])
     const bytes = readSource(join(stage,output))
     if (!bytes.length) throw Error('Empty Windows helper: '+name)
     return {abi:1,inputs,digest:checksum(bytes)}
   }
+  const libraries = ['-lkernel32','-ladvapi32','-lntdll']
   return {verifier:build('images',imageReaderInputs),
-    fileService:build('files',fileServiceInputs,['-lkernel32','-ladvapi32','-lntdll'])}
+    fileService:build('files',fileServiceInputs,libraries),
+    restriction:build('restrict',restrictionInputs,libraries)}
 }
 
 export const launcherFlags = Object.freeze(['-std=c11','-m64','-O2','-Wall','-Wextra','-Werror',

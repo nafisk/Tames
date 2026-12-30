@@ -12,7 +12,7 @@ const retroLoader = 'src/systems/libretro.mjs'
 const windowsLoader = 'src/systems/windows.mjs'
 const fileBinding = 'src/systems/windows-files.mjs'
 const view = 'src/terminal/view/view.mjs'
-const windowsCallers = new Set([view,'src/app/app.mjs',audioLoader])
+const windowsCallers = new Set([view,'src/app/app.mjs',audioLoader,loader,retroLoader])
 const nativeLoaders = new Set([loader,retroLoader,audioLoader,windowsLoader])
 const stagedRunner = 'tests/fixtures/slot-launch.mjs'
 const stagedTrial = 'tests/fixtures/compatibility-trial.mjs'
@@ -133,12 +133,15 @@ function dependencies(file, code, staticUI) {
           node.getText() !== 'dlopen(windows ? checkedAudio() : localAudio(dir), symbols)')
         fail('Unverified audio load')
       if (file === windowsLoader && name === 'dlopen' &&
-          (callee.getText() !== 'dlopen' || !["'kernel32.dll'",'security','reader','files'].includes(arg?.getText()) ||
+          (callee.getText() !== 'dlopen' || !["'kernel32.dll'",'security','reader','files','restriction'].includes(arg?.getText()) ||
            node.arguments.length !== 2 || !ts.isObjectLiteralExpression(node.arguments[1]))) fail('Unverified Windows load')
       if (file === windowsLoader && name === 'dlopen' && arg.getText() === 'files' &&
           node.arguments[1].properties.map(p => p.name?.text).join() !==
-          'tames_files_abi,tames_file_open,tames_file_check,tames_file_read,tames_file_append,tames_file_close')
+          'tames_files_abi,tames_file_open,tames_file_check,tames_file_read,tames_file_append,tames_lock_mark,tames_file_close')
         fail('Unexpected Windows file interface')
+      if (file === windowsLoader && name === 'dlopen' && arg.getText() === 'restriction' &&
+          node.arguments[1].properties.map(p => p.name?.text).join() !== 'tames_restrict_abi,tames_restrict')
+        fail('Unexpected Windows restriction interface')
       if (file === windowsLoader && name === 'LoadLibraryExW' &&
           node.getText() !== 'k.LoadLibraryExW(wide(path),nullHandle,systemOnly)') fail('Unsafe Windows search')
       if ((file === loader || file === retroLoader) && name === 'dlopen' && (!arg || !ts.isCallExpression(arg) ||
@@ -222,6 +225,7 @@ export function verifyBoundaries(files) {
 
 export function checkProject() {
   const paths = ['terminal.mjs','tests/fixtures/audio-endurance.mjs','tests/fixtures/presentation.mjs',
+    'tests/fixtures/cartridges.mjs',
     'tests/fixtures/handhelds.mjs','tests/fixtures/gb-clock.mjs','tests/fixtures/keypad.mjs','tests/fixtures/arm.mjs',
     'tests/fixtures/candidate-runner.mjs',stagedRunner,'tests/fixtures/candidate-trial.mjs',stagedTrial]
   for (const dir of ['src','scripts','tools']) {

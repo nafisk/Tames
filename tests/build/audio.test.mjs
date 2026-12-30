@@ -243,7 +243,7 @@ test('Windows audio requires the registered loader, ABI, digest, both bounds and
     export function install() { windowsAudio = {...windowsAudioBuild,probe:'sound_endpoint'} }
   `)
   fs.writeFileSync(join(root,'systems/adapter.mjs'),
-    'export const bridgeEnvironment = null, checkedProbe = null, spawnWithBridge = null')
+    'export const bridgeEnvironment = null, checkedProbe = null, spawnWithBridge = null, windowsProbe = null')
   fs.writeFileSync(join(root,'systems/windows.mjs'),`
     export function checkedAudio() { return 'verified image' }
   `)
