@@ -1,4 +1,4 @@
-import {presentToMemory, terminalEnvironment} from '../fixtures/presentation.mjs'
+import {memoryPaint, presentToMemory, terminalEnvironment} from '../fixtures/presentation.mjs'
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {fork, spawnSync} from 'node:child_process'
@@ -834,7 +834,53 @@ test('Windows launch shares probe, runner and presentation time including cleanu
     launchDeadline:deadline}),{code:'ECHILD'})
 })
 
-test('Windows retry and a late receipt cannot renew a paused slot deadline',async t => {
+test('Windows initial launch excludes only idle time waiting for a usable pane', {timeout:8000}, async t => {
+  const {runApplication} = await import('../../src/app/application.mjs')
+  const {resolveSettings} = await import('../../src/data/settings.mjs')
+  const {dir} = storageFixture(t)
+  const tick = controlledClock(t)
+  for (const mode of ['ready','focus','enlarge']) {
+    const done = Promise.withResolvers(), deadline = tick()+10000
+    let runner, dispatched, prompt
+    const app = runApplication({kind:'open'}, {
+      root:dir,scripted:true,audioSink:'silent',
+      resolve() {
+        tick(3000)
+        return {screen:'ready',launchDeadline:deadline,system:simulated.id,
+          rom:simulated.probe('fixture.sim').rom,settings:resolveSettings()}
+      },
+      openSession({onInput,pane}) {
+        const report = (epoch,columns) => pane.report({epoch,source:'kitty',state:{columns,rows:24}})
+        if (mode === 'focus') onInput({type:'focus',focused:false})
+        const measured = Promise.resolve().then(() => report(1,mode === 'enlarge' ? 8 : 80))
+        return {measured,closed:done.promise,force:done.resolve,setRunner() {},
+          view:{request(type,message) {
+            if (type !== 'text') return memoryPaint(message)
+            prompt = message
+            tick(500)
+            setImmediate(() => {
+              tick(30000)
+              if (mode === 'focus') onInput({type:'focus',focused:true})
+              report(2,80)
+            })
+          }}}
+      },
+      async openRunner(options) {
+        dispatched = options.launchDeadline
+        runner = await testRunner(options)
+        return runner
+      },
+      observe:() => done.resolve({clean:true})
+    })
+    try {
+      assert.equal((await app).clean,true)
+      assert.equal(prompt,{focus:'Waiting for focus',enlarge:'Enlarge the terminal'}[mode])
+      assert.equal(dispatched,deadline+(mode === 'ready' ? 0 : 30000))
+    } finally { await runner?.disconnect() }
+  }
+})
+
+test('Windows retry after a paused slot prompt gets a fresh deadline but still rejects a late receipt',async t => {
   const tick = controlledClock(t)
   const system = simulated.id, {rom} = simulated.probe('fixture.sim')
   const {game,identity,descriptor} = testRegistry.prepareBoundary({system,rom})
@@ -843,8 +889,9 @@ test('Windows retry and a late receipt cannot renew a paused slot deadline',asyn
     send(message) { command = message },
     disconnect() { this.connected = false; this.emit('disconnect') },
     kill() { assert.fail('Already exited') }})
-  const open = runnerFactory(testRegistry,() => child)
-  const opening = open({system,rom,scripted:true})
+  const open = runnerFactory(testRegistry,() => child,{allowSlot:true})
+  const opening = open({system,rom,scripted:true,
+    presentPosition:picture => ({pending:picture,receipt:picture})})
   const status = {frameNumber:2,reasons:['menu'],paused:true}
   function reply(extra) { child.emit('message',{...command,status,type:'result',...extra}) }
   reply({type:'ready',game,identity,info:{system,build:descriptor.defaultBuild}})
@@ -852,19 +899,40 @@ test('Windows retry and a late receipt cannot renew a paused slot deadline',asyn
   const present = runner.request('event',{type:'presented'})
   reply()
   await present
-  const deadline = tick(30000)+10000
-  const load = runner.request('slots',{action:'load'})
+  async function prompt() {
+    const load = runner.request('slots',{action:'load'})
+    tick(4000)
+    reply({result:{status:'uncertain'}})
+    await load
+    tick(30000)
+    assert.equal(runner.deadline,Infinity)
+  }
+  await prompt()
+  const retry = runner.request('slots',{action:'retry'})
+  assert.equal(command.deadline,tick()+10000)
+  // The retry must still be recognized as a load to accept its picture.
+  reply({type:'slot-picture',picture:{session:command.session,branch:'a'.repeat(32)}})
+  await Promise.resolve()
+  assert.equal(command.type,'slot-receipt')
+  assert.ok(command.proof)
+  reply({result:{status:'completed'}})
+  assert.equal((await retry).result.status,'completed')
+  assert.equal(runner.stopping,false)
+
+  await prompt()
+  const deadline = tick()+10000
+  const late = assert.rejects(runner.request('slots',{action:'retry'}),{code:'ECHILD'})
+  const first = command
+  assert.equal(first.deadline,deadline)
   tick(4000)
-  reply({result:{status:'uncertain'}})
-  await load
-  const retry = assert.rejects(runner.request('slots',{action:'retry'}),{code:'ECHILD'})
+  const queued = assert.rejects(runner.request('slots',{action:'retry'}),{code:'ECHILD'})
   assert.equal(command.deadline,deadline)
   // I/O can be delivered before timers on the next event loop turn.
-  tick(4000,false)
-  reply({result:{status:'completed'}})
+  tick(4001,false)
+  reply({...first,result:{status:'completed'}})
   assert.equal(runner.stopping,true)
   child.emit('exit',1,null)
-  await retry
+  await Promise.all([late,queued])
 })
 
 test('Windows view loss restores the shell within the remaining detach budget',async t => {

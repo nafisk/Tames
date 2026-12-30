@@ -192,7 +192,7 @@ async function connect(systems, spawn, {purpose = 'play', scripted = false, onSa
   const pending = new Map()
   const trials = controllerTrials(child,session,branch,identity,trial,
     () => { uncertain = true; stop() })
-  let writerBranch, retry, currentPicture
+  let writerBranch, retryAction, currentPicture
   let sequence = 0, last = 0, closing = false, stopping = false, exited = false
   let paused = true, position, frameNumber, completedAt = 0, play = Infinity, leaving = Infinity
   let timer, force, limit, checking, alarm, uncertain = false
@@ -378,7 +378,7 @@ async function connect(systems, spawn, {purpose = 'play', scripted = false, onSa
     if (reply.saves?.session === session && Number.isSafeInteger(reply.saves.branch) &&
         reply.saves.branch >= (writerBranch ?? 0)) writerBranch = reply.saves.branch
     if (op.request.action === 'slots')
-      retry = reply.result?.status === 'uncertain' ? retry ?? {action:op.slotAction,deadline:op.deadline} : undefined
+      retryAction = reply.result?.status === 'uncertain' ? retryAction ?? op.slotAction : undefined
     acknowledge(op,reply)
     watch()
     if (reply.type === 'failure') op.reject(Object.assign(Error(reply.message), reply))
@@ -409,8 +409,7 @@ async function connect(systems, spawn, {purpose = 'play', scripted = false, onSa
     const retrying = action === 'slots' && data?.action === 'retry'
     const nested = action === 'close' || action === 'park' || action === 'slots' ||
       data?.action === 'retry' || data?.action === 'detach' || data?.type === 'detach'
-    const deadline = Math.min(sent+10000,startup,leaving,nested ? budget() : Infinity,
-      retrying && retry ? retry.deadline : Infinity)
+    const deadline = Math.min(sent+10000,startup,leaving,nested ? budget() : Infinity)
     if (overdue()) expire()
     if (checking) throw failure()
     if (sent >= deadline-2000) stop()
@@ -419,7 +418,7 @@ async function connect(systems, spawn, {purpose = 'play', scripted = false, onSa
     const seq = ++sequence
     const request = {session, branch, sequence: seq, action, at, deadline}
     const op = Promise.withResolvers()
-    const slotAction = action === 'slots' && (retrying ? retry?.action : data?.action)
+    const slotAction = action === 'slots' && (retrying ? retryAction : data?.action)
     const preparing = (action === 'open' && seq === 1 && !options.standby ||
       action === 'activate' && options.standby) && options.route && writerBranch === undefined
     const kinds = preparing ? [['migrate']] : slotAction && writerBranch !== undefined && slotTrials(slotAction)
