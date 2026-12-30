@@ -11,9 +11,12 @@ const local = path => fileURLToPath(new URL(path, import.meta.url))
 // Never inherit a terminal or forward child diagnostics. Even a successful
 // probe is untrusted until the caller validates the entire response.
 export function capture(command, args, timeout = 10000, descriptor, parent = Infinity) {
+  const audioChild = process.platform === 'win32' && command === process.execPath &&
+    args[2] === local('../systems/audio.mjs') && args[3] === 'endpoint'
   const deadline = Math.min(parent,now()+Math.min(timeout,10000))
   return new Promise(resolve => {
     const launch = stage => spawn(command, args, {stdio: ['ignore', 'pipe', 'ignore'],
+      ...(audioChild && {env:{},cwd:local('../../'),windowsHide:true}),
       ...(stage && {argv0:'tames-core-probe',...bridgeEnvironment(stage)})})
     const child = descriptor ? spawnWithBridge(descriptor,launch) : launch()
     let output = '', failure
@@ -40,7 +43,7 @@ export function capture(command, args, timeout = 10000, descriptor, parent = Inf
       clearTimeout(force)
       clearTimeout(limit)
       const status = failure ?? (code === 0 ? 'ok' : code === 2 ? 'missing' :
-        descriptor && code === 3 ? 'incompatible' : 'failed')
+        (descriptor || audioChild) && code === 3 ? 'incompatible' : 'failed')
       resolve(status === 'ok' ? {status, output} : {status})
     })
   })
@@ -126,7 +129,18 @@ export function menuBuildStatus(inspect = inspectBuild, revision = menuRevision)
   }
 }
 
-export async function inspectAudio({audio = local('../../.native/audio-probe'), run = capture} = {}) {
+export async function inspectAudio({audio, run = capture} = {}) {
+  if (process.platform === 'win32') {
+    const {windowsAudio} = await import('../systems/registry.mjs')
+    if (!windowsAudio || audio !== undefined) return {status:'missing'}
+    const result = await run(process.execPath, ['--experimental-ffi','--no-global-search-paths',
+      local('../systems/audio.mjs'),'endpoint'],10000)
+    if (result.status !== 'ok') return {status:result.status}
+    for (const [endpoint,status] of [[1,'available'],[0,'no-output'],[-1,'failed']])
+      if (result.output === JSON.stringify({...expectedAudioBuild,endpoint})) return {status}
+    return {status:'incompatible'}
+  }
+  if (audio === undefined) audio = local('../../.native/audio-probe')
   if (audio !== local('../../.native/audio-probe')) return {status:'missing'}
   const deadline = now()+10000
   const library = await run(process.execPath, ['--experimental-ffi', local('../systems/audio.mjs')],10000,undefined,deadline)

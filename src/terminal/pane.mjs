@@ -15,14 +15,16 @@ const gridQuery = Buffer.from('\x1b[18t\x1b7\x1b[9999;9999H\x1b[6n\x1b8')
 export const measurePane = options => measurement(options, false)
 export const measureCandidatePane = options => measurement(options, true)
 
-function measurement({view, probes = terminalProbes(), events = process,
-  size = terminalSize(process.stdout),
+function measurement({view, windows = process.platform === 'win32', probes = terminalProbes({windows}),
+  events = windows ? process.stdout : process, size = terminalSize(windows ? events : process.stdout),
   audio = () => ({status:'untested'}), invalidate = () => {}, report = () => {}, failure = () => {},
   startup, waitMs = 310}, retain) {
   let epoch = 0, checking, pending, stopped = false, recreate = false, latest
-  let starting, last
+  let starting, last, target, poll
+  // ConPTY reports the visible console grid. Never move the cursor to probe its edge.
+  retain ||= windows
   const sameGrid = (state, size) => state?.columns === size.width && state.rows === size.height
-  const samePixels = (a, b) => a?.width === b?.width && a?.height === b?.height
+  const sameSize = (a, b) => a?.width === b?.width && a?.height === b?.height
   function observe(raw) {
     if (starting && !stopped && starting.length < 20 && Buffer.byteLength(raw) <= 8192) {
       const reply = view.request('reply', Buffer.from(raw))
@@ -32,7 +34,7 @@ function measurement({view, probes = terminalProbes(), events = process,
     }
     if (stopped || !pending || pending.replies.length >= 20 || Buffer.byteLength(raw) > 8192) return
     if (retain && pending.epoch !== epoch) return
-    if (retain) {
+    if (retain && !windows) {
       const grid = /^\x1b\[8;(\d{1,5});(\d{1,5})t$/.exec(raw)
       const edge = grid ?? /^\x1b\[(\d{1,5});(\d{1,5})R$/.exec(raw)
       if (edge) {
@@ -47,9 +49,9 @@ function measurement({view, probes = terminalProbes(), events = process,
     pending.replies.push(reply)
   }
   async function sample(token) {
-    const graphics = graphicsProbe(), replies = []
+    const graphics = graphicsProbe(windows), replies = []
     const commands = [probes.begin(performance.now()), graphics.query]
-    if (retain) commands.push(gridQuery)
+    if (retain && !windows) commands.push(gridQuery)
     const bytes = Buffer.concat(commands)
     const batch = {graphics, replies, epoch}
     pending = batch
@@ -97,10 +99,10 @@ function measurement({view, probes = terminalProbes(), events = process,
     if (stopped || epoch !== token) return
     let reading = await sample(token)
     if (stopped || epoch !== token) return
-    const changed = !fresh && last?.state.pixels && !samePixels(last.state.pixels, reading.pixels)
+    const changed = !fresh && last?.state.pixels && !sameSize(last.state.pixels, reading.pixels)
     // A resize can update the renderer's pixel dimensions in place. Rebuilding
     // a matching renderer would drop the alternate screen and delay the repaint.
-    if (reading.pixels !== 'untested' && (!retain || changed) && !matches(reading, dimensions)) {
+    if (!windows && reading.pixels !== 'untested' && (!retain || changed) && !matches(reading, dimensions)) {
       await reset(dimensions)
       if (stopped || epoch !== token) return
       reading = await sample(token)
@@ -148,21 +150,28 @@ function measurement({view, probes = terminalProbes(), events = process,
   async function focusReturn(current) {
     const state = await view.request('info')
     if (stopped || current !== latest) return
-    if (!sameGrid(state, size()) || !samePixels(current.state.pixels, state.pixels))
-      return refresh('resize')
+    if (!sameGrid(state, size()) || !sameSize(current.state.pixels, state.pixels))
+      return refresh('resize', true)
     // Reacknowledge input after blur without replacing the geometry owner.
     await report(current)
     return current
   }
-  function refresh(reason = 'attach') {
+  function refresh(reason = 'attach', force = false) {
     if (stopped) return Promise.resolve()
+    if (windows && reason === 'focus') events._refreshSize?.()
     if (retain && reason === 'focus') {
       if (latest) return focusReturn(latest)
       if (checking) return checking
     }
+    const dimensions = size()
+    if (windows) {
+      if (!force && reason === 'resize' && sameSize(target, dimensions))
+        return checking ?? Promise.resolve(latest)
+      target = {...dimensions}
+    }
     latest = undefined
     recreate ||= ['reconnect', 'continue', 'retry'].includes(reason)
-    invalidate(++epoch, reason, size())
+    invalidate(++epoch, reason, dimensions)
     return checking ??= Promise.resolve().then(drain)
   }
   async function remeasure(reason) {
@@ -172,13 +181,18 @@ function measurement({view, probes = terminalProbes(), events = process,
   }
   function resize() { return remeasure('resize') }
   function resume() { return remeasure('continue') }
-  events.on('SIGWINCH', resize)
-  events.on('SIGCONT', resume)
+  const resizeEvent = windows ? 'resize' : 'SIGWINCH'
+  events.on(resizeEvent, resize)
+  if (!windows) events.on('SIGCONT', resume)
+  // Node 26 caches getWindowSize(). Without SIGWINCH, refresh the cache
+  // even while paused. _refreshSize emits resize only on a changed grid.
+  else if (events._refreshSize) poll = setInterval(() => events._refreshSize(), 250).unref()
   function stop() {
     stopped = true
     pending = latest = undefined
-    events.off('SIGWINCH', resize)
-    events.off('SIGCONT', resume)
+    clearInterval(poll)
+    events.off(resizeEvent, resize)
+    if (!windows) events.off('SIGCONT', resume)
   }
   return {refresh, observe, stop, probes, get current() { return latest }}
 }

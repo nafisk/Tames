@@ -12,7 +12,7 @@ const retroLoader = 'src/systems/libretro.mjs'
 const windowsLoader = 'src/systems/windows.mjs'
 const fileBinding = 'src/systems/windows-files.mjs'
 const view = 'src/terminal/view/view.mjs'
-const windowsCallers = new Set([view,'src/app/app.mjs'])
+const windowsCallers = new Set([view,'src/app/app.mjs',audioLoader])
 const nativeLoaders = new Set([loader,retroLoader,audioLoader,windowsLoader])
 const stagedRunner = 'tests/fixtures/slot-launch.mjs'
 const stagedTrial = 'tests/fixtures/compatibility-trial.mjs'
@@ -129,6 +129,9 @@ function dependencies(file, code, staticUI) {
       if (roles.has(name)) processTarget(arg,roles.get(name))
       if (name === 'URL' && file === 'terminal.mjs' && literal(arg)?.endsWith('.mjs'))
         processTarget(node,'exec')
+      if (file === audioLoader && name === 'dlopen' &&
+          node.getText() !== 'dlopen(windows ? checkedAudio() : localAudio(dir), symbols)')
+        fail('Unverified audio load')
       if (file === windowsLoader && name === 'dlopen' &&
           (callee.getText() !== 'dlopen' || !["'kernel32.dll'",'security','reader','files'].includes(arg?.getText()) ||
            node.arguments.length !== 2 || !ts.isObjectLiteralExpression(node.arguments[1]))) fail('Unverified Windows load')
@@ -156,9 +159,9 @@ function dependencies(file, code, staticUI) {
       if (name === 'getBuiltinModule' && (!literal(arg) || builtin(literal(arg)) === 'ffi'))
         fail('Unapproved native lookup')
     }
-    if (file === windowsLoader && (ts.isIdentifier(node) || ts.isStringLiteralLike(node))) {
+    if ((file === windowsLoader || file === audioLoader) && (ts.isIdentifier(node) || ts.isStringLiteralLike(node))) {
       if (node.text === 'node:ffi' && (!ts.isImportDeclaration(node.parent) ||
-          node.parent.importClause?.getText() !== '{dlopen, getRawPointer}')) fail('Unexpected Windows binding')
+          node.parent.importClause?.getText() !== (file === audioLoader ? '{dlopen}' : '{dlopen, getRawPointer}'))) fail('Unexpected Windows binding')
       if (node.text === 'dlopen' && !ts.isImportSpecifier(node.parent) &&
           !(ts.isCallExpression(node.parent) && node.parent.expression === node)) fail('Indirect Windows load')
     }

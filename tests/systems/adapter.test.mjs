@@ -1201,15 +1201,18 @@ if (process.platform === 'win32') test('Windows private view pins images and rej
   assert.equal(fs.existsSync(marker),false)
 })
 
-test('Windows image verification has only guarded view and controller callers', async () => {
+test('Windows image verification has only guarded view, controller and audio callers', async () => {
   const {checkProject,verifyBoundaries} = await import('../../scripts/verify-boundaries.mjs')
   const windows = 'src/systems/windows.mjs', view = 'src/terminal/view/view.mjs'
   const callers = [...checkProject()].filter(([,edges]) => edges.some(e => e.to === windows))
-  assert.deepEqual(callers.map(([file]) => file).sort(),['src/app/app.mjs',view])
+  assert.deepEqual(callers.map(([file]) => file).sort(),['src/app/app.mjs','src/systems/audio.mjs',view])
   const check = files => verifyBoundaries(new Map(Object.entries({[windows]:'',...files})))
   for (const file of ['src/app/probe.mjs','src/app/view-channel.mjs','src/runtime/trial.mjs'])
     assert.throws(() => check({[file]:"await import('../systems/windows.mjs')"}),/Windows loader/)
   assert.throws(() => check({[view]:"import '../../systems/windows.mjs'"}),/Windows loader/)
+  for (const code of ["dlopen('audio.dll',symbols)",'dlopen(localAudio(dir),symbols)',
+    "import {dlopen as other} from 'node:ffi'",'const load = dlopen'])
+    assert.throws(() => check({'src/systems/audio.mjs':code}),/Windows|audio load/)
   assert.throws(() => check({[view]:"import './picture.mjs'; await import('../../systems/windows.mjs')",
     'src/terminal/view/picture.mjs':"import '@opentui/core'"}),/Static OpenTUI/)
   for (const code of ["dlopen('other.dll',{})","import {dlopen as other} from 'node:ffi'",
@@ -1236,6 +1239,27 @@ function peFixture() {
   set(dirs+12,24)
   return {bytes,pe,dirs,set}
 }
+
+test('Windows audio accepts exactly seven system imports and no delay table', async () => {
+  const {checkAudioImports} = await import('../../src/systems/adapter.mjs')
+  const {bytes,dirs,set} = peFixture()
+  const expected = ['KERNEL32.dll','ole32.dll',...['math','private','runtime','stdio','string']
+    .map(name => 'api-ms-win-crt-'+name+'-l1-1-0.dll')]
+  function check(imports) {
+    const names = Buffer.alloc(8192)
+    imports.forEach((name,i) => names.write(name,i*128))
+    checkAudioImports(names,imports.length,bytes)
+  }
+  check(expected)
+  for (const altered of [expected.slice(1), [...expected,'winmm.dll'],
+    ['ole32.dll',...expected.slice(1)], ['other/kernel32.dll',...expected.slice(1)]])
+    assert.throws(() => check(altered),/incompatible/)
+  set(dirs+13*8,4224)
+  assert.throws(() => check(expected),/incompatible/)
+  set(dirs+13*8,0)
+  set(dirs+13*8+4,64)
+  assert.throws(() => check(expected),/incompatible/)
+})
 
 test('Windows image bootstrap requires x64 and an empty import table before binding', async () => {
   const {checkImageReader} = await import('../../src/systems/adapter.mjs')
