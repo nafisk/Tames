@@ -550,9 +550,17 @@ async function run(group) {
   assert.ok(groups.includes(group),'Choose one WIN33 group')
   const {Win30D:base,Stage:stage,UcrtBin:bin,SystemRoot,KnownLocal} = process.env
   for (const path of [stage,base,bin,SystemRoot]) assert.ok(isAbsolute(path))
+  const env = {SystemRoot,PATH:join(SystemRoot,'System32')}
   const knownLocal = ['readers','import'].includes(group) ? KnownLocal : null
   if (knownLocal !== null) {
-    assert.ok(isAbsolute(knownLocal))
+    // Both launchers must resolve the same disposable Known Folder, including
+    // the pristine list command. Never pass a library or LocalAppData override.
+    for (const name of ['USERPROFILE','HOME','TEMP','TMP']) {
+      assert.ok(isAbsolute(process.env[name]))
+      env[name] = process.env[name]
+    }
+    assert.equal(knownLocal,join(env.USERPROFILE,'AppData','Local'))
+    assert.equal(fs.realpathSync.native(knownLocal),knownLocal)
     assert.equal(fs.lstatSync(join(knownLocal,'Tames'),{throwIfNoEntry:false}),undefined)
   }
   assert.equal(fs.realpathSync.native(dirname(stage)),fs.realpathSync.native(dirname(base)))
@@ -561,7 +569,6 @@ async function run(group) {
   fs.cpSync(base,stage,{recursive:true,errorOnExist:true,force:false})
   verifyWindowsStage(stage,pin,launcher)
   const cwd = join(stage,'inputs'), exe = join(stage,'tames.exe')
-  const env = {SystemRoot,PATH:join(SystemRoot,'System32')}
   const read = name => fs.readFileSync(join(stage,name),'utf8')
   const hash = file => checksum(fs.readFileSync(file))
   const put = (name,data) => fs.writeFileSync(join(cwd,name),data,{flag:'wx'})
