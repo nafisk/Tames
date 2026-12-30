@@ -1,6 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {imageBytes, preflight, rendererLimit, submitPicture} from '../../src/terminal/video.mjs'
+import {PassThrough} from 'node:stream'
+import {NativeImagePool} from '@opentui/core'
+import {startupOutput} from '../../src/terminal/view/writer.mjs'
+import {measureCandidatePane} from '../../src/terminal/pane.mjs'
+import {viewport} from '../../src/terminal/geometry.mjs'
+import {consoleMenu} from '../../src/ui/screens/console.mjs'
 import {createTestRenderer} from '@opentui/core/testing'
 import {illustrations} from '../../src/terminal/view/illustrations.mjs'
 import {terminalEnvironment} from '../fixtures/presentation.mjs'
@@ -32,6 +38,152 @@ test('both limits bind, including header, uncompressed, full repaint and status 
   assert.equal(base.video, 'Sharp')
 })
 
+test('Windows Fit and Sixel respect the cell grid and the smaller full submission limit', () => {
+  for (const [columns, rows] of [[80,24],[120,36]]) {
+    for (const aspect of [3/2,128/105]) {
+      const frame = aspect === 1.5 ? {width:240,height:160,aspect} : {width:256,height:240,aspect}
+      const box = viewport(columns,rows,null,'Fit',false,frame)
+      assert.equal(box.width,Math.round(2*(rows-1)*aspect))
+      assert.equal(box.height,rows-1)
+    }
+  }
+  assert.equal(imageBytes('sixel',256,240),10_665_984)
+  const native = {protocol:'sixel',width:256,height:240,sourceWidth:256,sourceHeight:240}
+  assert.equal(plan(native).video,'Blocks')
+  const small = {protocol:'sixel',width:208,height:138,columns:80,rows:24}
+  const bytes = 65536 + 64*80*24 + imageBytes('sixel',208,138)
+  for (const field of ['capacity','limit']) {
+    assert.equal(plan({...small,[field]:bytes}).bytes,bytes)
+    assert.equal(plan({...small,[field]:bytes-1}).video,'Blocks')
+  }
+})
+
+test('Windows startup ends without focus mode and preserves a coalesced first frame', () => {
+  const query = '\x1b_Gi=31337;AAAA\x1b\\\x1b[?1004$p'
+  const frame = '\x1b[?2026h\x1b[1;1H▸ Choose\x1b[?2026l'
+  for (const focus of ['', '\x1b[?1004h']) {
+    const output = new PassThrough()
+    const sink = startupOutput(output,true)
+    sink.write(Buffer.from(query + focus + frame))
+    assert.equal(output.read().toString(),focus + frame)
+  }
+  const output = new PassThrough()
+  const sink = startupOutput(output,true)
+  sink.write(Buffer.from(query))
+  sink.finishStartup()
+  sink.write(Buffer.from('\x1b[>11u\x1b[?u'))
+  assert.equal(output.read().toString(),'\x1b[>11u\x1b[?u')
+})
+
+test('Windows paused grid events, polling and focus each repaint a new grid once', {
+  skip:process.platform === 'win32' && 'Requires the private Windows view process on PC'
+}, async t => {
+  terminalEnvironment(t)
+  // Exercise the pinned driver in memory. Windows loads it only in the sealed view child.
+  const {createView} = await import('../../src/terminal/view/view.mjs')
+  const output = new PassThrough()
+  let bytes = '', next, pixels, da
+  output.on('data', chunk => {
+    bytes += chunk.toString()
+    if (pixels && chunk.includes('\x1b[14t')) pane.observe(pixels)
+  })
+  const view = await createView({width:80,height:24}, output, true)
+  t.after(() => view.close())
+  const model = {mode:'pause', title:'Generated', elapsed:'01:23', selected:1,
+    items:[{label:'Resume'},{label:'Save'}], footer:[{key:'Esc',label:'Resume'}]}
+  const paints = []
+  const events = Object.assign(output, {columns:80, rows:24, _refreshSize() {
+    if (!next) return
+    Object.assign(events,next)
+    next = undefined
+    events.emit('resize')
+  }})
+  t.mock.timers.enable({apis:['setInterval']})
+  const pane = measureCandidatePane({windows:true, events, waitMs:30,
+    view:{async request(type,data) {
+      const result = await view.run(type,data)
+      if (type === 'control') {
+        pane.observe('\x1b[?11u')
+        pane.observe('\x1b_Gi=31337;OK\x1b\\')
+        if (da) pane.observe(da)
+      }
+      return result
+    }},
+    async report(reading) {
+      const result = await view.run('screen',{model:{...model,graphics:reading.protocol !== 'blocks'}})
+      assert.ok(result.accepts && result.submitted)
+      paints.push([result.columns,result.rows])
+    }})
+  t.after(pane.stop)
+  const checkPaint = () => {
+    assert.equal(bytes.match(/\x1b\[\?2026h/g)?.length,1)
+    assert.match(bytes,/▸ Save/)
+    assert.match(bytes,/Esc.*Resume/s)
+    assert.doesNotMatch(bytes,/\x1b_G|31337|\$p|\x1b\[(?:6n|18t|>0q)|\x1bP\+q|\x1b\](?:10;|11;|66;|99;|1337;|7501;)|\?11u/)
+    bytes = ''
+  }
+  const initial = await pane.refresh()
+  assert.equal(initial.source,'kitty')
+  assert.equal(initial.protocol,'blocks')
+  assert.match(bytes,/\x1b\[\?1004h/)
+  assert.match(bytes,/\x1b\[>11u\x1b\[\?u\x1b\[14t\x1b\[c/)
+  checkPaint()
+  next = {columns:120, rows:36}
+  da = '\x1b[?64;1;4;22c'
+  t.mock.timers.tick(250)
+  events.emit('resize')
+  assert.equal((await pane.refresh('resize')).protocol,'blocks')
+  checkPaint()
+  pixels = '\x1b[4;144;320t'
+  next = {columns:80, rows:24}
+  const reading = await pane.refresh('focus')
+  assert.equal(reading.protocol,'sixel')
+  checkPaint()
+  t.mock.timers.tick(500)
+  await pane.refresh('resize')
+  assert.deepEqual(paints,[[80,24],[120,36],[80,24]])
+  assert.equal(bytes,'')
+  const frame = {width:240,height:160,aspect:1.5,pixels:new Uint32Array(240*160).fill(0xff334422)}
+  const draw = video => view.run('frame',{kind:'first',force:true,pane:reading,video,frame,label:'Esc Pause'})
+  const sharp = await draw('Sharp')
+  assert.equal(sharp.protocol,'sixel')
+  assert.match(bytes,/\x1bP[0-9;]*q/)
+  assert.ok(Buffer.byteLength(bytes) <= sharp.bytes && sharp.bytes <= Math.min(rendererLimit,reading.state.capacity))
+  bytes = ''
+  assert.equal((await draw('Blocks')).reason,'')
+  assert.doesNotMatch(bytes,/\x1bP[0-9;]*q/)
+  assert.match(bytes,/48;2;51;68;34m/)
+  await draw('Sharp')
+  bytes = ''
+  const upload = t.mock.method(NativeImagePool.prototype,'publishPixels',() => { throw Error('Failed transfer') })
+  const failed = await draw('Sharp')
+  assert.deepEqual([failed.submitted,failed.requested,failed.video],[true,'Sharp','Blocks'])
+  assert.equal(failed.reason,'Image failed')
+  assert.match(bytes,/Blocks.*failed.*retry G.*Esc Pause/s)
+  assert.doesNotMatch(bytes,/\x1bP[0-9;]*q/)
+  const deck = consoleMenu({profiles:new Map([['gba',{count:1}],['nes',{count:0}]])})
+  bytes = ''
+  const menu = await view.run('screen',{model:deck.model})
+  assert.ok(menu.art && menu.accepts && menu.submitted)
+  assert.match(bytes,/▀/)
+  assert.match(bytes,/Enter/)
+  assert.doesNotMatch(bytes,/\x1b_G|\x1bP[0-9;]*q/)
+  upload.mock.restore()
+  bytes = ''
+  pixels = '\x1b[4;576;960t'
+  next = {columns:120,rows:36}
+  const large = await pane.refresh('focus')
+  assert.equal(large.protocol,'sixel')
+  checkPaint()
+  const nes = {width:256,height:240,aspect:128/105,pixels:new Uint32Array(256*240)}
+  const oversized = await view.run('frame',{kind:'first',pane:large,frame:nes,video:'Sharp',hideHud:true,label:'Esc Pause'})
+  assert.deepEqual([oversized.requested,oversized.video,oversized.box.width],['Sharp','Blocks',85])
+  assert.match(bytes,/Blocks.*size limit.*retry G.*Esc Pause/s)
+  assert.doesNotMatch(bytes,/\x1bP[0-9;]*q/)
+  pane.stop()
+  assert.equal(events.listenerCount('resize'),0)
+})
+
 test('Kitty requires success for this probe, and Sixel requires explicit DA1 evidence', t => {
   terminalEnvironment(t)
   const p = graphicsProbe()
@@ -58,6 +210,8 @@ test('presentation waits for uploads and fails closed on drops, errors, no progr
   for (const change of [before, {framePending: true}, {droppedFrames: 1}, {droppedFrameBytes: 4}])
     assert.equal(await submit(() => ({...complete, ...change})), false)
   assert.equal(await submit(() => complete, {failed: () => true}), false)
+  renderer.idle = async () => { throw Error('Write failed') }
+  assert.equal(await submit(() => complete, {windows:true}), false)
   const block = Promise.withResolvers()
   renderer.idle = () => block.promise
   const live = submit(() => complete, {timeout: null})

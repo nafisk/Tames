@@ -200,3 +200,171 @@ test('the device probes build without versioned audio sources or a legacy direct
   for (const name of ['audio-probe', 'tty-probe'])
     fs.accessSync(join(root, '.native', name), fs.constants.X_OK)
 })
+
+test('Windows audio pins and links only the declared sound API and endpoint', async () => {
+  const {windowsAudioInputs} = await import('../../scripts/windows/audio.mjs')
+  const files = windowsAudioInputs(inputs => {
+    const {flags,link} = JSON.parse(inputs['audio.options'])
+    assert.ok(link.includes('audio.def'))
+    assert.doesNotMatch([...flags,...link].join(' '),/--export-all-symbols/)
+    return inputDigest(inputs)
+  })
+  const names = files['sound.h'].toString().match(/\bsound_\w+(?=\()/g)
+  const expected = [...names,'sound_endpoint'].sort()
+  assert.equal(new Set(expected).size,31)
+  assert.equal(files['audio.def'],['EXPORTS',...expected,''].join('\n'))
+  assert.throws(() => windowsAudioInputs(inputs =>
+    inputDigest({...inputs,'audio.def':inputs['audio.def']+'unexpected\n'})), /audio fingerprint/)
+})
+
+test('Windows shared mixer converts bounded offline stereo at the device boundary', async t => {
+  const {root,env} = storageFixture(t)
+  const {windowsAudioInputs} = await import('../../scripts/windows/audio.mjs')
+  const files = windowsAudioInputs(inputDigest)
+  for (const [name,data] of Object.entries(files)) fs.writeFileSync(join(root,name),data,{flag:'wx'})
+  const harness = join(source,'tests/native/windows-audio-test.c')
+  execFileSync('cc',['-std=c11','-O2','-Wall','-Wextra','-Werror','-I.',harness,'-lm','-o','check'],
+    {cwd:root,env})
+  execFileSync(join(root,'check'),[],{cwd:root,env,timeout:5000})
+})
+
+test('Windows audio requires the registered loader, ABI, digest, both bounds and exact probe reply', t => {
+  const {root,env} = storageFixture(t)
+  fs.mkdirSync(join(root,'systems'))
+  fs.mkdirSync(join(root,'app'))
+  for (const file of ['systems/audio.mjs','systems/audio-compat.mjs','app/probe.mjs'])
+    fs.copyFileSync(join(source,'src',file),join(root,file))
+  // Only this child sees simulated platform and registration modules. No
+  // production loader accepts an injected path, registration or FFI handle.
+  fs.writeFileSync(join(root,'systems/registry.mjs'),`
+    import {windowsAudioBuild} from './audio-compat.mjs'
+    export const v2Registry = {}
+    export let windowsAudio = null
+    export function install() { windowsAudio = {...windowsAudioBuild,probe:'sound_endpoint'} }
+  `)
+  fs.writeFileSync(join(root,'systems/adapter.mjs'),
+    'export const bridgeEnvironment = null, checkedProbe = null, spawnWithBridge = null')
+  fs.writeFileSync(join(root,'systems/windows.mjs'),`
+    export function checkedAudio() { return 'verified image' }
+  `)
+  execFileSync(process.execPath,['--experimental-ffi','--input-type=module','-e',`
+    import assert from 'node:assert/strict'
+    import {syncBuiltinESMExports} from 'node:module'
+    import {resolve} from 'node:path'
+    const ffi = process.getBuiltinModule('node:ffi')
+    Object.defineProperty(process,'platform',{value:'win32'})
+    const {windowsAudioBuild:build} = await import('./systems/audio-compat.mjs')
+    const {install} = await import('./systems/registry.mjs')
+    const {inspectAudio} = await import('./app/probe.mjs')
+    let opens = 0, closes = 0, fault
+    ffi.dlopen = (file, symbols) => {
+      assert.equal(file,'verified image')
+      assert.equal(symbols.sound_endpoint.return,'int32')
+      ++opens
+      return {lib:{close() { ++closes }},functions:{
+        sound_build(dst) {
+          dst.write(fault === 'digest' ? '0'.repeat(64) : build.inputs)
+          dst[64] = 0
+          return fault === 'abi' ? 4 : 3
+        },
+        sound_capacity: () => fault === 'frames' ? 8192 : 16384,
+        sound_capacity_bytes: () => fault === 'bytes' ? 8192 : 65536
+      }}
+    }
+    syncBuiltinESMExports()
+    const omitted = await import('./systems/audio.mjs?omitted')
+    assert.throws(omitted.loadCandidateAudio,{code:'ENOENT'})
+    assert.deepEqual(await inspectAudio({run:assert.fail}),{status:'missing'})
+    assert.equal(opens,0)
+    install()
+    const {loadCandidateAudio} = await import('./systems/audio.mjs')
+    for (fault of ['abi','digest','frames','bytes']) assert.throws(loadCandidateAudio,/Incompatible/)
+    fault = undefined
+    loadCandidateAudio().lib.close()
+    assert.equal(opens,5)
+    assert.equal(closes,5)
+    assert.deepEqual(await inspectAudio({audio:'decoy',run:assert.fail}),{status:'missing'})
+    for (const [endpoint,status] of [[1,'available'],[0,'no-output'],[-1,'failed'],[2,'incompatible']]) {
+      const result = await inspectAudio({run:async (command,args,timeout) => {
+        assert.equal(command,process.execPath)
+        assert.deepEqual(args,['--experimental-ffi','--no-global-search-paths',resolve('systems/audio.mjs'),'endpoint'])
+        assert.equal(timeout,10000)
+        return {status:'ok',output:JSON.stringify({...build,endpoint})}
+      }})
+      assert.deepEqual(result,{status})
+    }
+    const run = async () => ({status:'ok',output:JSON.stringify({...build,abi:2,endpoint:1})})
+    assert.deepEqual(await inspectAudio({run}),{status:'incompatible'})
+  `],{cwd:root,env,timeout:10000})
+})
+
+if (process.platform === 'win32') test('Windows registered audio checks the endpoint and binds offline in successive menu workers', async () => {
+  const {stageWindows,bootstrapHeader,launcherFlags} = await import('../../scripts/inputs.mjs')
+  const {checksum} = await import('../../src/contracts/records.mjs')
+  const {Stage:stage,UcrtBin:bin,SystemRoot} = process.env
+  const pin = stageWindows(stage,{...process.env,Audio:'1'},process.execPath)
+  const cwd = join(stage,'inputs'), exe = join(stage,'tames.exe')
+  const env = {SystemRoot,PATH:join(SystemRoot,'System32')}
+  const image = join(stage,'images/audio.dll')
+  const {audio} = JSON.parse(fs.readFileSync(join(stage,'registration.json')))
+  assert.deepEqual(audio,{...expectedAudioBuild,digest:checksum(fs.readFileSync(image)),probe:'sound_endpoint'})
+  console.log('Private audio SHA256',audio.digest)
+
+  // Re-seal a disposable launcher around two test entries. Leave the actual
+  // verification, binding, probe and registered images intact. The worker
+  // uses the offline queue directly, without starting menu music or a device.
+  fs.writeFileSync(join(stage,'src/app/menu-audio.mjs'),`
+    import assert from 'node:assert/strict'
+    import {parentPort} from 'node:worker_threads'
+    const {loadCandidateAudio} = await import('../systems/audio.mjs')
+    const {functions:f,lib} = loadCandidateAudio()
+    try {
+      assert.equal(f.sound_start(1,48000,50,1),0)
+      const data = Buffer.alloc(2400*4)
+      data.writeInt16LE(4096)
+      data.writeInt16LE(-2048,2)
+      assert.equal(f.sound_submit(data,data.length),0)
+      assert.equal(f.sound_read(data,1),1)
+      assert.deepEqual([data.readInt16LE(),data.readInt16LE(2)],[1024,-512])
+    } finally { f.sound_close(); lib.close() }
+    parentPort.postMessage('offline')
+  `)
+  fs.writeFileSync(join(stage,'terminal.mjs'),`
+    import assert from 'node:assert/strict'
+    import {once} from 'node:events'
+    import {Worker} from 'node:worker_threads'
+    import {inspectAudio} from './src/app/probe.mjs'
+    const {checkedAudio} = await import('./src/systems/windows.mjs')
+    assert.throws(checkedAudio,/audio role/)
+    const {status} = await inspectAudio()
+    if (process.argv[2] === 'tampered') assert.equal(status,'incompatible')
+    else {
+      assert.ok(['available','no-output'].includes(status),status)
+      for (let i=0; i<2; i++) {
+        const worker = new Worker(new URL('./src/app/menu-audio.mjs',import.meta.url),
+          {workerData:{menuAudio:true,offline:true,measure:false}})
+        const [[message],[code]] = await Promise.all([once(worker,'message'),once(worker,'exit')])
+        assert.equal(message,'offline')
+        assert.equal(code,0)
+      }
+    }
+    console.log('Windows audio',status)
+  `)
+  const files = {}
+  for (const name of fs.readdirSync(stage,{recursive:true})) {
+    const id = name.replaceAll('\\','/')
+    if (id !== 'tames.exe' && !/^(inputs|images)\//.test(id) && fs.statSync(join(stage,name)).isFile())
+      files[id] = checksum(fs.readFileSync(join(stage,name)))
+  }
+  assert.equal(files['registration.json'],pin)
+  fs.writeFileSync(join(cwd,'bootstrap.h'),bootstrapHeader(files),{flag:'wx'})
+  execFileSync(join(bin,'gcc.exe'),launcherFlags,{cwd,timeout:30000,
+    env:{...env,PATH:bin+';'+env.PATH,TMP:cwd,TEMP:cwd}})
+  fs.copyFileSync(join(cwd,'tames.exe'),exe)
+  const run = (...args) => execFileSync(exe,args,{cwd,env,encoding:'utf8',timeout:20000,stdio:'pipe'})
+  const result = run()
+  assert.match(result,/Windows audio (available|no-output)/)
+  console.log(result.trim())
+  fs.appendFileSync(image,'changed')
+  assert.match(run('tampered'),/Windows audio incompatible/)
+})

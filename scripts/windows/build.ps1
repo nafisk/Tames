@@ -2,6 +2,7 @@
 <#
 Use the same absolute local paths and approved recipe digest as preflight.ps1.
 -Core all checks both consoles. Omit one archive to stage the other independently.
+-Audio includes the verified shared-mode output and endpoint probe.
 The unpublished stage includes tames.exe for private launcher checks only.
 Keep the post-link executable digest outside the pinned registration.
 #>
@@ -10,7 +11,7 @@ param(
     [ValidateSet('common', 'gba', 'nes', 'all')][string]$Core = 'all',
     [string]$NodeExe, [string]$UcrtBin, [string]$Packages,
     [string]$MgbaTar, [string]$FceummTar,
-    [string]$Recipe, [string]$RecipeSha256
+    [string]$Recipe, [string]$RecipeSha256, [switch]$Audio
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -20,6 +21,7 @@ if ($Core -eq 'all') {
     if (!$MgbaTar -and $FceummTar) { $Core = 'nes' }
 }
 $PSBoundParameters['Core'] = $Core
+[void]$PSBoundParameters.Remove('Audio')
 $reports = & (Join-Path $PSScriptRoot 'preflight.ps1') @PSBoundParameters
 
 # Create a new sibling of the library and Temp with an owner-only DACL at birth.
@@ -66,6 +68,7 @@ $envMap.Clear()
 $envMap['SystemRoot'] = [IO.Path]::GetDirectoryName([Environment]::SystemDirectory)
 $envMap['PATH'] = [Environment]::SystemDirectory
 $envMap['Stage'] = $stage
+if ($Audio) { $envMap['Audio'] = '1' }
 $envMap['Core'] = $Core.ToLowerInvariant()
 $envMap['Reports'] = $reports
 $envMap['Packages'] = $Packages

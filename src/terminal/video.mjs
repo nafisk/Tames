@@ -58,12 +58,19 @@ export function preflight({protocol, video, columns, rows, capacity, limit = ren
 
 // Acknowledgment covers writer completion, including delayed image data.
 // It cannot prove that a terminal displayed an accepted transfer.
-export async function submitPicture({renderer, state, before, failed, timeout = 900}) {
+export async function submitPicture({renderer, state, before, failed, timeout = 900,
+  windows = process.platform === 'win32'}) {
   let deadline, expired = false
   async function submit() {
     for (let attempt = 0; attempt < 4; ++attempt) {
-      renderer.requestRender()
-      await renderer.idle()
+      try {
+        renderer.requestRender()
+        await renderer.idle()
+      } catch (error) {
+        // Let the presenter try Blocks once. A dead writer still cannot acknowledge it.
+        if (windows) return false
+        throw error
+      }
       if (expired) return false
       const after = state()
       if (failed() || after.droppedFrames !== before.droppedFrames || after.droppedFrameBytes)
