@@ -1,6 +1,6 @@
 #!/usr/bin/env -S node --experimental-ffi
 import {fstatSync} from 'node:fs'
-import {v2Registry} from './src/systems/registry.mjs'
+import {v2Registry, windowsView} from './src/systems/registry.mjs'
 import {parseCandidateCommand, commandHelp} from './src/app/cli.mjs'
 
 // Node 26 gives FFI no warning code. Filter only its default printer,
@@ -23,6 +23,11 @@ async function main() {
   const request = parseCandidateCommand(process.argv.slice(2), process.argv[1], v2Registry)
   if (request.kind === 'help') return console.log(commandHelp(v2Registry))
   if (['list', 'doctor', 'config'].includes(request.kind)) {
+    if (request.kind === 'doctor' && process.platform === 'win32' && windowsView?.files) {
+      screenWarnings()
+      const {windowsController} = await import('./src/app/app.mjs')
+      await windowsController()
+    }
     const {inspectCommand} = await import('./src/app/inspection.mjs')
     const terminal = request.kind === 'doctor' && !request.json && process.platform !== 'win32'
       ? (await import('./src/terminal/inspection.mjs')).probeForeground() : undefined
