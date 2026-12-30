@@ -25,7 +25,12 @@ test('Windows publication needs the registered controller and a live lease', () 
   assert.throws(() => publish({assertHeld() {}}), /Verified Windows file service unavailable/)
 })
 
-if (process.platform === 'win32') test('Windows registered file publication', async () => {
+if (process.platform === 'win32') {
+  test('Windows registered file publication', () => registeredPublication(false))
+  test('Windows registered save recovery', () => registeredPublication(true))
+}
+
+async function registeredPublication(recovery) {
   const {join} = await import('node:path')
   const {execFileSync} = await import('node:child_process')
   const {stageWindows,bootstrapHeader,launcherFlags} = await import('../../../scripts/inputs.mjs')
@@ -45,7 +50,7 @@ if (process.platform === 'win32') test('Windows registered file publication', as
     catch (error) { globalThis.flushError?.(path,error.code); throw error }
     if (operation === 'sync') globalThis.flushed?.(path)`))
   // Re-seal the private controller with a synthetic store and the real DLL.
-  fs.writeFileSync(join(stage,'terminal.mjs'),`
+  const shared = `
     import assert from 'node:assert/strict'
     import {join} from 'node:path'
     import {openWindowsFile} from './src/systems/identity.mjs'
@@ -53,6 +58,33 @@ if (process.platform === 'win32') test('Windows registered file publication', as
     import {createPrivateDirectory, publishWindowsDirectory, publishWindowsFile,
       readPrivate, readWindowsRecord, writeNew} from './src/data/files.mjs'
     await import('./src/systems/windows.mjs')
+    import {once} from 'node:events'
+    import {MessageChannel} from 'node:worker_threads'
+    import {basename,dirname} from 'node:path'
+    import {boundaryIdentity,limits} from './src/contracts/records.mjs'
+    import {createRegistry} from './src/systems/registry.mjs'
+    import {gba} from './src/systems/profile.mjs'
+    import {candidateBuild,verifyCandidateBuild} from './src/systems/mgba/compat.mjs'
+    import {openCurrentWriter} from './src/data/upgrade/replay.mjs'
+    import {runStorageWorkerV2} from './src/data/storage/worker.mjs'
+    import {inspectIndexesV2} from './src/data/storage/index.mjs'
+    import {positionReader} from './src/data/storage/read.mjs'
+    import {sessionBusy} from './src/data/lock.mjs'
+    ${capture}
+    ${savedMoment}
+    ${moment}
+    import {testRom} from './src/diagnostics/test-rom.mjs'
+    const rom = testRom()
+    const game = ${recovery ? 'gba.identify(rom)' : JSON.stringify(game)}
+    const build = verifyCandidateBuild({...candidateBuild,
+      options:'bfc241581a592acf1932fcbe9043ed5a8f8eb1d7916485473ee092058376fe1e'})
+    const systems = createRegistry([{profile:gba,factory:'fixture',bridge:null,builds:[build]}])
+    const store = join(import.meta.dirname,'inputs',${recovery ? 'process.argv[2]' : "'checkpoints'"})
+    const dir = join(store,'games',game.system,game.digest)
+    const primary = join(dir,'game.json'), fallback = join(dir,'game.previous.json')
+    const session = 'checkpoint', identity = boundaryIdentity(game,build)
+  `
+  fs.writeFileSync(join(stage,'terminal.mjs'),shared + (recovery ? recoveryController() : `
     const root = join(import.meta.dirname,'inputs','publication')
     createPrivateDirectory(root)
     const lock = lockSettings(root)
@@ -97,29 +129,6 @@ if (process.platform === 'win32') test('Windows registered file publication', as
     assert.throws(() => publish(next,null),/closed/)
     console.log('Windows publication passed')
 
-    import {once} from 'node:events'
-    import {MessageChannel} from 'node:worker_threads'
-    import {basename,dirname} from 'node:path'
-    import {boundaryIdentity,limits} from './src/contracts/records.mjs'
-    import {createRegistry} from './src/systems/registry.mjs'
-    import {gba} from './src/systems/profile.mjs'
-    import {candidateBuild,verifyCandidateBuild} from './src/systems/mgba/compat.mjs'
-    import {openCurrentWriter} from './src/data/upgrade/replay.mjs'
-    import {runStorageWorkerV2} from './src/data/storage/worker.mjs'
-    import {inspectIndexesV2} from './src/data/storage/index.mjs'
-    import {positionReader} from './src/data/storage/read.mjs'
-    import {sessionBusy} from './src/data/lock.mjs'
-    ${capture}
-    ${savedMoment}
-    ${moment}
-    const game = ${JSON.stringify(game)}
-    const build = verifyCandidateBuild({...candidateBuild,
-      options:'bfc241581a592acf1932fcbe9043ed5a8f8eb1d7916485473ee092058376fe1e'})
-    const systems = createRegistry([{profile:gba,factory:'fixture',bridge:null,builds:[build]}])
-    const store = join(import.meta.dirname,'inputs','checkpoints')
-    const dir = join(store,'games',game.system,game.digest)
-    const primary = join(dir,'game.json'), fallback = join(dir,'game.previous.json')
-    const session = 'checkpoint', identity = boundaryIdentity(game,build)
     const {port1,port2} = new MessageChannel()
     const receive = () => once(port1,'message').then(([reply]) => reply)
     const ready = receive()
@@ -221,7 +230,7 @@ if (process.platform === 'win32') test('Windows registered file publication', as
     await closed
     assert.equal(sessionBusy(game,store),false)
     console.log('Windows checkpoint passed')
-  `)
+  `))
   const files = {}
   for (const name of fs.readdirSync(stage,{recursive:true})) {
     const id = name.replaceAll('\\','/')
@@ -233,10 +242,178 @@ if (process.platform === 'win32') test('Windows registered file publication', as
   execFileSync(join(bin,'gcc.exe'),launcherFlags,{cwd,timeout:30000,
     env:{...env,PATH:bin+';'+env.PATH,TMP:cwd,TEMP:cwd}})
   fs.copyFileSync(join(cwd,'tames.exe'),exe)
-  const output = execFileSync(exe,[],{cwd,env,encoding:'utf8',timeout:20000,stdio:'pipe'})
-  assert.match(output,/Windows publication passed/)
-  assert.match(output,/Windows checkpoint passed/)
-})
+  const options = {cwd,env,encoding:'utf8',timeout:30000,stdio:'pipe'}
+  if (!recovery) {
+    const output = execFileSync(exe,[],options)
+    assert.match(output,/Windows publication passed/)
+    assert.match(output,/Windows checkpoint passed/)
+    return
+  }
+  for (const point of ['generation','previous','primary','load']) {
+    assert.throws(() => execFileSync(exe,[point,'cut'],options),{status:73})
+    assert.equal(fs.readFileSync(join(cwd,point+'.marker'),'utf8'),point)
+    const output = execFileSync(exe,[point,'reopen'],options)
+    assert.ok(output.includes('Recovered '+point))
+    console.log(output.trim())
+  }
+  assert.match(execFileSync(exe,['receipt'],options),/Lost receipt confirmed once/)
+  assert.equal(fs.readFileSync(join(cwd,'receipt.marker'),'utf8'),'detach 3')
+}
+
+function recoveryController() {
+  return `
+    import fs from 'node:fs'
+    import {checksum} from './src/contracts/records.mjs'
+    import {writerLease} from './src/data/upgrade/lease.mjs'
+    import {verifyCurrentFormat} from './src/data/upgrade/replay.mjs'
+    import {indexV2Codec} from './src/data/storage/schema.mjs'
+    import {slotServiceV2} from './src/data/storage/slot-service.mjs'
+    import {checkpointService,slotCommandsV2} from './src/runtime/checkpoints.mjs'
+
+    const [stage,action] = process.argv.slice(2)
+    assert.ok(['generation','previous','primary','load','receipt'].includes(stage))
+    const journal = join(dir,'transition.json')
+    const positions = positionReader(build)
+    const pair = () => inspectIndexesV2(dir,game)
+    let frameNumber = 1, drop = false, lost
+    const timing = () => ({paused:true,frameNumber,activeMs:frameNumber*5000})
+    const player = {describe:() => ({snapshots:true,build}),capture:() => moment(frameNumber,build)}
+    const owner = {openWriter:openCurrentWriter,reopen:root => writerLease(root,{verify:verifyCurrentFormat})}
+    function open() {
+      return checkpointService(player,{root:store,game,session,launch(options) {
+        const {port1,port2} = new MessageChannel()
+        port1.once('close',() => port1.emit('exit',0))
+        port1.terminate = () => port1.close()
+        // Keep the worker's publication proof. Lose only the committed reply.
+        const post = port2.postMessage.bind(port2)
+        port2.postMessage = (message,...args) => {
+          if (drop && message.result?.outcome === 'committed') {
+            drop = false
+            lost = message.result
+            writeNew(store+'.marker',Buffer.from('detach '+lost.revision))
+            port1.postMessage({op:'release',request:{abandon:true}})
+          } else post(message,...args)
+        }
+        void runStorageWorkerV2(port2,options,systems,owner,undefined,slotServiceV2)
+        return port1
+      },trials:{close() {},run({ticket,input}) {
+        return {ticket,result:{verified:true,restored:checksum(input.payloads.state),snapshot:input}}
+      }}})
+    }
+    function check(position,seed) {
+      assert.equal(position.frameNumber,seed)
+      assert.deepEqual(position.snapshot.payloads,moment(seed,build).payloads)
+    }
+    if (action === 'reopen') assert.equal(fs.existsSync(journal),stage === 'load')
+    const saves = await open()
+    const slots = slotCommandsV2(saves,{rom,paused:() => ({player,timing:timing()}),park() {},
+      present(picture) {
+        const pending = {...picture,action:'frame',kind:'first',epoch:1,paneRevision:1,geometry:1,sequence:1,ticket:1}
+        return {pending,receipt:{...pending,columns:80,rows:24,tiny:false,accepts:true,submitted:true}}
+      },
+      reopen(position) {
+        check(position,position.frameNumber)
+        frameNumber = position.frameNumber
+        return player
+      }})
+    async function slot(action,number) {
+      const {stamp,revision} = await slots({action:'read'})
+      return (await slots({action,number,stamp,revision,confirmed:action})).status
+    }
+    if (action === 'reopen') {
+      const expected = stage === 'primary' ? 3 : stage === 'load' ? 4 : 2
+      check(saves.takeResume(),expected)
+      const {current,previous} = pair()
+      assert.equal(current.revision,stage === 'load' ? 5 : expected)
+      assert.equal(previous.revision,stage === 'load' ? 4 : stage === 'generation' ? 1 : 2)
+      if (stage === 'previous') assert.deepEqual(current,previous)
+      assert.equal(fs.existsSync(journal),false)
+      if (stage === 'load') {
+        assert.deepEqual(current.automatic.ref,current.slots[3].ref)
+        assert.deepEqual(current.undo,previous.automatic.ref)
+        frameNumber = expected
+        assert.equal(await slot('undo'),'completed')
+        assert.equal(frameNumber,3)
+        const list = await slots({action:'read'})
+        assert.equal(list.undo,null)
+        assert.equal(list.slots.length,4)
+        assert.equal(list.slots[3].frameNumber,4)
+        assert.equal(list.autosaves[0].frameNumber,2)
+        assert.deepEqual(pair().current.automatic.ref,current.undo)
+      }
+      await saves.close()
+      console.log('Recovered '+stage+' at frame '+expected)
+    } else {
+      await saves.save('manual',timing())
+      frameNumber = 2
+      await saves.save('autosave',timing())
+      const base = pair()
+      frameNumber = 3
+      if (action === 'cut') {
+        let loading = false
+        globalThis.promoted = target => {
+          if (target === journal) loading = true
+          const event = target === primary ? (loading ? 'load' : 'primary') : target === fallback ? 'previous' :
+            dirname(target) === join(dir,'generations') ? 'generation' : null
+          if (event !== stage) return
+          writeNew(store+'.marker',Buffer.from(event))
+          process.exit(73)
+        }
+        if (stage === 'load') {
+          frameNumber = 4
+          assert.equal(await slot('save',4),'committed')
+          frameNumber = 3
+          await slot('load',4)
+        } else await saves.save('manual',timing())
+        assert.fail('Missed interruption '+stage)
+      }
+
+      assert.equal(stage,'receipt')
+      const busy = openWindowsFile(fallback,'sync')
+      try { await assert.rejects(saves.detach(timing()),{code:'EBUSY'}) }
+      finally { busy.close() }
+      assert.equal(saves.status().recovery.reason,'save-failed')
+      assert.ok(sessionBusy(game,store))
+      assert.deepEqual(pair(),base)
+      await assert.rejects(saves.save('manual',timing()),{code:'EORDER'})
+      const retry = () => saves.recover('retry',timing())
+      drop = true
+      await assert.rejects(retry(),{code:'EWORKER'})
+      assert.equal(lost.revision,3)
+      assert.equal(saves.status().recovery.reason,'uncertain')
+      const committed = pair()
+      assert.deepEqual(committed.previous,base.current)
+      assert.deepEqual(positions.read(dir,committed.current).payloads,moment(3,build).payloads)
+      const events = []
+      globalThis.promoted = target => events.push(target)
+      globalThis.flushed = file => { if (dirname(file) === dir) events.push(file) }
+      globalThis.accessMode = (file,mode) => file === primary && mode === 'sync' ? 'read' : mode
+      globalThis.flushError = (file,code) => events.push([file,code])
+      await assert.rejects(retry())
+      assert.deepEqual(events,[fallback,[primary,'EIO']])
+      assert.equal(saves.status().recovery.reason,'uncertain')
+      assert.deepEqual(pair(),committed)
+      delete globalThis.accessMode
+      events.length = 0
+      const receipt = await retry()
+      assert.deepEqual(events,[fallback,primary])
+      assert.deepEqual(receipt,{outcome:'committed',session,branch:0,sequence:lost.sequence,revision:3})
+      assert.ok(sessionBusy(game,store))
+      await assert.rejects(retry(),{code:'EORDER'})
+      assert.deepEqual(pair(),committed)
+      await saves.close()
+      assert.equal(sessionBusy(game,store),false)
+
+      // Both records decode, but the same revision names two different positions.
+      fs.writeFileSync(fallback,indexV2Codec.encode({...base.current,revision:3}))
+      const evidence = () => [primary,fallback].map(path => readWindowsRecord(path,limits.index))
+      const before = evidence()
+      await assert.rejects(open(),{code:'ERECOVERY'})
+      assert.deepEqual(evidence(),before)
+      console.log('Lost receipt confirmed once')
+    }
+  `
+}
 
 test('v2 interrupts every sync and rename on the first three saves', checkV2Crashes)
 
