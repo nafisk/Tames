@@ -564,9 +564,14 @@ async function run(group) {
     assert.equal(fs.lstatSync(join(knownLocal,'Tames'),{throwIfNoEntry:false}),undefined)
   }
   assert.equal(fs.realpathSync.native(dirname(stage)),fs.realpathSync.native(dirname(base)))
-  assert.equal(fs.lstatSync(stage,{throwIfNoEntry:false}),undefined)
+  // The PowerShell harness creates this root with a protected owner-only ACL.
+  // Copy its children individually so the root retains that descriptor.
+  assert.ok(fs.lstatSync(stage).isDirectory())
+  assert.equal(fs.realpathSync.native(stage),stage)
+  assert.deepEqual(fs.readdirSync(stage),[])
   verifyWindowsStage(base,pin,launcher)
-  fs.cpSync(base,stage,{recursive:true,errorOnExist:true,force:false})
+  for (const name of fs.readdirSync(base))
+    fs.cpSync(join(base,name),join(stage,name),{recursive:true,errorOnExist:true,force:false})
   verifyWindowsStage(stage,pin,launcher)
   const cwd = join(stage,'inputs'), exe = join(stage,'tames.exe')
   const read = name => fs.readFileSync(join(stage,name),'utf8')

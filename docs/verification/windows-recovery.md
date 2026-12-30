@@ -20,12 +20,20 @@ Start in the verified source directory with the checked Node 26.13.0 executable 
 
 ## One PC invocation per group
 
-Use the following function in ordinary PowerShell. Run a single invocation at a time. Preserve private failure output before retrying only affected cases with fresh paths. Never run these copies as a player.
+Use the following function in Windows PowerShell 5.1. Run a single invocation at a time. Preserve private failure output before retrying only affected cases with fresh paths. Never run these copies as a player.
 
 ```powershell
 function Invoke-Win33Group([string]$Group) {
     $parent = Split-Path -Parent $env:Win30D
     $env:Stage = Join-Path $parent ("q5-" + [guid]::NewGuid().ToString("N").Substring(0,8))
+    if (Test-Path -LiteralPath $env:Stage) { throw "Expected a fresh path" }
+    $acl = [IO.Directory]::GetAccessControl($env:Win30D)
+    if (!$acl.AreAccessRulesProtected) { throw "Unprotected baseline" }
+    $copy = [IO.Directory]::CreateDirectory($env:Stage, $acl)
+    $actual = $copy.GetAccessControl()
+    if (!$actual.AreAccessRulesProtected -or $actual.Sddl -ne $acl.Sddl) {
+        throw "Stage permissions differ from the verified baseline"
+    }
     & $Node --experimental-ffi --no-global-search-paths tests/fixtures/windows-save.mjs $Group
     if ($LASTEXITCODE -ne 0) { throw "WIN33 $Group stopped" }
     $prefix = $env:Stage + '\'
@@ -35,7 +43,7 @@ function Invoke-Win33Group([string]$Group) {
 }
 ```
 
-[The driver](../../tests/fixtures/windows-save.mjs) requires an absent sibling path. It checks the complete baseline against the registration and launcher pins, copies it, verifies the copy, composes the selected fixture and reseals its modules with the original launcher source and flags. Only the shell group also compiles the WIN07 console harness. Runtime children receive the launcher's restricted environment. The original stage supplies the pristine list command and is verified again on success. No product file or player flag selects a fault.
+[The driver](../../tests/fixtures/windows-save.mjs) requires a new empty sibling directory with the same protected owner-only permissions as the verified stage. It checks the complete baseline against the registration and launcher pins, copies it, verifies the copy, composes the selected fixture and reseals its modules with the original launcher source and flags. Only the shell group also compiles the WIN07 console harness. Runtime children receive the launcher's restricted environment. The original stage supplies the pristine list command and is verified again on success. No product file or player flag selects a fault.
 
 | Command | Required observation |
 | --- | --- |
