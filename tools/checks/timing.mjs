@@ -2,7 +2,7 @@
 // uses its own monotonic scheduler. Never substitute redraws for game frames.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import {tmpdir} from 'node:os'
+import {devNull,tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
 import {openPlayerRunner as openRunner,openView} from '../../src/app/controller.mjs'
@@ -10,7 +10,7 @@ import {candidateBuild,gbBuild} from '../../src/systems/mgba/compat.mjs'
 import {frameDelivery} from '../../src/runtime/frames.mjs'
 import {presentFirst} from '../../src/app/startup.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
-import {v2Registry} from '../../src/systems/registry.mjs'
+import {nesTrial,v2Registry} from '../../src/systems/registry.mjs'
 import {verifyAv} from '../../src/systems/adapter.mjs'
 import {positionReader} from '../../src/data/storage/read.mjs'
 import {indexV2Codec} from '../../src/data/storage/schema.mjs'
@@ -19,6 +19,7 @@ import {inputFocus} from '../../src/ui/controls/focus.mjs'
 import {bindings} from '../../src/ui/controls/bindings.mjs'
 import {handheld,handheldLog} from '../../tests/fixtures/handhelds.mjs'
 import {keypadRom,keypadLog} from '../../tests/fixtures/keypad.mjs'
+import {nesRom} from '../../tests/fixtures/cartridges.mjs'
 import {presentToMemory} from '../../tests/fixtures/presentation.mjs'
 
 // Hardware bit order, independent of the registry and the core under test.
@@ -26,9 +27,40 @@ const pad=['a','b','select','start','right','left','up','down']
 export function reference(system) {
   if (system==='gba') return {system,build:candidateBuild,width:240,height:160,aspect:3/2,
     fps:16777216/280896,sampleRate:65536,buttons:[...pad,'r','l']}
-  if (system!=='gb' && system!=='gbc') throw Error('Expected gba, gb or gbc.')
+  // NTSC master clock / 4, with one skipped PPU dot every other rendered frame.
+  if (system==='nes') return {system,build:nesTrial.defaultBuild,width:256,height:240,aspect:128/105,
+    fps:(236250000/11/4)/(341*262-.5),sampleRate:48000,
+    buttons:['a','b','select','start','up','down','left','right']}
+  if (system!=='gb' && system!=='gbc') throw Error('Expected gba, gb, gbc or nes.')
   return {system,build:gbBuild,width:160,height:144,aspect:10/9,model:system==='gb'?'dmg':'cgb',
     fps:system==='gb'?4194304/70224:8388608/140448,sampleRate:131072,buttons:pad}
+}
+
+// Read the NROM fixture's uncropped XRGB picture before terminal scaling.
+export function nesMarker({width,height,pixels}) {
+  assert.ok(width===256 && height===240 && pixels instanceof Uint32Array && pixels.length===width*height)
+  function row(y) {
+    let value=0
+    for (let bit=0;bit<8;bit++) {
+      const pixel=pixels[y*width+40+24*bit]
+      const r=pixel>>16&255, g=pixel>>8&255, b=pixel&255
+      if (Math.min(r,g,b)>=200) value|=1<<bit
+      else assert.ok(b>r && b>g && b>=128,'Expected a blue or white NES marker')
+    }
+    return value
+  }
+  return {pad:row(80),count:row(120)|(row(160)<<8)}
+}
+
+// Ignore boot latency. The 16-bit NMI counter must then track every
+// emulated step, including the pictures skipped between two draws.
+export function nesProgress() {
+  let offset
+  return ({result,status})=>{
+    const {count}=nesMarker(result)
+    offset??=status.frameNumber-count
+    assert.equal(count,(status.frameNumber-offset)&0xffff)
+  }
 }
 
 export function verifyReportedTiming(info, build, system='gba') {
@@ -57,6 +89,7 @@ function saved(root, {game,info}) {
 // Scripted Kitty reports exercise the parser and bindings. Check every frame
 // against what the test cartridge actually read from KEYINPUT or JOYP.
 export async function sweepInputs(system='gba') {
+  if (system==='nes') throw Error('The keypad log sweep requires a handheld.')
   const {model,buttons,build,fps}=reference(system)
   const profile=v2Registry.profile(system)
   const root=fs.mkdtempSync(join(tmpdir(),'tames-input-'))
@@ -144,19 +177,20 @@ function checkClock(root,ready,active) {
 
 export async function measurePlay(system='gba') {
   const {model,build,fps}=reference(system)
-  await sweepInputs(system)
+  if (system!=='nes') await sweepInputs(system)
   const root=fs.mkdtempSync(join(tmpdir(),'tames-timing-'))
   let view,runner,delivery
   try {
-    const fd=fs.openSync('/dev/null','w')
+    const fd=fs.openSync(devNull,'w')
     try { view=await openView({fd,width:100,height:32,measure:true}) }
     finally {fs.closeSync(fd)}
-    const rom=model?handheld({model,type:0x0f}):testRom()
+    const rom=system==='nes'?nesRom():model?handheld({model,type:0x0f}):testRom()
     runner=await openRunner({system,rom,root,measure:true,audioSink:'silent'})
     verifyPlayer(runner.ready.info,system,!!model)
     const options={pane:{epoch:1,protocol:'blocks',state:view.ready},video:'Blocks',label:'Timing'}
     delivery=frameDelivery(view)
     assert.equal((await presentFirst(runner,delivery,options)).presented,true)
+    if (system==='nes') options.observe=nesProgress()
     const edge=(action,down)=>runner.request('key',{action,down,source:'kitty'})
     const sample=async()=>{
       const start=performance.now()
