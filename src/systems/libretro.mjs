@@ -3,7 +3,7 @@ import {fields} from '../contracts/records.mjs'
 import {verifySnapshot} from '../contracts/snapshot.mjs'
 import {adapterFor, avTolerance, checkedCore, checkedHost, verifyAv} from './adapter.mjs'
 import {stereoBudget} from './profile.mjs'
-import {bridgeRecord, registry} from './registry.mjs'
+import {bridgeRecord, registry, windowsCores} from './registry.mjs'
 
 const windows = process.platform === 'win32' ? await import('./windows-role.mjs') : null
 const gate = windows && await import('./windows.mjs')
@@ -32,6 +32,13 @@ function posixStamp() {
 }
 
 function bind(descriptor, operation) {
+  if (windows) {
+    const {images} = windowsCores[descriptor.system]
+    const {platform,arch,hostDigest,core,coreDigest} = descriptor.libretro
+    if (platform !== 'win32' || arch !== process.arch || images[descriptor.bridge] !== hostDigest ||
+        images[core] !== coreDigest || !descriptor.profile.save.accepts(descriptor.defaultBuild))
+      throw Error('Unregistered Windows libretro pair.')
+  }
   const stamp = windows ? windows.windowsStamp(descriptor,operation,gate) : posixStamp()
   const {library,version,options} = descriptor.libretro
   const entries = Object.entries(options)

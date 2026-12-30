@@ -4,7 +4,7 @@ import {boundaryIdentity, checkBoundary, checkBuildId, checksum, checkSystem, fi
   fingerprintId, hash} from '../contracts/records.mjs'
 import {windowsAudioBuild} from './audio-compat.mjs'
 import {candidateBuild, coreSettings, gbBuild, windowsGba} from './mgba/compat.mjs'
-import {nes, nesBuild, fceumm} from './nes.mjs'
+import {nes, nesBuild, fceumm, windowsFceumm, windowsNes, windowsNesInputs} from './nes.mjs'
 import {gb, gbc} from './gb-profile.mjs'
 import {checkLabel, gba, isSystemProfile} from './profile.mjs'
 
@@ -64,11 +64,14 @@ function libretroRecord(record, bridge, build) {
   const {platform,arch,hostDigest,core,coreDigest,library,version} = record
   hash(hostDigest)
   hash(coreDigest)
-  checkBridgeName(core)
+  const windows = record === privateNes?.libretro
+  if (!windows) checkBridgeName(core)
   checkLabel(library)
   requireDescriptor(typeof version === 'string' && /^[ -~]{1,128}$/.test(version),'core version')
-  requireDescriptor(platform === 'darwin' && arch === 'arm64' && build.abi === 1 &&
-    bridge === 'libretro-host.dylib' && bridge !== core && hostDigest !== coreDigest,'libretro images')
+  const pair = windows ? platform === 'win32' && arch === 'x64' &&
+    bridge === windowsImages.nes[0] && core === windowsImages.nes[1] :
+    platform === 'darwin' && arch === 'arm64' && bridge === 'libretro-host.dylib'
+  requireDescriptor(pair && build.abi === 1 && bridge !== core && hostDigest !== coreDigest,'libretro images')
   checkPlain(record.options,'Invalid core options')
   const options = Object.freeze({...record.options})
   const entries = Object.entries(options)
@@ -94,7 +97,7 @@ export function systemDescriptor(spec) {
   if (status === 'enabled') {
     requireDescriptor(profile && builds.length, 'enabled profile and builds')
     checkSystem(factory)
-    if (bridge !== null && spec !== privateGba) checkBridgeName(bridge)
+    if (bridge !== null && spec !== privateGba && spec !== privateNes) checkBridgeName(bridge)
   } else {
     requireDescriptor(factory === null && bridge == null, 'inactive factory')
   }
@@ -346,7 +349,7 @@ export function windowsBuild(common, system, source) {
     JSON.stringify(source.options) === JSON.stringify(gbaCore ? coreSettings : fceumm.options) &&
     (gbaCore ? source.patches.restore === candidateBuild.patch && source.patches.battery === coreSettings.batteryPatch
       : Array.isArray(source.patches) && !source.patches.length), 'Windows core inputs')
-  const inputs = checksum(JSON.stringify({target,tools,source}))
+  const inputs = checksum(JSON.stringify({target,tools,source,...(!gbaCore && {recipe:windowsNesInputs})}))
   return Object.freeze({adapter,revision,abi,serialization,
     patch:gbaCore ? candidateBuild.patch : inputs, options:gbaCore ? inputs : nesBuild.options})
 }
@@ -450,10 +453,21 @@ const privateGba = windowsView?.restriction && windowsCores.gba?.images &&
   ? {profile:gba, factory:'mgba-gba-candidate', bridge:windowsImages.gba[0], builds:[windowsCores.gba.build]}
   : null
 
+// WIN02 tools and source plus the inspected Windows recipe. The two image
+// digests come from the sealed stage, independently of this compatibility ID.
+const nesFingerprint = '5eee9acf9219a201234a40d374656d4362a6a65dbf83463069fa197024964bf8'
+const nesEntry = windowsCores?.nes
+const privateNes = windowsView?.restriction && nesEntry?.images && fingerprintId(nesEntry.build) === nesFingerprint
+  ? {profile:windowsNes(nesEntry.build),order:1,factory:'libretro',bridge:windowsImages.nes[0],
+    builds:[nesEntry.build],libretro:windowsFceumm(nesEntry.images)}
+  : null
+
 function stagedDescriptor(profile, order) {
   if (profile === gba && privateGba) return systemDescriptor(privateGba)
+  if (profile === nes && privateNes) return systemDescriptor(privateNes)
   const entry = windowsCores[profile.id]
-  return systemDescriptor({profile,order,status:'disabled',builds:entry ? [entry.build] : []})
+  return systemDescriptor({profile:profile === nes ? windowsNes() : profile,order,status:'disabled',
+    builds:entry ? [entry.build] : []})
 }
 
 export const gbaDescriptor = windowsCores ? stagedDescriptor(gba,0) : systemDescriptor({profile:gba,
