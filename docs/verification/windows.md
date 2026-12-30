@@ -105,13 +105,21 @@ The combined import and storage driver generates its own games. It loads audio i
 
 Preserve the original candidate. Label resealed harnesses and synthetic results separately. Match registration, DLLs and role checks.
 
-- [ ] For each system interrupt import at the [decided cut](../../tests/data/import.test.mjs) before replacing `library.json`. Reopen under lock. Require a fresh restricted `probeImport(system)` matching the build ID, one commit and intact unrelated saves.
-- [ ] Check inert DLL decoys beside a game, in the caller directory and on PATH never map. Reject a changed registered DLL.
-- [ ] Start storage before audio loads. After audio binds, exit the worker between publication and receipt. Retry paused. Require replacement to confirm the same revision once with the pinned audio mapping. Reject wrong handles, paths, bytes and extra images. Storage must refuse audio binding.
+- [x] For each system interrupt import at the [decided cut](../../tests/data/import.test.mjs) before replacing `library.json`. Reopen under lock. Require a fresh restricted `probeImport(system)` matching the build ID, one commit and intact input bytes.
+- [x] Check inert DLL decoys beside a game, in the caller directory and on PATH never map. Reject a changed registered DLL.
+- [x] Start storage before audio loads. After audio binds, exit the worker between publication and receipt. Retry paused. Require replacement to confirm the same revision once with the pinned audio mapping. Storage must refuse audio binding.
+- [ ] In a populated library check that interrupted import preserves unrelated saves. The isolated recovery checks each started empty.
+- [ ] Negative controls for the replacement worker on native Windows remain open for wrong handles, paths, bytes and extra images.
 - [x] For both controlled adapter restores match all decoded XRGB8888-LE pixels before stepping. Match the next B + Right picture and state markers against uninterrupted play. Fixed counts below apply only to the controlled [GBA](../../tests/systems/windows-gba.test.mjs) and [NES](../../tests/systems/windows-nes.test.mjs) sequences.
 - [x] GBA after 12 neutral steps and one A has LE16 boot, frame and keys at state offsets `0x1000`, `0x1002`, `0x1004` of `1,12,1`. Next expect `1,13,0x12`. Compare live `readMemory()` with all 32768 saved bytes. Seed a fresh machine with only those bytes via `seedMemory`. After 12 neutral steps require `2,11,0`, battery byte 1 still `0x3c` and last byte `0x6d`.
 - [x] Restore the RTC game separately. Advance injected civil time across a minute. Check seven BCD bytes at `0x21000` against local time and the RTC1 offset and latch. Leave the PC clock unchanged.
 - [x] CHR RAM NES after 12 neutral steps, A and two neutral steps has count 11 and pad 0. Next expect 12 and `0x82`. Verify RAM and CHRR tags and lengths first. Tile 3's high plane stays all `ff` and pixel (40,40) stays red through restore and the next input.
+
+### Combined recovery results
+
+WIN32C stopped before any player checks because the harness tried to create folders already occupied by source archives. WIN32D at `c6b8c1c8ca044721e35f22f10d8930358d5c2de4` kept generated games under separate folders. All seven invocations completed in 29.699 seconds with driver exit 0 and empty standard error. The resealed QA launcher SHA256 was `e8b2d9f1774e4c12b6a8dbf478b597d72e268ae325af92af47be42f91f591bd9`.
+
+Each isolated import exited 73 intentionally before catalog publication. Reopening ran one restricted probe per console and recovered a single entry at revision 2. The GBA detach lost its reply at sequence 2. Retry confirmed revision 3 once, and reopening restored frame 8 with previous revision 2 intact. The replacement worker verified the inherited audio mapping and refused direct audio access. The output sink was offline. Mapper 4 and the substituted NES DLL were refused. Decoys stayed unused and the write canary was intact. No staged processes or profile library remained. All 789 original files matched.
 
 ### Adapter results
 
