@@ -94,6 +94,10 @@ The lost detach response was reconciled once at revision 3, sequence 2. Reopenin
 
 Both stalls confirmed ownership through termination and advanced another game. The paused load preserved the source. Both children exited unsuccessfully as expected. The driver checked the failure without recording numeric child exit codes.
 
+The first shell attempt stopped before interruption. WIN33D isolated a visible cursor despite the VT request. WIN33E at `5872278523f815e3fea9a9ce55080c47e2f86a6f` explicitly set and verified the hidden native cursor. On Windows 11 x64 build 26300.10251, fixed NTFS, medium integrity without elevation and Windows PowerShell 5.1.26100.10248, the console harness then interrupted only the generated controller. The launcher exited 1 as expected. The controller and runner exited. Both console modes, cursor size and visibility and the original HOME marker returned. Reopen verified revisions 2/1, automatic frame 1 and independent manual frame 6, then advanced and saved to Home. The console harness, reopen and driver each exited 0. The driver took 8.486 seconds.
+
+All eleven groups passed across WIN33C and WIN33E. The retained 775-file stage matched afterward and no staged process remained. The cursor test establishes native console restoration. It leaves VT-only cursor hiding unverified.
+
 ## Evidence and limits
 
 [WIN29's stalls](../../tests/fixtures/windows-stall.mjs) use the real monotonic clock on the PC. Record blocked, kill, exit and recovery milliseconds relative to the last completed frame or the paused load dispatch. Require the game busy at the marker and immediately before termination. Require confirmed exit and recovery within 10,000 ms. A trial exit must leave the source busy and paused. A runner exit must free the lease. The twenty-second escape is a failure. Launching another game is checked separately from the recovery interval.
@@ -102,4 +106,4 @@ Retain private traces, markers, profiles and stage paths outside the repository.
 
 Review prior component evidence against the checked inputs before crediting it. WIN08E covers native and JS denial in probe and trial. WIN18D covers the earlier managed import boundaries. WIN17A covers failed reflush, ambiguity and Undo. WIN20C covers offline inspection and backup through the command and menu. WIN29 covers controlled-clock quarantine and view loss. WIN10C rejected mapper 4 on the separate Windows NES trial. WIN30D cannot independently qualify an NES mapper. Carry changed or unverified evidence forward.
 
-The shell check and final qualification remain open. This automated procedure uses synthetic actions and a memory view. It does not verify visible Windows Terminal warnings, a human typing after interruption, physical input or audible output. Record those observations separately if available. No shared runtime changes are included.
+This automated procedure uses synthetic actions and a memory view. It does not verify visible Windows Terminal warnings, a human typing after interruption, physical input or audible output. Record those observations separately if available. No shared runtime changes are included.
