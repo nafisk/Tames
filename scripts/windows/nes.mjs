@@ -39,11 +39,13 @@ export function stageNesSources(path,cwd) {
     const file = join(cwd,name)
     mkdirSync(dirname(file),{recursive:true})
     writeFileSync(file,data,{flag:'wx'})
+    // Only excluded HD pack codecs use this assembler-heavy CRC. iNES uses src/crc32.c.
+    if (name === 'src/drivers/libretro/libretro-common/encodings/encoding_crc32.c') continue
     if (name.endsWith('.c') && !/\/(hdpack\/|formats\/|streams\/trans_stream|encodings\/encoding_deflate)/.test(name))
       sources.push(name)
   }
   verified(join(cwd,include,'libretro.h'),headerPin)
-  if (checksum(sources.sort().join('\n')+'\n') !== '25b1a1a4ef3c7fe7406f8a9474ebbf09c13eb9f1b260b94e16cecced5b6272d1')
+  if (checksum(sources.sort().join('\n')+'\n') !== 'a6a9701741f0f682856afd9d8bd6e452b7d9b172941b1178ada201d905903f77')
     throw Error('Unexpected FCEUmm source list.')
   return sources
 }
@@ -63,10 +65,13 @@ export function buildWindowsNes(stage,bin,common,{source,build}) {
   const dir = join(stage,'inputs/nes')
   const host = verified(join(dir,'host.c'),hostPin)
   const cwd = mkdtempSync(join(dir,'build-'))
+  let failure
   try {
     const {SystemRoot} = process.env
     const env = {SystemRoot,PATH:bin+';'+join(SystemRoot,'System32'),TEMP:cwd,TMP:cwd}
-    const run = (name,args) => execFileSync(join(bin,name+'.exe'),args,{cwd,env,windowsHide:true,timeout:300000})
+    const run = (name,args) => execFileSync(join(bin,name+'.exe'),args,{
+      cwd,env,windowsHide:true,timeout:300000,stdio:['ignore','inherit','inherit']
+    })
     const sources = stageNesSources(join(dir,'source.tar'),cwd)
     writeFileSync(join(cwd,'host.c'),host,{flag:'wx'})
     writeFileSync(join(cwd,'revision.h'),'#define GIT_VERSION " '+build.revision+'"\n',{flag:'wx'})
@@ -87,5 +92,14 @@ export function buildWindowsNes(stage,bin,common,{source,build}) {
       copyFileSync(path,join(stage,'images',name),constants.COPYFILE_EXCL)
     }
     return images
-  } finally { rmSync(cwd,{recursive:true,force:true}) }
+  } catch (error) {
+    failure = error
+    throw error
+  } finally {
+    try { rmSync(cwd,{recursive:true,force:true,maxRetries:3,retryDelay:100}) }
+    catch (error) {
+      if (!failure) throw error
+      console.error('NES scratch cleanup failed.',error)
+    }
+  }
 }

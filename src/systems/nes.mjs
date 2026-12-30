@@ -75,7 +75,7 @@ export const nes = systemProfile({
 
 // The private Windows registration supplies the pre-link build and both
 // post-link hashes. An input-only profile cannot infer a Mac build ID.
-export const windowsNesInputs = '61b712e88f0415cee2ae0ef3767bb702daa78eb6edb4aa48226a0d27598eeb44'
+export const windowsNesInputs = '080e6d6d092305d73f998c12f87984e93303f6cd074320431a714065f4476940'
 
 export function windowsFceumm(images) {
   return Object.freeze({...fceumm,platform:'win32',arch:'x64',core:'fceumm.dll',
