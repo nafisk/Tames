@@ -3,7 +3,8 @@ import {isDeepStrictEqual} from 'node:util'
 import {randomUUID} from 'node:crypto'
 import {dirname, isAbsolute, join} from 'node:path'
 import {ownedGame, protectPublication, publicationPending} from '../lock.mjs'
-import {checkPrivateDirectory, readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
+import {checkPrivateDirectory, publishWindowsFile, readPrivate, readWindowsRecord,
+  renameExclusive, syncDirectory, writeNew} from '../files.mjs'
 import {checkGame, checksum, expect, fingerprintId, limits, number, text} from '../../contracts/records.mjs'
 import {gbaSave} from '../../systems/mgba/compat.mjs'
 import {decodeRecord, emptyIndex, emptyIndexV2, indexV1Codec, indexV2Codec, requireHistoryRoom} from './schema.mjs'
@@ -25,6 +26,7 @@ export function checkSaveOwner(lock) {
   lock.assertHeld()
 }
 
+const windows = process.platform === 'win32'
 const pending = new WeakMap()
 const primary = 'game.json'
 const fallback = 'game.previous.json'
@@ -154,8 +156,8 @@ function inspect(dir, game, name, codec) {
   const path = join(dir, name)
   if (!fs.lstatSync(path, {throwIfNoEntry: false})) return {status: 'missing'}
   try {
-    const bytes = readPrivate(path, limits.index)
-    return {status: 'valid', bytes, index: codec.decode(bytes, game)}
+    const record = windows ? readWindowsRecord(path, limits.index) : {bytes:readPrivate(path, limits.index)}
+    return {status: 'valid', ...record, index: codec.decode(record.bytes, game)}
   } catch (error) {
     return {status: 'invalid', error}
   }
@@ -259,7 +261,8 @@ function bootstrap(lock, game, codec) {
     writeNew(file, bytes)
     if (!readPrivate(file, limits.index).equals(bytes)) throw Error('Initial index verification failed')
     requireEmpty(lock)
-    renameExclusive(file, join(lock.dir, 'game.json'))
+    if (windows) publishWindowsFile(lock, file, join(lock.dir, primary), bytes, null)
+    else renameExclusive(file, join(lock.dir, primary))
   } finally {
     try { fs.unlinkSync(file) }
     catch (error) { if (error.code !== 'ENOENT') throw error }
@@ -272,6 +275,16 @@ export function initializeIndex(lock) {
 
 export function initializeIndexV2(lock, staged) {
   return initialize(lock, indexV2Codec, staged)
+}
+
+// WIN13 flushes each promotion. Reopen the selected records for write
+// access as a pair as well, including on retry after a visible replacement.
+function syncIndexes(lock, current, previous) {
+  if (!windows) return syncDirectory(lock.dir)
+  for (const [name, bytes] of [[fallback, previous], [primary, current]]) {
+    if (bytes && !readPrivate(join(lock.dir, name), limits.index, {sync:true}).equals(bytes))
+      throw Error('Save index changed during confirmation.')
+  }
 }
 
 function initialize(lock, codec, staged) {
@@ -295,7 +308,8 @@ function initialize(lock, codec, staged) {
     }
   }
   lock.recordOwner()
-  if (index.revision === 0) {
+  if (windows) syncIndexes(lock, state.current.bytes, state.previous.bytes)
+  else if (index.revision === 0) {
     // Redo every required sync on retry, even if the rename is visible.
     // Include the newly created digest, system and games directories.
     let dir = lock.dir
@@ -495,7 +509,7 @@ export function mirrorAdoptionV2(lock, before, after) {
   replace(lock, fallback, before, after, indexV2Codec)
 }
 
-function replace(lock, name, expected, bytes, codec) {
+function replace(lock, name, expected, bytes, codec, info) {
   if (!publicationPending(lock) || ![primary, fallback].includes(name))
     throw Error('Expected an active index publication')
   codec.decode(bytes, ownedGame(lock))
@@ -503,6 +517,11 @@ function replace(lock, name, expected, bytes, codec) {
   const temp = join(lock.dir, '.index-' + randomUUID())
   try {
     writeNew(temp, bytes)
+    if (windows) {
+      checkSaveOwner(lock)
+      return publishWindowsFile(lock, temp, dest, bytes, expected ?
+        {info:info ?? readWindowsRecord(dest, limits.index).info, bytes:expected} : null)
+    }
     if (!readPrivate(temp, limits.index).equals(bytes)) throw Error('Index staging verification failed')
     if (!matches(inspect(lock.dir, ownedGame(lock), name, codec), expected)) throw Error('Save index changed during publication')
     checkSaveOwner(lock)
@@ -611,9 +630,26 @@ function publish(lock, base, candidate, codec, recovery, lookup = owners.get(loc
     verifyReferences(lock, decoded)
   }
   owners.get(lock)?.publishing?.(next, base.revision || state.previous.bytes ? state.current.bytes : null)
-  pending.set(lock, {base: state.current.bytes, prior: state.previous.bytes, damaged, recovery,
-    next, codec, lookup, release: protectPublication(lock)})
-  return retryPublication(lock)
+  const change = {base: state.current.bytes, prior: state.previous.bytes, damaged, recovery,
+    currentInfo:state.current.info, previousInfo:state.previous.info, next, codec, lookup, release:protectPublication(lock)}
+  pending.set(lock, change)
+  try { return retryPublication(lock) }
+  catch (error) {
+    if (!windows) throw error
+    // A failed stage can be retried normally only while both original
+    // names still identify the same records and WIN13 ruled out a move.
+    if (error.code !== 'EUNCERTAIN') {
+      const now = classify(lock, codec)
+      if (!now.journal && matches(now.current, change.base) && matches(now.previous, change.prior) &&
+          isDeepStrictEqual(now.current.info, change.currentInfo) &&
+          isDeepStrictEqual(now.previous.info, change.previousInfo)) {
+        pending.delete(lock)
+        change.release()
+        throw error
+      }
+    }
+    throw Object.assign(Error('Unconfirmed save.', {cause:error}), {code:'EUNCERTAIN'})
+  }
 }
 
 // Receipt recovery is read-only. Never repair an unexpected pair from the
@@ -669,26 +705,26 @@ export function retryPublication(lock, expected) {
   if (!mirrored && !matches(state.previous, expectedFallback)) {
     if (visible || !expectedFallback || !matches(state.previous, prior))
       throw Error('Previous save changed. Preserve both copies.')
-    replace(lock, fallback, prior, base, codec)
+    replace(lock, fallback, prior, base, codec, change.previousInfo)
   }
-  if (expectedFallback) syncDirectory(lock.dir)
-  if (!visible) replace(lock, primary, base, next, codec)
+  if (expectedFallback && (!windows || !visible)) syncIndexes(lock, null, expectedFallback)
+  if (!visible) replace(lock, primary, base, next, codec, change.currentInfo)
   // Even if the rename is already visible on retry, this flush is mandatory.
-  syncDirectory(lock.dir)
+  syncIndexes(lock, next, mirrored ? next : expectedFallback)
   let confirmed = classify(lock, codec)
   // After explicit archival, both copies must release the damaged slot
   // before the owner can retire its remaining bytes.
   if (clearing && !mirrored && matches(confirmed.current,next) && matches(confirmed.previous,base)) {
     verify(confirmed)
-    replace(lock, fallback, base, next, codec)
-    syncDirectory(lock.dir)
+    replace(lock, fallback, base, next, codec, confirmed.previous.info)
+    syncIndexes(lock, next, next)
     confirmed = classify(lock, codec)
   }
-  if (confirmed.journal || !matches(confirmed.current, next) ||
+  if (confirmed.journal || !confirmed.paired || !matches(confirmed.current, next) ||
       !matches(confirmed.previous, clearing ? next : expectedFallback))
     throw Error('Could not confirm the published indexes')
   verify(confirmed)
-  lock.assertHeld()
+  checkSaveOwner(lock)
   pending.delete(lock)
   change.release()
   return after
