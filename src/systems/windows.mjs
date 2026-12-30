@@ -6,7 +6,7 @@ import {getEnvironmentData, isMainThread, parentPort, setEnvironmentData, worker
 import {checksum} from '../contracts/records.mjs'
 import {registry, windowsAudio, windowsCores, windowsImages, windowsView} from './registry.mjs'
 import {windowsChannel, windowsRole} from './windows-role.mjs'
-import {checkAudioImports, checkFileImports, checkImageReader, checkViewImports, checkWindowsImports} from './adapter.mjs'
+import {checkAudioImports, checkFileImports, checkGamepadImage, gamepadImports, checkImageReader, checkViewImports, checkWindowsImports} from './adapter.mjs'
 
 function requireImage(ok, step) {
   if (!ok) throw Error('Windows native check failed at ' + step + '.')
@@ -77,8 +77,8 @@ const same = (a,b) => a.toLowerCase() === b.toLowerCase()
 // can select just one of several loaded copies.
 const reader = join(root,'images/images.dll'), library = join(root,'inputs/opentui.dll')
 const files = join(root,'images/files.dll'), audio = join(root,'images/audio.dll')
-const restriction = join(root,'images/restrict.dll')
-const privateNames = new Set(['images.dll','opentui.dll','files.dll','audio.dll','restrict.dll',
+const restriction = join(root,'images/restrict.dll'), gamepad = join(root,'images/gamepad.dll')
+const privateNames = new Set(['images.dll','opentui.dll','files.dll','audio.dll','restrict.dll','gamepad.dll',
   ...Object.values(windowsImages).flat()])
 const pinned = new Map(), length = Buffer.alloc(4)
 const menuPins = menu && getEnvironmentData('tames.audio')
@@ -122,12 +122,15 @@ function preload(path) {
 // The menu runs in a new JS isolate in the already verified controller.
 // A subsequent worker may also encounter the previous pinned audio image.
 if (menu) {
-  requireImage(menuPins instanceof BigUint64Array && menuPins.length === 4,'controller pins')
+  requireImage(menuPins instanceof BigUint64Array && menuPins.length === 5,'controller pins')
   const previous = Atomics.load(menuPins,3)
-  checkModules(new Map([[reader,[menuPins[0],windowsView.verifier.digest]],
+  const shared = new Map([[reader,[menuPins[0],windowsView.verifier.digest]],
     [library,[menuPins[1],windowsView.opentui]], [files,[menuPins[2],windowsView.files.digest]],
-    [audio,[previous,windowsAudio.digest]]]))
+    [audio,[previous,windowsAudio.digest]]])
+  if (windowsView.gamepad) shared.set(gamepad,[menuPins[4],windowsView.gamepad.digest])
+  checkModules(shared)
   requireImage([reader,library,files].every(path => pinned.has(path)) &&
+    (windowsView.gamepad ? pinned.get(gamepad) === menuPins[4] : !menuPins[4]) &&
     (!previous || pinned.get(audio) === previous),'controller images')
 }
 
@@ -193,6 +196,7 @@ checkImageReader(image(reader,windowsView.verifier.digest))
 if (menu) {
   image(library,windowsView.opentui)
   image(files,windowsView.files.digest)
+  if (windowsView.gamepad) image(gamepad,windowsView.gamepad.digest)
   if (pinned.has(audio)) image(audio,windowsAudio.digest)
 }
 preload(reader)
@@ -234,6 +238,12 @@ if (view || controller) {
   } finally { delete process.env.OPENTUI_LIB_PATH }
 }
 
+let padBinding
+export function verifiedGamepad() {
+  requireImage(controller,'gamepad role')
+  return padBinding?.functions
+}
+
 if (controller) {
   const data = image(files,windowsView.files.digest)
   checkFileImports(names,inspect.tames_image_imports(data,data.length,names,names.length))
@@ -252,11 +262,32 @@ if (controller) {
   checkModules()
   const {installFileService} = await import('./windows-files.mjs')
   installFileService(binding)
+
+  // Pin before starting any menu worker. Only the controller binds the API,
+  // and no device is sampled until this pane supplies positive focus.
+  if (windowsView.gamepad) {
+    const bytes = image(gamepad,windowsView.gamepad.digest)
+    checkGamepadImage(names,inspect.tames_image_imports(bytes,bytes.length,names,names.length),bytes)
+    for (const name of gamepadImports) {
+      const path = join(system,name)
+      if (!pinned.has(path)) preload(path)
+    }
+    preload(gamepad)
+    padBinding = dlopen(gamepad,{
+      tames_gamepad_abi:fn(u32),
+      tames_gamepad_sample:fn(u32,u32,buf),
+      tames_gamepad_close:fn('void')
+    })
+    checkModules()
+    requireImage(padBinding.functions.tames_gamepad_abi() === windowsView.gamepad.abi,'gamepad ABI')
+    Object.freeze(padBinding.functions)
+  }
   if (windowsAudio) {
     // Worker isolates inherit the controller's pinned handles. A replacement
     // must also see the exact audio module pinned by its predecessor.
-    const handles = new BigUint64Array(new SharedArrayBuffer(32))
+    const handles = new BigUint64Array(new SharedArrayBuffer(40))
     handles.set([pinned.get(reader),pinned.get(library),pinned.get(files)])
+    if (windowsView.gamepad) handles[4] = pinned.get(gamepad)
     setEnvironmentData('tames.audio',handles)
   }
 }

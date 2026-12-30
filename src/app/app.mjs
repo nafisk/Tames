@@ -29,14 +29,16 @@ async function main([launcher,...args]) {
     try { return await recover(request) }
     catch { throw Object.assign(Error(),{publicMessage:'Could not verify an older save. Close older players, check the game and use a separate save folder.'}) }
   }
-  if (process.platform === 'win32') await import('../systems/windows.mjs')
+  const windows = process.platform === 'win32' && await import('../systems/windows.mjs')
   if (request.kind==='demo' && request.demo==='preview') {
     const {attachPreview}=await import('../diagnostics/player.mjs')
     const {launchPreview}=await import('../diagnostics/preview.mjs')
     return launchPreview(attachPreview())
   }
   const {runApplicationV2}=await import('./application.mjs')
-  const result=await runApplicationV2(request,await playerServices())
+  const services=await playerServices()
+  if (windows) services.pad={platform:'win32',verifiedGamepad:windows.verifiedGamepad}
+  const result=await runApplicationV2(request,services)
   if (result.warning) console.error(result.warning)
   if (!result.clean || result.failed) process.exitCode=1
 }
