@@ -316,6 +316,8 @@ if (process.platform === 'win32') test('Windows registered audio checks the endp
   fs.writeFileSync(join(stage,'src/app/menu-audio.mjs'),`
     import assert from 'node:assert/strict'
     import {parentPort} from 'node:worker_threads'
+    const {verifiedGamepad} = await import('../systems/windows.mjs')
+    assert.throws(verifiedGamepad,/gamepad role/)
     const {loadCandidateAudio} = await import('../systems/audio.mjs')
     const {functions:f,lib} = loadCandidateAudio()
     try {
@@ -334,7 +336,8 @@ if (process.platform === 'win32') test('Windows registered audio checks the endp
     import {once} from 'node:events'
     import {Worker} from 'node:worker_threads'
     import {inspectAudio} from './src/app/probe.mjs'
-    const {checkedAudio} = await import('./src/systems/windows.mjs')
+    const {checkedAudio,verifiedGamepad} = await import('./src/systems/windows.mjs')
+    assert.equal(verifiedGamepad().tames_gamepad_abi(),1)
     assert.throws(checkedAudio,/audio role/)
     const {status} = await inspectAudio()
     if (process.argv[2] === 'tampered') assert.equal(status,'incompatible')

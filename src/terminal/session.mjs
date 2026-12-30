@@ -23,6 +23,7 @@ export const openCandidateTerminal = options => measuredSession(options, measure
 async function measuredSession({onInput, literalText, pane: options = {}, ...config}, measure) {
   // A byte-only session never needs OpenTUI's keyboard parser or its FFI.
   const {terminalInput} = await import('./input.mjs')
+  const windows = process.platform === 'win32'
   const probes = terminalProbes()
   let pane, focused, canRecheck = false
   const input = terminalInput(event => {
@@ -31,6 +32,8 @@ async function measuredSession({onInput, literalText, pane: options = {}, ...con
     // mode 1004. An echo must not invalidate the measurement that sent it.
     if (event.type === 'focus') {
       if (event.focused === focused) {
+        // A real focus-in can renew a Windows grant lost to a proof failure.
+        if (windows && focused) return onInput(event)
         // A reattached client may send focus-in with no preceding blur.
         // Probe once when idle. Even late echoes cannot feed that probe
         // back into itself without intervening input or a real transition.

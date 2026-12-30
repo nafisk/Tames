@@ -133,7 +133,7 @@ function dependencies(file, code, staticUI) {
           node.getText() !== 'dlopen(windows ? checkedAudio() : localAudio(dir), symbols)')
         fail('Unverified audio load')
       if (file === windowsLoader && name === 'dlopen' &&
-          (callee.getText() !== 'dlopen' || !["'kernel32.dll'",'security','reader','files','restriction'].includes(arg?.getText()) ||
+          (callee.getText() !== 'dlopen' || !["'kernel32.dll'",'security','reader','files','restriction','gamepad'].includes(arg?.getText()) ||
            node.arguments.length !== 2 || !ts.isObjectLiteralExpression(node.arguments[1]))) fail('Unverified Windows load')
       if (file === windowsLoader && name === 'dlopen' && arg.getText() === 'files' &&
           node.arguments[1].properties.map(p => p.name?.text).join() !==
@@ -142,6 +142,10 @@ function dependencies(file, code, staticUI) {
       if (file === windowsLoader && name === 'dlopen' && arg.getText() === 'restriction' &&
           node.arguments[1].properties.map(p => p.name?.text).join() !== 'tames_restrict_abi,tames_restrict')
         fail('Unexpected Windows restriction interface')
+      if (file === windowsLoader && name === 'dlopen' && arg.getText() === 'gamepad' &&
+          node.arguments[1].properties.map(p => p.name?.text).join() !==
+          'tames_gamepad_abi,tames_gamepad_sample,tames_gamepad_close')
+        fail('Unexpected Windows gamepad interface')
       if (file === windowsLoader && name === 'LoadLibraryExW' &&
           node.getText() !== 'k.LoadLibraryExW(wide(path),nullHandle,systemOnly)') fail('Unsafe Windows search')
       if ((file === loader || file === retroLoader) && name === 'dlopen' && (!arg || !ts.isCallExpression(arg) ||
