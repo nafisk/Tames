@@ -3,6 +3,13 @@ import {parseCommand} from './cli.mjs'
 import {v2Registry as systems} from '../systems/registry.mjs'
 
 export async function recover({path,destination}, {registry = systems, root, inspect} = {}) {
+  if (process.platform === 'win32') {
+    await windowsController()
+    const {copyWindowsSave} = await import('./recovery.mjs')
+    const copy = await copyWindowsSave({path,destination,root,systems:registry})
+    console.log(copy.explanation)
+    return
+  }
   const descriptor = registry.resolve('gba')
   const {operationBuild} = await import('./probe.mjs')
   const source = resolve(path)
@@ -31,7 +38,11 @@ async function main([launcher,...args]) {
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw Error('Start Tames in an interactive terminal.')
   if (request.kind === 'recover') {
     try { return await recover(request) }
-    catch { throw Object.assign(Error(),{publicMessage:'Could not verify an older save. Close older players, check the game and use a separate save folder.'}) }
+    catch {
+      throw Object.assign(Error(),{publicMessage:process.platform === 'win32'
+        ? 'Copy unconfirmed. Keep all files, check the game path and choose a new private folder outside the save folder.'
+        : 'Could not verify an older save. Close older players, check the game and use a separate save folder.'})
+    }
   }
   const windows = await windowsController()
   if (request.kind==='demo' && request.demo==='preview') {
