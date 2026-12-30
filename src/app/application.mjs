@@ -611,7 +611,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     await owner.measured
     if (!closing && pane) {
       // Rex may omit the first focus report. Never replace a real report.
-      if (!scripted) stopGamepad = openPad(gamepad, {
+      if (!scripted && pad !== false) stopGamepad = openPad(gamepad, {
         ...pad, paneFocus:focus.status().paneFocus, guidance,
         initialFocus: (pad?.platform ?? process.platform)!=='win32' && pane.focus==='supported' && focus.status().paneFocus===undefined
           ? () => terminal({type:'focus',focused:true}) : undefined

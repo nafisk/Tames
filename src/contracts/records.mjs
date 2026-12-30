@@ -82,7 +82,8 @@ export function checkArchive(source, identity) {
   number(source.index,0,255)
   hash(source.stamp)
   checkGame({system:source.system,digest:source.digest},identity)
-  if (typeof source.path !== 'string' || !source.path.startsWith('/') ||
+  const absolute = process.platform === 'win32' ? /^[a-z]:\\/i : /^\//
+  if (typeof source.path !== 'string' || !absolute.test(source.path) ||
       !source.path.isWellFormed() || source.path.includes('\0') || !/\.zip$/i.test(source.path))
     throw TypeError('Invalid archive launch.')
 }

@@ -12,7 +12,8 @@ import {readArchive} from './library/selection.mjs'
 
 // Neither receipt inspection nor a switch may prepare a home or replay an import.
 async function reopen(root,{registry}) {
-  if (!preparedRoot(realpathSync(root), verifyCurrentFormat)) throw Error('Expected prepared storage.')
+  const dir = process.platform === 'win32' ? root : realpathSync(root)
+  if (!preparedRoot(dir, verifyCurrentFormat)) throw Error('Expected prepared storage.')
   return Object.freeze({...await writerLease(root, {verify:verifyCurrentFormat}),registry})
 }
 

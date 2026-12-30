@@ -23,6 +23,7 @@ import {positionReader} from '../../src/data/storage/read.mjs'
 import {inspectRecoveryV2, readResumeV2} from '../../src/data/storage/recovery.mjs'
 import {fixturePosition, assertMarkerFrame} from '../fixtures/records.mjs'
 import {mgba} from '../fixtures/mgba.mjs'
+import {archive} from '../fixtures/archive.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
 import {keypadLog, keypadRom} from '../fixtures/keypad.mjs'
 import {simulated} from '../fixtures/console.mjs'
@@ -613,6 +614,8 @@ test('a resize cannot replace the frozen launch picture with different pixels', 
 function keyboardController() {
   return `
     import assert from 'node:assert/strict'
+    import {symlinkSync,unlinkSync} from 'node:fs'
+    import {menuSettings} from './src/app/settings-owner.mjs'
     import {join} from 'node:path'
     import {setTimeout as delay} from 'node:timers/promises'
     import {playerServices,windowsController} from './src/app/app.mjs'
@@ -631,7 +634,9 @@ function keyboardController() {
     assert.deepEqual(registry.ids,['gba'])
     assert.equal(windowsAudio,null)
     assert.equal(windowsView.gamepad,undefined)
-    const {pages,openRunner} = await playerServices()
+    const {pages,openRunner,pad,openFeedback} = await playerServices()
+    assert.equal(pad,false)
+    assert.equal(openFeedback,undefined)
     const root = join(import.meta.dirname,'inputs','store')
     const path = join(import.meta.dirname,'inputs','Generated game.gba')
     const catalog = () => peekCatalogV2(root)
@@ -643,6 +648,18 @@ function keyboardController() {
       return result
     }
     const [previous] = process.argv.slice(2)
+    const painted = []
+    const settings = menuSettings({root,system:'gba'},report => painted.push(report.actual.volume))
+    try {
+      if (previous) assert.equal((await settings.command({op:'read'})).actual.volume,20)
+      else {
+        const volume = value => settings.command({op:'edit',scope:'user',field:'volume',value})
+        const first = volume(10), second = volume(20)
+        assert.equal((await first).current,false)
+        assert.equal((await second).current,true)
+        assert.deepEqual(painted,[20])
+      }
+    } finally { await settings.close() }
     if (!previous) {
       const token = await inspectSelection(path,{system:'gba'})
       const review = await previewImports(root,[{token,label:token.name}])
@@ -651,7 +668,7 @@ function keyboardController() {
     }
     const {game} = catalog().entries[0]
     const id = 'gba:'+game.digest
-    async function open(request, expected, resize = false) {
+    async function open(request, expected, resize = false, store = root) {
       const paints = []
       const view = {paneRevision:1, request(type,data) {
         assert.equal(type,'frame')
@@ -659,7 +676,7 @@ function keyboardController() {
         if (resize && paints.length === 1) ++view.paneRevision
         return memoryPaint(data)
       }}
-      const result = await openVerified(request,{root,resolve:pages.resolve,openRunner,view,
+      const result = await openVerified(request,{root:store,resolve:pages.resolve,openRunner,view,
         async beforePresent(owner) {
           const epoch = view.paneRevision
           if (epoch === 2) {
@@ -688,7 +705,7 @@ function keyboardController() {
         assert.deepEqual(paints[0].frame.pixels,paints[1].frame.pixels)
       }
       if (expected) assert.deepEqual([first.status.frameNumber,checksum(paints[0].frame.pixels)],expected)
-      await preview('Busy')
+      if (store === root) await preview('Busy')
       assert.equal((await runner.request('key',{action:'a',down:true})).result,'posted')
       const until = performance.now()+2000
       while ((await runner.request('status')).status.frameNumber < first.status.frameNumber+5) {
@@ -713,6 +730,13 @@ function keyboardController() {
     if (!previous) {
       const first = await open({kind:'play',id},null,true)
       const {ref,revision} = await finish(first,'home','cleared')
+      const entry = catalog().entries[0]
+      const link = root+'-junction'
+      symlinkSync(root,link,'junction')
+      try {
+        assert.match(previewServiceV2(link).tagFor(entry),/:unreadable:/)
+        assert.equal(pages.recoveredPlay(link,{entry,ref},true).kind,'library')
+      } finally { unlinkSync(link) }
       assert.equal(catalog().target,null)
       assert.equal((await pages.resolve({kind:'auto'},{root})).screen,'home')
       const next = await open({kind:'play',id,ref,revision},first.exact)
@@ -741,6 +765,10 @@ function keyboardController() {
         assert.match(shortcutWarning(resumed.runner.receipt),/Game saved.*path or ID/)
       } finally { guard.close() }
       await finish(await open({kind:'resume',id},resumed.exact),'home','cleared')
+      const zipped = await open({kind:'open',path:path+'.zip'},null,false,root+'-archive')
+      assert.equal((await zipped.runner.close({destination:'home'})).code,0)
+      assert.equal(zipped.runner.receipt.outcome,'committed')
+      assert.equal(peekCatalogV2(root+'-archive').entries[0].game.digest,game.digest)
       process.stdout.write('resumed')
     }
   `
@@ -767,6 +795,8 @@ if (process.platform === 'win32') test('Windows registered keyboard GBA launch a
   assert.deepEqual(readFileSync(entry),readFileSync(new URL('../../terminal.mjs',import.meta.url)))
   writeFileSync(entry,keyboardController())
   writeFileSync(join(cwd,'Generated game.gba'),testRom(),{flag:'wx'})
+  const zip = archive([{name:'Game.gba',data:testRom(),method:8}])
+  writeFileSync(join(cwd,'Generated game.gba.zip'),zip.bytes,{flag:'wx'})
   const files = {}
   for (const file of readdirSync(stage,{recursive:true,withFileTypes:true})) {
     if (!file.isFile()) continue

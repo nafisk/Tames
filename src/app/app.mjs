@@ -1,6 +1,6 @@
 import {resolve} from 'node:path'
 import {parseCommand} from './cli.mjs'
-import {v2Registry as systems} from '../systems/registry.mjs'
+import {v2Registry as systems, windowsAudio, windowsView} from '../systems/registry.mjs'
 
 export async function recover({path,destination}, {registry = systems, root, inspect} = {}) {
   if (process.platform === 'win32') {
@@ -44,7 +44,7 @@ async function main([launcher,...args]) {
         : 'Could not verify an older save. Close older players, check the game and use a separate save folder.'})
     }
   }
-  const windows = await windowsController()
+  await windowsController()
   if (request.kind==='demo' && request.demo==='preview') {
     const {attachPreview}=await import('../diagnostics/player.mjs')
     const {launchPreview}=await import('../diagnostics/preview.mjs')
@@ -52,7 +52,6 @@ async function main([launcher,...args]) {
   }
   const {runApplicationV2}=await import('./application.mjs')
   const services=await playerServices()
-  if (windows) services.pad={platform:'win32',verifiedGamepad:windows.verifiedGamepad}
   const result=await runApplicationV2(request,services)
   if (result.warning) console.error(result.warning)
   if (!result.clean || result.failed) process.exitCode=1
@@ -65,7 +64,13 @@ export async function playerServices() {
   const {openPlayerRunner,runPlayerTrial}=await import('./controller.mjs')
   const {menuFeedback}=await import('./menu-audio.mjs')
   const pages=launchPagesV2({systems,settingsMenu:candidateSettings,positions:{systems,run:runPlayerTrial}})
-  return {pages,openSession:openCandidateTerminal,openRunner:openPlayerRunner,openFeedback:menuFeedback}
+  const services = {pages,openSession:openCandidateTerminal,openRunner:openPlayerRunner}
+  if (process.platform === 'win32') {
+    services.pad = windowsView?.gamepad
+      ? {platform:'win32',verifiedGamepad:(await windowsController()).verifiedGamepad} : false
+  }
+  if (process.platform !== 'win32' || windowsAudio) services.openFeedback = menuFeedback
+  return services
 }
 
 export function runController(argv) {
