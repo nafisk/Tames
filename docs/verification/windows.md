@@ -59,7 +59,9 @@ Both warnings came from the pinned GBA libretro source, an unused rate parameter
 
 Use [generated cartridges](../../tests/fixtures/cartridges.mjs) outside the build and library. With Apple Clang on the fixture host, generate `sram.gba` and `rtc.gba` via `cartridgeRom('sram')` and `clockRom()`. Pass both as `{name,data}` entries in that order to [archive](../../tests/fixtures/archive.mjs) for `games.zip` (`.bytes`). Generate playable `nesRom({chrRam:true})` and unsupported `nesRom({mmc3:true})`. Verify each SHA-256 after copying.
 
-Disconnect the network and pad. Open fresh PowerShell in Windows Terminal without build tools, MSYS, WSL or npm. Set `$player` to the recorded absolute directory.
+### Manual checks in Windows Terminal
+
+Complete these five checks in a visible Windows Terminal session with a physical keyboard. Disconnect the network and pad. Open fresh PowerShell in Windows Terminal without build tools, MSYS, WSL or npm. Set `$player` to the recorded absolute directory.
 
 ```powershell
 $env:Path = [Environment]::SystemDirectory
@@ -69,11 +71,11 @@ $env:Path = [Environment]::SystemDirectory
 
 - [ ] Require two Ready probes and clean restricted exits. Record storage, renderer, pane size, focus, keyboard mode and audio status. For `no-output`, record the device gap and verify the silent notice, play, save and Retry audio.
 - [ ] Drop a quoted SRAM path like `"C:\Games\Forest Quest\森.gba"` into Add across focus return. Require editable text, review and separate confirmation. Import the ZIP duplicate and verify one game with preserved progress. Cancel a choice and reject a changed source. Import CHR RAM NES. Reject mapper 4 with a mapper 0 hint. Verify no writes on refusal.
-- [x] On each console remap a key, play, press Esc, save a slot and resume. Switch GBA to NES and back. Verify separate settings and progress, one Resume per game and Right/Left to expand/collapse slots and backup. Save and return home clears auto-launch and keeps Resume.
-- [x] With releases, hold B + Right and Space. Verify independent releases and Hold 4× returning to 1× on Space release. In repeat mode check guidance, 150 ms expiry without repeats and Toggle 4× on/off. Distinguish simulated fallback from actual key delivery.
+- [ ] On each console remap a key, play, press Esc, save a slot and resume. Switch GBA to NES and back. Verify separate settings and progress, one Resume per game and Right/Left to expand/collapse slots and backup. Save and return home clears auto-launch and keeps Resume.
+- [ ] With releases, hold B + Right and Space. Verify independent releases and Hold 4× returning to 1× on Space release. In repeat mode check guidance, 150 ms expiry without repeats and Toggle 4× on/off. Distinguish simulated fallback from actual key delivery.
 - [ ] On each console press Ctrl+D. Check save confirmation, runner exit and shell recovery. Relaunch without arguments in another window. Verify automatic resume, remap and slot. Check `tames.exe list` and helper cleanup.
 
-### Keyboard observations
+### Automated keyboard observations in ConPTY
 
 WIN32A ran in isolated 144 × 52 Windows pseudoconsoles with a fresh PowerShell process per launch. The driver supplied focus and key release reports. These are synthetic terminal events. They do not establish Explorer drag and drop, physical key releases or visible Windows Terminal rendering.
 
