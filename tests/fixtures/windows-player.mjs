@@ -150,18 +150,17 @@ function checkStage(stage,env) {
   assert.deepEqual(fs.readdirSync(stage),[])
 }
 
-function qualify(groups) {
+export function withPlayerStage(makeSources,run,extraPaths = []) {
   assert.equal(process.platform,'win32')
   assert.equal(process.arch,'x64')
   assert.equal(process.version,'v26.13.0')
-  assert.ok(groups.length && groups.every(group => Object.hasOwn(fixtures,group)) && new Set(groups).size === groups.length)
-  const {Win32A:base,Win32Pin:pin,Win32Launcher:launcher,Win03,Stage:stage,UcrtBin:bin,SystemRoot,KnownLocal} = process.env
+  const {Win32A:base,Win32Pin:pin,Win32Launcher:launcher,Stage:stage,UcrtBin:bin,SystemRoot,KnownLocal} = process.env
   hash(pin)
   hash(launcher)
   assert.ok(!bin.includes(';'))
   const env = {SystemRoot,PATH:join(SystemRoot,'System32')}
   for (const name of ['USERPROFILE','HOME','TEMP','TMP']) env[name] = process.env[name]
-  for (const path of [stage,base,bin,Win03,KnownLocal,env.USERPROFILE,env.HOME,env.TEMP,env.TMP]) {
+  for (const path of [stage,base,bin,...extraPaths,KnownLocal,env.USERPROFILE,env.HOME,env.TEMP,env.TMP]) {
     assert.match(path,/^[A-Z]:\\/i)
     assert.ok(fs.lstatSync(path).isDirectory())
     assert.equal(fs.realpathSync.native(path),path)
@@ -185,10 +184,11 @@ function qualify(groups) {
       assert.equal(checksum(fs.readFileSync(join(bin,tool+'.exe'))),tools[tool].sha256)
     assert.deepEqual(read('inputs/launcher.c'),launcherSource())
     assert.match(read('src/systems/windows.mjs').toString(),/^const combinedPlayer = true$/m)
-    const sources = playerSources(read(trialFile).toString(),KnownLocal)
-    fs.mkdirSync(join(stage,'tests/fixtures'),{recursive:true})
-    for (const [name,code] of Object.entries(sources))
+    const sources = makeSources(name => read(name).toString(),KnownLocal)
+    for (const [name,code] of Object.entries(sources)) {
+      if (name.startsWith('tests/')) fs.mkdirSync(join(stage,'tests/fixtures'),{recursive:true})
       fs.writeFileSync(join(stage,name),code,{flag:name.startsWith('tests/') ? 'wx' : 'w'})
+    }
     const files = {}
     for (const file of fs.readdirSync(stage,{recursive:true,withFileTypes:true})) {
       if (!file.isFile()) continue
@@ -202,6 +202,17 @@ function qualify(groups) {
       env:{...env,PATH:bin+';'+env.PATH,TEMP:cwd,TMP:cwd}})
     fs.copyFileSync(join(cwd,'tames.exe'),exe)
     console.log(JSON.stringify({pin,launcher,qaLauncher:checksum(read('tames.exe')),bootstrap:checksum(read('inputs/bootstrap.h'))}))
+    run({stage,cwd,exe,env})
+  } finally {
+    verifyWindowsStage(base,pin,launcher)
+    assert.equal(fs.lstatSync(library,{throwIfNoEntry:false}),undefined)
+  }
+}
+
+function qualify(groups) {
+  assert.ok(groups.length && groups.every(group => Object.hasOwn(fixtures,group)) && new Set(groups).size === groups.length)
+  const {Win03} = process.env
+  withPlayerStage((read,local) => playerSources(read(trialFile),local),({cwd,exe,env}) => {
     for (const group of groups) {
       const [name,digest] = fixtures[group]
       const path = join(Win03,name), stat = fs.lstatSync(path)
@@ -214,10 +225,7 @@ function qualify(groups) {
       assert.equal(result.digest,digest)
       console.log(JSON.stringify(result))
     }
-  } finally {
-    verifyWindowsStage(base,pin,launcher)
-    assert.equal(fs.lstatSync(library,{throwIfNoEntry:false}),undefined)
-  }
+  },[Win03])
 }
 
 if (import.meta.main) qualify(process.argv.slice(2))
