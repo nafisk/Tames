@@ -222,6 +222,7 @@ export function verifyBoundaries(files) {
 
 export function checkProject() {
   const paths = ['terminal.mjs','tests/fixtures/audio-endurance.mjs','tests/fixtures/presentation.mjs',
+    'tests/fixtures/cartridges.mjs',
     'tests/fixtures/handhelds.mjs','tests/fixtures/gb-clock.mjs','tests/fixtures/keypad.mjs','tests/fixtures/arm.mjs',
     'tests/fixtures/candidate-runner.mjs',stagedRunner,'tests/fixtures/candidate-trial.mjs',stagedTrial]
   for (const dir of ['src','scripts','tools']) {
