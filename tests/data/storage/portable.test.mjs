@@ -609,9 +609,10 @@ if (process.platform === 'win32') test('Windows registered offline inspection an
     import {gameKey,peekCatalogV2} from './src/data/library/catalog.mjs'
     import {reserveOrderV2,recordActivityV2} from './src/data/library/activity.mjs'
     import {recordOpenV2} from './src/data/storage/activity.mjs'
-    import {ownedIndexesV2} from './src/data/storage/index.mjs'
+    import {ownedIndexesV2,publishIndexV2} from './src/data/storage/index.mjs'
+    import {recoverSlotV2} from './src/data/storage/slot-service.mjs'
     import {positionReader} from './src/data/storage/read.mjs'
-    import {cartridgeExportV2,readBackup} from './src/data/storage/portable.mjs'
+    import {cartridgeExportV2,exportFrozen,readBackup,restoreSlotFiles} from './src/data/storage/portable.mjs'
     ${capture}
     ${savedMoment}
     ${snapshot}
@@ -660,6 +661,29 @@ async function offlineCheck() {
   assert.ok(resume())
   const otherBuild = createRegistry([{profile:gba,factory:'fixture',bridge:null,builds:[candidateBuild]}])
   assert.equal(switchPosition(root,game,otherBuild,{resume:true},lock),undefined)
+
+  const checkpoint = join(scratch,'checkpoint')
+  exportFrozen(lock,{...savedMoment(build,9),game},checkpoint)
+  const {ref:manual} = readBackup(checkpoint)
+  const {current} = ownedIndexesV2(lock)
+  const index = {...current,revision:current.revision+1,slots:[{ref:manual,name:'',locked:false},null,null,null]}
+  const restore = check => restoreSlotFiles(lock,positions,index,1,checkpoint,check)
+  assert.throws(() => restore(() => { throw Error('Changed before publication') }),/Changed before publication/)
+  assert.deepEqual(restore(() => lock.assertHeld()),manual)
+  publishIndexV2(lock,current,index)
+  const openSlot = () => recoverSlotV2(lock,positions,{number:1,revision:index.revision,ref:manual})
+  const frame = join(lock.dir,'generations',manual.id,'frame.bin')
+  unlinkSync(frame)
+  assert.throws(() => restore(() => writeNew(frame,'competing file')),{code:'EEXIST'})
+  assert.equal(readFileSync(frame,'utf8'),'competing file')
+  unlinkSync(frame)
+  assert.deepEqual(openSlot().repair(checkpoint),manual)
+  unlinkSync(frame)
+  const archive = openSlot().archive(join(scratch,'damaged'))
+  assert.equal(archive.clear(),index.revision+1)
+  assert.equal(ownedIndexesV2(lock).current.slots[0],null)
+  assert.ok(resume())
+
   writeFileSync(state,'partial')
   assert.equal(resume(),undefined)
   unlinkSync(path)

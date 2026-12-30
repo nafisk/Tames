@@ -10,7 +10,7 @@ import {openWindowsFile} from '../../systems/identity.mjs'
 import {windowsRoot} from '../root.mjs'
 import {checkGame, checkRef, checksum, filenames, fingerprintId, limits} from '../../contracts/records.mjs'
 import {decodeRecord, encodeRecord, readGenerationPart} from './schema.mjs'
-import {archivePrivate, checkPrivateDirectory, createPrivateDirectory, publishWindowsDirectory,
+import {archivePrivate, checkPrivateDirectory, createPrivate, createPrivateDirectory, publishWindowsDirectory,
   publishWindowsFile, readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
 import {describeGeneration, ownCapture, prepareGenerationV2, readGeneration, stageGeneration} from './generation.mjs'
 import {checkpointIndex, checkSavePicture, classifyIndexes, classifyIndexesV2, initializeIndex,
@@ -216,6 +216,66 @@ export function archiveSlot(lock, index, number, destination) {
   return {report:structuredClone(report), recheck}
 }
 
+// A repair reuses the generation's stage name. Remember each exclusive
+// creation before writing so even a short write can be retried safely.
+function stageWindowsSlot(lock, stage, target, parts, verify) {
+  const folder = openWindowsFile(stage,'mkdir')
+  const created = new Map()
+  function checkIdentity(info, expected) {
+    if (info.dev !== expected.dev || info.ino !== expected.ino) throw Error('Slot stage changed.')
+  }
+  let failure
+  try {
+    for (const [name,bytes] of parts) {
+      const path = join(stage,name)
+      createPrivate(path,file => {
+        created.set(name,file.info)
+        file.append(bytes)
+      })
+      if (!verify) {
+        publishWindowsFile(lock,path,join(target,name),bytes,null)
+        created.delete(name)
+      }
+    }
+    if (verify) {
+      folder.close()
+      return publishWindowsDirectory(lock,stage,target,dir => {
+        checkIdentity(windowsRoot(dir).info,folder.info)
+        verify(dir)
+        return true
+      })
+    }
+  } catch (error) {
+    if (error.code === 'EUNCERTAIN') throw error
+    failure = error
+  } finally { folder.close() }
+
+  // Never sweep the stage. A competing file or an unconfirmed move must
+  // survive even if this attempt already filled some of the missing parts.
+  lock.assertHeld()
+  for (const [name,info] of created) {
+    const path = join(stage,name)
+    const file = openWindowsFile(path,'read')
+    try {
+      // The file handle pins its parent until the checked unlink.
+      checkIdentity(windowsRoot(stage).info,folder.info)
+      checkIdentity(file.info,info)
+      const prefix = parts.get(name).subarray(0,Number(file.info.size))
+      if (BigInt(prefix.length) !== file.info.size || !file.read(Buffer.alloc(prefix.length)).equals(prefix))
+        throw Error('Slot stage changed.')
+      file.check()
+      fs.unlinkSync(path)
+    } finally { file.close() }
+  }
+  const empty = openWindowsFile(stage,'stageDirectory')
+  try {
+    checkIdentity(empty.info,folder.info)
+    empty.check()
+    fs.rmdirSync(stage)
+  } finally { empty.close() }
+  if (failure) throw failure
+}
+
 // A complete checkpoint must match the pinned manifest, including its
 // original stored encodings. Stage and verify before touching the slot.
 export function restoreSlotFiles(lock, positions, index, number, source, recheck) {
@@ -228,46 +288,36 @@ export function restoreSlotFiles(lock, positions, index, number, source, recheck
   positions.check(index, copy)
   const root = join(lock.dir, 'generations')
   const target = join(root, ref.id)
-  const stage = windows ? join(root,'.stage-' + ref.id) : fs.mkdtempSync(join(root, '.stage-'))
-  const current = windows && exists(target) && slotEvidence(lock,ref)
-  if (current) {
-    // Check every surviving byte before filling gaps. A conflict must stay
-    // intact for an archive, even when the incoming checkpoint is valid.
-    const parts = new Map([['manifest.json',encodeRecord(copy.manifest)]])
-    for (const [part,meta] of Object.entries(copy.manifest.payloads)) {
-      const bytes = readPrivate(join(folder,filenames[part]),meta.stored)
-      decodePart(bytes,copy.manifest,part)
-      parts.set(filenames[part],bytes)
-    }
-    for (const [name,bytes] of current)
-      if (!parts.get(name)?.equals(bytes)) throw Error('Conflicting slot data. Keep both copies.')
-    const pin = openWindowsFile(target,'directory')
+  if (windows) {
+    const stage = join(root,'.stage-' + ref.id)
+    const pin = exists(target) ? openWindowsFile(target,'directory') : null
     try {
-      recheck()
-      createPrivateDirectory(stage)
-      for (const [name,bytes] of parts) if (!current.has(name)) {
-        const next = join(stage,name)
-        writeNew(next,bytes)
-        publishWindowsFile(lock,next,join(target,name),bytes,null)
+      const current = pin ? slotEvidence(lock,ref) : []
+      const parts = new Map([['manifest.json',encodeRecord(copy.manifest)]])
+      for (const [part,meta] of Object.entries(copy.manifest.payloads)) {
+        const bytes = readPrivate(join(folder,filenames[part]),meta.stored)
+        decodePart(bytes,copy.manifest,part)
+        parts.set(filenames[part],bytes)
       }
-      fs.rmdirSync(stage)
-      const restored = positions.read(lock.dir,index,number)
-      lock.assertHeld()
-      return restored.ref
-    } finally { pin.close() }
-  }
-  if (windows) createPrivateDirectory(stage)
-  try {
-    for (const [part,meta] of Object.entries(copy.manifest.payloads))
-      writeNew(join(stage,filenames[part]), readPrivate(join(folder,filenames[part]),meta.stored))
-    writeNew(join(stage,'manifest.json'), encodeRecord(copy.manifest))
-    if (windows) {
-      publishWindowsDirectory(lock,stage,target,dir => {
+      // Fill gaps only. Preserve conflicting evidence for a separate archive.
+      for (const [name,bytes] of current) {
+        if (!parts.get(name)?.equals(bytes)) throw Error('Conflicting slot data. Keep both copies.')
+        parts.delete(name)
+      }
+      if (pin) {
+        recheck()
+        stageWindowsSlot(lock,stage,target,parts)
+      } else stageWindowsSlot(lock,stage,target,parts,dir => {
         verifyGeneration(dir,game,ref)
         recheck()
-        return true
       })
-    } else {
+    } finally { pin?.close() }
+  } else {
+    const stage = fs.mkdtempSync(join(root, '.stage-'))
+    try {
+      for (const [part,meta] of Object.entries(copy.manifest.payloads))
+        writeNew(join(stage,filenames[part]), readPrivate(join(folder,filenames[part]),meta.stored))
+      writeNew(join(stage,'manifest.json'), encodeRecord(copy.manifest))
       verifyGeneration(stage,game,ref)
       syncDirectory(stage)
       recheck()
@@ -283,11 +333,11 @@ export function restoreSlotFiles(lock, positions, index, number, source, recheck
       }
       syncDirectory(target)
       syncDirectory(root)
-    }
-    const restored = positions.read(lock.dir,index,number)
-    lock.assertHeld()
-    return restored.ref
-  } finally { if (!windows) fs.rmSync(stage,{recursive:true,force:true}) }
+    } finally { fs.rmSync(stage,{recursive:true,force:true}) }
+  }
+  const restored = positions.read(lock.dir,index,number)
+  lock.assertHeld()
+  return restored.ref
 }
 
 export function backupRaw(source, destination) {
