@@ -161,14 +161,14 @@ export function menuStream({functions: audio, lib}, {offline = false, trace, nex
 export function warmMenuAudio({offline = false, trace} = {}) {
   const worker = new Worker(new URL(import.meta.url), {workerData:{menuAudio:true, offline, measure:!!trace}})
   const ready = Promise.withResolvers(), done = Promise.withResolvers()
-  let active = false, closing = false, generation, music = 0
+  let active = false, closing = false, suspended = false, generation, music = 0
   // Unlike one-shot cues, the current music setting survives device changes.
   function syncMusic() {
     if (active) worker.postMessage({action:'music', generation, volume:music})
   }
   worker.on('message', message => {
     if (message.event) return trace?.(message.event)
-    active = !closing && message.ready
+    active = !closing && !suspended && message.ready
     generation = message.generation
     if (music) syncMusic()
     ready.resolve(active)
@@ -183,13 +183,24 @@ export function warmMenuAudio({offline = false, trace} = {}) {
       return true
     },
     music(level) {
+      // Pause owns cues even when its background music level is zero.
+      if (suspended) {
+        suspended = false
+        worker.postMessage({action:'resume'})
+      }
       if (level === music) return
       music = level
       syncMusic()
     },
     cancel() {
       music = 0
-      if (active) worker.postMessage({action:'cancel', generation})
+      if (!offline && process.platform === 'win32') {
+        // Release buffered WASAPI audio on the worker, including an open
+        // still in flight. Do not poll for a new device during gameplay.
+        suspended = true
+        active = false
+        worker.postMessage({action:'suspend'})
+      } else if (active) worker.postMessage({action:'cancel', generation})
     },
     finish() { if (active) worker.postMessage({action:'finish', generation}) },
     close() {
@@ -205,19 +216,21 @@ export function warmMenuAudio({offline = false, trace} = {}) {
 // retries the default route. Keys queued during a slow open belong to the
 // previous generation and must not sound on the new device.
 export function menuDevice(bind, {offline,trace,report}) {
-  let stream, generation = 0, sequence = 0
+  let stream, generation = 0, sequence = 0, suspended = false
   const nextSequence = () => ++sequence
+  function close() { stream?.close(); stream = null }
   function refresh() {
-    if (stream && !stream.changed()) return
+    if (suspended || stream && !stream.changed()) return
     if (stream) {
       report({ready:false,generation})
-      stream.close()
-      stream = null
+      close()
     }
     stream = menuStream(bind(), {offline, trace, nextSequence})
     report({ready:!!stream,generation:++generation})
   }
   function handle({action, generation:owner, cue, volume, accepted}) {
+    if (action === 'suspend') { suspended = true; return close() }
+    if (action === 'resume') { suspended = false; return refresh() }
     if (!stream || generation !== owner) return
     if (stream.changed()) return refresh()
     if (action === 'music') stream.music(volume)
@@ -225,7 +238,7 @@ export function menuDevice(bind, {offline,trace,report}) {
     if (action === 'cancel') stream.cancel()
     if (action === 'finish') stream.finish()
   }
-  return {refresh, handle, close() { stream?.close(); stream = null }}
+  return {refresh, handle, close}
 }
 
 if (parentPort && workerData?.menuAudio && import.meta.main) {

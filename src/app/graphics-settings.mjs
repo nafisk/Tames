@@ -22,7 +22,7 @@ function predict(report, {scope, field, value}, flags, registry) {
 // Injected only by the candidate. Home owns a menu writer. Pause borrows
 // the session's writer and frozen frame and never starts another player.
 export async function candidateSettings({root, pane, play, frame, flags = {}, system = 'gba',
-  create = menuSettings, registry, redraw, ...options}) {
+  create = menuSettings, registry, redraw, windows = process.platform === 'win32', ...options}) {
   let page, closing, measurement = 0
   const writer = !play && create({root, system, flags}, (report, event) => {
     if (!closing && event?.external) page?.sync?.(report)
@@ -45,7 +45,15 @@ export async function candidateSettings({root, pane, play, frame, flags = {}, sy
     return await settingsPage({...options, playing:!!play, legacy:pane.source !== 'kitty',
       speeds:play?.info?.speeds ?? registry?.profile(system).speeds,
       access, frame:() => pane.protocol === 'blocks' ? undefined : image,
-      previewFor:report => previewSettings(report, pane, image),
+      previewFor(report) {
+        const preview = previewSettings(report, pane, image)
+        // A live failure can follow a successful probe or outlast a resize.
+        if (windows && play?.audio?.failed) {
+          preview.actual.muted = true
+          preview.reasons.muted = 'Playing silently. Choose Retry audio in Pause.'
+        }
+        return preview
+      },
       project:(report, change) => predict(report, change, flags, registry),
       attach(next) {
         page = next

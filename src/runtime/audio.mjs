@@ -29,6 +29,9 @@ export function stereoOutput(kind = 'device', bindSound) {
   }
   return {
     capacity,
+    // WASAPI reports a stopped endpoint. Other backends can signal a
+    // route change while a replacement is already available.
+    reopenOnChange: kind !== 'device' || !f.sound_endpoint,
     start: (hz, level, speed) => live().sound_start(sink, hz, volume(level), speed) === 0,
     gain: (hz, level) => live().sound_configure(sink, hz, volume(level)) === 0,
     room: () => live().sound_room(),
@@ -116,6 +119,10 @@ export function gameAudio(player, {output, settings, scope = 'game', preferences
   }
   function refreshDevice() {
     if (!running || !output.changed?.()) return false
+    if (output.reopenOnChange === false) {
+      lost()
+      return true
+    }
     reset()
     start()
     return true
