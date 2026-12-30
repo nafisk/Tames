@@ -776,6 +776,14 @@ test('Windows helper inventory rejects missing and substituted file service imag
   assert.throws(() => verifyWindowsStage(dir,pin),/incomplete/)
 })
 
+test('Windows GBA linking cannot change the public registry or grant a DLL by name', () => {
+  const {profile,factory,builds,bridge} = registry.resolve('gba')
+  assert.deepEqual(registry.ids,['gba'])
+  assert.equal(bridge,'bridge.dylib')
+  assert.deepEqual(builds,[candidateBuild])
+  assert.throws(() => systemDescriptor({profile,factory,builds,bridge:'bridge.dll'}),/bridge basename/)
+})
+
 test('Windows NES linking cannot expose the trial or grant either DLL by name', () => {
   const {common,nes} = windowsReceipts()
   const build = windowsBuild(common,'nes',nes)
@@ -818,6 +826,8 @@ test('Windows staging binds verified copies to the private registry in each proc
     MgbaTar:input('gba.tar','mgba'),Packages:checkout}
   const dir = stage()
   assert.throws(() => stageWindows(stage(),{...args,Audio:'1'},node),/Windows audio build/)
+  for (const change of [{Gba:'1'},{Gba:'0',UcrtBin:root},{Gba:'1',Core:'common',UcrtBin:root}])
+    assert.throws(() => stageWindows(stage(),{...args,...change},node),/Windows GBA build/)
   for (const change of [{Nes:'1',Core:'nes'},{Nes:'0',Core:'nes',UcrtBin:root},{Nes:'1',UcrtBin:root}])
     assert.throws(() => stageWindows(stage(),{...args,...change},node),/Windows NES build/)
   const pin = stageWindows(dir,args,node)
@@ -856,8 +866,7 @@ test('Windows staging binds verified copies to the private registry in each proc
     assert.equal(child.stdout.trim(),expected)
   }
   assert.equal(run('x64',dir).stdout.trim(),expected.split('\n')[0])
-  // Even a complete pair with the restriction helper cannot grant a probe
-  // when its pre-link identity differs from the approved NES recipe.
+  // A complete set of linked images from an unapproved build still cannot probe.
   const linked = stage(), files = {}
   for (const path of fs.readdirSync(join(dir,'src'),{recursive:true})) {
     const file = 'src/'+path.replaceAll('\\','/')
@@ -871,13 +880,14 @@ test('Windows staging binds verified copies to the private registry in each proc
     fs.writeFileSync(join(linked,'images',name),name)
     return {abi:1,inputs,digest:checksum(name)}
   }
+  image('bridge.dll')
   const images = {'libretro-host.dll':image('libretro-host.dll').digest,'fceumm.dll':image('fceumm.dll').digest}
-  const plans = {nes:{source:nes,build:windowsBuild(common,'nes',nes),images}}
+  const plans = {gba:cores.gba,nes:{source:nes,build:windowsBuild(common,'nes',nes),images}}
   registerWindowsStage(linked,{common,plans,files,verifier:image('images.dll',imageReaderInputs),
-    fileService:image('files.dll',fileServiceInputs),restriction:image('restrict.dll',restrictionInputs)},['nes'])
+    fileService:image('files.dll',fileServiceInputs),restriction:image('restrict.dll',restrictionInputs)},['gba','nes'])
   const inactive = run('x64',linked)
   assert.equal(inactive.status,0,inactive.stderr)
-  assert.equal(inactive.stdout.trim(),expected.split('\n')[1])
+  assert.equal(inactive.stdout.trim(),expected)
   assert.match(run('arm64').stderr,/Windows target/)
   fs.copyFileSync(registration,join(both,'registration.json'))
   assert.match(run('x64').stderr,/registration digest/)

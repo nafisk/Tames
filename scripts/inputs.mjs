@@ -12,6 +12,7 @@ import {abi3Inputs, abi4Inputs, bridgeFlags, bridgeFrameworks, candidateBuild, c
 
 // The POSIX source archive deliberately omits Windows build scripts.
 const windowsRecipe = process.platform === 'win32' ? await import('./windows/audio.mjs') : null
+const gbaRecipe = process.platform === 'win32' ? await import('./windows/gba.mjs') : null
 const nesRecipe = process.platform === 'win32' ? await import('./windows/nes.mjs') : null
 const root = fileURLToPath(new URL('../', import.meta.url))
 
@@ -326,10 +327,12 @@ function stageViewPackages(put) {
 
 // WIN02 emits one JSON line per successful check, common first. Bind the bytes
 // we actually copy to those receipts before any component can use the stage.
-export function stageWindows(stage, {Reports,Core,Recipe,Packages,MgbaTar,FceummTar,UcrtBin,Audio,Nes}, node) {
+export function stageWindows(stage, {Reports,Core,Recipe,Packages,MgbaTar,FceummTar,UcrtBin,Audio,Gba,Nes}, node) {
   if (!lstatSync(stage).isDirectory() || readdirSync(stage).length) throw Error('Expected an empty Windows stage.')
   if (Audio !== undefined && (Audio !== '1' || !windowsRecipe || !UcrtBin))
     throw Error('Expected a verified Windows audio build.')
+  if (Gba !== undefined && (Gba !== '1' || !gbaRecipe || !UcrtBin || !['gba','all'].includes(Core)))
+    throw Error('Expected a verified Windows GBA build.')
   if (Nes !== undefined && (Nes !== '1' || !nesRecipe || !UcrtBin || !['nes','all'].includes(Core)))
     throw Error('Expected a verified Windows NES build.')
   const [common,...sources] = Reports.split(/\r?\n/).map(line => JSON.parse(line))
@@ -374,8 +377,8 @@ export function stageWindows(stage, {Reports,Core,Recipe,Packages,MgbaTar,Fceumm
   const {retained,added} = layoutAt(recordedStep)
   for (const file of [...retained,...added]) {
     // Only the disposable adapter test seals a controller for this private build.
-    if (Nes === '1' && file === 'terminal.mjs')
-      put(file,"console.error('Private NES adapter check only.')\nprocess.exitCode = 1\n")
+    if ((Gba === '1' || Nes === '1') && file === 'terminal.mjs')
+      put(file,"console.error('Private adapter check only.')\nprocess.exitCode = 1\n")
     else if (file === 'terminal.mjs' || (file.startsWith('src/') && file !== registryFile))
       put(file,readSource(join(root,file)))
   }
@@ -388,6 +391,10 @@ export function stageWindows(stage, {Reports,Core,Recipe,Packages,MgbaTar,Fceumm
   const helpers = UcrtBin === undefined ? null : buildHelpers(stage,UcrtBin,common,put)
   if (Audio === '1') helpers.audio = windowsRecipe.buildWindowsAudio(stage,UcrtBin,common,put,inputDigest)
   const linked = []
+  if (Gba === '1') {
+    gbaRecipe.buildWindowsGba(stage,UcrtBin,common,plans.gba)
+    linked.push('gba')
+  }
   if (Nes === '1') {
     plans.nes.images = nesRecipe.buildWindowsNes(stage,UcrtBin,common,plans.nes)
     linked.push('nes')

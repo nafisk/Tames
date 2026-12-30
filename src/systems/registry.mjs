@@ -3,7 +3,7 @@ import {extname} from 'node:path'
 import {boundaryIdentity, checkBoundary, checkBuildId, checksum, checkSystem, fields,
   fingerprintId, hash} from '../contracts/records.mjs'
 import {windowsAudioBuild} from './audio-compat.mjs'
-import {candidateBuild, coreSettings, gbBuild} from './mgba/compat.mjs'
+import {candidateBuild, coreSettings, gbBuild, windowsGba} from './mgba/compat.mjs'
 import {nes, nesBuild, fceumm, windowsFceumm, windowsNes, windowsNesInputs} from './nes.mjs'
 import {gb, gbc} from './gb-profile.mjs'
 import {checkLabel, gba, isSystemProfile} from './profile.mjs'
@@ -97,7 +97,7 @@ export function systemDescriptor(spec) {
   if (status === 'enabled') {
     requireDescriptor(profile && builds.length, 'enabled profile and builds')
     checkSystem(factory)
-    if (bridge !== null && spec !== privateNes) checkBridgeName(bridge)
+    if (bridge !== null && spec !== privateGba && spec !== privateNes) checkBridgeName(bridge)
   } else {
     requireDescriptor(factory === null && bridge == null, 'inactive factory')
   }
@@ -446,6 +446,13 @@ export const windowsView = installed?.verifier ? Object.freeze({
   opentui:installed.common.dll, node:installed.common.tools.node.sha256
 }) : null
 
+// Only this module's own sealed registration may supply a DLL descriptor.
+// A matching name or a caller-provided copy of this object is insufficient.
+const privateGba = windowsView?.restriction && windowsCores.gba?.images &&
+  fingerprintId(windowsCores.gba.build) === windowsGba
+  ? {profile:gba, factory:'mgba-gba-candidate', bridge:windowsImages.gba[0], builds:[windowsCores.gba.build]}
+  : null
+
 // WIN02 tools and source plus the inspected Windows recipe. The two image
 // digests come from the sealed stage, independently of this compatibility ID.
 const nesFingerprint = '5eee9acf9219a201234a40d374656d4362a6a65dbf83463069fa197024964bf8'
@@ -456,6 +463,7 @@ const privateNes = windowsView?.restriction && nesEntry?.images && fingerprintId
   : null
 
 function stagedDescriptor(profile, order) {
+  if (profile === gba && privateGba) return systemDescriptor(privateGba)
   if (profile === nes && privateNes) return systemDescriptor(privateNes)
   const entry = windowsCores[profile.id]
   return systemDescriptor({profile:profile === nes ? windowsNes() : profile,order,status:'disabled',

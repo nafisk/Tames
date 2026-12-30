@@ -38,6 +38,7 @@ const serial = [
   // process in another test is visible even when the homes are separate.
   'tests/build/boundaries.test.mjs',
   'tests/systems/windows-role.test.mjs',
+  'tests/systems/windows-gba.test.mjs',
   'tests/systems/windows-nes.test.mjs',
   'tests/runtime/sound.test.mjs',
   'tests/app/cli.test.mjs',

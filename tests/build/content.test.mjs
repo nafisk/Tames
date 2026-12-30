@@ -267,7 +267,8 @@ test('retired GB artifacts have no place in a native build or release archive', 
 
 for (const [name, step, prior, extra = []] of [
   ['preflight',250,240], ['build',251,250],
-  ['nes',259,258,['scripts/windows/nes.mjs','tests/systems/windows-nes.test.mjs']]
+  ['gba',259,258,['scripts/windows/gba.mjs','tests/systems/windows-gba.test.mjs']],
+  ['nes',260,259,['scripts/windows/nes.mjs','tests/systems/windows-nes.test.mjs']]
 ]) {
   test('only the Windows ' + name + ' enters the source layout at step ' + step, () => {
     const file = 'scripts/windows/' + name + '.ps1'

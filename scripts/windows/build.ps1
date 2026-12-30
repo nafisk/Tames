@@ -3,7 +3,8 @@
 Use the same absolute local paths and approved recipe digest as preflight.ps1.
 -Core all checks both consoles. Omit one archive to stage the other independently.
 -Audio includes the verified shared-mode output and endpoint probe.
--Nes links the private NES host and core. Without it the NES inputs stay unlinked.
+-Gba links the private GBA bridge. Without it, the GBA inputs stay unlinked.
+-Nes links the private NES host and core. Without it, the NES inputs stay unlinked.
 The unpublished stage includes tames.exe for private launcher checks only.
 Keep the post-link executable digest outside the pinned registration.
 #>
@@ -12,7 +13,7 @@ param(
     [ValidateSet('common', 'gba', 'nes', 'all')][string]$Core = 'all',
     [string]$NodeExe, [string]$UcrtBin, [string]$Packages,
     [string]$MgbaTar, [string]$FceummTar,
-    [string]$Recipe, [string]$RecipeSha256, [switch]$Audio, [switch]$Nes
+    [string]$Recipe, [string]$RecipeSha256, [switch]$Audio, [switch]$Gba, [switch]$Nes
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -21,9 +22,11 @@ if ($Core -eq 'all') {
     if (!$FceummTar -and $MgbaTar) { $Core = 'gba' }
     if (!$MgbaTar -and $FceummTar) { $Core = 'nes' }
 }
+if ($Gba -and $Core -notin 'gba', 'all') { throw '-Gba requires GBA inputs.' }
 if ($Nes -and $Core -notin 'nes', 'all') { throw '-Nes requires NES inputs.' }
 $PSBoundParameters['Core'] = $Core
 [void]$PSBoundParameters.Remove('Audio')
+[void]$PSBoundParameters.Remove('Gba')
 [void]$PSBoundParameters.Remove('Nes')
 $reports = & (Join-Path $PSScriptRoot 'preflight.ps1') @PSBoundParameters
 
@@ -72,6 +75,7 @@ $envMap['SystemRoot'] = [IO.Path]::GetDirectoryName([Environment]::SystemDirecto
 $envMap['PATH'] = [Environment]::SystemDirectory
 $envMap['Stage'] = $stage
 if ($Audio) { $envMap['Audio'] = '1' }
+if ($Gba) { $envMap['Gba'] = '1' }
 if ($Nes) { $envMap['Nes'] = '1' }
 $envMap['Core'] = $Core.ToLowerInvariant()
 $envMap['Reports'] = $reports
@@ -85,8 +89,10 @@ try {
     $child.StandardInput.WriteLine("import {stageWindows} from './scripts/inputs.mjs'")
     $child.StandardInput.WriteLine("stageWindows(process.env.Stage, process.env, process.execPath)")
     $child.StandardInput.Close()
-    # Allow for the three bounded compiler and make calls in the NES recipe.
-    $timeoutMs = if ($Nes) { 990000 } else { 90000 }
+    # Each optional recipe adds its own bounded compiler and build calls.
+    $timeoutMs = 90000
+    if ($Gba) { $timeoutMs += 510000 }
+    if ($Nes) { $timeoutMs += 900000 }
     if (!$child.WaitForExit($timeoutMs)) {
         $child.Kill()
         throw 'Windows staging timed out.'

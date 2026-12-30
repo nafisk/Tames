@@ -312,8 +312,11 @@ export function checkedAudio() {
   return audio
 }
 
-// Exact normal imports of the two inspected UCRT64 images. No delay loads.
+// Exact normal imports of the inspected UCRT64 images. No delay loads.
 const coreImports = new Map([
+  ['bridge.dll',['kernel32.dll','ole32.dll','shell32.dll','shlwapi.dll',
+    ...['convert','filesystem','heap','locale','math','private','runtime','stdio','string','time','utility']
+      .map(name => 'api-ms-win-crt-'+name+'-l1-1-0.dll')]],
   ['libretro-host.dll',['kernel32.dll',
     ...['private','runtime','stdio','string'].map(name => 'api-ms-win-crt-'+name+'-l1-1-0.dll')]],
   ['fceumm.dll',['kernel32.dll',
@@ -322,8 +325,7 @@ const coreImports = new Map([
 ])
 let prepared
 export function prepareWindowsCore(descriptor, role) {
-  requireImage((restricted || runner) && role === (restricted || runner) && windowsRole(descriptor,role) === role,'core role')
-  if (descriptor.system === 'nes') requireImage(restricted,'restricted NES check')
+  requireImage(restricted && role === restricted && windowsRole(descriptor,role) === role,'restricted core role')
   if (!prepared) {
     const {images} = windowsCores[descriptor.system]
     const dependencies = new Set()
