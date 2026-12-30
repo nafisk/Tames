@@ -22,9 +22,12 @@ if (import.meta.url.endsWith('?screen')) screenWarnings()
 async function main() {
   const request = parseCandidateCommand(process.argv.slice(2), process.argv[1], v2Registry)
   if (request.kind === 'help') return console.log(commandHelp(v2Registry))
-  if (['list', 'doctor', 'config'].includes(request.kind)) {
+  const inspection = ['list', 'doctor', 'config'].includes(request.kind)
+  if (process.platform === 'win32') {
+    if (inspection || request.kind === 'recover' ? windowsView?.files : process.stderr.isTTY) screenWarnings()
+  }
+  if (inspection) {
     if (request.kind === 'doctor' && process.platform === 'win32' && windowsView?.files) {
-      screenWarnings()
       const {windowsController} = await import('./src/app/app.mjs')
       await windowsController()
     }
@@ -44,7 +47,6 @@ async function main() {
       'Start Tames in an interactive terminal such as Rex or Ghostty.')
   }
   if (process.platform === 'win32') {
-    if (process.stderr.isTTY && request.kind !== 'recover') screenWarnings()
     const {runController} = await import('./src/app/app.mjs')
     return runController(process.argv.slice(1))
   }

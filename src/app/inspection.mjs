@@ -7,7 +7,8 @@ import {decodeSettingsV2, inspectPreferences, openSettings, resolveSettings, res
   settingsRoot, validateSettings} from '../data/settings.mjs'
 import {preferenceFiles} from '../data/preferences.mjs'
 import {sessionParts} from '../data/session.mjs'
-import {storageRoot} from '../data/root.mjs'
+import {storageRoot, windowsRoot} from '../data/root.mjs'
+import {verifyCurrentFormat} from '../data/upgrade/replay.mjs'
 
 // Shell output may end up in a bug report. Never fall back to a filename,
 // expose a full digest or interpolate a field from an invalid config file.
@@ -73,7 +74,7 @@ export function inspectCandidateConfig(request, {root, registry = v2Registry, sy
   if (!Array.isArray(systems) || !systems.length || systems.some(id => !registry.authorize(id,'inspect').allowed) ||
       (game && !systems.includes(game.system))) return {error: 'Invalid console selection.'}
   try {
-    root = settingsRoot(root)
+    if (process.platform !== 'win32') root = settingsRoot(root)
     const layers = {}, problems = new Set()
     function read(scope, files, system) {
       const {main, errors} = inspectPreferences(files, scope, (bytes, backup) => {
@@ -112,10 +113,17 @@ export async function inspectCommand(request, {env = process.env, root = storage
   candidate = false, registry = v2Registry} = {}) {
   const {kind, json} = request
   try {
+    const windows = process.platform === 'win32' && candidate
+    if (windows && (kind === 'list' || kind === 'config')) {
+      const {windowsController} = await import('./app.mjs')
+      await windowsController()
+      if (windowsRoot(root)?.names.size) verifyCurrentFormat(root)
+    }
     if (kind === 'list') {
       const catalog = candidate ? previewCatalogV2(root,{registry}) : peekCatalog(root)
-      const games = browse(catalog,{root,registry}).rows
-        .filter(row => !candidate || registry.has(row.game.system)).map(gameSummary)
+      // Listing needs neither a playable descriptor nor a managed game file.
+      const options = windows ? {registry:{has:id => registry.authorize(id,'inspect').allowed}} : {root,registry}
+      const games = browse(catalog,options).rows.map(gameSummary)
       const text = games.map(row => row.id + '  ' + row.title).join('\n') || 'No visible games. Run tames library.'
       return {out: json ? JSON.stringify({version: 1, games}) : text}
     }
@@ -128,7 +136,11 @@ export async function inspectCommand(request, {env = process.env, root = storage
       return {out: json ? JSON.stringify({version: 1, ...report}) : setupText(report)}
     }
     if (kind === 'config') {
-      if (candidate) return inspectCandidateConfig(request,{root,registry})
+      if (candidate) {
+        const systems = windows ? registry.descriptors.filter(d =>
+          d.profile && registry.authorize(d.system,'inspect').allowed).map(d => d.system) : registry.ids
+        return inspectCandidateConfig(request,{root,registry,systems})
+      }
       const settings = openSettings({root}).describe()
       if (settings.errors.length) return {error: settings.errors.map(configProblem).join('\n')}
       return {out: request.operation === 'show' ? configText(settings) : 'Configuration OK.'}

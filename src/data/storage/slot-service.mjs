@@ -55,7 +55,7 @@ export function recoverSlotV2(lock, positions, {number, revision, ref}) {
         if (fs.lstatSync(folder,{throwIfNoEntry:false})) {
           for (const [name] of pieces) fs.unlinkSync(join(folder,name))
           fs.rmdirSync(folder)
-          syncDirectory(root)
+          if (process.platform !== 'win32') syncDirectory(root)
         }
         return result.revision
       }}

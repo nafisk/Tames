@@ -4,11 +4,14 @@ import {crc32} from 'node:zlib'
 import {timedCapture} from '../../contracts/snapshot.mjs'
 import {decodePart, slotEvidence, verifyGeneration} from './read.mjs'
 import {randomBytes} from 'node:crypto'
-import {basename, dirname, join, resolve} from 'node:path'
+import {basename, dirname, join, resolve, sep} from 'node:path'
 import {ownedGame} from '../lock.mjs'
+import {openWindowsFile} from '../../systems/identity.mjs'
+import {windowsRoot} from '../root.mjs'
 import {checkGame, checkRef, checksum, filenames, fingerprintId, limits} from '../../contracts/records.mjs'
 import {decodeRecord, encodeRecord, readGenerationPart} from './schema.mjs'
-import {archivePrivate, checkPrivateDirectory, readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
+import {archivePrivate, checkPrivateDirectory, createPrivate, createPrivateDirectory, publishWindowsDirectory,
+  publishWindowsFile, readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
 import {describeGeneration, ownCapture, prepareGenerationV2, readGeneration, stageGeneration} from './generation.mjs'
 import {checkpointIndex, checkSavePicture, classifyIndexes, classifyIndexesV2, initializeIndex,
   ownedIndexesV2, verifyPortablePositionsV2} from './index.mjs'
@@ -17,6 +20,7 @@ import {canTravel} from '../../systems/cartridge.mjs'
 import {validatePosition, verifyStateRom} from '../../systems/mgba/state.mjs'
 import {v2Registry} from '../../systems/registry.mjs'
 
+const windows = process.platform === 'win32'
 const unavailable = (reason, details = {}) => ({
   verified: false, reason, actions: ['copy', 'cancel'], ...details
 })
@@ -43,9 +47,43 @@ export {inspectCartridge} from '../../systems/cartridge.mjs'
 const rootOf = lock => dirname(dirname(dirname(lock.dir)))
 const exists = path => !!fs.lstatSync(path, {throwIfNoEntry: false})
 
+// The path field and CLI already parsed the original spelling. Pin the
+// local parent before even checking for a collision. WIN13 still refuses
+// a competing name that appears between this check and publication.
+function publishWindowsCopy(lock, target, write, verify) {
+  const pin = openWindowsFile(target,'newTarget')
+  let published = false
+  try {
+    if (exists(target) || (lock.dir && insideSource(target,rootOf(lock))))
+      throw Error('Choose a fresh destination outside the save directory.')
+    lock.assertHeld()
+    const stage = join(dirname(target),'.tames-copy-' + randomBytes(16).toString('hex'))
+    const folder = openWindowsFile(stage,'mkdir')
+    try { write(stage) }
+    finally { folder.close() }
+    function checked(dir) {
+      const {info} = windowsRoot(dir)
+      if (info.dev !== folder.info.dev || info.ino !== folder.info.ino) throw Error('Backup folder changed.')
+      verify(dir)
+      return true
+    }
+    publishWindowsDirectory(lock,stage,target,checked)
+    published = true
+    checked(target)
+    return target
+  } catch (cause) {
+    // Do not recursively remove a substituted or unconfirmed private tree.
+    if (!published && cause.code !== 'EUNCERTAIN') throw cause
+    throw Object.assign(Error('Copy is unconfirmed. Inspect it before choosing a new destination.'),
+      {code:'EUNCERTAIN',destination:target,cause})
+  } finally { pin.close() }
+}
+
 // The temporary tree is private and on the destination volume. Publication
 // never replaces a file, even when one appears after the initial check.
-function publishCopy(destination, excluded, write, verify) {
+function publishCopy(destination, lock, write, verify) {
+  if (windows) return publishWindowsCopy(lock,destination,write,verify)
+  const excluded = lock && rootOf(lock)
   const path = resolve(destination)
   const parent = fs.realpathSync(dirname(path))
   const target = join(parent, basename(path))
@@ -75,8 +113,14 @@ function publishCopy(destination, excluded, write, verify) {
 function rawFiles(source, visit, relative = '', depth = 0) {
   if (depth > 8) throw Error('Unexpected backup depth.')
   const dir = join(source, relative)
-  checkPrivateDirectory(dir)
-  for (const item of fs.readdirSync(dir, {withFileTypes: true}).sort((a, b) => a.name.localeCompare(b.name))) {
+  const pin = windows && openWindowsFile(dir,'directory')
+  let items
+  try {
+    if (!windows) checkPrivateDirectory(dir)
+    items = fs.readdirSync(dir, {withFileTypes:true})
+    if (pin) pin.check()
+  } finally { if (pin) pin.close() }
+  for (const item of items.sort((a, b) => a.name.localeCompare(b.name))) {
     const name = join(relative, item.name)
     if (item.isDirectory()) rawFiles(source, visit, name, depth + 1)
     else if (item.isFile()) visit(name, join(source, name))
@@ -99,7 +143,7 @@ function recoveryFiles(lock, visit) {
 
 // Never decode a damaged index to decide what survives. The list comes
 // from directory entries and never from paths supplied by a backup file.
-function copyRaw(destination, excluded, collect, onVerified) {
+function copyRaw(destination, lock, collect, onVerified) {
   // Disk sources keep the original per-file backup ceiling. In-memory
   // sources are already bounded by the verified capture or cartridge.
   function transfer(path, source, verify = false) {
@@ -114,16 +158,17 @@ function copyRaw(destination, excluded, collect, onVerified) {
     const folders = new Set()
     collect((name, source) => {
       const path = join(dir, name)
-      let folder = dirname(path)
-      fs.mkdirSync(folder, {recursive: true, mode: 0o700})
-      while (folder !== dir) {
+      const missing = []
+      for (let folder = dirname(path); folder !== dir && !folders.has(folder); folder = dirname(folder))
+        missing.push(folder)
+      for (const folder of missing.reverse()) {
+        createPrivateDirectory(folder)
         folders.add(folder)
-        folder = dirname(folder)
       }
       records.push({name, ...transfer(path, source)})
     })
     if (!records.length) throw Error('No surviving files to copy.')
-    for (const folder of [...folders].sort((a, b) => b.length - a.length)) syncDirectory(folder)
+    if (!windows) for (const folder of [...folders].reverse()) syncDirectory(folder)
     header = Buffer.from(JSON.stringify({version: 1, kind: 'unverified', files: records}))
     writeNew(join(dir, 'backup.json'), header)
   }
@@ -139,7 +184,7 @@ function copyRaw(destination, excluded, collect, onVerified) {
     })
     if (n !== records.length) throw Error('Source files changed during backup.')
   }
-  const path = publishCopy(destination, excluded, write, verify)
+  const path = publishCopy(destination, lock, write, verify)
   onVerified?.(() => verify(path))
   return {status: 'copied', destination: path, verified: false, files: records,
     explanation: 'File bytes verified. Game identity and playability are unverified.'}
@@ -147,7 +192,7 @@ function copyRaw(destination, excluded, collect, onVerified) {
 
 export function backupGame(lock, destination, onVerified) {
   ownedGame(lock)
-  return copyRaw(destination, rootOf(lock), visit => recoveryFiles(lock, visit), onVerified)
+  return copyRaw(destination, lock, visit => recoveryFiles(lock, visit), onVerified)
 }
 
 // Keep raw stored bytes, including corrupt and partial payloads. Re-read
@@ -156,7 +201,7 @@ export function archiveSlot(lock, index, number, destination) {
   const game = ownedGame(lock)
   const slot = index.slots[number - 1]
   let recheck
-  const report = copyRaw(destination, rootOf(lock), visit => {
+  const report = copyRaw(destination, lock, visit => {
     const files = slotEvidence(lock, slot.ref)
     const bytes = files.get('manifest.json')
     const expected = bytes && Object.keys(decodeRecord(bytes, 'manifest', game, slot.ref.id).payloads)
@@ -171,6 +216,66 @@ export function archiveSlot(lock, index, number, destination) {
   return {report:structuredClone(report), recheck}
 }
 
+// A repair reuses the generation's stage name. Remember each exclusive
+// creation before writing so even a short write can be retried safely.
+function stageWindowsSlot(lock, stage, target, parts, verify) {
+  const folder = openWindowsFile(stage,'mkdir')
+  const created = new Map()
+  function checkIdentity(info, expected) {
+    if (info.dev !== expected.dev || info.ino !== expected.ino) throw Error('Slot stage changed.')
+  }
+  let failure
+  try {
+    for (const [name,bytes] of parts) {
+      const path = join(stage,name)
+      createPrivate(path,file => {
+        created.set(name,file.info)
+        file.append(bytes)
+      })
+      if (!verify) {
+        publishWindowsFile(lock,path,join(target,name),bytes,null)
+        created.delete(name)
+      }
+    }
+    if (verify) {
+      folder.close()
+      return publishWindowsDirectory(lock,stage,target,dir => {
+        checkIdentity(windowsRoot(dir).info,folder.info)
+        verify(dir)
+        return true
+      })
+    }
+  } catch (error) {
+    if (error.code === 'EUNCERTAIN') throw error
+    failure = error
+  } finally { folder.close() }
+
+  // Never sweep the stage. A competing file or an unconfirmed move must
+  // survive even if this attempt already filled some of the missing parts.
+  lock.assertHeld()
+  for (const [name,info] of created) {
+    const path = join(stage,name)
+    const file = openWindowsFile(path,'read')
+    try {
+      // The file handle pins its parent until the checked unlink.
+      checkIdentity(windowsRoot(stage).info,folder.info)
+      checkIdentity(file.info,info)
+      const prefix = parts.get(name).subarray(0,Number(file.info.size))
+      if (BigInt(prefix.length) !== file.info.size || !file.read(Buffer.alloc(prefix.length)).equals(prefix))
+        throw Error('Slot stage changed.')
+      file.check()
+      fs.unlinkSync(path)
+    } finally { file.close() }
+  }
+  const empty = openWindowsFile(stage,'stageDirectory')
+  try {
+    checkIdentity(empty.info,folder.info)
+    empty.check()
+    fs.rmdirSync(stage)
+  } finally { empty.close() }
+  if (failure) throw failure
+}
+
 // A complete checkpoint must match the pinned manifest, including its
 // original stored encodings. Stage and verify before touching the slot.
 export function restoreSlotFiles(lock, positions, index, number, source, recheck) {
@@ -183,36 +288,65 @@ export function restoreSlotFiles(lock, positions, index, number, source, recheck
   positions.check(index, copy)
   const root = join(lock.dir, 'generations')
   const target = join(root, ref.id)
-  const stage = fs.mkdtempSync(join(root, '.stage-'))
-  try {
-    const names = Object.keys(copy.manifest.payloads).map(part => filenames[part])
-    for (const [part,meta] of Object.entries(copy.manifest.payloads))
-      writeNew(join(stage,filenames[part]), readPrivate(join(folder,filenames[part]),meta.stored))
-    writeNew(join(stage,'manifest.json'), encodeRecord(copy.manifest))
-    names.push('manifest.json')
-    verifyGeneration(stage,game,ref)
-    syncDirectory(stage)
-    recheck()
-    if (!exists(target)) renameExclusive(stage,target)
-    else {
-      const current = slotEvidence(lock,ref)
-      if ([...current.keys()].some(name => !names.includes(name))) throw Error('Unexpected slot contents.')
-      for (const name of names) {
-        const next = join(stage,name)
-        if (!current.get(name)?.equals(readPrivate(next,limits.state))) fs.renameSync(next,join(target,name))
+  if (windows) {
+    const stage = join(root,'.stage-' + ref.id)
+    const pin = exists(target) ? openWindowsFile(target,'directory') : null
+    try {
+      const current = pin ? slotEvidence(lock,ref) : []
+      const parts = new Map([['manifest.json',encodeRecord(copy.manifest)]])
+      for (const [part,meta] of Object.entries(copy.manifest.payloads)) {
+        const bytes = readPrivate(join(folder,filenames[part]),meta.stored)
+        decodePart(bytes,copy.manifest,part)
+        parts.set(filenames[part],bytes)
       }
-    }
-    syncDirectory(target)
-    syncDirectory(root)
-    const restored = positions.read(lock.dir,index,number)
-    lock.assertHeld()
-    return restored.ref
-  } finally { fs.rmSync(stage,{recursive:true,force:true}) }
+      // Fill gaps only. Preserve conflicting evidence for a separate archive.
+      for (const [name,bytes] of current) {
+        if (!parts.get(name)?.equals(bytes)) throw Error('Conflicting slot data. Keep both copies.')
+        parts.delete(name)
+      }
+      if (pin) {
+        recheck()
+        stageWindowsSlot(lock,stage,target,parts)
+      } else stageWindowsSlot(lock,stage,target,parts,dir => {
+        verifyGeneration(dir,game,ref)
+        recheck()
+      })
+    } finally { pin?.close() }
+  } else {
+    const stage = fs.mkdtempSync(join(root, '.stage-'))
+    try {
+      for (const [part,meta] of Object.entries(copy.manifest.payloads))
+        writeNew(join(stage,filenames[part]), readPrivate(join(folder,filenames[part]),meta.stored))
+      writeNew(join(stage,'manifest.json'), encodeRecord(copy.manifest))
+      verifyGeneration(stage,game,ref)
+      syncDirectory(stage)
+      recheck()
+      if (!exists(target)) renameExclusive(stage,target)
+      else {
+        const pieces = slotEvidence(lock,ref)
+        const names = [...Object.keys(copy.manifest.payloads).map(part => filenames[part]),'manifest.json']
+        if ([...pieces.keys()].some(name => !names.includes(name))) throw Error('Unexpected slot contents.')
+        for (const name of names) {
+          const next = join(stage,name)
+          if (!pieces.get(name)?.equals(readPrivate(next,limits.state))) fs.renameSync(next,join(target,name))
+        }
+      }
+      syncDirectory(target)
+      syncDirectory(root)
+    } finally { fs.rmSync(stage,{recursive:true,force:true}) }
+  }
+  const restored = positions.read(lock.dir,index,number)
+  lock.assertHeld()
+  return restored.ref
 }
 
 export function backupRaw(source, destination) {
-  const path = join(fs.realpathSync(dirname(resolve(source))), basename(source))
-  return copyRaw(destination, null, visit => visit('unverified.srm', readPrivate(path, limits.battery)))
+  const path = backupPath(source)
+  const pin = windows && openWindowsFile(path,'read')
+  try {
+    return copyRaw(destination, pin && {assertHeld:pin.check}, visit =>
+      visit('unverified.srm', readPrivate(path, limits.battery)))
+  } finally { if (pin) pin.close() }
 }
 
 function headerFor(kind, ref, manifest) {
@@ -248,7 +382,13 @@ export function adoptionSourceV2(lock, positions, shown) {
   }
 }
 
+function insideSource(destination, source) {
+  return windows ? destination.toUpperCase().startsWith(source.toUpperCase() + sep)
+    : fs.realpathSync(dirname(resolve(destination))) === source
+}
+
 function backupPath(folder) {
+  if (windows) return folder
   return join(fs.realpathSync(dirname(resolve(folder))), basename(folder))
 }
 
@@ -273,7 +413,7 @@ export function readBackup(folder) {
     try { payloads[part] = decodePart(bytes, manifest, part) }
     catch { throw Error('Changed backup payload.') }
   }
-  if (fs.readdirSync(dir).length !== keys.length + 2) throw Error('Unexpected backup contents.')
+  if ((windows ? windowsRoot(dir).names.size : fs.readdirSync(dir).length) !== keys.length + 2) throw Error('Unexpected backup contents.')
   if (kind === 'checkpoint') validatePosition(manifest, payloads)
   return {header, ref, manifest, payloads, battery: payloads.battery}
 }
@@ -306,7 +446,7 @@ function publishBackup(lock, destination, kind, ref, manifest, payloads, recheck
     recheck?.()
     if (!metadata.equals(Buffer.from(JSON.stringify(copy.header)))) throw Error('Backup identity changed.')
   }
-  const path = publishCopy(destination, rootOf(lock), write, verify)
+  const path = publishCopy(destination, lock, write, verify)
   return {status: 'copied', source: ref.id, destination: path, ...header}
 }
 
@@ -407,15 +547,23 @@ export function portableSavesV2(lock, {positions, readRom, trial, aspect, presen
     lock.assertHeld()
     if (confirmed !== 'copy') throw Error('Confirm the unverified copy first.')
     const path = backupPath(source)
-    const raw = fs.lstatSync(path).isFile()
-    if (!raw && fs.realpathSync(dirname(resolve(destination))) === path) throw Error('Choose another folder.')
-    return copyRaw(destination,rootOf(lock),visit => {
+    let raw
+    if (windows) {
+      try { checkPrivateDirectory(path); raw = false }
+      catch (error) {
+        if (error.code !== 'ENOTDIR') throw error
+        raw = true
+      }
+    } else raw = fs.lstatSync(path).isFile()
+    if (!raw && insideSource(destination,path)) throw Error('Choose another folder.')
+    return copyRaw(destination,lock,visit => {
       lock.assertHeld()
       if (raw) visit('unverified.srm',readPrivate(path,limits.battery))
       else {
         checkPrivateDirectory(path)
         const names = ['backup.json','manifest.json',...Object.values(filenames)]
-        for (const name of fs.readdirSync(path).sort()) {
+        const entries = windows ? [...windowsRoot(path).names] : fs.readdirSync(path)
+        for (const name of entries.sort()) {
           if (!names.includes(name)) throw Error('Unexpected cartridge contents.')
           visit(join('original',name),join(path,name))
         }
@@ -446,7 +594,7 @@ export function portableSavesV2(lock, {positions, readRom, trial, aspect, presen
     if (orphan ? external !== undefined : !external?.verified ||
         !isDeepStrictEqual(incoming(shown,external.source),external))
       throw Error('Review the imported copy.')
-    if (!orphan && fs.realpathSync(dirname(resolve(destination))) === external.source)
+    if (!orphan && insideSource(destination,external.source))
       throw Error('Choose a backup outside the source.')
     const source = orphan ? data : readBackup(external.source)
     const {manifest,ref,battery} = source
@@ -455,7 +603,7 @@ export function portableSavesV2(lock, {positions, readRom, trial, aspect, presen
     let staged, recheck
     function collect(visit) {
       recoveryFiles(lock,(name,path) => {
-        if (!staged || !name.startsWith('game/generations/' + staged.id + '/')) visit(name,path)
+        if (!staged || !name.startsWith(join('game','generations',staged.id) + sep)) visit(name,path)
       })
       const current = orphan ? adoptionSourceV2(lock,positions,ref) : readBackup(external.source)
       if (!isDeepStrictEqual(current.ref,ref) || !current.battery.equals(battery) ||
@@ -464,7 +612,7 @@ export function portableSavesV2(lock, {positions, readRom, trial, aspect, presen
       visit('incoming/manifest.json', encodeRecord(current.manifest))
       visit('incoming/battery.srm', current.battery)
     }
-    const saved = copyRaw(destination,rootOf(lock),collect,verify => { recheck = verify })
+    const saved = copyRaw(destination,lock,collect,verify => { recheck = verify })
     function beforePublish() {
       checked(shown,true)
       recheck()
@@ -549,7 +697,7 @@ export async function prepareAdoption(lock, {verify, rom, source, backup, frozen
   if ((!initial.empty && !initial.writable) || initial.current.index?.migration?.phase === 'staged')
     return unavailable('save-recovery')
   const external = typeof source === 'string'
-  const file = external ? resolve(source) : {...source}
+  const file = external ? (windows ? source : resolve(source)) : {...source}
   const read = () => external ? readBackup(file) : cartridgeEvidence(lock, file)
   let evidence
   try { evidence = read() }
@@ -582,7 +730,7 @@ export async function prepareAdoption(lock, {verify, rom, source, backup, frozen
     }
   }
   let recheck
-  const saved = copyRaw(backup, rootOf(lock), collect, verify => { recheck = verify })
+  const saved = copyRaw(backup, lock, collect, verify => { recheck = verify })
   const {ref:incoming,manifest,battery} = evidence
   const trial = await verify(lock,rom,'adopt',{ref:incoming,manifest,battery})
   if (!trial.verified) return {...trial, backup: saved.destination}

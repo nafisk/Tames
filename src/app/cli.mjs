@@ -31,17 +31,21 @@ export function parseCommand(args, launcher = 'tames', platform = process.platfo
   return parseCandidateCommand(args, launcher, v2Registry, platform)
 }
 
-function formats(registry) {
+function formats(registry, platform) {
   const extensions = [...new Set(registry.systems.flatMap(profile => profile.extensions))]
-  // Only GBA has flat saves from the original player.
-  const recovery = registry.has('gba') ? registry.profile('gba').extensions : []
+  // Windows copies existing saves without running the GBA core. Unix
+  // recovery still requires a playable profile for flat-save migration.
+  const recoverable = platform === 'win32'
+    ? registry.authorize('gba','inspect').allowed && registry.authorize('gba','backup',{newDestination:true}).allowed
+    : registry.has('gba')
+  const recovery = recoverable ? registry.descriptors.find(d => d.system === 'gba')?.profile?.extensions ?? [] : []
   if (extensions.length) extensions.push('.zip')
   return {extensions,recovery}
 }
 
 export function parseCandidateCommand(args, launcher, registry, platform = process.platform) {
   const paths = platform === 'win32' ? win32 : posix
-  const {extensions,recovery} = formats(registry)
+  const {extensions,recovery} = formats(registry,platform)
   if (!['tames', 'termgba', 'terminal.mjs'].includes(paths.basename(launcher)))
     usage('Use tames or termgba.')
   if (!Array.isArray(args) || args.some(a => typeof a !== 'string' || !a ||
@@ -107,25 +111,26 @@ export function parseCandidateCommand(args, launcher, registry, platform = proce
   }
 }
 
-export function commandHelp(registry = v2Registry) {
-  const {extensions,recovery} = formats(registry)
+export function commandHelp(registry = v2Registry, platform = process.platform) {
+  const {extensions,recovery} = formats(registry,platform)
+  const demo = registry.has('gba')
   const games = extensions.map(ext => 'game' + ext)
   const commands = [...games,'--menu','library','--resume','--resume-paused','resume <id>']
   return [
     'Tames · Games for your Terminal', '',
     'tames [' + commands.join(' | ') + ']',
     ...(recovery.length ? ['tames recover <' + recovery.map(ext => 'game' + ext).join(' | ') + '> <new save folder>'] : []),
-    'tames [--video blocks] [' + (recovery.length ? '--test-rom | ' : '') + '--preview]',
+    'tames [--video blocks] [' + (demo ? '--test-rom | ' : '') + '--preview]',
     'tames list [--json]   tames doctor [--json]   tames config show|check', '',
     ...(games.length ? ['Open game   tames "path/to/' + games[0] + '"'] : []),
-    ...(recovery.length ? ['Try demo    tames --test-rom'] : []),
+    ...(demo ? ['Try demo    tames --test-rom'] : []),
     'Art preview tames --preview', '',
     ...(games.length ? ['Quote paths with spaces. Use tames -- -' + games[0] + ' for a leading dash.'] : []),
     'Arrows move. Z/X are A/B. A/S are L/R. Enter starts. Backspace selects.',
     'Hold Space for 4×. M mutes or retries sound. Minus and plus adjust game volume.',
     'Esc (or F1 / ?) opens Pause for saves, settings and Return home.',
     'Ctrl+D (or ⌘D where forwarded) saves and detaches.',
-    ...(process.platform === 'win32' ? [] : ['Use termgba for the same commands and saves.'])
+    ...(platform === 'win32' ? [] : ['Use termgba for the same commands and saves.'])
   ].join('\n')
 }
 

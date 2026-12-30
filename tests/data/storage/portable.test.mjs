@@ -578,3 +578,171 @@ test('a first import interrupted before index replacement leaves revision zero w
   const published = publishIndex(f.lock, base, checkpointIndex(base, f.moment.build, ref))
   assert.equal(published.revision, 1)
 })
+
+if (process.platform === 'win32') test('Windows registered offline inspection and backup', async () => {
+  const {execFileSync} = await import('node:child_process')
+  const {stageWindows,bootstrapHeader,launcherFlags} = await import('../../../scripts/inputs.mjs')
+  const {Stage:stage,UcrtBin:bin,SystemRoot,Core} = process.env
+  assert.equal(Core,'common')
+  const pin = stageWindows(stage,process.env,process.execPath)
+  const cwd = join(stage,'inputs'), exe = join(stage,'tames.exe')
+  const env = {SystemRoot,PATH:join(SystemRoot,'System32')}
+  const {capture,savedMoment} = await import('../../fixtures/records.mjs')
+  const {snapshot} = await import('../../fixtures/storage.mjs')
+  // Seal just this disposable controller. No emulator is built or registered.
+  fs.writeFileSync(join(stage,'terminal.mjs'),`
+    import assert from 'node:assert/strict'
+    import {join} from 'node:path'
+    import {readFileSync,readdirSync,readlinkSync,unlinkSync,writeFileSync} from 'node:fs'
+    import {pathToFileURL} from 'node:url'
+    import {candidateRecovery} from './src/app/recovery.mjs'
+    import {recover} from './src/app/app.mjs'
+    import {commandHelp,parseCandidateCommand} from './src/app/cli.mjs'
+    import {inspectCommand} from './src/app/inspection.mjs'
+    import {createRegistry,v2Registry as systems} from './src/systems/registry.mjs'
+    import {gba} from './src/systems/profile.mjs'
+    import {candidateBuild,verifyCandidateBuild} from './src/systems/mgba/compat.mjs'
+    import {testRom} from './src/diagnostics/test-rom.mjs'
+    import {createPrivateDirectory,writeNew} from './src/data/files.mjs'
+    import {openCurrentWriter} from './src/data/upgrade/replay.mjs'
+    import {switchPosition} from './src/data/launch.mjs'
+    import {gameKey,peekCatalogV2} from './src/data/library/catalog.mjs'
+    import {reserveOrderV2,recordActivityV2} from './src/data/library/activity.mjs'
+    import {recordOpenV2} from './src/data/storage/activity.mjs'
+    import {ownedIndexesV2,publishIndexV2} from './src/data/storage/index.mjs'
+    import {recoverSlotV2} from './src/data/storage/slot-service.mjs'
+    import {positionReader} from './src/data/storage/read.mjs'
+    import {cartridgeExportV2,exportFrozen,readBackup,restoreSlotFiles} from './src/data/storage/portable.mjs'
+    ${capture}
+    ${savedMoment}
+    ${snapshot}
+    ${offlineCheck}
+    const build = verifyCandidateBuild({...candidateBuild,
+      options:'bfc241581a592acf1932fcbe9043ed5a8f8eb1d7916485473ee092058376fe1e'})
+    await offlineCheck()
+  `)
+  const files = {}
+  for (const name of fs.readdirSync(stage,{recursive:true})) {
+    const id = name.replaceAll('\\','/')
+    if (id !== 'tames.exe' && !/^(inputs|images)\//.test(id) && fs.statSync(join(stage,name)).isFile())
+      files[id] = checksum(fs.readFileSync(join(stage,name)))
+  }
+  assert.equal(files['registration.json'],pin)
+  fs.writeFileSync(join(cwd,'bootstrap.h'),bootstrapHeader(files),{flag:'wx'})
+  execFileSync(join(bin,'gcc.exe'),launcherFlags,{cwd,timeout:30000,windowsHide:true,
+    env:{...env,PATH:bin+';'+env.PATH,TMP:cwd,TEMP:cwd}})
+  fs.copyFileSync(join(cwd,'tames.exe'),exe)
+  const output = execFileSync(exe,[],{cwd,env,encoding:'utf8',timeout:30000,windowsHide:true,stdio:'pipe'})
+  assert.match(output,/playability are unverified/)
+  assert.match(output,/Offline backup passed/)
+})
+
+async function offlineCheck() {
+  const scratch = join(import.meta.dirname,'inputs','offline')
+  const root = join(scratch,'store'), path = join(scratch,'Lost game.gba')
+  const list = () => inspectCommand({kind:'list',json:true},{candidate:true,root})
+  assert.deepEqual(systems.ids,[])
+  assert.deepEqual(readdirSync(join(import.meta.dirname,'images')).sort(),
+    ['files.dll','gamepad.dll','images.dll','restrict.dll'])
+  assert.deepEqual(JSON.parse((await list()).out).games,[])
+  createPrivateDirectory(scratch)
+  const registry = createRegistry([{profile:gba,factory:'fixture',bridge:null,builds:[build]}])
+  const rom = testRom(), game = gba.identify(rom)
+  writeNew(path,rom)
+  const lease = await openCurrentWriter(root,{registry})
+  const lock = lease.claim({games:[game]}).sessions.get(gameKey(game))
+  const positions = positionReader(build), initial = {...savedMoment(build,7),game}
+  const ticket = await reserveOrderV2(lease,lock,{registry,path,direct:true})
+  recordOpenV2(lock,ticket,{initial,path,playedAt:100},positions)
+  assert.equal((await recordActivityV2(lease,lock,ticket,100,{registry})).status,'target')
+  const resume = () => switchPosition(root,game,registry,{resume:true},lock)
+  const {ref} = ownedIndexesV2(lock).current.automatic
+  const state = join(lock.dir,'generations',ref.id,'state.bin')
+  assert.ok(resume())
+  const otherBuild = createRegistry([{profile:gba,factory:'fixture',bridge:null,builds:[candidateBuild]}])
+  assert.equal(switchPosition(root,game,otherBuild,{resume:true},lock),undefined)
+
+  const checkpoint = join(scratch,'checkpoint')
+  exportFrozen(lock,{...savedMoment(build,9),game},checkpoint)
+  const {ref:manual} = readBackup(checkpoint)
+  const {current} = ownedIndexesV2(lock)
+  const index = {...current,revision:current.revision+1,slots:[{ref:manual,name:'',locked:false},null,null,null]}
+  const restore = check => restoreSlotFiles(lock,positions,index,1,checkpoint,check)
+  assert.throws(() => restore(() => { throw Error('Changed before publication') }),/Changed before publication/)
+  assert.deepEqual(restore(() => lock.assertHeld()),manual)
+  publishIndexV2(lock,current,index)
+  const openSlot = () => recoverSlotV2(lock,positions,{number:1,revision:index.revision,ref:manual})
+  const frame = join(lock.dir,'generations',manual.id,'frame.bin')
+  unlinkSync(frame)
+  assert.throws(() => restore(() => writeNew(frame,'competing file')),{code:'EEXIST'})
+  assert.equal(readFileSync(frame,'utf8'),'competing file')
+  unlinkSync(frame)
+  assert.deepEqual(openSlot().repair(checkpoint),manual)
+  unlinkSync(frame)
+  const archive = openSlot().archive(join(scratch,'damaged'))
+  assert.equal(archive.clear(),index.revision+1)
+  assert.equal(ownedIndexesV2(lock).current.slots[0],null)
+  assert.ok(resume())
+
+  writeFileSync(state,'partial')
+  assert.equal(resume(),undefined)
+  unlinkSync(path)
+  const cartridge = cartridgeExportV2(lock,positions,registry)
+  const destination = join(scratch,'battery')
+  cartridge.exportSave({choice:cartridge.inspect(),kind:'cartridge',confirmed:'export',destination})
+  assert.deepEqual(readBackup(destination).battery,initial.payloads.battery)
+  lease.close()
+
+  const before = snapshot(root)
+  const entry = peekCatalogV2(root).entries[0]
+  const listed = JSON.parse((await list()).out)
+  assert.deepEqual(await inspectCommand({kind:'config',operation:'check'},{candidate:true,root}),
+    {out:'Configuration OK.'})
+  assert.deepEqual(listed.games,[{id:'gba:'+game.digest.slice(0,8),title:'Saved game',played:true}])
+  let attempts = 0
+  const unexpected = () => { attempts++; assert.fail('Unexpected emulator access') }
+  const page = await candidateRecovery({root,entry,systems,inspect:unexpected,run:unexpected,present:unexpected})
+  const press = (view,name) => view.handle({type:'ui',key:{name}})
+  assert.deepEqual(page.model.items.map(item => item.id),['cancel','inspect','copy'])
+  press(page,'down')
+  const details = await press(page,'return')
+  assert.match(details.model.description,/0 verified positions/)
+  press(page,'end')
+  const field = await press(page,'return')
+  const copy = join(scratch,'Saved 森 %20')
+  async function submit(text) {
+    await field.handle({type:'ui',key:{name:'u',ctrl:true}})
+    await field.handle({type:'paste',text})
+    return press(field,'return')
+  }
+  const names = readdirSync(scratch)
+  for (const bad of [destination,join(root,'nested'),'\\\\invalid\\share\\copy',copy+':stream']) {
+    await submit(bad)
+    assert.ok(field.model.warning)
+    assert.deepEqual(readdirSync(scratch),names)
+  }
+  assert.match((await submit(pathToFileURL(copy).href)).model.warning,/unverified/)
+  await page.close()
+  const expected = snapshot(lock.dir).filter(([name]) => name !== 'session.lock')
+  function check(folder) {
+    assert.deepEqual(snapshot(join(folder,'game')),expected)
+    assert.equal(JSON.parse(readFileSync(join(folder,'backup.json'))).kind,'unverified')
+    assert.throws(() => readBackup(folder),/Unverified/)
+  }
+  check(copy)
+  const other = join(scratch,'Command copy')
+  const parse = (...args) => parseCandidateCommand(args,process.argv[1],systems)
+  const help = commandHelp(systems)
+  assert.match(help,/tames recover <game\.gba>/)
+  assert.doesNotMatch(help,/--test-rom|Open game|Try demo/)
+  assert.throws(() => parse(path),{code:'EUSAGE',message:/No consoles are enabled/})
+  assert.throws(() => parse('--test-rom'),{code:'EUSAGE',message:/game is unavailable/})
+  const request = parse('recover','"'+path+'"','"'+other+'"')
+  assert.deepEqual(request,{kind:'recover',path,destination:other})
+  await recover(request,{root,inspect:unexpected})
+  check(other)
+  assert.equal(switchPosition(root,game,registry,{resume:true}),undefined)
+  assert.deepEqual(snapshot(root),before)
+  assert.equal(attempts,0)
+  console.log('Offline backup passed')
+}
