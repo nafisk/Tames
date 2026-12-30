@@ -49,7 +49,8 @@ function gbaTrial(source) {
 
 if (process.platform === 'win32') test('Windows GBA restricted probe and fresh SRAM restore', async () => {
   const {stageWindows,bootstrapHeader,launcherFlags} = await import('../../scripts/inputs.mjs')
-  const {Stage:stage,UcrtBin:bin,SystemRoot,GbaFixture} = process.env
+  const {Stage:stage,UcrtBin:bin,SystemRoot,GbaFixture,GbaImageSha256} = process.env
+  assert.match(GbaImageSha256,/^[a-f0-9]{64}$/i,'Supply the inspected standalone GbaImageSha256.')
   const rom = readFileSync(GbaFixture)
   assert.equal(checksum(rom),sram)
   const pin = stageWindows(stage,{...process.env,Core:'gba',Gba:'1'},process.execPath)
@@ -57,7 +58,9 @@ if (process.platform === 'win32') test('Windows GBA restricted probe and fresh S
   const env = {SystemRoot,PATH:join(SystemRoot,'System32')}
   const {cores} = JSON.parse(readFileSync(join(stage,'registration.json')))
   assert.equal(fingerprintId(cores.gba.build),windowsGba)
-  assert.equal(cores.gba.images['bridge.dll'],checksum(readFileSync(join(stage,'images/bridge.dll'))))
+  const digest = checksum(readFileSync(join(stage,'images/bridge.dll')))
+  assert.equal(digest,GbaImageSha256.toLowerCase(),'Rebuilt GBA bridge differs from the inspected image.')
+  assert.equal(cores.gba.images['bridge.dll'],digest)
 
   const trial = join(stage,'src/runtime/trial.mjs')
   writeFileSync(trial,gbaTrial(readFileSync(trial,'utf8')))

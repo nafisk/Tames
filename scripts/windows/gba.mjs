@@ -70,7 +70,7 @@ export function buildWindowsGba(stage, bin, common, {source,build}) {
     run(tools.gcc,['-std=c11','-m64','-O3','-Wall','-Wextra','-Werror','-DRETRO_API=',
       '-Isrc/src/platform/libretro','-shared','-static-libgcc','-Wl,--no-insert-timestamp',
       '-Wl,--exclude-all-symbols','bridge-v4.c','bridge.def','core/mgba_libretro.a',
-      '-lws2_32','-lshlwapi','-o','bridge.dll'])
+      '-lws2_32','-lshlwapi','-lole32','-luuid','-o','bridge.dll'])
     const image = read(join(cwd,'bridge.dll'))
     if (!image.includes(JSON.stringify(build))) throw Error('Missing embedded Windows GBA identity.')
     writeFileSync(join(stage,'images/bridge.dll'),image,{flag:'wx'})
