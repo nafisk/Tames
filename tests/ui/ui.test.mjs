@@ -750,6 +750,7 @@ test('Home and Console leave repair and launch to the selected route',async () =
 test('Add inspects only submitted paths and imports the reviewed folder once',async () => {
   const calls = []
   const pages = libraryActions({
+    list:() => [{id:'choose',label:'Add this folder',path:'/test/games'}],
     inspect(path) { calls.push(path); if (path==='/test/games') return 'folder' },
     previewSelection(path,input,root,options) {
       calls.push({path,root,...options})
@@ -761,13 +762,21 @@ test('Add inspects only submitted paths and imports the reviewed folder once',as
   })
   const nav = navigation({root:'/test',pages,context:()=>({})})
   const page = await nav.route({kind:'add',value:'/test/missing'})
-  assert.equal(page.model.selected,0)
+  assert.equal(page.pathField,true)
   assert.deepEqual(calls,[])
   await press(page,'return')
   assert.match(page.model.warning,/not found/)
   assert.deepEqual(calls,['/test/missing'])
   const add = await nav.route({kind:'add',value:'/test/games'})
-  const review = await press(add,'return')
+  assert.equal((await press(add,'return')).kind,'paint')
+  assert.match(add.model.warning,/Actions.*Review folder/)
+  assert.equal(add.value,'/test/games')
+  press(add,'tab')
+  press(add,'end')
+  assert.equal(add.model.items[add.model.selected].label,'Review folder')
+  const folder = await nav.route(press(add,'return'),add)
+  assert.deepEqual(calls,['/test/missing','/test/games'])
+  const review = await press(folder,'return')
   assert.equal(review.screen,'import')
   press(review,'end')
   assert.equal(press(review,'return'),undefined)

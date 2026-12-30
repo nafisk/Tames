@@ -5,7 +5,7 @@ import {chooseMember,reviewSelections} from '../../src/ui/screens/import.mjs'
 import {previewFiles} from '../../src/app/selection.mjs'
 import {cancelSelection} from '../../src/data/library/selection.mjs'
 import {menuShortcuts,xboxMenu} from '../../src/ui/menu.mjs'
-import {candidateLibrary,candidatePages,libraryPages} from '../../src/app/library.mjs'
+import {candidateLibrary,candidatePages,launchPagesV2,libraryActions,libraryPages} from '../../src/app/library.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import {join} from 'node:path'
@@ -16,7 +16,7 @@ import {archive} from '../fixtures/archive.mjs'
 import {keypadRom} from '../fixtures/keypad.mjs'
 import {peekCatalog,previewCatalogV2,gameKey} from '../../src/data/library/catalog.mjs'
 import {isManagedCopy} from '../../src/data/library/managed.mjs'
-import {layout} from '../../src/ui/layouts/layout.mjs'
+import {layout,menuPage} from '../../src/ui/layouts/layout.mjs'
 import {textField} from '../../src/ui/field.mjs'
 import {terminalInput} from '../../src/terminal/input.mjs'
 import {inputFocus} from '../../src/ui/controls/focus.mjs'
@@ -300,6 +300,100 @@ async function bulkPicker(t,options={},files={}) {
   return {page,cwd,unchanged:() => assert.deepEqual(snapshot(f.root),before)}
 }
 
+function checkPathField(page,title,subject) {
+  assert.equal(page.owner,'field')
+  assert.equal(page.pathField,true)
+  assert.equal(page.model.warning,undefined)
+  for (const [columns,rows] of [[36,10],[80,24],[132,40]]) {
+    const view = paint(page,columns,rows)
+    const top = view.plain.findIndex(line => line.trim() === title)
+    assert.equal(view.accepts,true)
+    assert.ok(top >= 0)
+    assert.equal(view.lines[top][0].tone,'quiet')
+    assert.equal(view.lines[top+1][0].tone,'title')
+    assert.equal(view.plain[top+1].trim(),subject)
+    assert.equal(view.plain[top+2],'')
+    assert.match(view.plain[top+3].trim(),/^╭─+╮$/)
+    assert.match(view.plain[top+4].trim(),/^│ \|Paste or drop a \.gba or \.zip +↵ │$/)
+    assert.match(view.plain[top+5].trim(),/^╰─+╯$/)
+    assert.equal(view.plain.filter(Boolean).length,5)
+    assert.equal(view.palette.outline,'#C598FF')
+  }
+}
+
+test('large menus keep the path outline connected in native cells',t => {
+  const page = libraryPages.addGameScreen(folder(t).options)
+  t.after(page.close)
+  const view = menuPage({...page.model,menuSize:'large'},{columns:180,rows:52,protocol:'kitty'})
+  const y = view.plain.findIndex(line => line.includes('↵'))
+  assert.match(view.plain[y-1],/╭─+╮/)
+  assert.match(view.plain[y+1],/╰─+╯/)
+  assert.equal(view.plain[y].length,view.plain[y+1].length)
+})
+
+test('Locate shares one focused field, edits a narrow path and waits for a fresh submit',async t => {
+  const f = folder(t)
+  const entry = {label:'東京 Hill',game:{system:'gba',digest:'a'.repeat(64)}}
+  const calls = []
+  const regular = libraryActions({list:assert.fail,locate:(root,game,path,selected) => {
+    calls.push({root,game,path,selected})
+    return {status:'located'}
+  }})
+  const candidate = launchPagesV2({settingsMenu:assert.fail,inspectCore:assert.fail})
+  for (const pages of [regular,candidate]) {
+    const page = pages.findGame(entry,f.dir)
+    t.after(page.close)
+    checkPathField(page,'Locate game',entry.label)
+    assert.equal(hit(page,'tab'),undefined)
+    assert.equal(page.handle({type:'actions'}),undefined)
+    const editor = page.handle({type:'search'})
+    assert.equal(editor.screen,'editor')
+    paste(editor,'東京'.repeat(40)+'/Game.gba')
+    assert.equal(hit(editor,'return').kind,'end-edit')
+    hit(page,'left')
+    hit(page,'x')
+    assert.match(paint(page,24,8).plain.join(' '),/gbx\|a +↵ │/)
+    paste(page,'file://other.invalid/game.gba')
+    assert.equal(page.model.warning,undefined)
+    assert.equal(hit(page,'return').kind,'paint')
+    assert.match(page.model.warning,/local file/)
+    assert.equal(page.value,'file://other.invalid/game.gba')
+    assert.equal(paint(page,80,24).lines.flat().filter(run=>run.tone==='error').length,1)
+    hit(page,'backspace')
+    assert.equal(page.model.warning,undefined)
+    assert.deepEqual(esc(page),{kind:'library',system:'gba'})
+  }
+  const page = regular.findGame(entry,f.dir)
+  t.after(page.close)
+  const file = f.write('東京 Hill.gba')
+  page.handle({type:'text',text:pathToFileURL(file).href+'\r\n'})
+  assert.deepEqual(calls,[])
+  assert.equal((await hit(page,'return')).selected,gameKey(entry.game))
+  assert.deepEqual(calls,[{root:f.dir,game:entry.game,path:file,selected:entry}])
+  assert.deepEqual(f.snapshot(),[])
+})
+
+test('regular Add handles one file and opens folder review only through Actions',async t => {
+  const f = folder(t)
+  const file = f.write('Town Hill.gba')
+  const page = libraryPages.addGameScreen(f.options)
+  t.after(page.close)
+  checkPathField(page,'Add game','Game Boy Advance')
+  paste(page,f.cwd)
+  assert.equal((await hit(page,'return')).kind,'paint')
+  assert.match(page.model.warning,/one game file/)
+  paste(page,pathToFileURL(file).href)
+  const confirm = await hit(page,'return')
+  assert.equal(confirm.screen,'add-confirm')
+  await esc(confirm)
+  hit(page,'tab')
+  assert.equal(page.pathField,false)
+  hit(page,'end')
+  const listing = libraryPages.addGameScreen({...f.options,...hit(page,'return')})
+  assert.equal(listing.model.items[0].label,'Add this folder')
+  assert.deepEqual(f.snapshot(),[])
+})
+
 test('Add starts with just a path, keeps invalid input editable and reviews one literal file',async t => {
   const f = folder(t)
   const file = f.write('Game One.gba')
@@ -307,14 +401,7 @@ test('Add starts with just a path, keeps invalid input editable and reviews one 
   f.write("Pat's Game.gba")
   const page = candidatePages({settingsMenu:assert.fail}).addGameScreen(f.options)
   t.after(page.close)
-  assert.equal(page.owner,'field')
-  for (const [columns,rows] of [[36,10],[80,24],[132,40]]) {
-    const view = paint(page,columns,rows)
-    const text = view.plain.join(' ').replace(/\s+/g,' ')
-    assert.equal(view.accepts,true)
-    assert.match(text,/Add to Game Boy Advance.*Paste a game path or drag a file here.*\.gba \.zip.*Enter Check.*Tab Actions.*Esc Back/)
-    assert.doesNotMatch(text,/Game One|Places|cd |Complete|Browse/)
-  }
+  checkPathField(page,'Add game','Game Boy Advance')
   assert.equal(paint(page,13,6).accepts,false)
   for (const [input,problem] of [['"unfinished',/quotes/],['https://example.invalid',/local file/],
     ['"Game One.gba" "Bad.gba" ',/one file path/],
@@ -334,7 +421,9 @@ test('Add starts with just a path, keeps invalid input editable and reviews one 
   paste(page,file)
   paste(page,'Game One.gba\nBad.gba')
   assert.equal(page.value,'')
+  assert.equal(page.model.warning,undefined)
   assert.equal(hit(page,'return').kind,'paint')
+  assert.match(page.model.warning,/one path/)
   for (const input of ['"'+file+'"', 'Game\\ One.gba ',pathToFileURL(file).href+' ']) {
     paste(page,input+'\r\n')
     assert.equal(page.handle({type:'ui',key:{name:'return'},repeated:true}),undefined)
@@ -614,7 +703,9 @@ test('controller Actions reaches Add, Find games, import, Play, Pause, an unname
   const files = await f.open()
   const model = {...files.model,menuSize:'large'}
   xboxMenu(files,model)
-  assert.match(layout(model,{columns:80,rows:24}).plain.join(' '),/A Check.*X Actions.*Y Enter path.*B Back/)
+  const prompt = layout(model,{columns:80,rows:24}).plain.join(' ')
+  assert.match(prompt,/Paste or drop a \.gba or \.zip/)
+  assert.doesNotMatch(prompt,/Check|Actions|Enter path|Back/)
   const editor = press(files,'north')
   assert.equal(editor.screen,'editor')
   press(editor,'south')

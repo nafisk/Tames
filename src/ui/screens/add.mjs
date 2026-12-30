@@ -1,10 +1,9 @@
 import {menuAction} from '../controls/bindings.mjs'
 import {reviewAdd} from './import.mjs'
-import {textField} from '../field.mjs'
+import {pathPicker} from './picker.mjs'
 import {menu} from '../menu.mjs'
 
 const consoleNames = {gba:'Game Boy Advance', gbc:'Game Boy Color', gb:'Game Boy'}
-const extensions = {gba:'.gba', gbc:'.gbc', gb:'.gb'}
 
 function formatSize(bytes) {
   if (bytes >= 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(1) + ' MiB'
@@ -32,8 +31,10 @@ function confirmSingle(preview, system, back) {
         return {kind:'library', system, selected:result.duplicate, notice:'Already in your library'}
       }
       return {kind:'add', system, value:preview.input, warning:'Nothing new to add.'}
-    } catch {
-      return {kind:'add', system, value:preview.input, warning:'Could not copy this game. Check permissions and disk space.'}
+    } catch (error) {
+      const warning = error.code === 'ESTALE' ? 'Selection changed. Check the path again.'
+        : 'Could not copy this game. Check permissions and disk space.'
+      return {kind:'add', system, value:preview.input, warning}
     }
   }
   async function edit() {
@@ -72,102 +73,29 @@ function confirmSingle(preview, system, back) {
   return page
 }
 
-export function addGameScreen({system = 'gba', parse, inspect, previewAt, value = '',
-  warning, back = 'library'} = {}) {
-  const ext = extensions[system] ?? '.gba'
-  const consoleName = consoleNames[system] ?? system.toUpperCase()
-  const field = textField(value)
-  let notice = warning
-  let busy
-
-  async function submit() {
-    if (!field.value.trim()) {
-      notice = 'Paste or type a path to a ' + ext + ' file.'
-      return {kind:'paint'}
-    }
-    let resolved
-    try { resolved = parse(field.value) }
-    catch {
-      notice = 'Enter a valid path with matching quotes.'
-      return {kind:'paint'}
-    }
+export function addGameScreen({system,extensions,consoleName,inspect,previewAt,back='library',...options}) {
+  const problem = message => ({kind:'error',message})
+  const ext = extensions[0]
+  async function review({path,input,signal}) {
     let stat
-    try { stat = inspect(resolved) }
-    catch {
-      notice = 'Cannot access this path. Check permissions and try again.'
-      return {kind:'paint'}
-    }
-    if (!stat) {
-      notice = 'File not found. Check the path and try again.'
-      return {kind:'paint'}
-    }
+    try { stat = inspect(path) }
+    catch { return problem('Cannot access this path. Check permissions and try again.') }
+    if (!stat) return problem('File not found. Check the path and try again.')
+    if (stat === 'folder') return problem('Choose one game file. For folders, open Actions and select Review folder.')
     try {
-      const preview = previewAt(resolved, field.value)
-      if (stat === 'folder') return reviewAdd(preview, system)
+      const preview = await previewAt(path,input,signal)
       const item = preview.items[0]
-      if (!item) {
-        await preview.cancel()
-        notice = 'Choose a ' + ext + ' file for ' + consoleName + '.'
-        return {kind:'paint'}
-      }
-      if (item.status === 'duplicate' && item.existingKey) {
-        await preview.cancel()
-        return {kind:'library', system, selected:item.existingKey, notice:'Already in your library'}
-      }
-      if (item.status !== 'new') {
-        await preview.cancel()
-        notice = item.status === 'unsupported'
-          ? 'Choose a ' + ext + ' file for ' + consoleName + '.'
-          : 'Could not read a valid ' + ext + ' game from this file.'
-        return {kind:'paint'}
-      }
-      return confirmSingle(preview, system, back)
-    } catch {
-      notice = 'Could not inspect this file. Choose a readable, uncompressed ' + ext + ' file.'
-      return {kind:'paint'}
+      if (item?.status === 'new') return confirmSingle(preview,system,back)
+      await preview.cancel()
+      if (item?.status === 'duplicate' && item.existingKey)
+        return {kind:'library',system,selected:item.existingKey,notice:'Already in your library'}
+      return problem(!item || item.status === 'unsupported'
+        ? 'Choose a ' + ext + ' file for ' + consoleName + '.'
+        : 'Could not read a valid ' + ext + ' game from this file.')
+    } catch (error) {
+      if (error.code === 'EAMBIGUOUS') return problem('Choose a ZIP containing one game.')
+      return problem('Could not inspect this file. Choose a readable ' + extensions.join(' or ') + ' file.')
     }
   }
-
-  function handle(command) {
-    if (busy || !command) return
-    if (command.type === 'search') return field.edit('Enter path', () => { notice = undefined })
-    if (command.type === 'cancel') return {kind:back, system}
-    if (command.type === 'ui' && !command.key.ctrl && !command.key.meta &&
-        command.key.name === 'return' && !command.repeated) {
-      busy = submit().finally(() => { busy = undefined })
-      return busy
-    }
-    const edited = field.handle(command)
-    if (edited === undefined) return
-    notice = edited ? undefined : 'Enter one path without control characters.'
-    return {kind:'paint'}
-  }
-
-  return {
-    screen: 'add',
-    owner: 'field',
-    handle,
-    get value() { return field.value },
-    get model() {
-      return {
-        mode: 'form',
-        compactAction: true,
-        title: 'Add game',
-        description: 'Paste a path to a ' + ext + ' file. Tames keeps a copy for ' + consoleName + '. Your original stays where it is.',
-        warning: notice,
-        field: field.cursor, editable:!busy,
-        placeholder: '~/Games/Emerald' + ext,
-        items: [{id:'submit', label:'Review path'}],
-        selected: 0,
-        footer: [
-          menuAction('select','Review'),
-          menuAction('clear','Clear'),
-          menuAction('back','Cancel')
-        ],
-        shortFooter: [menuAction('select','Review'), menuAction('back','Cancel')],
-        hint: 'Enter Review    Ctrl+U Clear    Esc Cancel',
-        shortHint: 'Enter Review    Esc Cancel'
-      }
-    }
-  }
+  return pathPicker({...options,system,extensions,consoleName,review,back})
 }

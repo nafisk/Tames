@@ -5,9 +5,9 @@ import {textField} from '../field.mjs'
 // The typed path takes precedence. Only deliberately entering a folder
 // lists it and only Preview reads game contents for a staged import.
 export function picker(mode,options={}) {
-  const {cwd, value='', launch, back='home', onLocate, list, parent, parse, review} = options
+  const {cwd, value='', launch, back='home', list, parent, parse, review} = options
   const adding = mode==='add'
-  if (!['open','add','locate'].includes(mode)) throw Error('Unknown picker mode.')
+  if (!['open','add'].includes(mode)) throw Error('Unknown picker mode.')
   let directory = cwd, field = textField(value), listing, warning = options.warning, busy
   function browse(path) {
     let items
@@ -17,7 +17,7 @@ export function picker(mode,options={}) {
       if (listing) return
       items=directory===parent(directory)?[]:[{id:'folder',label:'..',path:parent(directory)}]
     }
-    listing=menu(mode,{title:adding?'Add games':mode==='locate'?'Locate game':'Open game',
+    listing=menu(mode,{title:adding?'Add games':'Open game',
       items,subtitle:directory,hint:'↑ ↓ Browse    Enter '+(adding?'Preview':'Choose')+'    Ctrl+U Clear    Esc Back',
       shortHint:'Enter Choose   Esc Back'},{select:item=>item})
   }
@@ -40,8 +40,7 @@ export function picker(mode,options={}) {
     // escapes and trailing spaces. Keep that form for Retry and Edit path.
     if (!field.value) field=textField('"'+path+'"')
     try {
-      if (adding) return review(path,field.value)
-      if (mode==='locate') return await onLocate(path)
+      if (adding) return await review(path,field.value)
       const result = await launch({kind:'open',path,flags:options.flags ?? {}})
       if (result.screen==='open') return problem(result.message)
       return result
@@ -76,18 +75,18 @@ export function picker(mode,options={}) {
     get model(){
       const page=listing.model
       return {...page,warning,field:field.cursor,editable:!busy,
-        ...(field.value && {items:[{label:adding?'Preview this path':mode==='locate'?'Check this game':'Open this game'}],
+        ...(field.value && {items:[{label:adding?'Preview this path':'Open this game'}],
           selected:0,top:0})}
     }}
 }
 
 // The single-file prompt never starts the directory browser. Find games
 // requests just one destination and returns the chosen file to this field.
-export function pathPicker({browser,extensions,system,consoleName,review,changed,
+export function pathPicker({browser,extensions,system,consoleName,gameTitle,review,changed,
   value='',warning,back='library'}) {
   const paint = {kind:'paint'}
   const directory = browser.directory
-  let field = textField(value), choices, pending, closed = false, span = 24
+  let field = textField(value), choices, pending, rejected, closed = false, span = 24
   function cancel() {
     pending?.abort()
     browser.cancel()
@@ -113,6 +112,7 @@ export function pathPicker({browser,extensions,system,consoleName,review,changed
   }
   function check() {
     const input = field.value
+    if (rejected) { warning = 'Enter one path without control characters.'; return paint }
     const result = browser.filePath(input)
     if (result.kind === 'error') { warning = result.message; return paint }
     return begin(async signal => review({path:result.path,system,directory,input,signal,folder:false}))
@@ -128,6 +128,7 @@ export function pathPicker({browser,extensions,system,consoleName,review,changed
     choices = menu('add', {title:'Find games',subtitle:browser.display(result.directory),pathSubtitle:true,
       items,footer:[menuAction('move','Move'),menuAction('select','Check'),menuAction('back','Back')]},
       {select:item => {
+        rejected = false
         field = textField(browser.fileInput(result.directory,item.label))
         return check()
       }})
@@ -152,22 +153,25 @@ export function pathPicker({browser,extensions,system,consoleName,review,changed
     }
     if (choices) return choices.handle(command)
     if (command.type === 'search' && !pending && !command.repeated)
-      return field.edit('Enter path',() => { warning = undefined })
+      return field.edit('Enter path',() => { rejected = false; warning = undefined })
     const action = command.type === 'actions' ? 'actions'
       : command.type === 'ui' && menuCommand(['select','actions'],chord(command.key))
     if (action) {
       if (pending || command.repeated) return
-      return action === 'select' ? check() : actions()
+      if (action === 'select') return check()
+      if (!gameTitle) return actions()
+      return
     }
     if (command.type === 'paste') field = textField()
     const edited = command.type === 'paste' || command.type === 'text'
       ? field.insert(command.text.replace(/(?:\r\n?|\n)$/, '')) : field.handle(command)
     if (edited === undefined) return
     cancel()
-    warning = edited ? undefined : 'Enter one path without control characters.'
+    rejected = !edited
+    warning = undefined
     return paint
   }
-  const page = {screen:'add',system,handle,
+  const page = {screen:gameTitle ? 'locate' : 'add',system,handle,
     get pathField() { return !choices && !closed },
     close() { closed = true; cancel(); browser.close() },
     painted(view) {
@@ -182,12 +186,9 @@ export function pathPicker({browser,extensions,system,consoleName,review,changed
         const itemOffset = Math.max(0,model.selected-span)
         return {...model,itemOffset,total:model.items.length,items:model.items.slice(itemOffset,model.selected+span+1)}
       }
-      const exit = menuAction('back',pending ? 'Cancel' : 'Back')
-      const check = menuAction('select','Check')
-      const full = pending ? [exit] : [check,menuAction('actions','Actions'),menuAction('clear','Clear'),exit]
-      return {mode:'picker',single:true,title:'Add to '+consoleName,directory,extensions,
-        field:field.cursor,warning,busy:!!pending,editable:!pending,
-        items:[],itemOffset:0,top:0,shortcuts:{full,short:pending ? [exit] : [check,exit]}}
+      return {mode:'picker',single:true,title:gameTitle ? 'Locate game' : 'Add game',
+        subject:gameTitle ?? consoleName,placeholder:'Paste or drop a '+extensions.join(' or '),
+        directory,extensions,field:field.cursor,warning,busy:!!pending,editable:!pending,items:[]}
     }}
   return page
 }
@@ -195,8 +196,8 @@ export function pathPicker({browser,extensions,system,consoleName,review,changed
 // The prompt keeps its edit buffer when the player moves into the listing.
 // Only the visible window crosses the controller/view boundary.
 export function directoryPicker({browser,extensions,resolve,display,review,changed,
-  value='',warning,back='library',system,locating=false,consoleName,preferred=false,restore}) {
-  let field = textField(value), listing = restore?.listing ?? (!locating && !value), selected = 0, top = 0, count = 24
+  value='',warning,back='library',system,consoleName,preferred=false,restore}) {
+  let field = textField(value), listing = restore?.listing ?? !value, selected = 0, top = 0, count = 24
   let entries = [], places, directory, pending, inspection, started = false, closed = false
   let hasFiles = false, showFiles = false, choices
   const paint = {kind:'paint'}
@@ -295,13 +296,13 @@ export function directoryPicker({browser,extensions,resolve,display,review,chang
     return begin(job)
   }
   function actions() {
-    const exit = menuAction('back',places || listing && (field.value || locating) ? 'Prompt' : field.value ? 'Clear' : 'Back')
+    const exit = menuAction('back',places || listing && field.value ? 'Prompt' : field.value ? 'Clear' : 'Back')
     const item = (places?.items ?? entries)[selected]
     const open = listing ? places || item?.directory : /^(cd(?: |$)|ls$)/.test(field.value)
     const browse = !listing && (!started || directory) && menuAction('down','Files')
     const enter = !pending && (listing ? item : field.value || browse) &&
-      menuAction('select',!listing && !field.value ? 'Browse' : open ? 'Open' : locating ? 'Locate' : 'Preview')
-    const folder = listing && directory && !pending && !locating && !places && menuAction('folder','Review folder')
+      menuAction('select',!listing && !field.value ? 'Browse' : open ? 'Open' : 'Preview')
+    const folder = listing && directory && !pending && !places && menuAction('folder','Review folder')
     const locations = !places && started && browser.places?.length && menuAction(listing ? 'places' : 'up','Places')
     const help = listing ? [locations,menuAction('path','Path')].filter(Boolean) : []
     const full = listing ? [places && menuAction('move','Move'),enter,folder,exit]
@@ -333,7 +334,7 @@ export function directoryPicker({browser,extensions,resolve,display,review,chang
     if (command.type === 'cancel') {
       cancel()
       warning = undefined
-      if (places || listing && (locating || field.value)) toPrompt()
+      if (places || listing && field.value) toPrompt()
       else if (field.value) field = textField()
       else { close(); return {kind:back,system} }
       return paint
@@ -392,7 +393,7 @@ export function directoryPicker({browser,extensions,resolve,display,review,chang
     warning = edited ? undefined : 'Enter one path without control characters.'
     return paint
   }
-  const page = {screen:locating ? 'locate' : 'add',get owner() { return choices ? 'menu' : 'field' },system,handle,close,
+  const page = {screen:'add',get owner() { return choices ? 'menu' : 'field' },system,handle,close,
     painted(view) {
       if (choices) return choices.painted(view)
       if (!view?.count) return
@@ -412,9 +413,9 @@ export function directoryPicker({browser,extensions,resolve,display,review,chang
       const items = list.slice(start,end).map(item => places
         ? {id:'folder',label:item.name === 'Last import' ? item.name + ' · ' + display(item.path) : item.name}
         : {label:item.name+(item.directory ? '/' : ''),id:item.directory ? 'folder' : 'file'})
-      return {mode:'picker',title:locating ? 'Locate game' : consoleName ? 'Add to ' + consoleName : 'Add game',directory:directory ? display(directory) : '',extensions,
+      return {mode:'picker',title:consoleName ? 'Add to ' + consoleName : 'Add game',directory:directory ? display(directory) : '',extensions,
         field:listing ? field.value : field.cursor,listing,warning,busy:!started || !!pending,
-        prompt:!browsing,locating,
+        prompt:!browsing,
         places:!!places,empty:started && browsing && !places && !hasFiles,
         items,total:list.length,itemOffset:start,selected:index,top:browsing ? top : 0,
         editable:started && !pending,pickerActions:secondary.length > 0,shortcuts}
