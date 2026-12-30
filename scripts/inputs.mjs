@@ -232,10 +232,11 @@ function buildHelpers(stage, bin, common, put) {
   }
   function build(name, expected, libraries = []) {
     const file = name+'.c', output = 'images/'+name+'.dll'
-    const source = readSource(join(root,'native/windows',file))
-    const inputs = inputDigest({[file]:source,[name+'.options']:JSON.stringify([...imageFlags,...libraries])})
+    const sources = {[file]:readSource(join(root,'native/windows',file))}
+    if (name === 'files') sources['locks.c'] = readSource(join(root,'native/windows/locks.c'))
+    const inputs = inputDigest({...sources,[name+'.options']:JSON.stringify([...imageFlags,...libraries])})
     if (inputs !== expected) throw Error('Unexpected Windows helper source or flags: '+name)
-    put('inputs/'+file,source)
+    for (const [id,bytes] of Object.entries(sources)) put('inputs/'+id,bytes)
     compileWindows(stage,bin,[...imageFlags,file,'-o','../'+output,...libraries])
     const bytes = readSource(join(stage,output))
     if (!bytes.length) throw Error('Empty Windows helper: '+name)

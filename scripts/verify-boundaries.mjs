@@ -137,7 +137,7 @@ function dependencies(file, code, staticUI) {
            node.arguments.length !== 2 || !ts.isObjectLiteralExpression(node.arguments[1]))) fail('Unverified Windows load')
       if (file === windowsLoader && name === 'dlopen' && arg.getText() === 'files' &&
           node.arguments[1].properties.map(p => p.name?.text).join() !==
-          'tames_files_abi,tames_file_open,tames_file_check,tames_file_read,tames_file_append,tames_file_close')
+          'tames_files_abi,tames_file_open,tames_file_check,tames_file_read,tames_file_append,tames_lock_mark,tames_file_close')
         fail('Unexpected Windows file interface')
       if (file === windowsLoader && name === 'LoadLibraryExW' &&
           node.getText() !== 'k.LoadLibraryExW(wide(path),nullHandle,systemOnly)') fail('Unsafe Windows search')

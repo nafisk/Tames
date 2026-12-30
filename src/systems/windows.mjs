@@ -225,6 +225,7 @@ if (controller) {
     tames_file_check:fn(u32,ptr,u32),
     tames_file_read:fn(u32,ptr,'uint64',buf,u32),
     tames_file_append:fn(u32,ptr,buf,u32),
+    tames_lock_mark:fn(u32,ptr,buf,u32),
     tames_file_close:fn('void',ptr)
   })
   requireImage(binding.functions.tames_files_abi() === windowsView.files.abi,'file service ABI')
