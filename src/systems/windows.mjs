@@ -32,9 +32,12 @@ const session = (storage || entry === join(root,'src/runtime/runner-entry.mjs'))
   registry.descriptors.find(d => registry.has(d.system) && d.defaultBuildId === process.env.TAMES_CORE_STAMP)
 const runner = !storage && session && windowsRole(session,'runner')
 const writer = storage && getEnvironmentData('tames.storage')
+// Only the explicitly staged player enables devices in a live session.
+const combinedPlayer = false
 if (runner || storage) {
-  requireImage(!windowsAudio && !windowsView?.gamepad && registry.has('gba') &&
-    session && bridgeRecord(session) === session,'private keyboard build')
+  const devices = combinedPlayer ? windowsAudio && windowsView?.gamepad && registry.has('nes') :
+    !windowsAudio && !windowsView?.gamepad
+  requireImage(devices && registry.has('gba') && session && bridgeRecord(session) === session,'private player build')
   if (storage) requireImage(writer && writer.session === workerData?.session &&
     writer.system === session.system && workerData.identity?.system === session.system &&
     workerData.identity.buildId === session.defaultBuildId && Array.isArray(writer.images) &&
@@ -137,6 +140,12 @@ const storageImages = storage && windowsImages[session.system].map((name,index) 
   path:join(root,'images',name), handle:writer.images[index], digest:windowsCores[session.system].images[name]
 }))
 if (storage) {
+  // Retry can replace the worker after the runner pinned audio. Validate
+  // that mapping like the core images, without binding either API here.
+  if (writer.audio !== undefined) {
+    requireImage(windowsAudio && writer.audio,'runner audio pin')
+    storageImages.push({path:audio,handle:writer.audio,digest:windowsAudio.digest})
+  }
   const shared = new Map([[reader,[writer.reader,windowsView.verifier.digest]],
     [files,[writer.files,windowsView.files.digest]]])
   for (const {path,handle,digest} of storageImages) shared.set(path,[handle,digest])
@@ -326,7 +335,7 @@ if (controller) {
 // Probes and runners never initialize OpenTUI or the controller file service.
 let audioReady = false
 export function checkedAudio() {
-  requireImage(audioOwner,'audio role')
+  requireImage(audioOwner && (!runner || prepared),'audio role')
   if (!audioReady) {
     const data = image(audio,windowsAudio.digest)
     checkAudioImports(names,inspect.tames_image_imports(data,data.length,names,names.length),data)
@@ -337,6 +346,7 @@ export function checkedAudio() {
       const previous = Atomics.compareExchange(menuPins,3,0n,pinned.get(audio))
       requireImage(!previous || previous === pinned.get(audio),'shared audio handle')
     }
+    if (runner) setEnvironmentData('tames.storage',{...getEnvironmentData('tames.storage'),audio:pinned.get(audio)})
     audioReady = true
   } else checkModules()
   return audio

@@ -705,6 +705,18 @@ test('private keyboard combined staging requires both consoles and excludes devi
   execFileSync(process.execPath,['--input-type=module','--check'],{input:switchController,timeout:5000})
 })
 
+test('private combined player staging requires both cores, audio and exclusive opt-in',async t => {
+  const {stageWindows} = await import('../../scripts/inputs.mjs')
+  const {dir} = storageFixture(t)
+  const inputs = {Core:'all',CombinedPlayer:'1',Gba:'1',Nes:'1',Audio:'1',MgbaTar:'gba.tar',FceummTar:'nes.tar',
+    UcrtBin:'bin',Recipe:'recipe.json',Packages:'packages',Reports:'{}'}
+  for (const change of [{CombinedPlayer:'0'},{Core:'gba'},{Core:'nes'},{KeyboardGba:'1'},{KeyboardBoth:'1'},
+    {Gba:undefined},{Nes:undefined},{Audio:undefined},{Audio:'0'},{MgbaTar:''},{FceummTar:''},
+    {UcrtBin:''},{Recipe:''},{Packages:''},{Reports:''}])
+    assert.throws(() => stageWindows(dir,{...inputs,...change},process.execPath),/complete private combined player/)
+  assert.deepEqual(fs.readdirSync(dir),[])
+})
+
 if (process.platform === 'win32') test('Windows registered keyboard GBA and NES switch',async () => {
   const {stageWindows,bootstrapHeader,launcherFlags} = await import('../../scripts/inputs.mjs')
   const {Stage:stage,UcrtBin:bin,SystemRoot} = process.env

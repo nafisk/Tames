@@ -3,12 +3,12 @@ import {execFileSync} from 'node:child_process'
 import {createHash} from 'node:crypto'
 import {lstatSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync} from 'node:fs'
 import {basename, dirname, join} from 'node:path'
-import {checksum} from '../src/contracts/records.mjs'
+import {checksum, fingerprintId} from '../src/contracts/records.mjs'
 import {checkWindowsRegistration, fileServiceInputs, gamepadInputs, imageReaderInputs, restrictionInputs, windowsBuild, windowsImages} from '../src/systems/registry.mjs'
 import {layoutAt, recordedStep} from './verify-layout.mjs'
 import {fileURLToPath} from 'node:url'
 import {abi3Inputs, abi4Inputs, bridgeFlags, bridgeFrameworks, candidateBuild, candidateFlags, candidateFrameworks,
-  coreSettings, expectedBuild, patchBattery, patchCandidateRestore, patchRestore} from '../src/systems/mgba/compat.mjs'
+  coreSettings, expectedBuild, patchBattery, patchCandidateRestore, patchRestore, windowsGba} from '../src/systems/mgba/compat.mjs'
 
 // The POSIX source archive deliberately omits Windows build scripts.
 const windowsRecipe = process.platform === 'win32' ? await import('./windows/audio.mjs') : null
@@ -326,20 +326,35 @@ function stageViewPackages(put) {
 }
 
 // Full PE digests from the inspected private builds, including linker headers.
-const keyboardImages = {
+const playerImages = {
   'images.dll':'e0fdd303fa7530f0e82bc291ef772f437affbaf00934d62b8b407260a7554cd7',
   'files.dll':'2c247491d1f6c00b0d5b645b611d17dca2354a28a50b433e9cf00d1ac1aa2e47',
   'restrict.dll':'16e7c9e3f8d0d86cf86b73acb0f4a79a4951191b1cb8fd9315944ae65b76b9be',
   'bridge.dll':'6a40a5f59e9ebc62613a1563ef3870c311966ed0bc22859321d307a9ffee1e5b',
   'libretro-host.dll':'0f485da30c51bf2ee106694ae6652ca6cbb3c975003a463027d949f4cd194387',
-  'fceumm.dll':'125ab0d18754d689509da857fa9df141cebbb142fd340a393f2ff4b455ab72e2'
+  'fceumm.dll':'125ab0d18754d689509da857fa9df141cebbb142fd340a393f2ff4b455ab72e2',
+  'gamepad.dll':'5c094845e2fedfc8035cfed860166c70423eb97964e4914a967983590457794e',
+  'audio.dll':'c214ef10b6b7f950593e8d8f9c09953f4a309287ca33c318bda25f436489949d'
+}
+
+// Seal the opt-in in the launcher's module inventory. An adapter stage can
+// contain the very same DLLs without gaining permission to run a game.
+function combinedGate(path) {
+  const code = readSource(path).toString()
+  const marker = 'const combinedPlayer = false'
+  if (code.split(marker).length !== 2) throw Error('Expected the unbound Windows player gate.')
+  return code.replace(marker,'const combinedPlayer = true')
 }
 
 // WIN02 emits one JSON line per successful check, common first. Bind the bytes
 // we actually copy to those receipts before any component can use the stage.
 export function stageWindows(stage, {Reports,Core,Recipe,Packages,MgbaTar,FceummTar,UcrtBin,Audio,Gba,Nes,
-  KeyboardGba,KeyboardBoth}, node) {
+  KeyboardGba,KeyboardBoth,CombinedPlayer}, node) {
   if (!lstatSync(stage).isDirectory() || readdirSync(stage).length) throw Error('Expected an empty Windows stage.')
+  if (CombinedPlayer !== undefined && (CombinedPlayer !== '1' || KeyboardGba !== undefined || KeyboardBoth !== undefined ||
+      Core !== 'all' || Gba !== '1' || Nes !== '1' || Audio !== '1' || !MgbaTar || !FceummTar ||
+      !UcrtBin || !Recipe || !Packages || !Reports))
+    throw Error('Expected a complete private combined player build.')
   if (KeyboardGba !== undefined && (KeyboardGba !== '1' || Core !== 'gba' || Gba !== '1' ||
       Nes !== undefined || Audio !== undefined || FceummTar))
     throw Error('Expected only the private keyboard GBA build.')
@@ -347,6 +362,7 @@ export function stageWindows(stage, {Reports,Core,Recipe,Packages,MgbaTar,Fceumm
       Core !== 'all' || Gba !== '1' || Nes !== '1' || !MgbaTar || !FceummTar))
     throw Error('Expected both private keyboard console builds.')
   const keyboard = KeyboardGba || KeyboardBoth
+  const player = keyboard || CombinedPlayer
   if (Audio !== undefined && (Audio !== '1' || !windowsRecipe || !UcrtBin))
     throw Error('Expected a verified Windows audio build.')
   if (Gba !== undefined && (Gba !== '1' || !gbaRecipe || !UcrtBin || !['gba','all'].includes(Core)))
@@ -383,6 +399,9 @@ export function stageWindows(stage, {Reports,Core,Recipe,Packages,MgbaTar,Fceumm
   for (const [index,system] of systems.entries()) {
     const source = sources[index]
     const build = windowsBuild(common,system,source)
+    if (CombinedPlayer && fingerprintId(build) !== (system === 'gba' ? windowsGba :
+        '5eee9acf9219a201234a40d374656d4362a6a65dbf83463069fa197024964bf8'))
+      throw Error('Unregistered Windows player build: '+system)
     plans[system] = {source,build}
     const dir = 'inputs/' + system + '/'
     copy(dir + 'source.tar',system === 'gba' ? MgbaTar : FceummTar,source.sha256)
@@ -395,8 +414,9 @@ export function stageWindows(stage, {Reports,Core,Recipe,Packages,MgbaTar,Fceumm
   const {retained,added} = layoutAt(recordedStep)
   for (const file of [...retained,...added]) {
     // Linked adapter checks stay inert unless the private player was requested.
-    if (!keyboard && (Gba === '1' || Nes === '1') && file === 'terminal.mjs')
+    if (!player && (Gba === '1' || Nes === '1') && file === 'terminal.mjs')
       put(file,"console.error('Private adapter check only.')\nprocess.exitCode = 1\n")
+    else if (CombinedPlayer && file === 'src/systems/windows.mjs') put(file,combinedGate(join(root,file)))
     else if (file === 'terminal.mjs' || (file.startsWith('src/') && file !== registryFile))
       put(file,readSource(join(root,file)))
   }
@@ -418,8 +438,9 @@ export function stageWindows(stage, {Reports,Core,Recipe,Packages,MgbaTar,Fceumm
     linked.push('nes')
   }
   const pin = registerWindowsStage(stage,{common,plans,files,...helpers},linked)
-  if (keyboard) for (const name of ['images.dll','files.dll','restrict.dll',...linked.flatMap(id => windowsImages[id])]) {
-    if (!keyboardImages[name] || files['images/'+name] !== keyboardImages[name])
+  if (player) for (const name of CombinedPlayer ? Object.keys(playerImages) :
+    ['images.dll','files.dll','restrict.dll',...linked.flatMap(id => windowsImages[id])]) {
+    if (!playerImages[name] || files['images/'+name] !== playerImages[name])
       throw Error('Unverified private player image: '+name)
   }
   // The executable embeds registration and registry pins. Check its own
