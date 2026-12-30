@@ -330,16 +330,23 @@ const keyboardImages = {
   'images.dll':'e0fdd303fa7530f0e82bc291ef772f437affbaf00934d62b8b407260a7554cd7',
   'files.dll':'2c247491d1f6c00b0d5b645b611d17dca2354a28a50b433e9cf00d1ac1aa2e47',
   'restrict.dll':'16e7c9e3f8d0d86cf86b73acb0f4a79a4951191b1cb8fd9315944ae65b76b9be',
-  'bridge.dll':'6a40a5f59e9ebc62613a1563ef3870c311966ed0bc22859321d307a9ffee1e5b'
+  'bridge.dll':'6a40a5f59e9ebc62613a1563ef3870c311966ed0bc22859321d307a9ffee1e5b',
+  'libretro-host.dll':'0f485da30c51bf2ee106694ae6652ca6cbb3c975003a463027d949f4cd194387',
+  'fceumm.dll':'125ab0d18754d689509da857fa9df141cebbb142fd340a393f2ff4b455ab72e2'
 }
 
 // WIN02 emits one JSON line per successful check, common first. Bind the bytes
 // we actually copy to those receipts before any component can use the stage.
-export function stageWindows(stage, {Reports,Core,Recipe,Packages,MgbaTar,FceummTar,UcrtBin,Audio,Gba,Nes,KeyboardGba}, node) {
+export function stageWindows(stage, {Reports,Core,Recipe,Packages,MgbaTar,FceummTar,UcrtBin,Audio,Gba,Nes,
+  KeyboardGba,KeyboardBoth}, node) {
   if (!lstatSync(stage).isDirectory() || readdirSync(stage).length) throw Error('Expected an empty Windows stage.')
   if (KeyboardGba !== undefined && (KeyboardGba !== '1' || Core !== 'gba' || Gba !== '1' ||
       Nes !== undefined || Audio !== undefined || FceummTar))
     throw Error('Expected only the private keyboard GBA build.')
+  if (KeyboardBoth !== undefined && (KeyboardBoth !== '1' || KeyboardGba !== undefined || Audio !== undefined ||
+      Core !== 'all' || Gba !== '1' || Nes !== '1' || !MgbaTar || !FceummTar))
+    throw Error('Expected both private keyboard console builds.')
+  const keyboard = KeyboardGba || KeyboardBoth
   if (Audio !== undefined && (Audio !== '1' || !windowsRecipe || !UcrtBin))
     throw Error('Expected a verified Windows audio build.')
   if (Gba !== undefined && (Gba !== '1' || !gbaRecipe || !UcrtBin || !['gba','all'].includes(Core)))
@@ -388,7 +395,7 @@ export function stageWindows(stage, {Reports,Core,Recipe,Packages,MgbaTar,Fceumm
   const {retained,added} = layoutAt(recordedStep)
   for (const file of [...retained,...added]) {
     // Linked adapter checks stay inert unless the private player was requested.
-    if (!KeyboardGba && (Gba === '1' || Nes === '1') && file === 'terminal.mjs')
+    if (!keyboard && (Gba === '1' || Nes === '1') && file === 'terminal.mjs')
       put(file,"console.error('Private adapter check only.')\nprocess.exitCode = 1\n")
     else if (file === 'terminal.mjs' || (file.startsWith('src/') && file !== registryFile))
       put(file,readSource(join(root,file)))
@@ -399,7 +406,7 @@ export function stageWindows(stage, {Reports,Core,Recipe,Packages,MgbaTar,Fceumm
     put('inputs/launcher.c',launcherSource())
     stageViewPackages(put)
   }
-  const helpers = UcrtBin === undefined ? null : buildHelpers(stage,UcrtBin,common,put,KeyboardGba)
+  const helpers = UcrtBin === undefined ? null : buildHelpers(stage,UcrtBin,common,put,keyboard)
   if (Audio === '1') helpers.audio = windowsRecipe.buildWindowsAudio(stage,UcrtBin,common,put,inputDigest)
   const linked = []
   if (Gba === '1') {
@@ -411,8 +418,9 @@ export function stageWindows(stage, {Reports,Core,Recipe,Packages,MgbaTar,Fceumm
     linked.push('nes')
   }
   const pin = registerWindowsStage(stage,{common,plans,files,...helpers},linked)
-  if (KeyboardGba) for (const [name,digest] of Object.entries(keyboardImages)) {
-    if (files['images/'+name] !== digest) throw Error('Unverified private player image: '+name)
+  if (keyboard) for (const name of ['images.dll','files.dll','restrict.dll',...linked.flatMap(id => windowsImages[id])]) {
+    if (!keyboardImages[name] || files['images/'+name] !== keyboardImages[name])
+      throw Error('Unverified private player image: '+name)
   }
   // The executable embeds registration and registry pins. Check its own
   // post-link digest outside that inventory to avoid a self-reference.
