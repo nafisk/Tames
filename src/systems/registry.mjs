@@ -353,6 +353,7 @@ export function windowsBuild(common, system, source) {
 
 export const imageReaderInputs = 'ce2a0d1b63aafc28fdb84a0fc0c18c9d1401878d02a2443490ba38a7dab607b4'
 export const fileServiceInputs = 'eae82b613c359a1e17d1527ede00e8106cfb9273ca66d1b58164e9af8882fea1'
+export const gamepadInputs = 'eb796c2b6149cf9927b295c1beb749557c1eda3fe58352da623b10f8abd78b48'
 export const restrictionInputs = 'a6ab63b9c72d67297a15c5b2ed651fe19ef91237fecf9aaa3560ec27a276e1c2'
 
 function registrationFor(bytes, pin, target) {
@@ -364,6 +365,7 @@ function registrationFor(bytes, pin, target) {
     keys.push('files')
     if (Object.hasOwn(registration,'restriction')) keys.push('restriction')
     if (Object.hasOwn(registration,'audio')) keys.push('audio')
+    if (Object.hasOwn(registration,'gamepad')) keys.push('gamepad')
   }
   fields(registration,keys)
   if (registration.verifier !== null) {
@@ -375,6 +377,14 @@ function registrationFor(bytes, pin, target) {
     requireDescriptor(files.abi === 1 && files.inputs === fileServiceInputs &&
       files.digest !== verifier.digest,'Windows file service')
     hash(files.digest)
+    if (Object.hasOwn(registration,'gamepad')) {
+      const {gamepad} = registration
+      fields(gamepad,['abi','inputs','digest'])
+      hash(gamepad.digest)
+      requireDescriptor(gamepad.abi === 1 && gamepad.inputs === gamepadInputs &&
+        ![verifier.digest,files.digest,registration.audio?.digest,registration.restriction?.digest,
+          registration.common.dll,registration.common.tools.node.sha256].includes(gamepad.digest),'Windows gamepad')
+    }
     if (Object.hasOwn(registration,'restriction')) {
       const {restriction} = registration
       fields(restriction,['abi','inputs','digest'])
@@ -415,7 +425,7 @@ function registrationFor(bytes, pin, target) {
     const digests = Object.values(record.images)
     digests.forEach(hash)
     requireDescriptor(new Set(digests).size === digests.length && !digests.includes(registration.audio?.digest) &&
-      !digests.includes(registration.restriction?.digest),'Windows images')
+      !digests.includes(registration.restriction?.digest) && !digests.includes(registration.gamepad?.digest),'Windows images')
   }
   return registration
 }
@@ -429,7 +439,7 @@ const installed = windowsPin === null ? null : registrationFor(
 export const windowsCores = installed?.cores ?? null
 export const windowsAudio = installed?.audio ?? null
 export const windowsView = installed?.verifier ? Object.freeze({
-  verifier:installed.verifier, files:installed.files, restriction:installed.restriction,
+  verifier:installed.verifier, files:installed.files, restriction:installed.restriction, gamepad:installed.gamepad,
   opentui:installed.common.dll, node:installed.common.tools.node.sha256
 }) : null
 

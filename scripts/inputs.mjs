@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto'
 import {lstatSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync} from 'node:fs'
 import {basename, dirname, join} from 'node:path'
 import {checksum} from '../src/contracts/records.mjs'
-import {checkWindowsRegistration, fileServiceInputs, imageReaderInputs, restrictionInputs, windowsBuild, windowsImages} from '../src/systems/registry.mjs'
+import {checkWindowsRegistration, fileServiceInputs, gamepadInputs, imageReaderInputs, restrictionInputs, windowsBuild, windowsImages} from '../src/systems/registry.mjs'
 import {layoutAt, recordedStep} from './verify-layout.mjs'
 import {fileURLToPath} from 'node:url'
 import {abi3Inputs, abi4Inputs, bridgeFlags, bridgeFrameworks, candidateBuild, candidateFlags, candidateFrameworks,
@@ -179,13 +179,15 @@ export function verifyWindowsStage(stage, pin, launcher) {
 
 // Only fixed output names are eligible. An unlinked plan has no artifact digests.
 // Component recipes opt in after linking, never by discovering a DLL on disk.
-export function registerWindowsStage(stage, {common,plans,files,verifier = null,fileService = null,restriction = null,audio = null}, linked = []) {
+export function registerWindowsStage(stage, {common,plans,files,verifier = null,fileService = null,
+  restriction = null,audio = null,gamepad = null}, linked = []) {
   const cores = {}
   const pending = new Set(readdirSync(join(stage,'images')))
-  if (!!verifier !== !!fileService || ((audio || restriction) && !verifier)) throw Error('Incomplete Windows helpers.')
+  if (!!verifier !== !!fileService || ((audio || restriction || gamepad) && !verifier)) throw Error('Incomplete Windows helpers.')
   const helpers = verifier ? [['images.dll',verifier],['files.dll',fileService]] : []
   if (restriction) helpers.push(['restrict.dll',restriction])
   if (audio) helpers.push(['audio.dll',audio])
+  if (gamepad) helpers.push(['gamepad.dll',gamepad])
   for (const [name,record] of helpers) {
     const path = 'images/' + name
     if (!pending.delete(name) || checksum(readSource(join(stage,path))) !== record.digest)
@@ -206,7 +208,7 @@ export function registerWindowsStage(stage, {common,plans,files,verifier = null,
   }
   if (pending.size || linked.some(system => !Object.hasOwn(cores,system))) throw Error('Unexpected Windows images.')
   const bytes = JSON.stringify({common,cores,verifier,...(fileService && {files:fileService}),
-    ...(restriction && {restriction}),...(audio && {audio}),inventory:inputDigest(files)})
+    ...(restriction && {restriction}),...(audio && {audio}),...(gamepad && {gamepad}),inventory:inputDigest(files)})
   const pin = checksum(bytes)
   checkWindowsRegistration(bytes,pin,'win32-x64')
   writeNew(join(stage,'registration.json'),bytes)
@@ -246,7 +248,8 @@ function buildHelpers(stage, bin, common, put) {
   const libraries = ['-lkernel32','-ladvapi32','-lntdll']
   return {verifier:build('images',imageReaderInputs),
     fileService:build('files',fileServiceInputs,libraries),
-    restriction:build('restrict',restrictionInputs,libraries)}
+    restriction:build('restrict',restrictionInputs,libraries),
+    gamepad:build('gamepad',gamepadInputs,['-lkernel32','-ladvapi32','-luser32','-lwtsapi32','-lxinput1_4'])}
 }
 
 export const launcherFlags = Object.freeze(['-std=c11','-m64','-O2','-Wall','-Wextra','-Werror',
