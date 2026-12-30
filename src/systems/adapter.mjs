@@ -382,6 +382,14 @@ export function checkFileImports(names, count) {
   compatible(!required.size)
 }
 
+export function checkAudioImports(names, count, bytes) {
+  const required = new Set(['kernel32.dll','ole32.dll',
+    ...['math','private','runtime','stdio','string'].map(name => 'api-ms-win-crt-'+name+'-l1-1-0.dll')])
+  checkImports(names,count,name => required.delete(name))
+  // The x64 reader includes both import tables. This build has no delayed imports.
+  compatible(!required.size && bytes.readBigUInt64LE(bytes.readUInt32LE(60)+136+13*8) === 0n)
+}
+
 function checkMachO(bytes, frameworks) {
   const word = offset => bytes.readUInt32LE(offset)
   compatible(word(0) === 0xfeedfacf && word(4) === 0x0100000c && word(12) === 6)

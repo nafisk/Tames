@@ -10,6 +10,8 @@ import {fileURLToPath} from 'node:url'
 import {abi3Inputs, abi4Inputs, bridgeFlags, bridgeFrameworks, candidateBuild, candidateFlags, candidateFrameworks,
   coreSettings, expectedBuild, patchBattery, patchCandidateRestore, patchRestore} from '../src/systems/mgba/compat.mjs'
 
+// The POSIX source archive deliberately omits Windows build scripts.
+const windowsRecipe = process.platform === 'win32' ? await import('./windows/audio.mjs') : null
 const root = fileURLToPath(new URL('../', import.meta.url))
 
 // Keys are stable compiler inputs. Values alone follow the source layout.
@@ -177,11 +179,13 @@ export function verifyWindowsStage(stage, pin, launcher) {
 
 // Only fixed output names are eligible. An unlinked plan has no artifact digests.
 // Component recipes opt in after linking, never by discovering a DLL on disk.
-export function registerWindowsStage(stage, {common,plans,files,verifier = null,fileService = null}, linked = []) {
+export function registerWindowsStage(stage, {common,plans,files,verifier = null,fileService = null,audio = null}, linked = []) {
   const cores = {}
   const pending = new Set(readdirSync(join(stage,'images')))
-  if (!!verifier !== !!fileService) throw Error('Incomplete Windows helpers.')
-  if (verifier) for (const [name,record] of [['images.dll',verifier],['files.dll',fileService]]) {
+  if (!!verifier !== !!fileService || (audio && !verifier)) throw Error('Incomplete Windows helpers.')
+  const helpers = verifier ? [['images.dll',verifier],['files.dll',fileService]] : []
+  if (audio) helpers.push(['audio.dll',audio])
+  for (const [name,record] of helpers) {
     const path = 'images/' + name
     if (!pending.delete(name) || checksum(readSource(join(stage,path))) !== record.digest)
       throw Error('Incomplete Windows helper: ' + name)
@@ -200,7 +204,8 @@ export function registerWindowsStage(stage, {common,plans,files,verifier = null,
     cores[system] = {source,build,images}
   }
   if (pending.size || linked.some(system => !Object.hasOwn(cores,system))) throw Error('Unexpected Windows images.')
-  const bytes = JSON.stringify({common,cores,verifier,...(fileService && {files:fileService}),inventory:inputDigest(files)})
+  const bytes = JSON.stringify({common,cores,verifier,...(fileService && {files:fileService}),
+    ...(audio && {audio}),inventory:inputDigest(files)})
   const pin = checksum(bytes)
   checkWindowsRegistration(bytes,pin,'win32-x64')
   writeNew(join(stage,'registration.json'),bytes)
@@ -311,8 +316,10 @@ function stageViewPackages(put) {
 
 // WIN02 emits one JSON line per successful check, common first. Bind the bytes
 // we actually copy to those receipts before any component can use the stage.
-export function stageWindows(stage, {Reports,Core,Recipe,Packages,MgbaTar,FceummTar,UcrtBin}, node) {
+export function stageWindows(stage, {Reports,Core,Recipe,Packages,MgbaTar,FceummTar,UcrtBin,Audio}, node) {
   if (!lstatSync(stage).isDirectory() || readdirSync(stage).length) throw Error('Expected an empty Windows stage.')
+  if (Audio !== undefined && (Audio !== '1' || !windowsRecipe || !UcrtBin))
+    throw Error('Expected a verified Windows audio build.')
   const [common,...sources] = Reports.split(/\r?\n/).map(line => JSON.parse(line))
   const systems = Core === 'all' ? ['gba','nes'] : Core === 'common' ? [] : [Core]
   if (common.common !== 'verified' || common.target !== 'win32-x64' || systems.length !== sources.length)
@@ -364,6 +371,7 @@ export function stageWindows(stage, {Reports,Core,Recipe,Packages,MgbaTar,Fceumm
     stageViewPackages(put)
   }
   const helpers = UcrtBin === undefined ? null : buildHelpers(stage,UcrtBin,common,put)
+  if (Audio === '1') helpers.audio = windowsRecipe.buildWindowsAudio(stage,UcrtBin,common,put,inputDigest)
   const pin = registerWindowsStage(stage,{common,plans,files,...helpers})
   // The executable embeds registration and registry pins. Check its own
   // post-link digest outside that inventory to avoid a self-reference.
