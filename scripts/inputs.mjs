@@ -262,7 +262,7 @@ export const launcherFlags = Object.freeze(['-std=c11','-m64','-O2','-Wall','-We
 export function launcherSource() {
   const source = readSource(join(root,'native/windows/launcher.c'))
   if (inputDigest({'launcher.c':source,'launcher.options':JSON.stringify(launcherFlags)}) !==
-      '1b30de078da2caead3bc7a3644e3957e7cf27543dcc2f517e33119a75ce7d974') throw Error('Unexpected Windows launcher source or flags.')
+      'b44d04bbd113b232420590df51a7e96aa1c04c1a759b7d00efe0c74ba7ff0754') throw Error('Unexpected Windows launcher source or flags.')
   return source
 }
 

@@ -35,7 +35,7 @@ static void busy(const WCHAR *name, DWORD mode) {
 }
 
 static const WCHAR game[] = L"game\\session.lock";
-static const WCHAR upgrade[] = L"upgrade.lock";
+static const WCHAR upgrade[] = L"windows-upgrade.lock";
 static const WCHAR catalog[] = L"catalog.lock";
 static const WCHAR settings[] = L"settings.lock";
 
