@@ -47,7 +47,7 @@ if (process.platform === 'win32' && !process.permission &&
 }
 
 const operations = ['source','read','sync','create','resume','directory','mkdir',
-  'shared','exclusive','ensureShared','ensureExclusive','stage','stageDirectory','newTarget','replaceTarget']
+  'shared','exclusive','ensureShared','ensureExclusive','stage','stageDirectory','newTarget','replaceTarget','sourceDirectory']
 const destinations = new WeakMap()
 const codes = {2:'ENOENT',3:'ENOENT',5:'EACCES',17:'EXDEV',32:'EBUSY',33:'EBUSY',50:'ENOTSUP',53:'ENOTSUP',
   80:'EEXIST',87:'EINVAL',123:'EINVAL',183:'EEXIST',206:'ENAMETOOLONG',267:'ENOTDIR',
@@ -82,15 +82,17 @@ export function openWindowsFile(path, operation) {
   try {
     current()
     // The source handle supplies the verified spelling of each component.
-    if (operation === 'source') path = name.toString('utf16le',0,name.length-2)
+    const source = operation === 'source' || operation === 'sourceDirectory'
+    if (source) path = name.toString('utf16le',0,name.length-2)
     const info = Object.freeze({path, dev:out.readBigUInt64LE(8), ino:out.toString('hex',16,32),
       size:out.readBigInt64LE(32), mtimeNs:out.readBigInt64LE(40)*100n, ctimeNs:out.readBigInt64LE(48)*100n,
-      owner:mode ? out.toString('utf16le',56).split('\0',1)[0] : undefined})
+      owner:source ? undefined : out.toString('utf16le',56).split('\0',1)[0]})
     if (info.size < 0n || info.size > Number.MAX_SAFE_INTEGER)
       throw Object.assign(Error('The file is too large.'), {code:'EFBIG'})
     function check(flush = false) {
       checkFile(api.tames_file_check(current(), Number(flush)))
     }
+    if (operation === 'sourceDirectory') return Object.freeze({info,check:() => check(),close})
     function read(bytes, offset = 0) {
       if (!Buffer.isBuffer(bytes) || !Number.isSafeInteger(offset) || offset < 0) checkFile(87)
       const size = bytes.length

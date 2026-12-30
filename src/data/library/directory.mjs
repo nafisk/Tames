@@ -9,9 +9,10 @@ const windows = process.platform === 'win32'
 
 // Keep the local NTFS parent chain pinned through enumeration. The general
 // browser follows directory links, which Find games must never visit.
-async function windowsGames(directory,extensions,signal) {
-  const folder = openWindowsFile(directory,'directory')
+async function windowsGames(path,extensions,signal) {
+  const folder = openWindowsFile(path,'sourceDirectory')
   try {
+    const directory = folder.info.path
     const items = await readdir(directory,{withFileTypes:true})
     signal.throwIfAborted()
     folder.check()
@@ -87,7 +88,8 @@ export function directoryBrowser({cwd = callerDirectory(), home = homedir(), rec
     get gameFolders() {
       const downloads = downloadsPath()
       const folders = [{name:'Downloads',path:downloads}]
-      if (recent && recent !== downloads) folders.unshift({name:'Last import',path:recent})
+      if (recent && (windows ? recent.toLowerCase() !== downloads.toLowerCase() : recent !== downloads))
+        folders.unshift({name:'Last import',path:recent})
       return folders
     },
     // These are destinations, not a scan of the user's home folders.

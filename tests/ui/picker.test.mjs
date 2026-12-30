@@ -1208,13 +1208,18 @@ async function checkAddAndFind(base,src) {
     {profile:nes,factory:'other',bridge:null,builds:[nesBuild]}
   ])
   const windows = process.platform === 'win32'
-  const root = join(base,'store'), file = join(base,'Games','Forest Quest 森.gba')
+  const title = 'Forest Quest 森.gba'
+  const root = join(base,'store'), file = join(base,'Games',title)
   const quoted = '"'+file+'"'
   if (windows) {
     const {directoryBrowser} = await load('data/library/directory.mjs')
-    const browser = directoryBrowser({extensions:['.gba']})
+    const recent = join(base,'dOwnLOADs')
+    const browser = directoryBrowser({extensions:['.gba'],recent})
+    assert.deepEqual(browser.gameFolders,[{name:'Downloads',path:join(base,'Downloads')}])
+    assert.equal((await browser.inspect(recent)).directory,join(base,'Downloads'))
     assert.equal((await browser.inspect(join(base,'Games'))).kind,'error')
     assert.equal((await browser.open(join(base,'Downloads'))).kind,'error')
+    assert.equal((await browser.start()).kind,'error')
     browser.close()
   }
   let checks = 0, commits = 0
@@ -1287,7 +1292,7 @@ async function checkAddAndFind(base,src) {
   await press(page,'south')
   assert.equal(page.value,join(base,'Downloads','Bad.gba'))
   assert.ok(page.model.warning && page.model.editable)
-  page.handle({type:'paste',text:pathToFileURL(file).href})
+  page.handle({type:'paste',text:pathToFileURL(windows ? join(base,'gAMES',title) : file).href})
   assert.equal(page.model.warning,undefined)
   assert.equal(checks,3)
   const review = await press(page,'south')
@@ -1309,7 +1314,8 @@ async function checkAddAndFind(base,src) {
   press(next,'west')
   assert.deepEqual(labels(next),['Find games · Last import',...downloads])
   await press(next,'south')
-  assert.deepEqual(labels(next),['Forest Quest 森.gba'])
+  assert.deepEqual(labels(next),[title])
+  if (windows) assert.equal(next.model.subtitle,join(base,'Games'))
   press(next,'east')
   fs.renameSync(join(base,'Games'),join(base,'Moved'))
   press(next,'west')
