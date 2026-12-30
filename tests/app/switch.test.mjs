@@ -18,7 +18,6 @@ import {saveFault,storageFixture} from '../fixtures/storage.mjs'
 import {keypadRom} from '../fixtures/keypad.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
 import {simulated} from '../fixtures/console.mjs'
-import {testRunner} from '../fixtures/runner.mjs'
 import {resolveSettings} from '../../src/data/settings.mjs'
 import {gameKey,peekCatalog,peekCatalogV2} from '../../src/data/library/catalog.mjs'
 import {readGba} from '../../src/systems/identity.mjs'
@@ -38,7 +37,9 @@ function fixture(t) {
     return memoryPaint(message)
   }
   const options = {openRunner,root:f.dir,pane:{epoch:1},view:{request:frame},audioSink:'silent',scripted:true}
-  function simulatedOptions(fail = false) {
+  async function simulatedOptions(fail = false) {
+    // Only simulations load the local adapter. Windows starts its own registered runner.
+    const {testRunner} = await import('../fixtures/runner.mjs')
     return {...options,openRunner:testRunner,resolve:async () => ({screen:'ready',root:f.dir,system:simulated.id,
       settings:resolveSettings({},{},simulated),rom:fail ? Buffer.from('wrong') : simulated.probe('fixture.sim').rom})}
   }
@@ -306,7 +307,7 @@ for (const fault of ['first picture','native open']) test('a failed '+fault+' re
   await a.runner.request('key',{action:'fastForward',down:true})
   const before = await a.runner.request('advance',{},200)
   const memory = (await a.runner.request('memory')).result, target = f.target()
-  const options = fault === 'native open' ? f.simulatedOptions(true) : f.options
+  const options = fault === 'native open' ? await f.simulatedOptions(true) : f.options
   let restored
   options.view.request = async (type,message) => {
     if (message.session !== a.runner.ready.session) throw Error('Incomplete first frame.')
@@ -349,7 +350,7 @@ test('opposite switches fail immediately without waiting on each other or moving
 test('snapshot-free exit asks only after destination reservation, supports cancel and never serializes',async t => {
   const f = fixture(t), a = await f.open()
   const prior = f.target()
-  const sim = f.track(await switchGame(a,{},f.simulatedOptions()))
+  const sim = f.track(await switchGame(a,{},await f.simulatedOptions()))
   assert.equal(sim.switched,true)
   assert.equal(sim.runner.ready.info.snapshots,false)
   assert.deepEqual(f.target(),prior)
