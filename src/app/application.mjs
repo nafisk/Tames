@@ -159,7 +159,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
         if (next?.screen === 'home') motion.begin('home')
         if (next?.screen === 'pause' && !page) motion.begin('pause')
       }
-      if (['console','library','add','import'].includes(page?.screen) && page!==interrupted) page.close?.()
+      if (['console','library','add','locate','import'].includes(page?.screen) && page!==interrupted) page.close?.()
       clearInterval(padTimer)
       page=next
       // Never let the expiry timer supersede an unacknowledged first
@@ -654,7 +654,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     clearTimeout(hintTimer)
     clearInterval(padTimer)
     game?.delivery.close()
-    if (['console','library','add','import'].includes(page?.screen)) page.close?.()
+    if (['console','library','add','locate','import'].includes(page?.screen)) page.close?.()
     if (interrupted?.screen==='library') interrupted.close?.()
     try { await nav.dispose() }
     finally { await feedback?.close() }

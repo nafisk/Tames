@@ -5,7 +5,6 @@ import {chooseMember,reviewSelections} from '../../src/ui/screens/import.mjs'
 import {previewFiles} from '../../src/app/selection.mjs'
 import {cancelSelection} from '../../src/data/library/selection.mjs'
 import {menuShortcuts,xboxMenu} from '../../src/ui/menu.mjs'
-import {candidateLibrary,candidatePages,launchPagesV2,libraryActions,libraryPages} from '../../src/app/library.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import {join} from 'node:path'
@@ -16,13 +15,21 @@ import {archive} from '../fixtures/archive.mjs'
 import {keypadRom} from '../fixtures/keypad.mjs'
 import {peekCatalog,previewCatalogV2,gameKey} from '../../src/data/library/catalog.mjs'
 import {isManagedCopy} from '../../src/data/library/managed.mjs'
-import {layout,menuPage} from '../../src/ui/layouts/layout.mjs'
+import {memoryPaint} from '../fixtures/presentation.mjs'
 import {textField} from '../../src/ui/field.mjs'
-import {terminalInput} from '../../src/terminal/input.mjs'
 import {inputFocus} from '../../src/ui/controls/focus.mjs'
 import {readGba} from '../../src/systems/identity.mjs'
 
-const {picker} = libraryPages
+const registeredPicker = 'Windows registered Add and Find games'
+// In the registered check only the sealed controller may load OpenTUI.
+let candidateLibrary, candidatePages, launchPagesV2, libraryActions, libraryPages, picker, layout, menuPage, terminalInput
+test.beforeEach(async t => {
+  if (t.name === registeredPicker || libraryPages) return
+  ;({layout,menuPage} = await import('../../src/ui/layouts/layout.mjs'))
+  ;({terminalInput} = await import('../../src/terminal/input.mjs'))
+  ;({candidateLibrary,candidatePages,launchPagesV2,libraryActions,libraryPages} = await import('../../src/app/library.mjs'))
+  picker = libraryPages.picker
+})
 
 test('Esc aborts a pending member read and suppresses a stale folder result', async () => {
   const choices = ['one.gba','two.gba'].map((end,index) => ({index, name:'Long/'.repeat(18) + end}))
@@ -671,6 +678,20 @@ async function rejectChangedFile(review,file,root) {
   assert.deepEqual(fs.readdirSync(join(root,'roms','gba')),[])
 }
 
+function controllerPress(focus) {
+  focus.route({type:'focus',focused:true})
+  let sequence = 0
+  const sample = held => focus.gamepad({device:1,sequence:++sequence,held})
+  sample([])
+  return (page,button) => {
+    focus.show(page?.owner ?? (page ? 'menu' : 'play'))
+    focus.presented(focus.beginPaint())
+    const [command] = sample([button])
+    sample([])
+    return page ? page.handle(command) : command
+  }
+}
+
 test('controller Actions reaches Add, Find games, import, Play, Pause, an unnamed save and Resume',async t => {
   const f = importFolder(t)
   const home = process.env.HOME
@@ -685,17 +706,7 @@ test('controller Actions reaches Add, Find games, import, Play, Pause, an unname
   const library = () => candidateLibrary({root:f.dir,catalog:previewCatalogV2(f.dir),system:'gba',
     tagFor:row=>row.key,read:()=>({action:'Play'})})
   const focus = inputFocus({owner:'menu'})
-  focus.route({type:'focus',focused:true})
-  let sequence = 0
-  const sample = held => focus.gamepad({device:1,sequence:++sequence,held})
-  sample([])
-  function press(page,button) {
-    focus.show(page?.owner ?? (page ? 'menu' : 'play'))
-    focus.presented(focus.beginPaint())
-    const [command] = sample([button])
-    sample([])
-    return page ? page.handle(command) : command
-  }
+  const press = controllerPress(focus)
   const empty = library()
   await press(empty,'west')
   assert.equal((await press(empty,'south')).kind,'add')
@@ -1162,4 +1173,195 @@ test('Back restores the file window, a replacement paste wins, and a wrapped rev
   assert.equal(second.model.title,prefix+'Edition 1.gba')
   esc(second)
   assert.deepEqual(f.snapshot(),[])
+})
+
+function pickerFiles(base) {
+  const downloads = join(base,'Downloads')
+  fs.mkdirSync(join(downloads,'sub'),{recursive:true})
+  fs.mkdirSync(join(base,'Games'))
+  fs.writeFileSync(join(downloads,'sub','Deep.gba'),testRom())
+  fs.writeFileSync(join(downloads,'Other.nes'),'')
+  fs.writeFileSync(join(downloads,'Bad.gba'),'bad')
+  fs.writeFileSync(join(downloads,'Pack.ZIP'),archive([
+    {name:'one.gba',data:keypadRom()},{name:'two.gba',data:testRom()}
+  ]).bytes)
+  fs.writeFileSync(join(base,'Games','Forest Quest 森.gba'),testRom())
+}
+
+// Run the same journey in the Mac checkout and the sealed common-only PC
+// stage. Only the build probe is simulated. File checks and commits are real.
+async function checkAddAndFind(base,src) {
+  const load = name => import(new URL(name,src))
+  const {runApplication} = await load('app/application.mjs')
+  const {candidatePages} = await load('app/library.mjs')
+  const {previewFiles} = await load('app/selection.mjs')
+  const {terminalInput} = await load('terminal/input.mjs')
+  const {createRegistry} = await load('systems/registry.mjs')
+  const {gba} = await load('systems/profile.mjs')
+  const {candidateBuild} = await load('systems/mgba/compat.mjs')
+  const {nes,nesBuild} = await load('systems/nes.mjs')
+  const {peekCatalogV2} = await load('data/library/catalog.mjs')
+  const systems = createRegistry([
+    {profile:gba,factory:'fixture',bridge:null,builds:[candidateBuild]},
+    {profile:nes,factory:'other',bridge:null,builds:[nesBuild]}
+  ])
+  const windows = process.platform === 'win32'
+  const root = join(base,'store'), file = join(base,'Games','Forest Quest 森.gba')
+  const quoted = '"'+file+'"'
+  if (windows) {
+    const {directoryBrowser} = await load('data/library/directory.mjs')
+    const browser = directoryBrowser({extensions:['.gba']})
+    assert.equal((await browser.inspect(join(base,'Games'))).kind,'error')
+    assert.equal((await browser.open(join(base,'Downloads'))).kind,'error')
+    browser.close()
+  }
+  let checks = 0, commits = 0
+  const pages = candidatePages({systems,settingsMenu:assert.fail,previewAdd(selection) {
+    checks++
+    return previewFiles({...selection,preview:(dir,rows,config) => selection.preview(dir,rows,
+      {...config,inspect() { commits++; return {status:'ready'} }})})
+  }})
+  const open = (system = 'gba') => pages.addGameScreen({root,system})
+  const add = open()
+  const locate = pages.findGame({game:gba.identify(fs.readFileSync(file)),label:'Forest Quest'},root)
+  const closed = Promise.withResolvers(), turn = () => new Promise(resolve => setImmediate(resolve))
+  let change, send, report
+  const run = runApplication({kind:'home'},{root,scripted:true,
+    resolve(_,options) { change = options.changed; return add },
+    pages:{openMenu:assert.fail},
+    openSession({onInput,literalText,pane}) {
+      const raw = terminalInput(onInput,{literalText})
+      send = text => raw.push(Buffer.from(text))
+      report = () => pane.report({epoch:1,source:'kitty',state:{columns:80,rows:24}})
+      return {closed:closed.promise,measured:Promise.resolve().then(report),force:closed.resolve,
+        view:{request:(_,message) => memoryPaint(message)}}
+    }})
+  const focus = async () => { send('\x1b[I'); report(); await turn() }
+  try {
+    await turn()
+    if (windows) add.handle({type:'text',text:'old draft'})
+    send('\x1b[O'+quoted.slice(0,2))
+    send(quoted.slice(2)+'\r\n')
+    assert.equal(add.value,windows ? 'old draft' : '')
+    await focus()
+    assert.equal(add.value,quoted)
+    send('\x1b[O'+quoted+'x'.repeat(17000))
+    await focus()
+    assert.equal(add.value,quoted)
+    assert.equal(checks,0)
+    const review = await add.handle({type:'ui',key:{name:'return'}})
+    assert.equal(review.model.mode,'confirm-game')
+    assert.equal(review.handle({type:'cancel'}).value,quoted)
+    send('\x1b[O\x1b[200~'+quoted+'\x1b[201~\r')
+    change(add,locate)
+    await turn()
+    await focus()
+    assert.equal(add.pathField,false)
+    assert.equal(locate.value,'')
+    assert.equal(locate.pathField,true)
+    assert.equal(checks,1)
+  } finally {
+    closed.resolve({clean:true})
+    await run
+  }
+
+  const press = controllerPress(inputFocus({owner:'field'}))
+  const labels = page => page.model.items.map(item => item.label)
+  const downloads = windows ? ['Find games · Downloads'] : ['Find games · Downloads','Review folder']
+  const page = windows ? pages.addGameScreen({root,system:'gba',restore:{listing:true}}) : open()
+  press(page,'west')
+  assert.deepEqual(labels(page),downloads)
+  await press(page,'south')
+  assert.deepEqual(labels(page),['Bad.gba','Pack.ZIP'])
+  press(page,'down')
+  const members = await press(page,'south')
+  assert.deepEqual(labels(members),['one.gba','two.gba'])
+  press(members,'down')
+  const chosen = await press(members,'south')
+  assert.equal(chosen.model.member,'two.gba')
+  assert.equal(press(chosen,'east').kind,'edit')
+  press(page,'west')
+  await press(page,'south')
+  await press(page,'south')
+  assert.equal(page.value,join(base,'Downloads','Bad.gba'))
+  assert.ok(page.model.warning && page.model.editable)
+  page.handle({type:'paste',text:pathToFileURL(file).href})
+  assert.equal(page.model.warning,undefined)
+  assert.equal(checks,3)
+  const review = await press(page,'south')
+  assert.equal(review.model.mode,'confirm-game')
+  assert.equal(review.handle({type:'ui',key:{name:'return'},repeated:true}),undefined)
+  assert.equal(commits,0)
+  assert.equal(fs.existsSync(root),false)
+  const work = press(review,'south')
+  assert.equal(press(review,'south'),work)
+  const result = await work
+  assert.equal(result.added,1,JSON.stringify(result))
+  assert.equal(commits,1)
+  const {entries} = peekCatalogV2(root,{registry:systems})
+  assert.equal(entries.length,1)
+  assert.deepEqual(fs.readFileSync(entries[0].path),fs.readFileSync(file))
+  const next = open(), other = open('nes')
+  press(other,'west')
+  assert.deepEqual(labels(other),downloads)
+  press(next,'west')
+  assert.deepEqual(labels(next),['Find games · Last import',...downloads])
+  await press(next,'south')
+  assert.deepEqual(labels(next),['Forest Quest 森.gba'])
+  press(next,'east')
+  fs.renameSync(join(base,'Games'),join(base,'Moved'))
+  press(next,'west')
+  await press(next,'south')
+  assert.ok(next.model.editable && next.model.warning)
+  for (const screen of [page,next,other]) screen.close()
+}
+
+if (process.platform !== 'win32') test('Add drops stay on the same field and Find games shares review',async t => {
+  const base = fs.realpathSync.native(storageFixture(t).root)
+  const previous = process.env.HOME
+  process.env.HOME = base
+  t.after(() => { process.env.HOME = previous })
+  pickerFiles(base)
+  await checkAddAndFind(base,new URL('../../src/',import.meta.url))
+})
+
+if (process.platform === 'win32') test(registeredPicker,async () => {
+  const {execFileSync} = await import('node:child_process')
+  const {stageWindows,bootstrapHeader,launcherFlags} = await import('../../scripts/inputs.mjs')
+  const {checksum} = await import('../../src/contracts/records.mjs')
+  const {Stage:stage,UcrtBin:bin,SystemRoot} = process.env
+  assert.equal(process.env.Core,'common')
+  const pin = stageWindows(stage,process.env,process.execPath)
+  const cwd = join(stage,'inputs'), exe = join(stage,'tames.exe')
+  const env = {SystemRoot,PATH:join(SystemRoot,'System32')}
+  pickerFiles(cwd)
+  fs.writeFileSync(join(stage,'terminal.mjs'),`
+    import assert from 'node:assert/strict'
+    import fs from 'node:fs'
+    import {homedir} from 'node:os'
+    import {join} from 'node:path'
+    import {pathToFileURL} from 'node:url'
+    import {inputFocus} from './src/ui/controls/focus.mjs'
+    await import('./src/systems/windows.mjs')
+    const base = join(import.meta.dirname,'inputs')
+    process.env.USERPROFILE = base
+    assert.equal(homedir(),base)
+    ${memoryPaint}
+    ${controllerPress}
+    ${checkAddAndFind}
+    await checkAddAndFind(base,new URL('./src/',import.meta.url))
+    console.log('Windows picker passed')
+  `)
+  const files = {}
+  for (const name of fs.readdirSync(stage,{recursive:true})) {
+    const id = name.replaceAll('\\','/')
+    if (id !== 'tames.exe' && !/^(inputs|images)\//.test(id) && fs.statSync(join(stage,name)).isFile())
+      files[id] = checksum(fs.readFileSync(join(stage,name)))
+  }
+  assert.equal(files['registration.json'],pin)
+  fs.writeFileSync(join(cwd,'bootstrap.h'),bootstrapHeader(files),{flag:'wx'})
+  execFileSync(join(bin,'gcc.exe'),launcherFlags,{cwd,timeout:30000,
+    env:{...env,PATH:bin+';'+env.PATH,TMP:cwd,TEMP:cwd}})
+  fs.copyFileSync(join(cwd,'tames.exe'),exe)
+  assert.match(execFileSync(exe,[],{cwd,env,encoding:'utf8',timeout:30000,stdio:'pipe'}),/Windows picker passed/)
 })

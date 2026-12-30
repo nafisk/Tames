@@ -63,8 +63,8 @@ export function directoryBrowser({cwd = callerDirectory(), home = homedir(), rec
     const directory = view?.directory ?? cwd ?? home
     let reply
     try {
-      if (windows && !navigate) {
-        if (!input || (input !== downloadsPath() && input !== recent) || parseWindowsPath(input).path !== input)
+      if (windows) {
+        if (navigate || !input || (input !== downloadsPath() && input !== recent) || parseWindowsPath(input).path !== input)
           throw Error('Expected a local game folder.')
         reply = {result:await windowsGames(input,extensions,job.signal)}
       } else reply = await read({kind,input,directory,home,extensions},job.signal)
@@ -79,6 +79,7 @@ export function directoryBrowser({cwd = callerDirectory(), home = homedir(), rec
     return result
   }
   return {
+    canReviewFolder:!windows,
     get current() { return view },
     directory:cwd ?? home,
     filePath:input => parseFilePath(input,cwd ?? home,home),
