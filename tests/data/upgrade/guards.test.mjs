@@ -136,3 +136,119 @@ test('after owner death archived imports, removal, launch and settings cannot wr
     assert.deepEqual(f.snapshot(),before)
   } finally { lease.close() }
 })
+
+if (process.platform === 'win32') test('Windows registered root admission', async () => {
+  const {stageWindows,bootstrapHeader,launcherFlags} = await import('../../../scripts/inputs.mjs')
+  const {checksum} = await import('../../../src/contracts/records.mjs')
+  const {Stage:stage,UcrtBin:bin,SystemRoot,KnownLocal} = process.env
+  assert.ok(KnownLocal)
+  const pin = stageWindows(stage,process.env,process.execPath)
+  const cwd = join(stage,'inputs'), exe = join(stage,'tames.exe')
+  const env = {SystemRoot,PATH:join(SystemRoot,'System32')}
+  // Only the re-sealed fixture exits after an actual NTFS publication.
+  const service = join(stage,'src/data/files.mjs')
+  const cut = 'stage.publish(destination)'
+  fs.writeFileSync(service,fs.readFileSync(service,'utf8').replace(cut,cut+
+    "\n    if (process.argv[2] === 'cut' && target === join(import.meta.dirname,'../../inputs/store/library.json')) process.exit(73)"))
+  fs.writeFileSync(join(stage,'terminal.mjs'),`
+    import assert from 'node:assert/strict'
+    import child from 'node:child_process'
+    import fs from 'node:fs'
+    import {join} from 'node:path'
+    import {home,storageRoot,freshRoot,preparedRoot} from './src/data/root.mjs'
+    import {createPrivateDirectory,readWindowsRecord,writeNew} from './src/data/files.mjs'
+    import {decodeCatalogV2} from './src/data/library/catalog-records.mjs'
+    import {openCurrentWriter,verifyCurrentFormat} from './src/data/upgrade/replay.mjs'
+    import {writerLease} from './src/data/upgrade/lease.mjs'
+    await import('./src/systems/windows.mjs')
+    child.spawnSync = () => process.exit(74)
+    assert.equal(home,join(${JSON.stringify(KnownLocal)},'Tames'))
+    const base = join(import.meta.dirname,'inputs')
+    const dir = storageRoot({TAMES_HOME:join(base,'store'),TERMGBA_HOME:home})
+    assert.equal(dir,join(base,'store'))
+    const path = name => join(dir,name)
+    const record = name => readWindowsRecord(path(name),16384)
+    if (process.argv[2] === 'cut') {
+      assert.equal(freshRoot(dir),true)
+      assert.equal(preparedRoot(dir,verifyCurrentFormat),false)
+      assert.throws(() => verifyCurrentFormat(dir))
+      await assert.rejects(writerLease(dir,{verify:verifyCurrentFormat}))
+      assert.equal(fs.existsSync(dir),false)
+      createPrivateDirectory(dir)
+      await openCurrentWriter(dir)
+      assert.fail('The interruption did not fire')
+    }
+    function snapshot(root) {
+      return fs.readdirSync(root).sort().map(name => [name,readWindowsRecord(join(root,name),16384)])
+    }
+    async function refuse(root) {
+      const before = snapshot(root)
+      await assert.rejects(openCurrentWriter(root))
+      assert.deepEqual(snapshot(root),before)
+    }
+    const journal = record('upgrade.json'), first = record('library.json')
+    assert.equal(JSON.parse(journal.bytes).platform,'win32')
+    assert.equal(decodeCatalogV2(first.bytes).revision,1)
+    assert.equal(fs.existsSync(path('library.backup.json')),false)
+    assert.equal(preparedRoot(dir,verifyCurrentFormat),false)
+    assert.equal(freshRoot(dir),true)
+    writeNew(path('foreign'),Buffer.from('keep'))
+    await refuse(dir)
+    fs.unlinkSync(path('foreign'))
+    writeNew(path('.format-next'),Buffer.from('invalid'))
+    await refuse(dir)
+    fs.unlinkSync(path('.format-next'))
+    writeNew(path('.format-next'),first.bytes.subarray(0,12))
+    const writer = await openCurrentWriter(dir)
+    const {guards} = writer.claim({locks:['catalog','settings']})
+    assert.equal(guards.catalog.initialized(),true)
+    writer.close()
+    assert.equal(verifyCurrentFormat(dir),true)
+    assert.equal(record('format.json').info.ino,journal.info.ino)
+    assert.deepEqual(record('library.json'),first)
+    assert.deepEqual(record('library.backup.json').bytes,first.bytes)
+    const ready = snapshot(dir)
+    ;(await openCurrentWriter(dir)).close()
+    assert.deepEqual(snapshot(dir),ready)
+    writeNew(path('upgrade.json'),journal.bytes)
+    assert.throws(() => verifyCurrentFormat(dir))
+    await refuse(dir)
+    fs.unlinkSync(path('upgrade.json'))
+    fs.unlinkSync(path('settings.lock'))
+    await refuse(dir)
+    writeNew(path('settings.lock'),Buffer.alloc(0))
+    await refuse(dir)
+    const legacy = join(base,'legacy')
+    createPrivateDirectory(legacy)
+    writeNew(join(legacy,'format.json'),Buffer.from('{"version":2}'))
+    await refuse(legacy)
+    const target = join(base,'new'), link = join(base,'redirect')
+    createPrivateDirectory(target)
+    fs.symlinkSync(target,link,'junction')
+    await assert.rejects(openCurrentWriter(storageRoot({TERMGBA_HOME:link})))
+    assert.deepEqual(fs.readdirSync(target),[])
+    fs.unlinkSync(link)
+    const missing = join(base,'missing')
+    ;(await openCurrentWriter(missing)).close()
+    assert.equal(verifyCurrentFormat(missing),true)
+    console.log('Windows root admission passed')
+  `)
+  const files = {}
+  for (const name of fs.readdirSync(stage,{recursive:true})) {
+    const id = name.replaceAll('\\','/')
+    if (id !== 'tames.exe' && !/^(inputs|images)\//.test(id) && fs.statSync(join(stage,name)).isFile())
+      files[id] = checksum(fs.readFileSync(join(stage,name)))
+  }
+  assert.equal(files['registration.json'],pin)
+  fs.writeFileSync(join(cwd,'bootstrap.h'),bootstrapHeader(files),{flag:'wx'})
+  execFileSync(join(bin,'gcc.exe'),launcherFlags,{cwd,timeout:30000,
+    env:{...env,PATH:bin+';'+env.PATH,TMP:cwd,TEMP:cwd}})
+  fs.copyFileSync(join(cwd,'tames.exe'),exe)
+  const run = mode => spawnSync(exe,[mode],{cwd,env:{...env,LOCALAPPDATA:cwd,TAMES_HOME:cwd},
+    timeout:20000,encoding:'utf8',stdio:'pipe'})
+  const interrupted = run('cut')
+  assert.equal(interrupted.status,73,interrupted.stderr)
+  const retried = run('retry')
+  assert.equal(retried.status,0,retried.stderr)
+  assert.match(retried.stdout,/Windows root admission passed/)
+})

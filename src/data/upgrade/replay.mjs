@@ -6,19 +6,20 @@ import {probeImport} from '../../systems/adapter.mjs'
 import {v2Registry} from '../../systems/registry.mjs'
 import {checksum} from '../../contracts/records.mjs'
 import {openPrivate, finishStaged, readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
-import {freshRoot} from '../root.mjs'
+import {freshRoot, home, windowsRoot} from '../root.mjs'
 import {lockGame, lockGuard} from '../lock.mjs'
 import {inspectIndexes, ownedIndexesV2} from '../storage/index.mjs'
 import {reconcileImport} from '../library/import-replay.mjs'
 import {gameKey, pendingImport} from '../library/catalog.mjs'
 import {beginUpgrade, publishConversion} from './convert.mjs'
-import {guardWriters, protectedEntries, verifyGuards} from './guards.mjs'
+import {guardWriters, protectedEntries, verifyGuards, windowsGuards} from './guards.mjs'
 import {assertPreparing, inventoryTree} from './inventory.mjs'
-import {advanceIntent, readIntent} from './journal.mjs'
+import {advanceIntent, prepareWindowsJournal, readIntent, windowsMarker} from './journal.mjs'
 import {preparationLease, writerLease} from './lease.mjs'
 import {sealSnapshot, verifySnapshot} from './snapshot.mjs'
 
 const folders = ['games/gba','roms/gba']
+const windows = process.platform === 'win32'
 const guards = ['upgrade.lock','migration.lock','settings.lock','catalog.lock']
 const anchored = ['','games','roms',...folders,...guards]
 const exists = path => !!fs.lstatSync(path,{throwIfNoEntry:false})
@@ -63,6 +64,15 @@ export function copyMarker(entries) {
 }
 
 export function formatMarker(dir) {
+  if (windows) {
+    const store = windowsRoot(dir)
+    if (!store?.names.has('format.json') ||
+        ['upgrade.json','.upgrade-next','.format-next'].some(name => store.names.has(name))) stop()
+    const {body,initialized} = windowsGuards(dir,store)
+    const bytes = windowsMarker(body)
+    if (!initialized || !readPrivate(join(dir,'format.json'),bytes.length).equals(bytes)) stop()
+    return body
+  }
   let bytes, record
   try {
     bytes = readPrivate(join(dir,'format.json'),16384)
@@ -304,8 +314,20 @@ function complete(context) {
   finish(context)
 }
 
-export function prepareStorage(lease, {version = 2} = {}) {
+export function prepareStorage(lease, {version = 2, fresh = false} = {}) {
   assertPreparing(lease)
+  if (windows) {
+    if (version !== 3) stop()
+    const {names} = windowsRoot(lease.dir)
+    if (fresh) {
+      if (names.size !== 1 || !names.has('upgrade.lock')) stop()
+      readPrivate(join(lease.dir,'upgrade.lock'),0)
+    } else if (!names.has('upgrade.json') && !names.has('.upgrade-next')) stop()
+    const {guards} = lease.claim({existing:!fresh})
+    const store = windowsRoot(lease.dir)
+    prepareWindowsJournal(lease,guards.catalog,store.names,windowsGuards(lease.dir,store),fresh)
+    return
+  }
   if (version !== 2 && version !== 3) stop()
   const intent = readIntent(lease,version === 3 ? 'either' : 1)
   if (!intent && exists(join(lease.dir,'.format-next'))) stop()
@@ -328,13 +350,14 @@ export function prepareStorage(lease, {version = 2} = {}) {
 }
 
 // The released writer and rollback verifier retain their format 2 contract.
-export const openCurrentWriter = (root, options) => openWriter(root,{...options,version:3})
-export const verifyCurrentFormat = dir => verifyFormat(dir,3)
+const defaultRoot = windows ? home : undefined
+export const openCurrentWriter = (root = defaultRoot, options) => openWriter(root,{...options,version:3})
+export const verifyCurrentFormat = (dir = defaultRoot) => verifyFormat(dir,3)
 
 export async function openWriter(root, {version = 2, registry = v2Registry, inspectImport = probeImport} = {}) {
-  if (version !== 2 && version !== 3) stop()
+  if (version !== 3 && (windows || version !== 2)) stop()
   const verify = version === 3 ? dir => formatVersion(dir) === 3 : verifyFormat
-  const lease = await writerLease(root,{verify,prepare:owner => prepareStorage(owner,{version})})
+  const lease = await writerLease(root,{verify,prepare:(owner,fresh) => prepareStorage(owner,{version,fresh})})
   let claimed = false
 
   function reconcile(game,lock,catalog,expected) {

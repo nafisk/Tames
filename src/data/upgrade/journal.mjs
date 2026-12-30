@@ -2,7 +2,8 @@ import fs from 'node:fs'
 import {join} from 'node:path'
 import {isDeepStrictEqual} from 'node:util'
 import {checksum, checkGame} from '../../contracts/records.mjs'
-import {readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
+import {finishStaged, publishWindowsFile, readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
+import {emptyCatalogV2, encodeCatalogV2} from '../library/catalog-records.mjs'
 import {assertPreparing, inventoryTree} from './inventory.mjs'
 
 const limit = 128 << 20
@@ -16,6 +17,50 @@ const freshPhases = new Set(['setup','guarding','guarded','sealed','converting',
 const releasedPhases = new Set(['guarded','copying','publishing','sealed','staging','marking','finishing'])
 const freshPaths = new Set(['','games','games/gba','roms','roms/gba',
   'upgrade.lock','migration.lock','settings.lock','catalog.lock'])
+
+export function windowsMarker(body) {
+  return encode({...body,checksum:checksum(encode(body))})
+}
+
+// The immutable preparation record becomes format.json in one no-replace
+// move. A restart can see only a prefix of the two first catalog copies.
+export function prepareWindowsJournal(lease, catalog, names, {body,initialized}, fresh) {
+  assertPreparing(lease)
+  const path = name => join(lease.dir,name)
+  const marker = windowsMarker(body)
+  const initial = encodeCatalogV2({...emptyCatalogV2(),revision:1})
+  const copies = ['library.json','library.backup.json']
+  const journal = 'upgrade.json', stage = '.upgrade-next', temp = '.format-next'
+  const allowed = new Set([...Object.keys(body.guards),journal,stage,temp,...copies])
+  const installed = copies.filter(name => names.has(name))
+  const pending = names.has(journal)
+  if (!names.isSubsetOf(allowed)) conflict()
+  if (fresh ? pending || names.has(stage) : pending === names.has(stage)) conflict()
+  if (!pending && initialized) conflict()
+  if (!initialized && (installed.length || names.has(temp))) conflict()
+  if (installed[0] === copies[1] || names.has(temp) && installed.length === 2) conflict()
+  function check(name, bytes) {
+    if (!readPrivate(path(name),bytes.length,{sync:true}).equals(bytes)) conflict()
+  }
+  if (pending) check(journal,marker)
+  else {
+    if (names.has(stage)) check(stage,marker)
+    else writeNew(path(stage),marker)
+    publishWindowsFile(lease,path(stage),path(journal),marker,null)
+  }
+  for (const name of installed) check(name,initial)
+  catalog.initialize()
+  for (const name of copies.slice(installed.length)) {
+    if (names.delete(temp)) finishStaged(path(temp),initial)
+    else writeNew(path(temp),initial)
+    publishWindowsFile(catalog,path(temp),path(name),initial,null)
+  }
+  for (const name of copies) check(name,initial)
+  const complete = new Set([...Object.keys(body.guards),journal,...copies])
+  if (!isDeepStrictEqual(new Set(fs.readdirSync(lease.dir)),complete)) conflict()
+  catalog.assertHeld()
+  publishWindowsFile(lease,path(journal),path('format.json'),marker,null)
+}
 
 function decode(file, expected, sync = false) {
   if (!fs.lstatSync(file,{throwIfNoEntry:false})) return null

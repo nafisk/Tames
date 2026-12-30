@@ -17,7 +17,7 @@ static const struct {
 #include "bootstrap.h"
 };
 
-static WCHAR root[MAX_PATH], node[MAX_PATH], command[32768], environment[2 * MAX_PATH + 32];
+static WCHAR root[MAX_PATH], node[MAX_PATH], command[32768], environment[32768];
 static HANDLE cancel, closing, finished, input, output;
 static DWORD inMode, outMode;
 static BOOL hasInput, hasOutput, emergency, empty;
@@ -128,6 +128,32 @@ static BOOL verify(void) {
     return swprintf(node, MAX_PATH, L"%ls\\node.exe", root) > 0;
 }
 
+// Resolve FOLDERID_LocalAppData for this token. KF_FLAG_DONT_VERIFY keeps
+// this lookup passive, even for a redirected or missing folder.
+static BOOL controllerEnvironment(void) {
+    static const GUID local = {0xf1b32785,0x6fba,0x4fcf,{0x9d,0x55,0x7b,0x8e,0x7f,0x15,0x70,0x91}};
+    WCHAR system[MAX_PATH], windows[MAX_PATH], *path = NULL;
+    UINT a = GetSystemDirectoryW(system, MAX_PATH), b = GetSystemWindowsDirectoryW(windows, MAX_PATH);
+    if (!a || a >= MAX_PATH || !b || b >= MAX_PATH) return FALSE;
+    HMODULE shell = LoadLibraryExW(L"shell32.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    HMODULE ole = LoadLibraryExW(L"ole32.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!shell || !ole) return FALSE;
+    union { FARPROC proc; HRESULT (WINAPI *get)(const GUID *, DWORD, HANDLE, WCHAR **); }
+        folder = {.proc = GetProcAddress(shell, "SHGetKnownFolderPath")};
+    union { FARPROC proc; void (WINAPI *release)(void *); }
+        memory = {.proc = GetProcAddress(ole, "CoTaskMemFree")};
+    if (!folder.proc || !memory.proc) return FALSE;
+    HRESULT result = folder.get(&local, 0x4000, NULL, &path);
+    int n = SUCCEEDED(result) && path && *path ?
+        swprintf(environment, 32000, L"LOCALAPPDATA=%ls", path) : -1;
+    memory.release(path);
+    if (n <= 0 || n >= 32000) return FALSE;
+    // The final zero in this static buffer terminates the entire block.
+    WCHAR *next = environment + n + 1;
+    n = swprintf(next, MAX_PATH + 8, L"PATH=%ls", system);
+    return n > 0 && swprintf(next + n + 1, MAX_PATH + 16, L"SystemRoot=%ls", windows) > 0;
+}
+
 // Quote each UTF-16 argv element for the Windows CRT. Backslashes double
 // only before a quote, including the closing quote. Never invoke a shell.
 static BOOL arguments(int argc, WCHAR **argv) {
@@ -152,13 +178,7 @@ static BOOL arguments(int argc, WCHAR **argv) {
         *out++ = L'"';
     }
     *out = 0;
-    WCHAR system[MAX_PATH], windows[MAX_PATH];
-    UINT a = GetSystemDirectoryW(system, MAX_PATH), b = GetSystemWindowsDirectoryW(windows, MAX_PATH);
-    if (!a || a >= MAX_PATH || !b || b >= MAX_PATH) return FALSE;
-    // Zero-initialized buffer supplies the second NUL. No caller loader,
-    // Node, package, IPC or native library overrides cross this boundary.
-    int length = swprintf(environment, MAX_PATH + 8, L"PATH=%ls", system);
-    return length > 0 && swprintf(environment + length + 1, MAX_PATH + 16, L"SystemRoot=%ls", windows) > 0;
+    return controllerEnvironment();
 }
 
 static BOOL start(HANDLE job, PROCESS_INFORMATION *child) {
