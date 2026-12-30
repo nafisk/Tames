@@ -393,6 +393,41 @@ export function checkWindowsImports(names,count,bytes,expected = systemImports) 
   compatible(bytes.readBigUInt64LE(bytes.readUInt32LE(60)+136+13*8) === 0n)
 }
 
+export const gamepadImports = Object.freeze(['kernel32.dll','advapi32.dll','user32.dll','wtsapi32.dll','xinput1_4.dll'])
+
+// The reader verified the x64 section table. Resolve all three named exports
+// before loading, including the ordinal table, so none can forward to a DLL.
+export function checkGamepadImage(names,count,bytes) {
+  checkWindowsImports(names,count,bytes,gamepadImports)
+  const word = at => bytes.readUInt16LE(at), long = at => bytes.readUInt32LE(at)
+  const pe = long(60), sections = word(pe+6), directory = long(pe+136), size = long(pe+140)
+  compatible(!long(pe+40) && directory && size >= 40 && directory+size <= 0x100000000)
+  function offset(rva,length,code = false) {
+    let found
+    for (let i=0; i<sections; i++) {
+      const row = pe+264+40*i, base = long(row+12), raw = long(row+16), start = long(row+20)
+      if (rva+length <= base || rva >= base+Math.max(long(row+8),raw)) continue
+      compatible(found === undefined && rva >= base && rva+length <= base+raw && start+raw <= bytes.length &&
+        (!code || (long(row+36) & 0x20000000)))
+      found = start+rva-base
+    }
+    compatible(found !== undefined)
+    return found
+  }
+  const table = offset(directory,size)
+  compatible(long(table+20) === 3 && long(table+24) === 3)
+  const functions = offset(long(table+28),12), labels = offset(long(table+32),12), ordinals = offset(long(table+36),6)
+  const expected = ['tames_gamepad_abi','tames_gamepad_close','tames_gamepad_sample']
+  const remaining = new Set([0,1,2])
+  for (const [i,name] of expected.entries()) {
+    const at = offset(long(labels+4*i),name.length+1), ordinal = word(ordinals+2*i)
+    compatible(bytes.toString('latin1',at,at+name.length+1) === name+'\0' && remaining.delete(ordinal))
+    const rva = long(functions+4*ordinal)
+    compatible(rva && (rva < directory || rva >= directory+size))
+    offset(rva,1,true)
+  }
+}
+
 export function checkAudioImports(names, count, bytes) {
   checkWindowsImports(names,count,bytes,['kernel32.dll','ole32.dll',
     ...['math','private','runtime','stdio','string'].map(name => 'api-ms-win-crt-'+name+'-l1-1-0.dll')])

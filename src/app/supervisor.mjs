@@ -103,9 +103,115 @@ function spawnGamepad() {
 const buttons = new Set(['up','down','left','right','south','east','west','north',
   'leftShoulder','rightShoulder','menu','options','leftStick','rightTrigger'])
 
+// XINPUT_GAMEPAD follows the generation DWORD. Keep analog hysteresis
+// separate from the D-pad so a digital press cannot latch a drifting stick.
+const xbox = ['up','down','left','right','menu','options','leftStick',null,
+  'leftShoulder','rightShoulder',null,null,'south','east','west','north']
+function xboxHeld(bytes, analog) {
+  const bits = bytes.readUInt16LE(4), x = bytes.readInt16LE(8), y = bytes.readInt16LE(10)
+  const held = new Set(xbox.filter((name,i) => name && (bits & (1 << i))))
+  function axis(name, value) {
+    if (analog.has(name) ? value > 0.35 : value >= 0.55) {
+      analog.add(name)
+      held.add(name)
+    } else analog.delete(name)
+  }
+  axis('up',y/32767)
+  axis('down',-y/32768)
+  axis('left',-x/32768)
+  axis('right',x/32767)
+  axis('rightTrigger',bytes[7]/255)
+  return held
+}
+
+function windowsPad(snapshot, {input, output, verifiedGamepad, paneFocus, guidance}) {
+  const hint = 'Use the keyboard. For Xbox, switch away and back to this pane.'
+  const local = 0x0f, withPad = local | 0x10
+  const bytes = Buffer.alloc(16), analog = new Set()
+  let api, timer, closed = false, focused = false, connected = false
+  let generation = 0, sequence = 0, device = 0, published = false, previous
+  function invalidate() {
+    previous = undefined
+    ++generation
+  }
+  function disconnect() {
+    invalidate()
+    connected = false
+    analog.clear()
+    if (published) {
+      published = false
+      snapshot({device,sequence:++sequence,held:null})
+    }
+  }
+  function close() {
+    if (closed) return
+    closed = true
+    clearTimeout(timer)
+    disconnect()
+    try { api?.tames_gamepad_close() } catch { /* A lost helper cannot block keyboard play. */ }
+  }
+  function poll() {
+    if (!focused || closed) return
+    let proof
+    bytes.fill(0)
+    try {
+      api ??= verifiedGamepad()
+      proof = api.tames_gamepad_sample(generation,bytes)
+    } catch {
+      close()
+      guidance?.('Xbox unavailable. Use the keyboard.')
+      return
+    }
+    // Console I/O, approved ancestry, physical session and foreground
+    // are all mandatory. Losing proof also retires the pane focus grant.
+    if (proof !== local && proof !== withPad) {
+      focused = false
+      disconnect()
+      guidance?.(hint)
+      return
+    }
+    if (bytes.readUInt32LE() === generation) {
+      guidance?.()
+      if (proof === local) {
+        if (connected) disconnect()
+      } else if (!connected) {
+        // Connection detection belongs to the prior generation. Even a
+        // neutral connection packet cannot arm the newly attached device.
+        connected = true
+        ++device
+        invalidate()
+      } else {
+        const held = xboxHeld(bytes,analog)
+        const changed = previous && (held.size !== previous.size || [...held].some(key => !previous.has(key)))
+        if (changed || (!previous && !held.size)) {
+          previous = held
+          published = true
+          snapshot({device,sequence:++sequence,held:[...held]})
+        }
+      }
+    }
+    if (focused && !closed) timer = setTimeout(poll,connected ? 8 : 500)
+  }
+  function focus(value) {
+    if (closed || focused === value) return
+    clearTimeout(timer)
+    focused = value === true
+    invalidate()
+    if (focused) poll()
+  }
+  if (!input.isTTY || !output.isTTY || !verifiedGamepad) {
+    guidance?.('Xbox needs a local Windows Terminal. Use the keyboard.')
+    return
+  }
+  if (paneFocus === true) focus(true)
+  else if (paneFocus === undefined) guidance?.(hint)
+  return Object.assign(close,{focus,invalidate})
+}
+
 export function openGamepad(snapshot, {platform = process.platform, env = process.env,
   input = process.stdin, output = process.stdout, local = () => localTerminal(spawnSync, undefined, env.REX_BLOCK),
-  launch = spawnGamepad, initialFocus} = {}) {
+  launch = spawnGamepad, initialFocus, verifiedGamepad, paneFocus, guidance} = {}) {
+  if (platform === 'win32') return windowsPad(snapshot,{input,output,verifiedGamepad,paneFocus,guidance})
   if (platform !== 'darwin' || !input.isTTY || !output.isTTY ||
       ['SSH_TTY','SSH_CONNECTION','SSH_CLIENT','TMUX','STY','MOSH_CONNECTION'].some(key => key in env)) return
   let child, client, focused

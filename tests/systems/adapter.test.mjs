@@ -1208,7 +1208,7 @@ test('Windows image verification has only guarded view, controller, audio and co
   assert.deepEqual(callers.map(([file]) => file).sort(),['src/app/app.mjs','src/systems/audio.mjs',
     'src/systems/libretro.mjs','src/systems/mgba/load.mjs',view])
   const check = files => verifyBoundaries(new Map(Object.entries({[windows]:'',...files})))
-  for (const file of ['src/app/probe.mjs','src/app/view-channel.mjs','src/runtime/trial.mjs'])
+  for (const file of ['src/app/probe.mjs','src/app/view-channel.mjs','src/runtime/trial.mjs','src/terminal/session.mjs'])
     assert.throws(() => check({[file]:"await import('../systems/windows.mjs')"}),/Windows loader/)
   assert.throws(() => check({[view]:"import '../../systems/windows.mjs'"}),/Windows loader/)
   for (const code of ["dlopen('audio.dll',symbols)",'dlopen(localAudio(dir),symbols)',
@@ -1216,7 +1216,7 @@ test('Windows image verification has only guarded view, controller, audio and co
     assert.throws(() => check({'src/systems/audio.mjs':code}),/Windows|audio load/)
   assert.throws(() => check({[view]:"import './picture.mjs'; await import('../../systems/windows.mjs')",
     'src/terminal/view/picture.mjs':"import '@opentui/core'"}),/Static OpenTUI/)
-  for (const code of ["dlopen(restriction,{other:{}})","dlopen('other.dll',{})","import {dlopen as other} from 'node:ffi'",
+  for (const code of ["dlopen(gamepad,{other:{}})","dlopen(restriction,{other:{}})","dlopen('other.dll',{})","import {dlopen as other} from 'node:ffi'",
     "k.LoadLibraryExW(wide(path),0n,0)",'const load = dlopen'])
     assert.throws(() => check({[windows]:code}),/Windows/)
 })
@@ -1240,6 +1240,44 @@ function peFixture() {
   set(dirs+12,24)
   return {bytes,pe,dirs,set}
 }
+
+test('Windows gamepad requires three direct exports and five system imports without delay loading', async () => {
+  const {checkGamepadImage} = await import('../../src/systems/adapter.mjs')
+  const {bytes,pe,dirs,set} = peFixture()
+  const imports = ['ADVAPI32.dll','KERNEL32.dll','USER32.dll','WTSAPI32.dll','XINPUT1_4.dll']
+  const check = (list=imports) => {
+    const names = Buffer.alloc(8192)
+    list.forEach((name,i) => names.write(name,i*128))
+    checkGamepadImage(names,list.length,bytes)
+  }
+  const rva = at => at-512+4096
+  const table = 640
+  set(pe+264+36,0x20000000)
+  set(dirs,rva(table))
+  set(dirs+4,256)
+  set(table+20,3)
+  set(table+24,3)
+  set(table+28,rva(680))
+  set(table+32,rva(692))
+  set(table+36,rva(704))
+  const labels = ['tames_gamepad_abi','tames_gamepad_close','tames_gamepad_sample']
+  labels.forEach((name,i) => {
+    set(680+4*i,rva(1024+i*32))
+    set(692+4*i,rva(720+i*32))
+    bytes.writeUInt16LE(i,704+2*i)
+    bytes.write(name,720+i*32)
+  })
+  check()
+  for (const list of [imports.slice(1),[...imports,'other.dll'],[...imports.slice(1),'user32.dll'],
+    [...imports.slice(0,4),'xinput1_3.dll']]) assert.throws(() => check(list),/incompatible/)
+  for (const [at,value] of [[dirs+13*8,4224],[dirs+13*8+4,64],[pe+40,4096],[pe+264+36,0],
+    [table+20,4],[table+24,2],[table+28,0xffffffff],[680,rva(750)],[684,0],[704,0],[720,0]]) {
+    const original = bytes.readUInt32LE(at)
+    set(at,value)
+    assert.throws(() => check(),/incompatible/)
+    set(at,original)
+  }
+})
 
 test('Windows restriction requires the three pinned system imports with no delay table',async () => {
   const {checkWindowsImports} = await import('../../src/systems/adapter.mjs')
