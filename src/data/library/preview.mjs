@@ -19,7 +19,8 @@ function locate(root,row) {
   const {game} = row
   const parts = sessionParts(game)
   if (!exists(root)) return {fresh: () => ({reason:'new'})}
-  root = fs.realpathSync(root)
+  if (process.platform === 'win32') checkPrivateDirectory(root)
+  else root = fs.realpathSync(root)
   const unknown = {reason:'damaged-checkpoint'}
   const fresh = () => row.activity || row.legacy || flatSave(root, game) ? unknown : {reason:'new'}
   let dir = root

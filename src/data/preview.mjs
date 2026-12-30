@@ -70,8 +70,9 @@ export function previewSelection(path, input, root, options) {
 export async function loadPreview(request,signal,registry = v2Registry) {
   await delay(45,undefined,{signal})
   signal.throwIfAborted()
-  // Injected profiles stay in this process. Production workers resolve their own registry.
-  if (request.version === 2 && registry !== v2Registry) return readPassivePreview(request,registry)
+  // Windows passive reads use the controller's pinned file service.
+  if (request.version === 2 && (process.platform === 'win32' || registry !== v2Registry))
+    return readPassivePreview(request,registry)
   return new Promise((resolve,reject)=>{
     const worker = new Worker(new URL(import.meta.url),{workerData:{preview:request},execArgv:[]})
     const stop = () => { void worker.terminate() }

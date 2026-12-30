@@ -332,7 +332,8 @@ export function launchPagesV2({systems = v2Registry, inspectCore = inspectCandid
       // The owner has released its lock. Pin the returned reference so launch
       // checks it again against the current revision under the runner's lock.
       try {
-        const {current} = inspectIndexesV2(join(realpathSync(root),...sessionParts(game)),game)
+        const dir = process.platform === 'win32' ? root : realpathSync(root)
+        const {current} = inspectIndexesV2(join(dir,...sessionParts(game)),game)
         if (ref && current.automatic.ref?.id === ref.id && current.automatic.ref.hash === ref.hash)
           return {kind:'play',id:game.system+':'+game.digest,revision:current.revision,ref,paused}
       } catch {}

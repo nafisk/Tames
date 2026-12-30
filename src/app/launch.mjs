@@ -5,7 +5,7 @@ import {previewReaderV2} from '../data/preview.mjs'
 import {freshRoot, home} from '../data/root.mjs'
 import {switchPosition} from '../data/launch.mjs'
 import {openCurrentWriter} from '../data/upgrade/replay.mjs'
-import {descriptorForExtension, resolveSystem, v2Registry} from '../systems/registry.mjs'
+import {descriptorForExtension, resolveSystem, v2Registry, windowsAudio} from '../systems/registry.mjs'
 import {testRom} from '../diagnostics/test-rom.mjs'
 import {gameKey, peekCatalog, peekCatalogV2, previewCatalogV2, readCatalog, retiredContent} from '../data/library/catalog.mjs'
 import {resolveId, resolveLastPlayableSystem} from '../data/library/query.mjs'
@@ -324,12 +324,18 @@ export async function launchResolved(openRunner, destination, options) {
     delivery = frameDelivery(options.view)
     const settings = preparation?.settings ?? destination.settings
     const limit = {deadline:Math.min(deadline-2000, pictureDeadline())}
-    let first
+    let first, frozen
+    function observe({status,result}) {
+      const hash = checksum(result.pixels)
+      frozen ??= {hash, frameNumber:status.frameNumber}
+      if (frozen.frameNumber !== status.frameNumber || frozen.hash !== hash)
+        throw Error('First picture changed during resize.')
+    }
     for (;;) {
       const current = options.beforePresent
         ? await acquirePane(limit, signal => options.beforePresent(runner, signal)) : options.pane
       if (!current) throw Object.assign(Error('Terminal closed.'), {code:'EPICTURE'})
-      first = await presentFirst(runner, delivery, videoOptions(settings, current), limit)
+      first = await presentFirst(runner, delivery, {...videoOptions(settings, current),observe}, limit)
       if (first.presented) break
       // Only a superseded pane can retry. A broken receipt for the live
       // pane must fail without publishing the pending launch.
@@ -337,9 +343,11 @@ export async function launchResolved(openRunner, destination, options) {
       if (!options.beforePresent || revision === undefined || revision === current.epoch)
         throw Object.assign(Error('Pane changed.'), {code:'EPICTURE'})
     }
+    let warning = first.activity?.explanation ?? preparation?.warning
+    if (process.platform === 'win32' && !windowsAudio)
+      warning = [warning,'Audio unavailable · Playing silently'].filter(Boolean).join(' · ')
     return {screen:first.recovery ? 'recovery' : 'game', runner, delivery, first, settings, game, entry,
-      report:first.recovery, path:route?.path, demo:route?.demo,
-      warning: first.activity?.explanation ?? preparation?.warning}
+      report:first.recovery, path:route?.path, demo:route?.demo, warning}
   } catch (error) {
     delivery?.close()
     await runner?.disconnect()
