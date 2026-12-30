@@ -137,7 +137,7 @@ These are controlled adapter checks. The keyboard journey separately exercises d
 
 ## Q4 picture, timing and sound
 
-### Manual checks in Windows Terminal
+### Manual picture and sound checks
 
 Use the verified private build and a fresh disposable library. Record the terminal build, actual grid and pane pixels, the negotiated mode, fallback message and default audio device. Keep Windows volume and output settings unchanged.
 
@@ -166,4 +166,38 @@ WIN34A ran four isolated PowerShell sessions under ConPTY with the unchanged WIN
 
 Automatic output used Blocks with “Pane size unconfirmed”. Forced Blocks worked without a retry message. Synthetic pixel and device replies, including oversized dimensions, produced “Graphics unconfirmed”. No Sixel transfer was observed. The separate size-limit fallback passed in the controlled OpenTUI test on Mac. On the original build G after a resize could restore the initial grid. A warning fragment also appeared on the initial Home screen.
 
-WIN34B used two disposable copies of WIN32A with the output driver at `06e4cb3`. The default WASAPI output consumed one 17.11 ms menu cue at 20%. A game request of 40% respected the 20% cap. The native played counters were 3,277 at 1×, 4,588 after leaving muted 4× and 5,898 after explicit retry. The queue emptied at 4× and on injected loss. The runner reported “Audio off · M Retry”, advanced with input and committed a slot in silence. Retry stayed silent while paused and opened a fresh stream on resume. Returning Home committed revision 3. Both drivers exited 0 and the pristine 789 files matched afterward.
+WIN34B used two disposable copies of WIN32A with the output driver at `06e4cb3`. The default WASAPI output consumed one 17.11 ms menu cue at 20%. A game request of 40% respected the 20% cap. The cumulative native played counters were 3,277 at 1×, 4,588 after leaving muted 4× and 5,898 after explicit retry. The queue emptied at 4× and on injected loss. The runner reported “Audio off · M Retry”, advanced with input and committed a slot in silence. Retry stayed silent while paused and opened a fresh stream on resume. Returning Home committed revision 3. Both drivers exited 0 and the pristine 789 files matched afterward. These counts alone cannot prove that each reopened stream produced fresh sound.
+
+WIN34C ran the silent timing driver at `f71fb1e` against WIN32A. Error compares steps with elapsed controller time at 59.727501 Hz for GBA and 60.098814 Hz for NES, multiplied by the selected speed. All six windows passed the 1% tolerance. Both consoles committed 15 saves without failure and exited 0 at revision 16. The last saved pictures matched the paused frames at 5,211 for GBA and 5,249 for NES.
+
+| Console | Speed | Active seconds | Steps | Memory receipts | Error |
+| --- | --- | --- | --- | --- | --- |
+| GBA | 1× | 60.131 | 3,592 | 1,288 | -0.0052% |
+| GBA | 4× | 5.115 | 1,222 | 116 | 0.0318% |
+| GBA | 1× | 5.107 | 305 | 110 | -0.2024% |
+| NES | 1× | 60.142 | 3,615 | 1,289 | 0.0108% |
+| NES | 4× | 5.129 | 1,233 | 113 | 0.0167% |
+| NES | 1× | 5.108 | 307 | 109 | 0.0934% |
+
+### Rebuilt players
+
+WIN34D at `0cee396` uses the controller's current grid when recreating the Windows view. Only the view, bound registry, registration and launcher changed from WIN32A. Both restricted probes reported Ready and `doctor` exited 0. The registration SHA256 was `73fff7c0015dda1bef58deb28041b382d957b1d6475baff79f17a2f4d2e94499` and the launcher SHA256 was `ef2df49de104b5d391fa37ddb8af9811bc64a16a78da68e34a47a0505c14b4b3`.
+
+WIN34E checked two independent ConPTY jobs using WIN34D. After resizing and pressing G, the observer cleared its own buffer and waited for a new paint. GBA retained 105 × 35 and NES retained 85 × 35 cells with the HUD on row 36. Shrinking restored 69 × 23 and 56 × 23 with the HUD on row 24. Paused round trips kept Saves selected on GBA and Settings on NES. Both used Blocks, exited 0 and left no processes. Neither muted startup showed the warning. Mute prevented the menu worker from starting, so this did not test the warning fix.
+
+WIN34F at `ea394fd` also applies the existing interactive FFI warning filter to the Windows menu worker. Redirected warnings remain available. The offline build took 42.398 seconds. All 789 files were checked against WIN32A. Differences were limited to the view, CLI, menu audio, terminal entry, bound registry, registration and launcher. The two core IDs and all eight DLL hashes in the [WIN32A table](#verified-private-build) were unchanged. Both builds passed verification before and after `doctor`, which exited 0 with both restricted probes Ready and a default audio endpoint available.
+
+For checks on WIN34F set `Win32A` to the pristine WIN34F directory and use the matching pins below. Keep the original WIN32A inputs for the earlier measurements.
+
+| WIN34F artifact | SHA256 |
+| --- | --- |
+| Registration (`Win32Pin`) | `6878a7fe3e282ac9e5a987d595883cc5391e7a272eb456025d312a78cc5e28fd` |
+| Launcher (`Win32Launcher`) | `20e6c2de5d20454bc2c96e37c4c612c597b932af8f2802d571b42de0256340dc` |
+| Terminal entry | `7a83354d782f61d5aed3aa3bdd606df5d541d996f28edca2c1734ed576f05b50` |
+| Inventory | `a61d7f297cebe21e8b9c3d7acb1e64d8a8676122e35eaacc49922d670fde3c8c` |
+
+WIN34G repeated the output checks on separate disposable copies of WIN34F. The 20% move cue lasted 17.05 ms. The generated GBA signal respected the 20% cap, muted at 4× and allowed a silent slot save after simulated output loss. The initial stream, return from 4× and explicit retry each required the played count to exceed the previous stopped count and a nonzero first sample reading. The cumulative counts were 3,932, 6,554 and 11,797 respectively. Both checks exited 0. Redirected diagnostics retained the FFI warning.
+
+A separate ConPTY session used the unchanged WIN34F launcher with menu cues at 1% and music off. No warning fragment appeared in the 2,798 startup bytes or through exit. The console picker used color. After muting via Settings, GBA retained 105 × 35 cells and the last-row HUD after G at 120 × 36. Save & return home and Quit succeeded. The original files matched after all three checks and no processes remained.
+
+These checks establish automated Blocks output and stream activity. The visible terminal, actual frame presentation, audible levels and pitch, and physical output loss remain open in the [manual checks](#manual-picture-and-sound-checks).

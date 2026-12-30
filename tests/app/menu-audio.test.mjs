@@ -169,10 +169,11 @@ test('the controller cues committed menu actions and drops no-ops and failed rou
     await nextTurn()
   }
   await nextTurn()
-  await tap('up')
+  await tap('home')
   assert.deepEqual(events,[])
-  await tap('down')
   await tap('up')
+  assert.equal(screens.at(-1).items[screens.at(-1).selected].id,'quit')
+  await tap('down')
   await tap('return')
   assert.equal(screens.at(-1).title,'Select console')
   await tap('right')
