@@ -940,6 +940,7 @@ if (process.platform === 'win32') test('Windows registered managed import and re
     const raw = join(base,'選択 game.gba'), zip = join(base,'games.zip')
     const rom = fs.readFileSync(raw)
     const {profile,defaultBuild,defaultBuildId} = v2Registry.resolve('gba')
+    const build = defaultBuild // capture uses the fixture module's build binding.
     const game = profile.identify(rom)
     assert.equal(game.digest,'${checksum(rom)}')
     const key = 'gba/'+game.digest, dir = join(root,'games','gba',game.digest)
