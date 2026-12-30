@@ -123,12 +123,15 @@ test('Windows NES composes the WIN03 markers into the WIN08 private driver',() =
 if (process.platform === 'win32') test('Windows NES restricted probe and fresh child restore',async () => {
   const {stageWindows,bootstrapHeader,launcherFlags} = await import('../../scripts/inputs.mjs')
   const {Stage:stage,UcrtBin:bin,SystemRoot,NesHostSha256,NesCoreSha256} = process.env
-  for (const digest of [NesHostSha256,NesCoreSha256]) assert.match(digest,/^[a-f0-9]{64}$/)
+  const inspected = {'libretro-host.dll':NesHostSha256,'fceumm.dll':NesCoreSha256}
+  for (const [name,digest] of Object.entries(inspected))
+    assert.match(digest,/^[a-f0-9]{64}$/,'Expected the inspected SHA256 for '+name)
   const pin = stageWindows(stage,{...process.env,Core:'nes',Nes:'1'},process.execPath)
   const registration = readFileSync(join(stage,'registration.json'))
   assert.equal(checksum(registration),pin)
-  assert.deepEqual(JSON.parse(registration).cores.nes.images,
-    {'libretro-host.dll':NesHostSha256,'fceumm.dll':NesCoreSha256})
+  assert.deepEqual(JSON.parse(registration).cores.nes.images,inspected)
+  for (const [name,digest] of Object.entries(inspected))
+    assert.equal(checksum(readFileSync(join(stage,'images',name))),digest,'Unexpected staged '+name)
 
   // Re-seal only this fresh QA tree. Keep the registered images, production
   // probe, role admission, read permissions and child protocol intact.
@@ -144,6 +147,7 @@ if (process.platform === 'win32') test('Windows NES restricted probe and fresh c
     const name = relative(stage,path).replaceAll('\\','/')
     if (name !== 'tames.exe' && !/^(inputs|images)\//.test(name)) files[name] = checksum(readFileSync(path))
   }
+  assert.equal(files['registration.json'],pin)
   const cwd = join(stage,'inputs'), exe = join(stage,'tames.exe')
   const env = {SystemRoot,PATH:join(SystemRoot,'System32')}
   writeFileSync(join(cwd,'bootstrap.h'),bootstrapHeader(files),{flag:'wx'})
