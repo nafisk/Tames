@@ -3,6 +3,7 @@ import {v2Registry} from '../registry.mjs'
 import {dlopen} from 'node:ffi'
 import {adapterFor, bridgePath, checkedBridge, bindLocal} from '../adapter.mjs'
 import {gba} from '../profile.mjs'
+import {windowsGba} from './compat.mjs'
 import {loadedCandidateBuild, openCandidateGba} from './candidate.mjs'
 
 const windows = process.platform === 'win32' ? await import('../windows-role.mjs') : null
@@ -39,7 +40,9 @@ function bind(descriptor, methods, operation, buildStage) {
     catch (cause) { throw Error('The native bridge is incompatible.',{cause}) }
   }
   if (windows) {
-    if (buildStage !== undefined || descriptor.system !== gba.id) throw Error('Unexpected Windows bridge.')
+    if (buildStage !== undefined || descriptor.system !== gba.id ||
+        descriptor.factory !== 'mgba-gba-candidate' || descriptor.defaultBuildId !== windowsGba)
+      throw Error('Unexpected Windows bridge.')
     return open(windows.windowsStamp(descriptor,operation,gate))
   }
   if (process.permission) {

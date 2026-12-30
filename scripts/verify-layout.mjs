@@ -5,8 +5,8 @@ import {lstatSync} from 'node:fs'
 import {basename, join} from 'node:path'
 import {writerHistory} from './history.mjs'
 
-export const recordedStep = 259
-const steps = [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, 32, 37, 38, 39, 40, 41, 42, 43, 46, 47, 49, 50, 51, 55, 56, 57, 59, 61, 63, 65, 71, 75, 76, 80, 83, 86, 87, 89, 90, 91, 92, 93, 94, 97, 100, 101, 102, 103, 104, 105, 106, 116, 117, 118, 119, 120, 121, 122, 123, 125, 126, 140, 141, 142, 143, 144, 145, 229, 230, 232, 237, 238, 240, 250, 251, 252, 253, 254, 255, 256, 257, 258, 259]
+export const recordedStep = 260
+const steps = [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, 32, 37, 38, 39, 40, 41, 42, 43, 46, 47, 49, 50, 51, 55, 56, 57, 59, 61, 63, 65, 71, 75, 76, 80, 83, 86, 87, 89, 90, 91, 92, 93, 94, 97, 100, 101, 102, 103, 104, 105, 106, 116, 117, 118, 119, 120, 121, 122, 123, 125, 126, 140, 141, 142, 143, 144, 145, 229, 230, 232, 237, 238, 240, 250, 251, 252, 253, 254, 255, 256, 257, 258, 259, 260]
 
 // Step, destination directory, original paths. Zero keeps the entire path.
 const originals = [
@@ -227,11 +227,12 @@ const additions = [
     tests/native/windows-restrict.c tests/systems/windows-role.test.mjs`, 256],
   [0, '', 'native/windows/locks.c tests/native/windows-locks.c', 257],
   [0, '', 'native/windows/gamepad.c', 258],
-  [0, '', 'tests/fixtures/windows-stall.mjs', 259]
+  [0, '', 'scripts/windows/gba.ps1 scripts/windows/gba.mjs tests/systems/windows-gba.test.mjs', 259],
+  [0, '', 'tests/fixtures/windows-stall.mjs', 260]
 ]
 
 export function sourcePath(file) {
-  if (file === 'scripts/windows/preflight.ps1' || file === 'scripts/windows/build.ps1' ||
+  if (file === 'scripts/windows/preflight.ps1' || file === 'scripts/windows/build.ps1' || file === 'scripts/windows/gba.ps1' ||
       file === 'native/gamepad/main.swift' || screenshots.includes(file)) return true
   if (!/^(?:\.node-version|\.gitignore|package(?:-lock)?\.json|.+\.(?:[ch]|m?js|md|html|py|sh))$/.test(file)
       || /(^|\/)(?:\.env|\.native|node_modules|roms|bios|saves)(?:[./]|$)/i.test(file))

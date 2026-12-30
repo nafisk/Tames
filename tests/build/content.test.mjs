@@ -265,11 +265,14 @@ test('retired GB artifacts have no place in a native build or release archive', 
       assert.throws(() => inspectFile(scope, file, prefix), /Retired GB/)
 })
 
-for (const [name, step, prior] of [['preflight',250,240], ['build',251,250]]) {
+for (const [name, step, prior, extra = []] of [
+  ['preflight',250,240], ['build',251,250],
+  ['gba',259,258,['scripts/windows/gba.mjs','tests/systems/windows-gba.test.mjs']]
+]) {
   test('only the Windows ' + name + ' enters the source layout at step ' + step, () => {
     const file = 'scripts/windows/' + name + '.ps1'
     const bytes = source(file)
-    assert.deepEqual(layoutAt(step).added, [...layoutAt(prior).added, file])
+    assert.deepEqual(layoutAt(step).added, [...layoutAt(prior).added, file, ...extra])
     assert.ok(sourcePath(file))
     assert.ok(!sourcePath('scripts/windows/other.ps1'))
     for (const scope of ['source','archive']) {
