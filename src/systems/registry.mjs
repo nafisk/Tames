@@ -3,7 +3,7 @@ import {extname} from 'node:path'
 import {boundaryIdentity, checkBoundary, checkBuildId, checksum, checkSystem, fields,
   fingerprintId, hash} from '../contracts/records.mjs'
 import {windowsAudioBuild} from './audio-compat.mjs'
-import {candidateBuild, coreSettings, gbBuild} from './mgba/compat.mjs'
+import {candidateBuild, coreSettings, gbBuild, windowsGba} from './mgba/compat.mjs'
 import {nes, nesBuild, fceumm} from './nes.mjs'
 import {gb, gbc} from './gb-profile.mjs'
 import {checkLabel, gba, isSystemProfile} from './profile.mjs'
@@ -94,7 +94,7 @@ export function systemDescriptor(spec) {
   if (status === 'enabled') {
     requireDescriptor(profile && builds.length, 'enabled profile and builds')
     checkSystem(factory)
-    if (bridge !== null) checkBridgeName(bridge)
+    if (bridge !== null && spec !== privateGba) checkBridgeName(bridge)
   } else {
     requireDescriptor(factory === null && bridge == null, 'inactive factory')
   }
@@ -443,7 +443,15 @@ export const windowsView = installed?.verifier ? Object.freeze({
   opentui:installed.common.dll, node:installed.common.tools.node.sha256
 }) : null
 
+// Only this module's own sealed registration may supply a DLL descriptor.
+// A matching name or a caller-provided copy of this object is insufficient.
+const privateGba = windowsView?.restriction && windowsCores.gba?.images &&
+  fingerprintId(windowsCores.gba.build) === windowsGba
+  ? {profile:gba, factory:'mgba-gba-candidate', bridge:windowsImages.gba[0], builds:[windowsCores.gba.build]}
+  : null
+
 function stagedDescriptor(profile, order) {
+  if (profile === gba && privateGba) return systemDescriptor(privateGba)
   const entry = windowsCores[profile.id]
   return systemDescriptor({profile,order,status:'disabled',builds:entry ? [entry.build] : []})
 }
