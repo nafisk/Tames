@@ -2,7 +2,7 @@ import {spawn} from 'node:child_process'
 import {lstatSync} from 'node:fs'
 import {fileURLToPath} from 'node:url'
 import {expectedAudioBuild} from '../systems/audio-compat.mjs'
-import {bridgeEnvironment, checkedProbe, spawnWithBridge} from '../systems/adapter.mjs'
+import {bridgeEnvironment, checkedProbe, spawnWithBridge, windowsProbe} from '../systems/adapter.mjs'
 import {v2Registry} from '../systems/registry.mjs'
 
 const now = () => Number(process.hrtime.bigint()) / 1e6
@@ -15,11 +15,16 @@ export function capture(command, args, timeout = 10000, descriptor, parent = Inf
     args[2] === local('../systems/audio.mjs') && args[3] === 'endpoint'
   const deadline = Math.min(parent,now()+Math.min(timeout,10000))
   return new Promise(resolve => {
-    const launch = stage => spawn(command, args, {stdio: ['ignore', 'pipe', 'ignore'],
+    const stdio = ['ignore','pipe','ignore']
+    const launch = stage => spawn(command, args, {stdio,
       ...(audioChild && {env:{},cwd:local('../../'),windowsHide:true}),
       ...(stage && {argv0:'tames-core-probe',...bridgeEnvironment(stage)})})
-    const child = descriptor ? spawnWithBridge(descriptor,launch) : launch()
-    let output = '', failure
+    let child
+    if (descriptor && process.platform === 'win32') {
+      const {args,options} = windowsProbe(descriptor)
+      child = spawn(process.execPath,args,{...options,stdio})
+    } else child = descriptor ? spawnWithBridge(descriptor,launch) : launch()
+    let output = Buffer.alloc(0), failure
     function stop(status) {
       failure ??= status
       if (child.exitCode === null && !child.signalCode) child.kill('SIGTERM')
@@ -33,18 +38,18 @@ export function capture(command, args, timeout = 10000, descriptor, parent = Inf
     const limit = setTimeout(() => resolve({status:'failed',unconfirmed:true}),Math.ceil(deadline-now()))
     child.once('error', err => stop(err.code === 'ENOENT' ? 'missing' : 'failed'))
     child.stdout.on('error', () => stop('failed'))
-    child.stdout.setEncoding('utf8').on('data', chunk => {
+    child.stdout.on('data', chunk => {
       if (failure) return
       if (output.length + chunk.length > 2048) return stop('failed')
-      output += chunk
+      output = Buffer.concat([output,chunk])
     })
-    child.once('close', code => {
+    child.once('close', (code,signal) => {
       clearTimeout(cancel)
       clearTimeout(force)
       clearTimeout(limit)
-      const status = failure ?? (code === 0 ? 'ok' : code === 2 ? 'missing' :
+      const status = failure ?? (signal ? 'failed' : code === 0 ? 'ok' : code === 2 ? 'missing' :
         (descriptor || audioChild) && code === 3 ? 'incompatible' : 'failed')
-      resolve(status === 'ok' ? {status, output} : {status})
+      resolve(status === 'ok' ? {status, output:output.toString('utf8')} : {status})
     })
   })
 }
@@ -79,7 +84,7 @@ export const inspectCandidateBuild = inspectBuild
 export function emulatorRepair(registry, system) {
   if (system === undefined && registry.ids.length === 1) system = registry.ids[0]
   const descriptor = registry.has(system) ? registry.resolve(system) : undefined
-  return descriptor?.bridge && !descriptor.libretro
+  return process.platform !== 'win32' && descriptor?.bridge && !descriptor.libretro
     ? 'Run npm run core from the Tames checkout, then try again.'
     : 'Restore this Tames build with its original emulator and retry.'
 }
@@ -101,11 +106,12 @@ export async function operationBuild(registry, system, operation, inspect = insp
 
 function menuRevision(system) {
   const {bridge,libretro} = v2Registry.verifyProbeRequest(system)
-  const dir = lstatSync(local('../../.native'), {bigint:true})
+  const folder = process.platform === 'win32' ? '../../images' : '../../.native'
+  const dir = lstatSync(local(folder), {bigint:true})
   if (!dir.isDirectory()) return
   const stamp = [dir.dev,dir.ino,dir.ctimeNs]
   for (const name of libretro ? [bridge,libretro.core] : [bridge]) {
-    const file = lstatSync(local('../../.native/' + name), {bigint:true})
+    const file = lstatSync(local(folder+'/' + name), {bigint:true})
     if (!file.isFile()) return
     stamp.push(file.dev,file.ino,file.ctimeNs)
   }
