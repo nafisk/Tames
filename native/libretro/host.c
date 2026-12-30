@@ -1,7 +1,14 @@
 // One synchronous libretro instance per isolated child. Use the pinned API
 // declarations for the function pointers, without linking any core at build time.
-#include "libretro.h"
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define RETRO_IMPORT_SYMBOLS
+#include <windows.h>
+#include <wchar.h>
+#else
 #include <dlfcn.h>
+#endif
+#include "libretro.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -260,19 +267,51 @@ static int16_t input(unsigned port, unsigned device, unsigned index, unsigned id
     return id < 16 ? (int16_t)((core.out->buttons >> id) & 1) : 0;
 }
 
+#ifdef _WIN32
+// The role gate already verified and pinned both images. Accept only the
+// registered sibling of this host, with its exact canonical spelling.
+static HMODULE open_core(const char *path) {
+    HMODULE host;
+    wchar_t expected[32768], requested[32768];
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)&core, &host)) return NULL;
+    DWORD length = GetModuleFileNameW(host, expected, 32768);
+    if (length < 3 || length >= 32768 || expected[1] != L':' || expected[2] != L'\\') return NULL;
+    wchar_t *name = wcsrchr(expected, L'\\') + 1;
+    if (wcscmp(name, L"libretro-host.dll")) return NULL;
+    wcscpy(name, L"fceumm.dll");
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, requested, 32768) ||
+        wcscmp(requested, expected)) return NULL;
+    HMODULE pinned = GetModuleHandleW(expected);
+    if (!pinned) return NULL;
+    HMODULE loaded = LoadLibraryExW(expected, NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (loaded == pinned) return loaded;
+    if (loaded) FreeLibrary(loaded);
+    return NULL;
+}
+#endif
+
 unsigned host_abi(void) { return 1; }
 
 void host_close(void) {
     if (core.loaded) core.unload_game();
     if (core.initialized) core.deinit();
+#ifdef _WIN32
+    if (core.library) FreeLibrary(core.library);
+#else
     if (core.library) dlclose(core.library);
+#endif
     memset(&core, 0, sizeof(core));
 }
 
 // Fixed-width, zero-terminated key and value records copied before callbacks.
 int host_open(const char *path, const char *name, const char *version, const char *extension,
               const char *options, unsigned count) {
-    if (core.library || !path || path[0] != '/' || !name || !version || !extension ||
+    if (core.library || !path ||
+#ifndef _WIN32
+        path[0] != '/' ||
+#endif
+        !name || !version || !extension ||
         !*extension || strlen(extension) >= sizeof(core.extension) ||
         !options || count > 64) return 0;
     strcpy(core.extension, extension);
@@ -284,9 +323,19 @@ int host_open(const char *path, const char *name, const char *version, const cha
         if (core.options[i].key[64] || core.options[i].value[128]) goto fail;
     }
 
+#ifdef _WIN32
+    core.library = open_core(path);
+    if (!core.library) goto fail;
+#define RESOLVE(name) do { \
+    FARPROC address = GetProcAddress(core.library, "retro_" #name); \
+    if (!address) goto fail; \
+    memcpy(&core.name, &address, sizeof(core.name)); \
+} while (0);
+#else
     core.library = dlopen(path, RTLD_NOW | RTLD_LOCAL | RTLD_FIRST);
     if (!core.library) goto fail;
 #define RESOLVE(name) if (!(core.name = dlsym(core.library, "retro_" #name))) goto fail;
+#endif
     FUNCTIONS(RESOLVE)
 #undef RESOLVE
     if (core.api_version() != RETRO_API_VERSION) goto fail;

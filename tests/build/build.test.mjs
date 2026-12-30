@@ -598,7 +598,7 @@ import {checkWindowsRegistration, fileServiceInputs, gamepadInputs, imageReaderI
   restrictionInputs, systemDescriptor, windowsBuild} from '../../src/systems/registry.mjs'
 import {checkFileImports} from '../../src/systems/adapter.mjs'
 import {coreSettings} from '../../src/systems/mgba/compat.mjs'
-import {fceumm,nesBuild} from '../../src/systems/nes.mjs'
+import {fceumm,nesBuild,windowsFceumm,windowsNes,windowsNesInputs} from '../../src/systems/nes.mjs'
 
 function windowsReceipts() {
   const tool = {version:'fixture',sha256:checksum('node')}
@@ -784,6 +784,19 @@ test('Windows GBA linking cannot change the public registry or grant a DLL by na
   assert.throws(() => systemDescriptor({profile,factory,builds,bridge:'bridge.dll'}),/bridge basename/)
 })
 
+test('Windows NES linking cannot expose the trial or grant either DLL by name', () => {
+  const {common,nes} = windowsReceipts()
+  const build = windowsBuild(common,'nes',nes)
+  assert.equal(build.patch,checksum(JSON.stringify({target:common.target,tools:common.tools,
+    source:nes,recipe:windowsNesInputs})))
+  assert.deepEqual(registry.ids,['gba'])
+  assert.deepEqual(registry.candidates('.nes'),[])
+  const libretro = windowsFceumm({'libretro-host.dll':checksum('host'),'fceumm.dll':checksum('core')})
+  const spec = {profile:windowsNes(build),factory:'libretro',builds:[build],libretro}
+  for (const bridge of ['libretro-host.dll','libretro-host.dylib'])
+    assert.throws(() => systemDescriptor({...spec,bridge}),/bridge basename/)
+})
+
 test('Windows staging binds verified copies to the private registry in each process', async t => {
   const {root,env} = storageFixture(t)
   const stage = () => fs.mkdtempSync(join(root,'stage-'))
@@ -815,6 +828,8 @@ test('Windows staging binds verified copies to the private registry in each proc
   assert.throws(() => stageWindows(stage(),{...args,Audio:'1'},node),/Windows audio build/)
   for (const change of [{Gba:'1'},{Gba:'0',UcrtBin:root},{Gba:'1',Core:'common',UcrtBin:root}])
     assert.throws(() => stageWindows(stage(),{...args,...change},node),/Windows GBA build/)
+  for (const change of [{Nes:'1',Core:'nes'},{Nes:'0',Core:'nes',UcrtBin:root},{Nes:'1',UcrtBin:root}])
+    assert.throws(() => stageWindows(stage(),{...args,...change},node),/Windows NES build/)
   const pin = stageWindows(dir,args,node)
   const registration = join(dir,'registration.json')
   const {cores} = JSON.parse(fs.readFileSync(registration))
@@ -866,11 +881,13 @@ test('Windows staging binds verified copies to the private registry in each proc
     return {abi:1,inputs,digest:checksum(name)}
   }
   image('bridge.dll')
-  registerWindowsStage(linked,{common,plans:cores,files,verifier:image('images.dll',imageReaderInputs),
-    fileService:image('files.dll',fileServiceInputs),restriction:image('restrict.dll',restrictionInputs)},['gba'])
+  const images = {'libretro-host.dll':image('libretro-host.dll').digest,'fceumm.dll':image('fceumm.dll').digest}
+  const plans = {gba:cores.gba,nes:{source:nes,build:windowsBuild(common,'nes',nes),images}}
+  registerWindowsStage(linked,{common,plans,files,verifier:image('images.dll',imageReaderInputs),
+    fileService:image('files.dll',fileServiceInputs),restriction:image('restrict.dll',restrictionInputs)},['gba','nes'])
   const inactive = run('x64',linked)
   assert.equal(inactive.status,0,inactive.stderr)
-  assert.equal(inactive.stdout.trim(),expected.split('\n')[0])
+  assert.equal(inactive.stdout.trim(),expected)
   assert.match(run('arm64').stderr,/Windows target/)
   fs.copyFileSync(registration,join(both,'registration.json'))
   assert.match(run('x64').stderr,/registration digest/)
@@ -888,7 +905,8 @@ test('Windows registration separates pre-link identity from exact complete image
   const {dir} = storageFixture(t)
   const {common,gba,nes} = windowsReceipts()
   const plans = {gba:{source:gba,build:windowsBuild(common,'gba',gba)},
-    nes:{source:nes,build:windowsBuild(common,'nes',nes)}}
+    nes:{source:nes,build:windowsBuild(common,'nes',nes),
+      images:{'libretro-host.dll':checksum('second'),'fceumm.dll':checksum('third')}}}
   assert.notEqual(fingerprintId(plans.gba.build),fingerprintId(candidateBuild))
   assert.notEqual(fingerprintId(plans.nes.build),fingerprintId(nesBuild))
   const images = join(dir,'images')
@@ -898,6 +916,8 @@ test('Windows registration separates pre-link identity from exact complete image
   const finish = () => registerWindowsStage(dir,{common,plans,files:{}},['gba','nes'])
   assert.throws(finish,/Incomplete/)
   assert.ok(!fs.existsSync(join(dir,'registration.json')))
+  fs.writeFileSync(join(images,'fceumm.dll'),'substitution')
+  assert.throws(finish,/Changed Windows NES image/)
   fs.writeFileSync(join(images,'fceumm.dll'),'third')
   const pin = finish()
   const bytes = fs.readFileSync(join(dir,'registration.json'))
