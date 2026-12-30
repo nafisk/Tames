@@ -514,16 +514,31 @@ export function consoleSource() {
   HANDLE owner = OpenProcess(SYNCHRONIZE|PROCESS_TERMINATE,FALSE,controller);
   HANDLE child = OpenProcess(SYNCHRONIZE,FALSE,helper);
   result = 15;
-  CONSOLE_CURSOR_INFO hidden;
-  DWORD raw;
-  DWORD read;
-  WCHAR active[5];
+  CONSOLE_CURSOR_INFO hidden = {0};
+  CONSOLE_SCREEN_BUFFER_INFO buffer;
+  DWORD raw = 0, read = 0;
+  WCHAR active[5] = {0};
   HANDLE screen = CreateFileW(L"CONOUT$",GENERIC_READ|GENERIC_WRITE,3,NULL,OPEN_EXISTING,0,NULL);
-  if (!owner || !child || !GetConsoleMode(in,&raw) || (raw & ENABLE_ECHO_INPUT) ||
-      !ReadConsoleOutputCharacterW(screen,active,5,origin,&read) || read != 5 ||
-      memcmp(active,L"WIN33",sizeof active) ||
-      !GetConsoleCursorInfo(screen,&hidden) || hidden.bVisible ||
-      WaitForSingleObject(child,0) != WAIT_TIMEOUT) goto done;
+  // VT Home addresses the visible window, which can start below buffer row zero.
+  BOOL inputOK = GetConsoleMode(in,&raw);
+  BOOL outputOK = GetConsoleScreenBufferInfo(screen,&buffer);
+  if (outputOK) {
+    COORD home = {buffer.srWindow.Left,buffer.srWindow.Top};
+    outputOK = ReadConsoleOutputCharacterW(screen,active,5,home,&read);
+  }
+  BOOL cursorOK = GetConsoleCursorInfo(screen,&hidden);
+  BOOL running = child && WaitForSingleObject(child,0) == WAIT_TIMEOUT;
+  if (!owner || !running || !inputOK || (raw & ENABLE_ECHO_INPUT) ||
+      !outputOK || read != 5 || memcmp(active,L"WIN33",sizeof active) ||
+      !cursorOK || hidden.bVisible) {
+    FILE *failure = fopen("console-check","w");
+    if (failure) {
+      fprintf(failure,"owner=%d child=%d running=%d input=%d mode=%lu output=%d read=%lu marker=%d cursor=%d visible=%d",
+        !!owner,!!child,running,inputOK,raw,outputOK,read,!memcmp(active,L"WIN33",sizeof active),cursorOK,hidden.bVisible);
+      fclose(failure);
+    }
+    goto done;
+  }
   result = 16;
   if (!CloseHandle(screen) || !TerminateProcess(owner,1)) goto done;
 `+source.slice(end)
@@ -660,7 +675,11 @@ async function run(group) {
   } else if (group === 'shell') {
     put('console.c',consoleSource())
     compile(['-std=c11','-m64','-O2','-Wall','-Wextra','-Werror','-static-libgcc','console.c','-o','console.exe'])
-    execute(join(cwd,'console.exe'),['kill'],0,options)
+    try { execute(join(cwd,'console.exe'),['kill'],0,options) }
+    catch (error) {
+      if (fs.existsSync(join(cwd,'console-check'))) console.error(read('inputs/console-check'))
+      throw error
+    }
     assert.equal(JSON.parse(read('inputs/marker')).group,'shell')
     launch('reopen')
   } else if (cuts.includes(group) || group === 'import') {
