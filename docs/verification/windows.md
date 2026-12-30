@@ -1,6 +1,6 @@
 # Windows offline player checks
 
-**WIN32 is pending PC verification.** Use one private build and a disposable standard account on fixed NTFS. The launcher uses the account’s Known LocalAppData folder. Stop if it contains an existing Tames library.
+**Private Windows QA.** Use one private build and a disposable standard account on fixed NTFS. The launcher uses the account’s Known LocalAppData folder. Stop if it contains an existing Tames library.
 
 ## Build once
 
@@ -69,9 +69,25 @@ $env:Path = [Environment]::SystemDirectory
 
 - [ ] Require two Ready probes and clean restricted exits. Record storage, renderer, pane size, focus, keyboard mode and audio status. For `no-output`, record the device gap and verify the silent notice, play, save and Retry audio.
 - [ ] Drop a quoted SRAM path like `"C:\Games\Forest Quest\森.gba"` into Add across focus return. Require editable text, review and separate confirmation. Import the ZIP duplicate and verify one game with preserved progress. Cancel a choice and reject a changed source. Import CHR RAM NES. Reject mapper 4 with a mapper 0 hint. Verify no writes on refusal.
-- [ ] On each console remap a key, play, press Esc, save a slot and resume. Switch GBA to NES and back. Verify separate settings and progress, one Resume per game and Right/Left to expand/collapse slots and backup. Save and return home clears auto-launch and keeps Resume.
-- [ ] With releases, hold B + Right and Space. Verify independent releases and Hold 4× returning to 1× on Space release. In repeat mode check guidance, 150 ms expiry without repeats and Toggle 4× on/off. Distinguish simulated fallback from actual key delivery.
+- [x] On each console remap a key, play, press Esc, save a slot and resume. Switch GBA to NES and back. Verify separate settings and progress, one Resume per game and Right/Left to expand/collapse slots and backup. Save and return home clears auto-launch and keeps Resume.
+- [x] With releases, hold B + Right and Space. Verify independent releases and Hold 4× returning to 1× on Space release. In repeat mode check guidance, 150 ms expiry without repeats and Toggle 4× on/off. Distinguish simulated fallback from actual key delivery.
 - [ ] On each console press Ctrl+D. Check save confirmation, runner exit and shell recovery. Relaunch without arguments in another window. Verify automatic resume, remap and slot. Check `tames.exe list` and helper cleanup.
+
+### Keyboard observations
+
+WIN32A ran in isolated 144 × 52 Windows pseudoconsoles with a fresh PowerShell process per launch. The driver supplied focus and key release reports. These are synthetic terminal events. They do not establish Explorer drag and drop, physical key releases or visible Windows Terminal rendering.
+
+After focus returned, Add displayed an editable quoted path containing a space and `森.gba`. Enter reviewed the copy and a second confirmation added it. GBA played in Blocks. The driver muted audio in Settings, remapped A to V and released B, Right and Space independently. Hold returned from 4× to 1×. Slot 1 saved. Ctrl+D returned exit 0 with no remaining job processes. The driver did not capture a separate detach message.
+
+A fresh launch without arguments resumed GBA with the remap, mute and manual slot intact. Blocks reported an unconfirmed pane size. Save & return home cleared automatic launch. Right expanded the slot and backup actions and Left collapsed them. Cancelling the RTC choice in the ZIP returned to the editable path. The duplicate SRAM choice kept one game and the same game index. Replacing a reviewed RTC copy with SRAM before confirmation produced “Selection changed. Choose it again.” All 26 non-lock files kept their names and bytes.
+
+Mapper 4 was refused with a mapper 0 hint. The same 26 files remained unchanged. The CHR RAM NES game opened in Blocks with its own default Z/X mapping. After remapping A to C, saving slot 1 and detaching, both launcher and PowerShell exited 0 and the job was empty. A fresh no-argument launch resumed NES with C/X, mute and the saved slot. Save & return home cleared the target without changing GBA.
+
+With the keyboard query unanswered, the player explained that holds require repeats and keys expire after 150 ms. B was present at 115 ms and absent by 225 ms. With one repeat at 90 ms it was present 122 ms after the repeat and absent by 214 ms. These observations bracket expiry with scheduling overhead. In Toggle mode successive Space presses selected 4× then 1×.
+
+Each game had one Resume action. Right showed its named slot and backup actions and Left collapsed them. Switching back from NES resumed GBA with V and Hold. NES retained C and Toggle. After Home, a fresh launch showed Select console. The final list showed two games. Catalog revision 19 had no automatic target, GBA was at revision 8 and NES at 11. All four automatic and manual manifest hashes matched their saved references.
+
+All six launcher and PowerShell sessions exited 0 with empty jobs. Both detach results were confirmed by reopening. Neither capture showed a separate Ctrl+D confirmation. The first setup capture included a warning fragment and some wide cells reconstructed imperfectly. The driver exited 0 and the original 789 files matched after testing. The test did not disable networking on the PC. A physically disconnected run, visible rendering and audible output remain unverified.
 
 ## Evidence from disposable QA copies
 
@@ -92,7 +108,7 @@ Preserve the original candidate. Label resealed harnesses and synthetic results 
 - [ ] For each system interrupt import at the [decided cut](../../tests/data/import.test.mjs) before replacing `library.json`. Reopen under lock. Require a fresh restricted `probeImport(system)` matching the build ID, one commit and intact unrelated saves.
 - [ ] Check inert DLL decoys beside a game, in the caller directory and on PATH never map. Reject a changed registered DLL.
 - [ ] Start storage before audio loads. After audio binds, exit the worker between publication and receipt. Retry paused. Require replacement to confirm the same revision once with the pinned audio mapping. Reject wrong handles, paths, bytes and extra images. Storage must refuse audio binding.
-- [ ] For both detaches match all decoded XRGB8888-LE pixels before stepping. Match the next B + Right picture and state markers against uninterrupted play. Fixed counts below apply only to the controlled [GBA](../../tests/systems/windows-gba.test.mjs) and [NES](../../tests/systems/windows-nes.test.mjs) sequences.
+- [x] For both controlled adapter restores match all decoded XRGB8888-LE pixels before stepping. Match the next B + Right picture and state markers against uninterrupted play. Fixed counts below apply only to the controlled [GBA](../../tests/systems/windows-gba.test.mjs) and [NES](../../tests/systems/windows-nes.test.mjs) sequences.
 - [x] GBA after 12 neutral steps and one A has LE16 boot, frame and keys at state offsets `0x1000`, `0x1002`, `0x1004` of `1,12,1`. Next expect `1,13,0x12`. Compare live `readMemory()` with all 32768 saved bytes. Seed a fresh machine with only those bytes via `seedMemory`. After 12 neutral steps require `2,11,0`, battery byte 1 still `0x3c` and last byte `0x6d`.
 - [x] Restore the RTC game separately. Advance injected civil time across a minute. Check seven BCD bytes at `0x21000` against local time and the RTC1 offset and latch. Leave the PC clock unchanged.
 - [x] CHR RAM NES after 12 neutral steps, A and two neutral steps has count 11 and pad 0. Next expect 12 and `0x82`. Verify RAM and CHRR tags and lengths first. Tile 3's high plane stays all `ff` and pixel (40,40) stays red through restore and the next input.

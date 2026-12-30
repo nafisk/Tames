@@ -11,6 +11,8 @@ import {withPlayerStage} from './windows-player.mjs'
 import {qualificationSources} from './windows-save.mjs'
 
 const games = {gba:testRom(),nes:nesRom({chrRam:true})}
+// The pristine stage already owns inputs/gba and inputs/nes for source archives.
+const gameFolder = system => 'qa-'+system
 
 export function combinedSources(read,knownLocal) {
   const sources = qualificationSources('receipt',read,null)
@@ -37,7 +39,7 @@ export function combinedSources(read,knownLocal) {
   assert.equal(windowsView.gamepad,undefined)`,`assert.deepEqual(registry.ids,['gba','nes'])
   assert.ok(windowsAudio && windowsView.gamepad)`)
   change(controller,"const folder = join(import.meta.dirname,'inputs')",
-    "const folder = join(import.meta.dirname,'inputs',group === 'receipt' ? '' : selected)")
+    `const folder = join(import.meta.dirname,'inputs',group === 'receipt' ? '' : (${gameFolder})(selected))`)
   change(controller,"'Generated.gba'","'Generated.'+selected")
   change(controller,"'games','gba',digest","'games',selected,digest")
   change(controller,"registry.resolve('gba')","registry.resolve(selected)",2)
@@ -81,14 +83,14 @@ export function combinedSources(read,knownLocal) {
 function run({stage,cwd,exe,env}) {
   const put = (name,bytes) => fs.writeFileSync(join(cwd,name),bytes,{flag:'wx'})
   const work = join(cwd,'work'), search = join(cwd,'search')
-  for (const dir of [work,search,join(cwd,'gba'),join(cwd,'nes')]) {
+  for (const dir of [work,search,...Object.keys(games).map(system => join(cwd,gameFolder(system)))]) {
     fs.mkdirSync(dir)
     for (const name of ['bridge.dll','shlwapi.dll','libretro-host.dll','fceumm.dll','audio.dll'])
       fs.writeFileSync(join(dir,name),'WIN32 decoy',{flag:'wx'})
   }
   put('medium.txt','intact')
   fs.closeSync(fs.openSync(join(cwd,'medium.txt'),'r+'))
-  put('nes/Mapper4.nes',nesRom({mmc3:true}))
+  put(join(gameFolder('nes'),'Mapper4.nes'),nesRom({mmc3:true}))
   function launch(system,group,mode,expected = 0) {
     const result = spawnSync(exe,[mode,group,system],{cwd:work,env:{...env,PATH:search+';'+env.PATH},
       encoding:'utf8',timeout:45000})
@@ -100,7 +102,7 @@ function run({stage,cwd,exe,env}) {
     console.log(JSON.stringify({system,mode,...evidence}))
   }
   for (const [system,rom] of Object.entries(games)) {
-    put(system+'/Generated.'+system,rom)
+    put(join(gameFolder(system),'Generated.'+system),rom)
     launch(system,'import','start',73)
     launch(system,'import','reopen')
   }
