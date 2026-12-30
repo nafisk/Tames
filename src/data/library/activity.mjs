@@ -1,11 +1,13 @@
-import {dirname} from 'node:path'
+import {dirname, extname} from 'node:path'
 import {isDeepStrictEqual} from 'node:util'
 import {v2Registry} from '../../systems/registry.mjs'
-import {readLinkedGame} from './query.mjs'
+import {readLinkedGame, readLocatedArchive} from './query.mjs'
 import {probePath, sourceGuard} from './source.mjs'
 import {libraryEntryV2, nextOrdinal} from './catalog-records.mjs'
-import {editCatalogV2, gameKey, guardedCatalogV2, libraryEntry, peekCatalog, updateCatalog} from './catalog.mjs'
-import {isManagedCopy, managedRomPath, readManagedCopy, removeManagedRom, removeOwnedCopy, verifyManagedCopy} from './managed.mjs'
+import {editCatalogV2, gameKey, guardedCatalogV2, libraryEntry, peekCatalog,
+  peekCatalogV2, updateCatalog} from './catalog.mjs'
+import {isManagedCopy, managedRomPath, readManagedCopy, removeManagedRom, removeOwnedCopy,
+  stageManagedImport, verifyManagedCopy} from './managed.mjs'
 import {checkedPriorEntry, retiredTitle} from '../upgrade/starters.mjs'
 import {lockGame, lockGuard, ownedGame} from '../lock.mjs'
 import {checkGame} from '../../contracts/records.mjs'
@@ -225,10 +227,38 @@ export async function removeGameV2(lease,selected,{registry = lease.registry, co
   } finally { guard.close() }
 }
 
-export async function locateGameV2(lease,selected,path,{registry = lease.registry} = {}) {
+export async function locateGameV2(lease,selected,path,{registry = lease.registry, signal} = {}) {
   const {game} = selected
   const key = gameKey(game)
+  signal?.throwIfAborted()
   const check = sourceGuard(path)
+  if (extname(path).toLowerCase() === '.zip') {
+    const file = await readLocatedArchive(path,game,{registry,signal})
+    signal?.throwIfAborted()
+    if (!file) return {status:'mismatch'}
+    const lock = lease.claim({games:[game]}).sessions.get(key)
+    const catalog = peekCatalogV2(lease.dir,{registry})
+    const entry = selectedEntry(catalog,key,selected)
+    if (entry.path === managedRomPath(lease.dir,game,{registry})) {
+      let current
+      try { current = readManagedCopy(lease.dir,entry,registry) }
+      catch (error) {
+        // Staging can restore a missing copy and refuses a damaged destination.
+        if (error.code !== 'ESTALE') throw error
+      }
+      if (current) {
+        lock.assertHeld()
+        check()
+        return current.equals(file.rom) ? {status:'located',key} : {status:'mismatch'}
+      }
+    }
+    check()
+    const staged = stageManagedImport(lease,lock,file,{expectedRevision:catalog.revision,signal,checkSource:check})
+    staged.publish((data,{path,importId,managedCopy}) => {
+      Object.assign(selectedEntry(data,key,selected),{path,importId,managedCopy})
+    })
+    return {status:'located',key}
+  }
   const file = readLinkedGame(probePath(path),game.system,registry)
   if (!file || gameKey(file.identity) !== key) return {status:'mismatch'}
   const lock = lease.claim({games:[game]}).sessions.get(key)
