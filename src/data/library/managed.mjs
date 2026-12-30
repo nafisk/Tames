@@ -4,14 +4,21 @@ import {basename, dirname, extname, isAbsolute, join, resolve} from 'node:path'
 import {isDeepStrictEqual} from 'node:util'
 import {gameKey, isManagedProofShape} from './catalog-records.mjs'
 import {peekCatalogV2, publishImportV2} from './catalog.mjs'
-import {beginImportIntent, importOwner} from './import-intent.mjs'
+import {beginImportIntent, importFileInfo, importOwner, windowsImportProof} from './import-intent.mjs'
+import {parseWindowsPath} from './paths.mjs'
 import {v2Registry as defaultRegistry} from '../../systems/registry.mjs'
-import {openPrivate, checkPrivateDirectory, createPrivate, hashPrivateFile, readPrivate, renameExclusive,
-  syncDirectory, writeNew} from '../files.mjs'
+import {openPrivate, checkPrivateDirectory, createPrivate, hashPrivateFile, publishWindowsFile, readPrivate,
+  readWindowsRecord, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
 import {lockGuard, ownedGame, privateDirectory} from '../lock.mjs'
 import {checkGame} from '../../contracts/records.mjs'
 
+const windows = process.platform === 'win32'
+
 function resolvedRoot(root) {
+  if (windows) {
+    if (parseWindowsPath(root).path !== root) throw Error('Invalid library path.')
+    return root[0].toUpperCase() + root.slice(1)
+  }
   try { return fs.realpathSync(root) }
   catch (error) {
     // First launch can precede creation of the data directory under a
@@ -122,6 +129,7 @@ function mismatch(reason, kind = 'managed-mismatch') {
 // Filesystem aliases matter only for describing an old entry. They never
 // satisfy a proof, even when both names identify the same private file.
 function legacyPath(path, expected) {
+  if (windows) return path.toLowerCase() === expected.toLowerCase()
   if (resolve(path) === expected) return true
   try {
     const file = fs.statSync(expected,{bigint:true})
@@ -147,6 +155,22 @@ function inspectManaged(root, game, path, registry, proof, {beforeUnlink, includ
   }
   if (proof !== undefined && !isManagedProofShape(proof)) return mismatch('invalid-proof')
   if (path !== expected || (proof && proof.path !== expected)) return mismatch('path')
+  if (windows) {
+    try {
+      checkPrivateDirectory(realRoot)
+      checkPrivateDirectory(join(realRoot,'roms'))
+      const {info,bytes} = readWindowsRecord(expected,profile.maxBytes)
+      checkGame(profile.identify(bytes),game)
+      const actual = windowsImportProof(info,game.digest)
+      if (proof && !isDeepStrictEqual(proof,actual)) return mismatch('identity')
+      if (beforeUnlink) {
+        beforeUnlink()
+        if (!proof || !isDeepStrictEqual(hashPrivateFile(expected,profile.maxBytes),proof)) return mismatch('unsafe')
+        fs.unlinkSync(expected)
+      }
+      return {kind:'managed',verified:true,reason:'verified',proof:Object.freeze(actual),...(includeRom && {rom:bytes})}
+    } catch (error) { return mismatch(error.code === 'ENOENT' ? 'missing' : 'unsafe') }
+  }
   const uid = process.getuid()
   if (proof && proof.owner !== uid) return mismatch('owner')
   if (proof && proof.digest !== game.digest) return mismatch('digest')
@@ -237,8 +261,8 @@ export function removeOwnedCopy(guard,lock,entry,revision,{registry = defaultReg
 const changed = () => {
   throw Object.assign(Error('Managed game or import changed. Check the library.'), {code:'ESTALE'})
 }
-const lookup = path => fs.lstatSync(path, {bigint:true, throwIfNoEntry:false})
-const sameFile = (stat, id) => stat?.isFile() && stat.uid === BigInt(process.getuid()) &&
+const sameFile = (stat, id) => windows ? stat && isDeepStrictEqual(windowsImportProof(stat,id.digest),id) :
+  stat?.isFile() && stat.uid === BigInt(process.getuid()) &&
   stat.nlink === 1n && !(stat.mode & 0o077n) &&
   String(stat.dev) === id.device && String(stat.ino) === id.inode
 
@@ -260,14 +284,14 @@ export function stageManagedImport(lease, lock, {game, rom}, {expectedRevision, 
   const catalog = peekCatalogV2(root,{registry})
   const {revision} = catalog
   if (!revision || expectedRevision !== undefined && revision !== expectedRevision) changed()
-  const creating = !lookup(dirname(path))
-  const dir = privateDirectory(root, 'roms', owner.system)
+  const creating = !windows && !importFileInfo(dirname(path))
+  const dir = privateDirectory(windows ? resolvedRoot(root) : root, 'roms', owner.system)
   if (creating) syncDirectory(dirname(dir))
   const operation = randomUUID()
   const stage = join(dir, '.import-' + operation + profile.extension)
   lease.assertHeld()
   const prior = catalog.entries.find(row => gameKey(row.game) === key) ?? null
-  const existing = lookup(path)
+  const existing = importFileInfo(path)
   const reused = !!existing
   const journal = beginImportIntent(lease, lock, {
     version:1, operation, key, game:owner, revision, prior, path, stage, existed:reused
@@ -277,7 +301,7 @@ export function stageManagedImport(lease, lock, {game, rom}, {expectedRevision, 
   function inspect(file, original) {
     const proof = hashPrivateFile(file, profile.maxBytes)
     if (!sameFile(original, proof) || proof.digest !== owner.digest ||
-        proof.device !== String(lookup(dir).dev)) changed()
+        original.dev !== importFileInfo(dir,'directory').dev) changed()
     return proof
   }
 
@@ -285,10 +309,11 @@ export function stageManagedImport(lease, lock, {game, rom}, {expectedRevision, 
     journal.current()
     if (created) {
       if (identity && !isDeepStrictEqual(hashPrivateFile(stage, profile.maxBytes), identity)) changed()
+      if (windows && !identity && importFileInfo(stage)?.size !== 0n) changed()
       journal.current()
-      if (!sameFile(lookup(stage), created)) changed()
+      if (!sameFile(importFileInfo(stage), created)) changed()
       fs.unlinkSync(stage)
-      syncDirectory(dir)
+      if (!windows) syncDirectory(dir)
     }
     journal.retire()
   }
@@ -297,22 +322,24 @@ export function stageManagedImport(lease, lock, {game, rom}, {expectedRevision, 
     if (!reused) {
       journal.current()
       createPrivate(stage, fd => {
-        // Until the inode has been journaled, cleanup cannot prove ownership.
+        // Until the file ID is journaled, cleanup cannot prove ownership.
         uncertain = true
-        const stat = fs.fstatSync(fd, {bigint:true})
-        created = {device:String(stat.dev), inode:String(stat.ino)}
-        if (!sameFile(stat, created) || created.device !== String(lookup(dir).dev)) changed()
+        const stat = windows ? fd.info : fs.fstatSync(fd, {bigint:true})
+        created = windows ? windowsImportProof(stat,owner.digest) : {device:String(stat.dev), inode:String(stat.ino)}
+        if (!sameFile(stat, created) || stat.dev !== importFileInfo(dir,'directory').dev) changed()
         journal.advance('writing', created)
-        if (!sameFile(lookup(stage), created)) changed()
+        if (!sameFile(importFileInfo(stage), created)) changed()
         uncertain = false
-        fs.writeFileSync(fd, rom)
+        if (windows) fd.append(rom)
+        else fs.writeFileSync(fd, rom)
         uncertain = true
       })
-      syncDirectory(dir)
+      if (!windows) syncDirectory(dir)
       uncertain = false
     }
-    identity = inspect(reused ? path : stage, existing ?? lookup(stage))
-    if (created && (identity.device !== created.device || identity.inode !== created.inode)) changed()
+    const original = existing ?? importFileInfo(stage)
+    if (created && !sameFile(original,created)) changed()
+    identity = inspect(reused ? path : stage, original)
     if (reused && prior?.managedCopy && !isDeepStrictEqual(prior.managedCopy, identity)) changed()
     signal?.throwIfAborted()
   } catch (error) {
@@ -347,23 +374,30 @@ export function stageManagedImport(lease, lock, {game, rom}, {expectedRevision, 
     function install() {
       held()
       // A reused file has not gone through this writer's synced stage.
-      if (reused && !sameFile(lookup(path), identity)) changed()
+      if (reused && !sameFile(importFileInfo(path), identity)) changed()
       uncertain = reused
       const bytes = readPrivate(identity.path, profile.maxBytes, {sync:reused})
       uncertain = false
-      if (!bytes.equals(rom) || !sameFile(lookup(identity.path), identity)) changed()
+      if (!bytes.equals(rom) || !sameFile(importFileInfo(identity.path), identity)) changed()
       checkGame(profile.identify(bytes),owner)
       signal?.throwIfAborted()
       held()
       checkSource?.()
       if (!reused) {
-        if (lookup(path) || !sameFile(lookup(stage), identity)) changed()
-        renameExclusive(stage, path)
+        if (importFileInfo(path) || !sameFile(importFileInfo(stage), identity)) changed()
+        if (windows) {
+          // Check the journaled ID again under WIN13's publication handles.
+          publishWindowsFile({assertHeld() {
+            held()
+            const source = importFileInfo(stage)
+            if (source ? !sameFile(source,identity) : !sameFile(importFileInfo(path),{...identity,path})) changed()
+          }},stage,path,bytes,null)
+        } else renameExclusive(stage, path)
       }
       uncertain = true
-      syncDirectory(dir)
+      if (!windows) syncDirectory(dir)
       held()
-      if (!sameFile(lookup(path), identity)) changed()
+      if (!sameFile(importFileInfo(path), {...identity,path})) changed()
     }
     function release() {
       guard?.close()
@@ -386,7 +420,7 @@ export function stageManagedImport(lease, lock, {game, rom}, {expectedRevision, 
       return result
     } catch (error) {
       release()
-      if (!uncertain) clean()
+      if (!uncertain && error.code !== 'EUNCERTAIN') clean()
       throw error
     }
   }

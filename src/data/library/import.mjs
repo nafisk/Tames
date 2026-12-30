@@ -9,6 +9,7 @@ import {libraryEntryV2, nextOrdinal} from './catalog-records.mjs'
 import {copyManagedRom, displayNameForPath, isManagedCopy, managedRomPath, readManagedCopy, stageManagedImport} from './managed.mjs'
 import {cancelSelection, confirmSelection, inspectSelection} from './selection.mjs'
 import {probePath, sourceGuard} from './source.mjs'
+import {importFileInfo} from './import-intent.mjs'
 import {parseWindowsPath} from './paths.mjs'
 
 // A dropped path is text. Only strip a matching outer quote pair or
@@ -207,6 +208,8 @@ export async function previewSelection(readPreview, path, input = path, root = h
   return preview(root, input, folder, classify(files, catalog, root, options), options)
 }
 
+const copyExists = path => process.platform === 'win32' ? !!importFileInfo(path) : fs.existsSync(path)
+
 function describeImport(root, row, known, seen, registry) {
   const {token} = row
   if (!token) return {...row, status:row.code === 'EUNSUPPORTED' ? 'unsupported' : 'skipped'}
@@ -219,7 +222,7 @@ function describeImport(root, row, known, seen, registry) {
   const repeated = seen.has(key)
   seen.add(key)
   const duplicate = repeated || (prior && !prior.hidden &&
-    prior.path === managedRomPath(root,token.game,{registry}) && fs.existsSync(prior.path))
+    prior.path === managedRomPath(root,token.game,{registry}) && copyExists(prior.path))
   const reason = repeated ? 'Same game in this selection.'
     : duplicate ? 'Already in your library.'
     : prior?.hidden ? 'Re-add removed game.'
@@ -259,7 +262,7 @@ function importProblem(code) {
 function duplicateImport(lease,file,item,checkSource) {
   const {dir,registry} = lease
   const path = managedRomPath(dir,file.game,{registry})
-  if (item.status !== 'duplicate' && !fs.existsSync(path)) return false
+  if (item.status !== 'duplicate' && !copyExists(path)) return false
   const guard = lockGuard(lease,'catalog',true)
   try {
     const row = peekCatalogV2(dir,{registry}).entries.find(row => gameKey(row.game) === item.key)
@@ -300,10 +303,12 @@ export function previewImports(root, rows, withWriter, verifiedProgress, {regist
         continue
       }
       try {
+        // Reject a stale raw file or ZIP member before even preparing a new home.
+        const checkSource = sourceGuard(token.path)
+        const file = await confirmSelection(token,{signal})
         const added = await withWriter(root, async lease => {
           signal.throwIfAborted()
-          const checkSource = sourceGuard(token.path)
-          const file = await confirmSelection(token,{signal})
+          checkSource()
           if (duplicateImport(lease,file,item,checkSource)) return false
           const lock = lease.claim({games:[token.game]}).sessions.get(key)
           const current = peekCatalogV2(lease.dir,{registry})
