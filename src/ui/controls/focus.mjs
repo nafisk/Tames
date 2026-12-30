@@ -214,18 +214,19 @@ export function inputFocus(router = {}) {
       return [command]
     }
     const edge = (action, down) => ({type:'key', data:{action, down, repeated:false, source:'pad'}})
-    if (pressed.includes('leftStick')) {
-      push('pause')
-      return [edge('menu', true)]
-    }
+    const pause = pressed.some(name => padBindings[name] === 'menu')
     const supported = router.profile?.buttons ?? defaultButtons
     const actions = names => names.map(name => padBindings[name]).filter(action =>
       action === 'fastForward' ? router.profile?.speeds?.includes(4) : supported.includes(action))
     const down = actions(pressed)
     if (wake) {
-      if (!down.length) return []
+      if (!pause && !down.length) return []
       wake = armed = false
       return [edge('wake', true)]
+    }
+    if (pause) {
+      push('pause')
+      return [edge('menu', true)]
     }
     return [...actions(released).map(action => edge(action, false)), ...down.map(action => edge(action, true))]
   }

@@ -175,8 +175,9 @@ function windowsPad(snapshot, {input, output, verifiedGamepad, paneFocus, guidan
       if (proof === local) {
         if (connected) disconnect()
       } else if (!connected) {
-        // Connection detection belongs to the prior generation. Even a
-        // neutral connection packet cannot arm the newly attached device.
+        // Carry analog holds through their release threshold. This prior
+        // generation sample can never arm the device or route a press.
+        xboxHeld(bytes,analog)
         connected = true
         ++device
         invalidate()
