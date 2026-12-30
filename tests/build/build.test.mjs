@@ -262,7 +262,7 @@ test('source and installed OpenTUI inputs agree, including the native platform p
 import {spawnSync} from 'node:child_process'
 import {fileURLToPath} from 'node:url'
 import {abi3Inputs, abi4Inputs, candidateBuild, patchCandidateRestore, verifyCandidateBuild} from '../../src/systems/mgba/compat.mjs'
-import {expectedAudioBuild} from '../../src/systems/audio-compat.mjs'
+import {expectedAudioBuild, windowsAudioBuild} from '../../src/systems/audio-compat.mjs'
 import {abi4Files, stageCandidateInputs, verifyCandidateInputs,
   verifyStagedCandidateInputs} from '../../scripts/inputs.mjs'
 import {verifyCandidateCache} from '../../scripts/build.mjs'
@@ -612,6 +612,39 @@ function windowsReceipts() {
   return {common,gba,nes}
 }
 
+test('Windows audio registration requires both helpers, the exact interface and a matching image', t => {
+  const {dir} = storageFixture(t)
+  const {common} = windowsReceipts()
+  const verifier = {abi:1,inputs:imageReaderInputs,digest:checksum('reader')}
+  const files = {abi:1,inputs:fileServiceInputs,digest:checksum('service')}
+  const audio = {...windowsAudioBuild,probe:'sound_endpoint',digest:checksum('audio')}
+  const record = {common,cores:{},inventory:checksum('stage'),verifier,files,audio}
+  function check(value) {
+    const bytes = JSON.stringify(value)
+    return checkWindowsRegistration(bytes,checksum(bytes),'win32-x64')
+  }
+  assert.deepEqual(check(record),{})
+  assert.throws(() => check({...record,verifier:null,files:undefined}))
+  for (const change of [{abi:4},{inputs:files.inputs},{digest:files.digest},{digest:common.dll},
+    {probe:'other'},{path:'audio.dll'},{digest:'malformed'}])
+    assert.throws(() => check({...record,audio:{...audio,...change}}))
+  const register = include => registerWindowsStage(dir,{common,plans:{},files:{},verifier,
+    fileService:files,...(include && {audio})})
+  fs.mkdirSync(join(dir,'images'))
+  fs.writeFileSync(join(dir,'images/images.dll'),'reader')
+  fs.writeFileSync(join(dir,'images/files.dll'),'service')
+  assert.throws(() => register(true),/Incomplete Windows helper/)
+  const path = join(dir,'images/audio.dll')
+  fs.writeFileSync(path,'other')
+  assert.throws(() => register(true),/Incomplete Windows helper/)
+  fs.writeFileSync(path,'audio')
+  assert.throws(() => register(false),/Unexpected Windows images/)
+  const pin = register(true)
+  assert.deepEqual(JSON.parse(fs.readFileSync(join(dir,'registration.json'))).audio,audio)
+  fs.appendFileSync(path,'changed')
+  assert.throws(() => verifyWindowsStage(dir,pin),/incomplete/)
+})
+
 test('Windows file service requires its exact recipe and a registered verifier', () => {
   const {common} = windowsReceipts()
   const input = {common,cores:{},inventory:checksum('stage'),verifier:null}
@@ -692,6 +725,7 @@ test('Windows staging binds verified copies to the private registry in each proc
   const args = {Core:'gba',Reports:reports(common,gba),Recipe:input('recipe','recipe'),
     MgbaTar:input('gba.tar','mgba'),Packages:checkout}
   const dir = stage()
+  assert.throws(() => stageWindows(stage(),{...args,Audio:'1'},node),/Windows audio build/)
   const pin = stageWindows(dir,args,node)
   const registration = join(dir,'registration.json')
   const {cores} = JSON.parse(fs.readFileSync(registration))
