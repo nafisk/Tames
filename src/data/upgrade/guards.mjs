@@ -2,8 +2,9 @@ import fs from 'node:fs'
 import {dirname, join} from 'node:path'
 import {isDeepStrictEqual} from 'node:util'
 import {checksum} from '../../contracts/records.mjs'
-import {openPrivate, readPrivate, syncDirectory} from '../files.mjs'
+import {openPrivate, readPrivate, readWindowsRecord, syncDirectory} from '../files.mjs'
 import {checkExclusion} from '../lock.mjs'
+import {windowsLocks} from '../root.mjs'
 import {assertPreparing, inventoryTree} from './inventory.mjs'
 import {advanceIntent} from './journal.mjs'
 import {requireOlderPlayersStopped} from './legacy.mjs'
@@ -13,6 +14,25 @@ const parents = ['games/gba','roms/gba']
 const locks = ['migration','settings','catalog']
 const ignore = new Set(['upgrade.json'])
 const openDirectory = fs.constants.O_RDONLY | fs.constants.O_DIRECTORY
+
+// Only catalog.lock changes during preparation. Bind the permanent marker
+// to the directory and all four file IDs, independent of that one byte.
+export function windowsGuards(dir, {info,names}) {
+  const ids = {}
+  let initialized = false
+  for (const name of windowsLocks) {
+    if (!names.has(name)) throw Error('Missing Windows writer guard.')
+    const catalog = name === 'catalog.lock'
+    const {info:file,bytes} = readWindowsRecord(join(dir,name),catalog ? 1 : 0)
+    if (file.dev !== info.dev || file.owner !== info.owner || bytes.length && bytes.toString() !== '1')
+      throw Error('Invalid Windows writer guard.')
+    ids[name] = file.ino
+    if (catalog) initialized = bytes.length === 1
+  }
+  const body = {platform:'win32',version:3,path:info.path,owner:info.owner,
+    volume:String(info.dev),fileId:info.ino,guards:ids}
+  return {body,initialized}
+}
 
 function identity(stat, entry) {
   if (!entry || stat.dev.toString() !== entry.dev || stat.ino.toString() !== entry.ino ||

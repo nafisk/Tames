@@ -1,12 +1,13 @@
 import {lstatSync, realpathSync} from 'node:fs'
 import {join} from 'node:path'
 import {lockGame, lockGuard, lockUpgrade, publicationPending} from '../lock.mjs'
-import {checkPrivateDirectory} from '../files.mjs'
-import {preparedRoot} from '../root.mjs'
+import {checkPrivateDirectory, createPrivateDirectory, readPrivate} from '../files.mjs'
+import {preparedRoot, windowsGuardPrefix, windowsLocks, windowsRoot} from '../root.mjs'
 import {sessionParts} from '../session.mjs'
 import {requireOlderPlayersStopped} from './legacy.mjs'
 
 const order = ['migration','settings','catalog']
+const windows = process.platform === 'win32'
 
 // Admit one ordered set per lease. Acquire without waiting and unwind all
 // partial acquisitions in reverse order, including on descriptor exhaustion.
@@ -38,12 +39,20 @@ function own(owner, exclusive, identity, verify) {
         releases.push(session)
         sessions.set(key,session)
       }
+      // Before the first journal, take every existing guard in order and
+      // verify it is still empty while pinned. Only then fill the suffix.
+      const prefix = windows && exclusive && !existing ? windowsRoot(owner.dir).names : null
+      if (prefix) {
+        if (!windowsGuardPrefix(prefix)) throw Object.assign(Error('Unknown Windows preparation.'),{code:'ERECOVERY'})
+        readPrivate(join(owner.dir,windowsLocks[0]),0)
+      }
       for (const name of order) if (locks.includes(name)) {
-        const lock = lockGuard(lease,name,existing)
+        const lock = lockGuard(lease,name,existing || prefix?.has(name+'.lock'))
         releases.push(lock)
+        if (prefix) readPrivate(join(owner.dir,name+'.lock'),0)
         guards[name] = lock
       }
-      if (exclusive) requireOlderPlayersStopped()
+      if (exclusive && !windows) requireOlderPlayersStopped()
       assertHeld()
       return {sessions,guards}
     } catch (error) {
@@ -54,7 +63,7 @@ function own(owner, exclusive, identity, verify) {
   const lease = Object.freeze({dir:owner.dir, exclusive, assertHeld, claim, close})
   try {
     if (identity && owner.identity() !== identity) throw Error('Upgrade lock changed.')
-    if (exclusive) requireOlderPlayersStopped()
+    if (exclusive && !windows) requireOlderPlayersStopped()
     assertHeld()
     return lease
   } catch (error) {
@@ -64,6 +73,7 @@ function own(owner, exclusive, identity, verify) {
 }
 
 export function copyLease(root) {
+  if (windows) throw Error('Unix storage copies are unavailable on Windows.')
   if (!lstatSync(root).isDirectory()) throw Error('Expected an existing storage directory.')
   const dir = realpathSync(root)
   checkPrivateDirectory(dir)
@@ -71,6 +81,7 @@ export function copyLease(root) {
 }
 
 export function preparationLease(root) {
+  if (windows) throw Error('Unix migration is unavailable on Windows.')
   return own(lockUpgrade(root,true),true)
 }
 
@@ -78,11 +89,23 @@ export function preparationLease(root) {
 // finish between acquisitions, so check again under the exclusive lease.
 export async function writerLease(root, {verify,prepare}) {
   if (typeof verify !== 'function') throw Error('Missing root verifier.')
-  // A transitional importer can already have passed its catalog check.
-  // Refuse it before even creating the first upgrade lock. The check
-  // under the exclusive lease remains mandatory after this early scan.
-  if (!lstatSync(join(root,'upgrade.lock'),{throwIfNoEntry:false})) requireOlderPlayersStopped()
-  const shared = lockUpgrade(root,false)
+  let reopening = false
+  if (windows) {
+    let store = windowsRoot(root)
+    if (prepare && !store) {
+      try { createPrivateDirectory(root) }
+      catch (error) {
+        if (error.code !== 'EEXIST') throw error
+        store = windowsRoot(root)
+      }
+    }
+    reopening = !prepare || !!store?.names.size
+  } else if (!lstatSync(join(root,'upgrade.lock'),{throwIfNoEntry:false})) {
+    // A transitional importer can already have passed its catalog check.
+    // Refuse it before creating a lock and again under the exclusive lease.
+    requireOlderPlayersStopped()
+  }
+  const shared = lockUpgrade(root,false,reopening)
   const dir = shared.dir
   let identity
   try {

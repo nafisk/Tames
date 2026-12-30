@@ -1,7 +1,7 @@
 import {closeSync, constants, fstatSync, fsyncSync, ftruncateSync, lstatSync, mkdirSync,
   readdirSync, readSync, realpathSync, writeSync} from 'node:fs'
 import {join} from 'node:path'
-import {home} from './root.mjs'
+import {home, windowsLocks} from './root.mjs'
 import {sessionParts} from './session.mjs'
 import {checkPrivateDirectory, createPrivateDirectory, openPrivate, readPrivate} from './files.mjs'
 import {openWindowsFile} from '../systems/identity.mjs'
@@ -205,7 +205,7 @@ export function lockSettings(root = home) {
 // The old launchers never open upgrade.lock. The v2 owner holds it from
 // admission through the last directory sync, independently in each process.
 export function lockUpgrade(root, exclusive, reopening = false) {
-  if (windows) return acquire(privateDirectory(root), 'upgrade.lock', reopening,
+  if (windows) return acquire(privateDirectory(root), windowsLocks[0], reopening,
     {shared:!exclusive, silent:true, upgrade:true})
   // Reopening must never replace a vanished root, even before the lock open.
   if (reopening) checkDirectory(root,false)
