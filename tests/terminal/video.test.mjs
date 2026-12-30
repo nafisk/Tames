@@ -75,6 +75,21 @@ test('Windows startup ends without focus mode and preserves a coalesced first fr
   assert.equal(output.read().toString(),'\x1b[>11u\x1b[?u')
 })
 
+test('Windows graphics retry uses the controller grid even with a stale view stdout', {
+  skip:process.platform === 'win32' && 'Requires the private Windows view process on PC'
+}, async t => {
+  terminalEnvironment(t)
+  const {createView} = await import('../../src/terminal/view/view.mjs')
+  const output = Object.assign(new PassThrough(),{columns:80,rows:24})
+  output.resume()
+  const view = await createView({width:120,height:36},output,true)
+  t.after(() => view.close())
+  const grid = ({columns,rows}) => [columns,rows]
+  assert.deepEqual(grid(view.info()),[120,36])
+  assert.deepEqual(grid(output),[80,24])
+  assert.deepEqual(grid(await view.run('resize',{width:96,height:28})),[96,28])
+})
+
 test('Windows paused grid events, polling and focus each repaint a new grid once', {
   skip:process.platform === 'win32' && 'Requires the private Windows view process on PC'
 }, async t => {

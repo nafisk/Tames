@@ -133,4 +133,29 @@ WIN32B ran all three groups on Windows from `2f05ad9539e28d58901c70b4860842c66f6
 | rtc | `be73a03b2e726a11f48307353497207c08bdff589c73a1bd354391019e51483e` | `4f11d7892bd8101c9b1fe0275071d6280341e0a279ef8753b16f4e948d1f79d7` |
 | nes | `723c9cf5cd23b5b3dd39c208b99a9407eb25b4d98e359db81cef77aee7b02fbc` | `f74d831153287ac3f9367dfb28f9af6f0aaa313169be28f88b5b624dbfaa7a50` |
 
-These are controlled adapter checks. The keyboard journey separately exercises detaching and relaunching the player. Live output and timing belong to WIN34. The physical Xbox and pane focus checks belong to WIN35.
+These are controlled adapter checks. The keyboard journey separately exercises detaching and relaunching the player.
+
+## Q4 picture, timing and sound
+
+### Manual checks in Windows Terminal
+
+Use the verified private build and a fresh disposable library. Record the terminal build, actual grid and pane pixels, the negotiated mode, fallback message and default audio device. Keep Windows volume and output settings unchanged.
+
+- [ ] Resize from 80 × 24 to 120 × 36 and back in menus, during play and while paused for each console. Check the selection, prompts, color art where it fits and the restored shell for stray probe text.
+- [ ] With Fit selected, measure the picture against the cell dimensions. Allow cell rounding around 3:2 for GBA and 128:105 for NES. Force Blocks, then restore automatic graphics. Check the reason for fallback on an oversized frame and verify the preference survives. Count Sixel only if a negotiated, fitting transfer is visible.
+- [ ] Listen to menu cues and each game at 1×. Check pitch, the shared cap, a lower game level, menu switches, mute and the 4× mute option. Pause, resume and return Home without hearing stale sound.
+- [ ] With a removable output, check real endpoint loss during play. Confirm silent play, input, a successful slot save and a visible retry prompt. Reconnect and retry without restarting or hearing queued samples.
+
+### Controlled checks
+
+Use the [same isolation and pins](#evidence-from-disposable-qa-copies) for each command. Each driver generates its own inputs. Use a new protected sibling and empty profile per invocation. Keep the original stage intact.
+
+```powershell
+& $NodeExe --experimental-ffi --no-global-search-paths tests/fixtures/windows-timing.mjs gba nes
+& $NodeExe --experimental-ffi --no-global-search-paths tests/fixtures/windows-output.mjs menu
+& $NodeExe --experimental-ffi --no-global-search-paths tests/fixtures/windows-output.mjs game
+```
+
+The silent [timing driver](../../tests/fixtures/windows-timing.mjs) counts completed emulation steps against elapsed time and the [independent hardware clocks](../../tools/checks/timing.mjs). It samples at least 60 active seconds at 1×, five at 4× and five back at 1×. The stripe and NMI counter check progress between sampled pictures. Memory receipts count accepted test frames only. They cannot measure visible redraws.
+
+The [output driver](../../tests/fixtures/windows-output.mjs) plays a brief menu cue and a generated 512 Hz GBA signal through the default endpoint. It injects one device-change indication in the disposable runner. Native sample counts cannot establish perceived loudness, pitch or physical device recovery.
