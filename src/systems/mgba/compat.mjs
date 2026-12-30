@@ -57,6 +57,9 @@ export const expectedBuild = Object.freeze({
 const installed = '8d97d2147564111db91b53c859ad4af3b2a6c47150274da094ee7737f6a52a8d'
 const phaseZero = '208a0c17c5d339ba4063fbeea73c999f0eb4eac5a3c6289628c0ab299d538341'
 const linuxGba = '15d50c98692d23934702556f2b15793295edd10ebd17b8f601227323255e8044'
+// WIN05 compatibility pin, independent of the post-link bridge.dll digest.
+export const windowsGba = '778d41518caac133fd5fb02ce37a4f3ebefd180bab12bdd85cd0e9cf81462dd3'
+const windowsSources = Object.freeze([Object.freeze({fingerprint:windowsGba, loader:'gba-v11'})])
 const original = Object.freeze({fingerprint: installed, loader: 'gba-v11'})
 const current = Object.freeze({fingerprint: phaseZero, loader: 'gba-v11'})
 const generationRoutes = new Map([
@@ -66,7 +69,9 @@ const generationRoutes = new Map([
 ])
 
 export function compatibleSources(system, destinationFingerprint) {
-  return system === 'gba' ? generationRoutes.get(destinationFingerprint) ?? [] : []
+  if (system !== 'gba') return []
+  if (process.platform === 'win32') return destinationFingerprint === windowsGba ? windowsSources : []
+  return generationRoutes.get(destinationFingerprint) ?? []
 }
 
 // The first flat writer had no fingerprint or RTC extension. Historical
@@ -79,7 +84,7 @@ const firstAudio = '9f51a210513b703dac299ea033120e6cc2b1a48e7946c20a823c2b0b0267
 export function acceptsFlatSource(saved, build) {
   const destination = fingerprintId(build)
   const routes = compatibleSources('gba', destination)
-  if (destination === linuxGba) return false // No legacy Linux writer.
+  if (destination === linuxGba || destination === windowsGba) return false // No legacy writer.
   if (!routes.length || saved.build !== build.revision) return false
   const id = Object.hasOwn(saved, 'fingerprint') ? fingerprintId(saved.fingerprint) : flat
   if (id === flat) return saved.clock == null
@@ -224,7 +229,10 @@ export const candidateBuild = Object.freeze({
 })
 
 export function verifyCandidateBuild(build) {
-  if (fingerprintId(build) !== fingerprintId(candidateBuild))
+  if (process.platform === 'win32') {
+    if (fingerprintId(build) !== windowsGba)
+      throw Error('The loaded mGBA library is incompatible. Restore the original Windows build.')
+  } else if (fingerprintId(build) !== fingerprintId(candidateBuild))
     throw Error('The loaded mGBA library is incompatible. Run npm run core.')
   return Object.freeze({...build})
 }

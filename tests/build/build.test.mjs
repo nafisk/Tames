@@ -594,7 +594,8 @@ esac
 import {pathToFileURL} from 'node:url'
 import {hash} from 'node:crypto'
 import {registerWindowsStage, verifyWindowsStage} from '../../scripts/inputs.mjs'
-import {checkWindowsRegistration, fileServiceInputs, gamepadInputs, imageReaderInputs, restrictionInputs, windowsBuild} from '../../src/systems/registry.mjs'
+import {checkWindowsRegistration, fileServiceInputs, gamepadInputs, imageReaderInputs, registry,
+  restrictionInputs, systemDescriptor, windowsBuild} from '../../src/systems/registry.mjs'
 import {checkFileImports} from '../../src/systems/adapter.mjs'
 import {coreSettings} from '../../src/systems/mgba/compat.mjs'
 import {fceumm,nesBuild} from '../../src/systems/nes.mjs'
@@ -775,6 +776,14 @@ test('Windows helper inventory rejects missing and substituted file service imag
   assert.throws(() => verifyWindowsStage(dir,pin),/incomplete/)
 })
 
+test('Windows GBA linking cannot change the public registry or grant a DLL by name', () => {
+  const {profile,factory,builds,bridge} = registry.resolve('gba')
+  assert.deepEqual(registry.ids,['gba'])
+  assert.equal(bridge,'bridge.dylib')
+  assert.deepEqual(builds,[candidateBuild])
+  assert.throws(() => systemDescriptor({profile,factory,builds,bridge:'bridge.dll'}),/bridge basename/)
+})
+
 test('Windows staging binds verified copies to the private registry in each process', async t => {
   const {root,env} = storageFixture(t)
   const stage = () => fs.mkdtempSync(join(root,'stage-'))
@@ -804,6 +813,8 @@ test('Windows staging binds verified copies to the private registry in each proc
     MgbaTar:input('gba.tar','mgba'),Packages:checkout}
   const dir = stage()
   assert.throws(() => stageWindows(stage(),{...args,Audio:'1'},node),/Windows audio build/)
+  for (const change of [{Gba:'1'},{Gba:'0',UcrtBin:root},{Gba:'1',Core:'common',UcrtBin:root}])
+    assert.throws(() => stageWindows(stage(),{...args,...change},node),/Windows GBA build/)
   const pin = stageWindows(dir,args,node)
   const registration = join(dir,'registration.json')
   const {cores} = JSON.parse(fs.readFileSync(registration))
@@ -840,6 +851,26 @@ test('Windows staging binds verified copies to the private registry in each proc
     assert.equal(child.stdout.trim(),expected)
   }
   assert.equal(run('x64',dir).stdout.trim(),expected.split('\n')[0])
+  // A complete set of linked images from an unapproved build still cannot probe.
+  const linked = stage(), files = {}
+  for (const path of fs.readdirSync(join(dir,'src'),{recursive:true})) {
+    const file = 'src/'+path.replaceAll('\\','/')
+    if (file === 'src/systems/registry.mjs' || !fs.statSync(join(dir,file)).isFile()) continue
+    fs.mkdirSync(join(linked,file,'..'),{recursive:true})
+    fs.copyFileSync(join(dir,file),join(linked,file))
+    files[file] = checksum(fs.readFileSync(join(linked,file)))
+  }
+  fs.mkdirSync(join(linked,'images'))
+  function image(name,inputs) {
+    fs.writeFileSync(join(linked,'images',name),name)
+    return {abi:1,inputs,digest:checksum(name)}
+  }
+  image('bridge.dll')
+  registerWindowsStage(linked,{common,plans:cores,files,verifier:image('images.dll',imageReaderInputs),
+    fileService:image('files.dll',fileServiceInputs),restriction:image('restrict.dll',restrictionInputs)},['gba'])
+  const inactive = run('x64',linked)
+  assert.equal(inactive.status,0,inactive.stderr)
+  assert.equal(inactive.stdout.trim(),expected.split('\n')[0])
   assert.match(run('arm64').stderr,/Windows target/)
   fs.copyFileSync(registration,join(both,'registration.json'))
   assert.match(run('x64').stderr,/registration digest/)

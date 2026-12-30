@@ -12,6 +12,7 @@ import {abi3Inputs, abi4Inputs, bridgeFlags, bridgeFrameworks, candidateBuild, c
 
 // The POSIX source archive deliberately omits Windows build scripts.
 const windowsRecipe = process.platform === 'win32' ? await import('./windows/audio.mjs') : null
+const gbaRecipe = process.platform === 'win32' ? await import('./windows/gba.mjs') : null
 const root = fileURLToPath(new URL('../', import.meta.url))
 
 // Keys are stable compiler inputs. Values alone follow the source layout.
@@ -323,10 +324,12 @@ function stageViewPackages(put) {
 
 // WIN02 emits one JSON line per successful check, common first. Bind the bytes
 // we actually copy to those receipts before any component can use the stage.
-export function stageWindows(stage, {Reports,Core,Recipe,Packages,MgbaTar,FceummTar,UcrtBin,Audio}, node) {
+export function stageWindows(stage, {Reports,Core,Recipe,Packages,MgbaTar,FceummTar,UcrtBin,Audio,Gba}, node) {
   if (!lstatSync(stage).isDirectory() || readdirSync(stage).length) throw Error('Expected an empty Windows stage.')
   if (Audio !== undefined && (Audio !== '1' || !windowsRecipe || !UcrtBin))
     throw Error('Expected a verified Windows audio build.')
+  if (Gba !== undefined && (Gba !== '1' || !gbaRecipe || !UcrtBin || !['gba','all'].includes(Core)))
+    throw Error('Expected a verified Windows GBA build.')
   const [common,...sources] = Reports.split(/\r?\n/).map(line => JSON.parse(line))
   const systems = Core === 'all' ? ['gba','nes'] : Core === 'common' ? [] : [Core]
   if (common.common !== 'verified' || common.target !== 'win32-x64' || systems.length !== sources.length)
@@ -368,7 +371,10 @@ export function stageWindows(stage, {Reports,Core,Recipe,Packages,MgbaTar,Fceumm
   }
   const {retained,added} = layoutAt(recordedStep)
   for (const file of [...retained,...added]) {
-    if (file === 'terminal.mjs' || (file.startsWith('src/') && file !== registryFile))
+    // Only the disposable adapter test seals a controller for this private build.
+    if (Gba === '1' && file === 'terminal.mjs')
+      put(file,"console.error('Private GBA adapter check only.')\nprocess.exitCode = 1\n")
+    else if (file === 'terminal.mjs' || (file.startsWith('src/') && file !== registryFile))
       put(file,readSource(join(root,file)))
   }
   mkdirSync(join(stage,'images'))
@@ -379,7 +385,12 @@ export function stageWindows(stage, {Reports,Core,Recipe,Packages,MgbaTar,Fceumm
   }
   const helpers = UcrtBin === undefined ? null : buildHelpers(stage,UcrtBin,common,put)
   if (Audio === '1') helpers.audio = windowsRecipe.buildWindowsAudio(stage,UcrtBin,common,put,inputDigest)
-  const pin = registerWindowsStage(stage,{common,plans,files,...helpers})
+  const linked = []
+  if (Gba === '1') {
+    gbaRecipe.buildWindowsGba(stage,UcrtBin,common,plans.gba)
+    linked.push('gba')
+  }
+  const pin = registerWindowsStage(stage,{common,plans,files,...helpers},linked)
   // The executable embeds registration and registry pins. Check its own
   // post-link digest outside that inventory to avoid a self-reference.
   if (helpers) verifyWindowsStage(stage,pin,buildLauncher(stage,UcrtBin,files,pin))
