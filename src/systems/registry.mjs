@@ -355,7 +355,7 @@ export function windowsBuild(common, system, source) {
 }
 
 export const imageReaderInputs = 'ce2a0d1b63aafc28fdb84a0fc0c18c9d1401878d02a2443490ba38a7dab607b4'
-export const fileServiceInputs = 'a0eab1f8b1ab296bef64816c65e1598412431ef8707f352789b61922e66a11f9'
+export const fileServiceInputs = 'a4ac4f22b602719b30e9f109a05382b734f45cb7907cbdbe5978b3fe33f764a6'
 export const gamepadInputs = 'eb796c2b6149cf9927b295c1beb749557c1eda3fe58352da623b10f8abd78b48'
 export const restrictionInputs = 'a6ab63b9c72d67297a15c5b2ed651fe19ef91237fecf9aaa3560ec27a276e1c2'
 

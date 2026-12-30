@@ -137,7 +137,7 @@ export function pathPicker({browser,extensions,system,consoleName,gameTitle,revi
   function actions() {
     const folders = browser.gameFolders
     const items = folders.map(place => ({id:'find',label:'Find games · '+place.name}))
-    items.push({id:'folder',label:'Review folder'})
+    if (browser.canReviewFolder) items.push({id:'folder',label:'Review folder'})
     choices = menu('add',{title:'Actions',items,footer:[menuAction('select','Open'),menuAction('back','Back')]},
       {select:(item,index) => item.id === 'folder' ? {kind:'edit',system,restore:{listing:true}}
         : begin(signal => find(folders[index],signal))})

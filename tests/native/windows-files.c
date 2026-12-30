@@ -188,6 +188,14 @@ int main(int argc, char **argv) {
     assert(!tames_file_read(out.file, 0, bytes, 4) && !memcmp(bytes, "test", 4));
     assert(!tames_file_check(out.file, FALSE));
     tames_file_close(out.file);
+    assert(attempt(dir, DIRECTORY, &out) == ERROR_ACCESS_DENIED);
+    lstrcpyW(link+length, L"\\PRIVATE");
+    out = checked(link, SOURCE_DIR);
+    assert(!wcscmp(link, dir));
+    lstrcatW(link, L"-moved");
+    assert(!MoveFileW(dir, link));
+    assert(!tames_file_check(out.file, FALSE));
+    tames_file_close(out.file);
     denyControl = FALSE;
     out = checked(path, PRIVATE_READ);
     assert(!tames_file_read(out.file, 1, bytes, 3));

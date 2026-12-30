@@ -161,11 +161,11 @@ export function libraryActions({resolve = resolveLaunch, exists = existsSync, pe
   }
 
   function addGameScreen({root = home, cwd = process.cwd(), system = 'gba', ...options} = {}) {
-    if (options.restore) return picker('add',{...options,root,cwd,system})
     const {profile,label} = systems.resolve(system)
     const extensions = [...profile.extensions,'.zip']
-    return add({...options,system,extensions,consoleName:label,inspect,
-      browser:directoryBrowser({cwd:absolute(cwd),extensions}),
+    const browser = directoryBrowser({cwd:absolute(cwd),extensions})
+    if (options.restore && browser.canReviewFolder) return picker('add',{...options,root,cwd,system})
+    return add({...options,system,extensions,consoleName:label,inspect,browser,
       previewAt:(path,input,signal) => previewSelection(path,input,root,{system,copy:true,single:true,signal})})
   }
 
@@ -251,7 +251,7 @@ export function candidatePages({settingsMenu:openSettings, positions, systems = 
       const last = recent.get(system)
       const browser = directoryBrowser({cwd,extensions,recent:last?.root === root ? last.directory : undefined})
       // Only the separate folder action and its review restore a browser.
-      const picker = options.restore ? directoryPicker : pathPicker
+      const picker = options.restore && browser.canReviewFolder ? directoryPicker : pathPicker
       return picker({...options,system,extensions,resolve:absolute,browser,display:browser.display,
         consoleName:label, preferred:!cwd,
         review:selection => previewAdd({...selection,root,changed:options.changed,registry:systems,display:browser.display,

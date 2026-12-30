@@ -16,10 +16,11 @@
 
 enum Mode { SOURCE, PRIVATE_READ, PRIVATE_SYNC, CREATE_FILE, RESUME_FILE, DIRECTORY, CREATE_DIR,
             SHARED_LOCK, EXCLUSIVE_LOCK, NEW_SHARED_LOCK, NEW_EXCLUSIVE_LOCK,
-            STAGE_FILE, STAGE_DIR, NEW_TARGET, REPLACE_TARGET };
+            STAGE_FILE, STAGE_DIR, NEW_TARGET, REPLACE_TARGET, SOURCE_DIR };
 
+static BOOL isSource(DWORD mode) { return mode == SOURCE || mode == SOURCE_DIR; }
 static BOOL isDirectory(DWORD mode) {
-    return mode == DIRECTORY || mode == CREATE_DIR || mode == STAGE_DIR;
+    return mode == DIRECTORY || mode == CREATE_DIR || mode == STAGE_DIR || mode == SOURCE_DIR;
 }
 static BOOL isLock(DWORD mode) { return mode >= SHARED_LOCK && mode <= NEW_EXCLUSIVE_LOCK; }
 typedef struct {
@@ -212,15 +213,23 @@ static BOOL canonical(File *f, HANDLE h, DWORD length, BOOL directory, BOOL reso
     return TRUE;
 }
 
+// FileCaseSensitiveInfo (23). Check every source namespace, including
+// the directory whose entries Find games will offer for selection.
+static BOOL caseInsensitive(HANDLE h) {
+    DWORD flags;
+    return GetFileInformationByHandleEx(h, (FILE_INFO_BY_HANDLE_CLASS)23, &flags, sizeof(flags)) && !flags;
+}
+
 static BOOL snapshot(File *f, HANDLE h, Stamp *stamp, BOOL resolveCase) {
     FILE_STANDARD_INFO standard;
     FILE_BASIC_INFO basic;
     BOOL dir = isDirectory(f->mode);
     if (!canonical(f, h, lstrlenW(f->name), dir, resolveCase) ||
+        (f->mode == SOURCE_DIR && !caseInsensitive(h)) ||
         !GetFileInformationByHandleEx(h, FileIdInfo, &stamp->id, sizeof(stamp->id)) ||
         !GetFileInformationByHandleEx(h, FileStandardInfo, &standard, sizeof(standard)) ||
         !GetFileInformationByHandleEx(h, FileBasicInfo, &basic, sizeof(basic)) ||
-        standard.DeletePending || (f->mode != SOURCE && ((!dir && standard.NumberOfLinks != 1) ||
+        standard.DeletePending || (!isSource(f->mode) && ((!dir && standard.NumberOfLinks != 1) ||
         !protectedObject(f, h, TRUE, FALSE)))) return FALSE;
     stamp->size = standard.EndOfFile;
     stamp->written = basic.LastWriteTime;
@@ -263,7 +272,7 @@ EXPORT DWORD tames_file_check(File *f, DWORD flush) {
     if (!snapshot(f, f->file, &current, FALSE) || !matches(f, current)) return STALE;
     HANDLE reopened;
     DWORD error = openAt(f->parents[f->depth-1], f->leaf, lstrlenW(f->leaf), isDirectory(f->mode),
-        FALSE, f->mode == SOURCE ? 0 : READ_CONTROL, SHARE_ALL, NULL, &reopened);
+        FALSE, isSource(f->mode) ? 0 : READ_CONTROL, SHARE_ALL, NULL, &reopened);
     if (error) return STALE;
     BOOL ok = snapshot(f, reopened, &current, FALSE) && matches(f, current);
     CloseHandle(reopened);
@@ -274,7 +283,7 @@ EXPORT DWORD tames_file_check(File *f, DWORD flush) {
 
 static DWORD walk(File *f, DWORD root, const WCHAR *sid) {
     DWORD mode = f->mode;
-    BOOL source = mode == SOURCE;
+    BOOL source = isSource(mode);
     DWORD end = root;
     for (;;) {
         if (f->depth == COUNT(f->parents)) return ERROR_FILENAME_EXCED_RANGE;
@@ -294,18 +303,14 @@ static DWORD walk(File *f, DWORD root, const WCHAR *sid) {
         end = (DWORD)(f->leaf - f->name);
         while (f->name[end] && f->name[end] != L'\\') ++end;
         BOOL last = !f->name[end];
-        BOOL store = last && mode != SOURCE && !isDirectory(mode);
+        BOOL store = last && !source && !isDirectory(mode);
         if (source) {
-            // FileCaseSensitiveInfo (23). Never fold a child name in a
-            // case-sensitive namespace, or guess when the query fails.
-            DWORD flags;
-            if (!GetFileInformationByHandleEx(*h, (FILE_INFO_BY_HANDLE_CLASS)23, &flags, sizeof(flags)) ||
-                flags) return ERROR_NOT_SUPPORTED;
+            if (!caseInsensitive(*h)) return ERROR_NOT_SUPPORTED;
         } else if (!protectedObject(f, *h, store, !parent)) return ERROR_ACCESS_DENIED;
         if (last) break;
     }
     if (isLock(mode)) return openLock(f, sid);
-    if (mode >= STAGE_FILE) {
+    if (mode >= STAGE_FILE && mode <= REPLACE_TARGET) {
         int length = lstrlenW(f->leaf);
         if (length >= 5 && CompareStringOrdinal(f->leaf+length-5, 5, L".lock", 5, TRUE) == CSTR_EQUAL)
             return ERROR_INVALID_NAME;
@@ -316,7 +321,7 @@ static DWORD walk(File *f, DWORD root, const WCHAR *sid) {
     BOOL directory = isDirectory(mode);
     BOOL writable = mode == CREATE_FILE || mode == RESUME_FILE;
     BOOL create = mode == CREATE_FILE || mode == CREATE_DIR;
-    DWORD access = mode == SOURCE ? 0 : READ_CONTROL;
+    DWORD access = source ? 0 : READ_CONTROL;
     if (!directory) access |= FILE_READ_DATA;
     if (writable || mode == PRIVATE_SYNC) access |= FILE_WRITE_DATA;
     DWORD share = directory ? FILE_SHARE_READ | FILE_SHARE_WRITE : writable ? FILE_SHARE_READ : SHARE_ALL;
@@ -335,7 +340,7 @@ static DWORD walk(File *f, DWORD root, const WCHAR *sid) {
 
 // On success return the verified spelling in the caller's same-length buffer.
 EXPORT DWORD tames_file_open(WCHAR *path, DWORD length, DWORD mode, Result *out) {
-    if (mode > REPLACE_TARGET || !validPath(path, length)) return ERROR_INVALID_NAME;
+    if (mode > SOURCE_DIR || !validPath(path, length)) return ERROR_INVALID_NAME;
     WCHAR device[128];
     if (!fixedDrive(path, device)) return ERROR_BAD_NETPATH;
     DWORD prefix = lstrlenW(device), capacity = prefix + length + 1;
@@ -349,7 +354,7 @@ EXPORT DWORD tames_file_open(WCHAR *path, DWORD length, DWORD mode, Result *out)
     lstrcatW(f->name, path+2);
     DWORD bytes, error = ERROR_ACCESS_DENIED;
     LPWSTR sid = NULL;
-    if (mode != SOURCE) {
+    if (!isSource(mode)) {
         if (!GetTokenInformation((HANDLE)(intptr_t)-4, TokenUser, f->token, sizeof(f->token), &bytes))
             goto done;
         f->user = ((TOKEN_USER *)f->token)->User.Sid;

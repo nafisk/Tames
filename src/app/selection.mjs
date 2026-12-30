@@ -50,7 +50,8 @@ export async function previewFiles({root = home, path, directory, system, input,
     const hint = await importProblem(file,code,{registry,system,signal,index})
     if (hint) return hint
     if (code === 'ENOENT') return 'File not found. Check the path and try again.'
-    if (code === 'EINVAL') return 'Choose one regular game file. Use Actions to review a folder.'
+    if (code === 'EINVAL') return process.platform === 'win32' ? 'Enter the path to one game file.'
+      : 'Choose one regular game file. Use Actions to review a folder.'
     return reason
   }
   async function next(signal) {

@@ -81,7 +81,9 @@ export function addGameScreen({system,extensions,consoleName,inspect,previewAt,b
     try { stat = inspect(path) }
     catch { return problem('Cannot access this path. Check permissions and try again.') }
     if (!stat) return problem('File not found. Check the path and try again.')
-    if (stat === 'folder') return problem('Choose one game file. For folders, open Actions and select Review folder.')
+    if (stat === 'folder') return problem(options.browser.canReviewFolder
+      ? 'Choose one game file. For folders, open Actions and select Review folder.'
+      : 'Enter the path to one game file.')
     try {
       const preview = await previewAt(path,input,signal)
       const item = preview.items[0]
