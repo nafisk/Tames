@@ -2,7 +2,8 @@ import {Worker} from 'node:worker_threads'
 import {registry} from '../systems/registry.mjs'
 
 if (import.meta.main) {
-  if (!process.send || !process.env.TAMES_CORE_STAMP) throw Error('Private game channel required.')
+  if (!process.send || !process.connected || !process.channel || !process.env.TAMES_CORE_STAMP)
+    throw Error('Private game channel required.')
   const {runChild} = await import('./child.mjs')
   const {loadCandidateAudio} = await import('../systems/audio.mjs')
   runChild(registry, async system => {

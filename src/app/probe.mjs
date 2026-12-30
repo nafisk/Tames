@@ -14,6 +14,9 @@ export function capture(command, args, timeout = 10000, descriptor, parent = Inf
   const audioChild = process.platform === 'win32' && command === process.execPath &&
     args[2] === local('../systems/audio.mjs') && args[3] === 'endpoint'
   const deadline = Math.min(parent,now()+Math.min(timeout,10000))
+  const reserve = Math.min(1000,timeout/10)
+  const cutoff = deadline-2*reserve
+  if (!(now() < cutoff)) return Promise.resolve({status:'timeout'})
   return new Promise(resolve => {
     const stdio = ['ignore','pipe','ignore']
     const launch = stage => spawn(command, args, {stdio,
@@ -26,17 +29,17 @@ export function capture(command, args, timeout = 10000, descriptor, parent = Inf
     } else child = descriptor ? spawnWithBridge(descriptor,launch) : launch()
     let output = Buffer.alloc(0), failure
     function stop(status) {
-      failure ??= status
+      if (failure) return
+      failure = status
       if (child.exitCode === null && !child.signalCode) child.kill('SIGTERM')
     }
     // A shorter caller limit includes the same shutdown stages.
-    const reserve = Math.min(1000,timeout/10)
-    const cancel = setTimeout(() => stop('timeout'), Math.ceil(deadline-2*reserve-now()))
+    const cancel = setTimeout(() => stop('timeout'), Math.ceil(cutoff-now()))
     const force = setTimeout(() => {
       if (child.exitCode === null && !child.signalCode) child.kill('SIGKILL')
     },Math.ceil(deadline-reserve-now()))
     const limit = setTimeout(() => resolve({status:'failed',unconfirmed:true}),Math.ceil(deadline-now()))
-    child.once('error', err => stop(err.code === 'ENOENT' ? 'missing' : 'failed'))
+    child.on('error', err => stop(err.code === 'ENOENT' ? 'missing' : 'failed'))
     child.stdout.on('error', () => stop('failed'))
     child.stdout.on('data', chunk => {
       if (failure) return
@@ -47,7 +50,7 @@ export function capture(command, args, timeout = 10000, descriptor, parent = Inf
       clearTimeout(cancel)
       clearTimeout(force)
       clearTimeout(limit)
-      const status = failure ?? (signal ? 'failed' : code === 0 ? 'ok' : code === 2 ? 'missing' :
+      const status = failure ?? (now() >= cutoff ? 'timeout' : signal ? 'failed' : code === 0 ? 'ok' : code === 2 ? 'missing' :
         (descriptor || audioChild) && code === 3 ? 'incompatible' : 'failed')
       resolve(status === 'ok' ? {status, output:output.toString('utf8')} : {status})
     })
@@ -63,16 +66,17 @@ export async function inspectStage(name) {
 
 export const inspectCandidateStage = inspectStage
 
-export async function inspectBuild({run = capture, ...request} = {}, registry = v2Registry) {
+export async function inspectBuild({run = capture, ...request} = {}, registry = v2Registry, deadline = now()+10000) {
   try {
     const descriptor = v2Registry.verifyProbeRequest(Object.keys(request).length ? request : 'gba')
     const {system} = descriptor
     if (!registry.authorize(system,'probe').allowed) return {status:'unavailable'}
     if (registry.resolve(system).defaultBuildId !== descriptor.defaultBuildId) return {status:'incompatible'}
-    const result = await run(process.execPath, ['--experimental-ffi', local('./probe.mjs'), system],10000,descriptor)
+    const result = await run(process.execPath, ['--experimental-ffi', local('./probe.mjs'), system],10000,descriptor,deadline)
     if (result.status !== 'ok') return {status:['missing','timeout','incompatible'].includes(result.status)
       ? result.status : 'failed'}
     const {build} = checkedProbe(system,result.output)
+    if (now() >= deadline-2000) return {status:'timeout'}
     const {adapter, revision, abi, serialization} = build
     return {status:'ready', adapter, revision:revision.slice(0,12), abi, serialization}
   } catch (error) { return {status:error.code === 'ENOENT' ? 'missing' : 'incompatible'} }
@@ -91,10 +95,10 @@ export function emulatorRepair(registry, system) {
 
 // A menu hint cannot authorize an operation. Ask the local inspector for
 // the selected system again and reject evidence from any other build.
-export async function operationBuild(registry, system, operation, inspect = inspectBuild) {
+export async function operationBuild(registry, system, operation, inspect = inspectBuild, deadline = now()+10000) {
   if (!registry.authorize(system,'probe').allowed) return {status:'unavailable',system}
   try {
-    const report = await inspect({system},registry)
+    const report = await inspect({system},registry,deadline)
     if (report.status !== 'ready') return {...report,system}
     const {defaultBuildId} = registry.resolve(system)
     // The local inspector verifies the selected build before returning its public summary.
@@ -136,11 +140,12 @@ export function menuBuildStatus(inspect = inspectBuild, revision = menuRevision)
 }
 
 export async function inspectAudio({audio, run = capture} = {}) {
+  const deadline = now()+10000
   if (process.platform === 'win32') {
     const {windowsAudio} = await import('../systems/registry.mjs')
     if (!windowsAudio || audio !== undefined) return {status:'missing'}
     const result = await run(process.execPath, ['--experimental-ffi','--no-global-search-paths',
-      local('../systems/audio.mjs'),'endpoint'],10000)
+      local('../systems/audio.mjs'),'endpoint'],10000,undefined,deadline)
     if (result.status !== 'ok') return {status:result.status}
     for (const [endpoint,status] of [[1,'available'],[0,'no-output'],[-1,'failed']])
       if (result.output === JSON.stringify({...expectedAudioBuild,endpoint})) return {status}
@@ -148,7 +153,6 @@ export async function inspectAudio({audio, run = capture} = {}) {
   }
   if (audio === undefined) audio = local('../../.native/audio-probe')
   if (audio !== local('../../.native/audio-probe')) return {status:'missing'}
-  const deadline = now()+10000
   const library = await run(process.execPath, ['--experimental-ffi', local('../systems/audio.mjs')],10000,undefined,deadline)
   if (library.status !== 'ok') return {status: library.status}
   if (library.output !== JSON.stringify(expectedAudioBuild)) return {status:'incompatible'}

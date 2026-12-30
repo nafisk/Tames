@@ -3,6 +3,7 @@
 Use the same absolute local paths and approved recipe digest as preflight.ps1.
 -Core all checks both consoles. Omit one archive to stage the other independently.
 -Audio includes the verified shared-mode output and endpoint probe.
+-Gba links the private GBA bridge. Without it, the GBA inputs stay unlinked.
 The unpublished stage includes tames.exe for private launcher checks only.
 Keep the post-link executable digest outside the pinned registration.
 #>
@@ -11,7 +12,7 @@ param(
     [ValidateSet('common', 'gba', 'nes', 'all')][string]$Core = 'all',
     [string]$NodeExe, [string]$UcrtBin, [string]$Packages,
     [string]$MgbaTar, [string]$FceummTar,
-    [string]$Recipe, [string]$RecipeSha256, [switch]$Audio
+    [string]$Recipe, [string]$RecipeSha256, [switch]$Audio, [switch]$Gba
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -20,8 +21,10 @@ if ($Core -eq 'all') {
     if (!$FceummTar -and $MgbaTar) { $Core = 'gba' }
     if (!$MgbaTar -and $FceummTar) { $Core = 'nes' }
 }
+if ($Gba -and $Core -notin 'gba', 'all') { throw '-Gba requires GBA inputs.' }
 $PSBoundParameters['Core'] = $Core
 [void]$PSBoundParameters.Remove('Audio')
+[void]$PSBoundParameters.Remove('Gba')
 $reports = & (Join-Path $PSScriptRoot 'preflight.ps1') @PSBoundParameters
 
 # Create a new sibling of the library and Temp with an owner-only DACL at birth.
@@ -69,6 +72,7 @@ $envMap['SystemRoot'] = [IO.Path]::GetDirectoryName([Environment]::SystemDirecto
 $envMap['PATH'] = [Environment]::SystemDirectory
 $envMap['Stage'] = $stage
 if ($Audio) { $envMap['Audio'] = '1' }
+if ($Gba) { $envMap['Gba'] = '1' }
 $envMap['Core'] = $Core.ToLowerInvariant()
 $envMap['Reports'] = $reports
 $envMap['Packages'] = $Packages
@@ -81,7 +85,9 @@ try {
     $child.StandardInput.WriteLine("import {stageWindows} from './scripts/inputs.mjs'")
     $child.StandardInput.WriteLine("stageWindows(process.env.Stage, process.env, process.execPath)")
     $child.StandardInput.Close()
-    if (!$child.WaitForExit(90000)) {
+    # The GBA recipe adds four tool calls bounded at two minutes each.
+    $timeoutMs = if ($Gba) { 600000 } else { 90000 }
+    if (!$child.WaitForExit($timeoutMs)) {
         $child.Kill()
         throw 'Windows staging timed out.'
     }

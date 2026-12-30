@@ -312,11 +312,16 @@ export function checkedAudio() {
   return audio
 }
 
-// No emulator import set is approved until its own Windows build is verified.
-const coreImports = new Map()
+// Normal imports of the inspected UCRT64 bridge. Reject delayed imports too.
+const coreImports = new Map([['bridge.dll',[
+  'kernel32.dll','ole32.dll','shell32.dll','shlwapi.dll',
+  ...['convert','filesystem','heap','locale','math','private','runtime','stdio','string','time','utility']
+    .map(name => 'api-ms-win-crt-'+name+'-l1-1-0.dll')
+]]])
 let prepared
 export function prepareWindowsCore(descriptor, role) {
   requireImage((restricted || runner) && role === (restricted || runner) && windowsRole(descriptor,role) === role,'core role')
+  if (descriptor.system === 'gba') requireImage(restricted,'restricted GBA check')
   if (!prepared) {
     const {images} = windowsCores[descriptor.system]
     const dependencies = new Set()
@@ -326,7 +331,8 @@ export function prepareWindowsCore(descriptor, role) {
       const expected = coreImports.get(name)
       requireImage(expected,'core import policy')
       checkWindowsImports(names,inspect.tames_image_imports(data,data.length,names,names.length),data,expected)
-      for (const dependency of expected) dependencies.add(dependency)
+      for (const dependency of expected)
+        dependencies.add(dependency.startsWith('api-ms-win-crt-') ? 'ucrtbase.dll' : dependency)
       return path
     })
     // Validate the entire group before loading either the host or its core.
