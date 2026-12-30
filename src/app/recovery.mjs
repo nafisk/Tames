@@ -17,7 +17,7 @@ import {peekCatalogV2, previewCatalogV1} from '../data/library/catalog.mjs'
 import {changeFromLibraryV2} from '../data/launch.mjs'
 import {recoverSlotV2} from '../data/storage/slot-service.mjs'
 import {pastedPath} from '../data/library/import.mjs'
-import {preparedRoot} from '../data/root.mjs'
+import {home, preparedRoot} from '../data/root.mjs'
 import {sessionParts} from '../data/session.mjs'
 import {writerLease} from '../data/upgrade/lease.mjs'
 import {formatVersion, openCurrentWriter, verifyCurrentFormat, verifyFormat} from '../data/upgrade/replay.mjs'
@@ -78,10 +78,11 @@ async function existingSave(root, entry, systems, {change, inspect = false} = {}
   if (!systems.authorize(game.system,'inspect').allowed) throw Error('Inspection unavailable.')
   const {profile,defaultBuild} = systems.descriptors.find(entry => entry.system === game.system)
   const parts = sessionParts(game)
-  const dir = realpathSync(root)
+  const dir = process.platform === 'win32' ? root : realpathSync(root)
   const current = preparedRoot(dir,path => formatVersion(path) === 3)
   let lease
   if (current) lease = await writerLease(dir,{verify:verifyCurrentFormat})
+  else if (process.platform === 'win32') throw Error('Storage preparation required.')
   else if (change) lease = await upgradeForPosition(dir,entry,systems,change)
   else if (inspect && preparedRoot(dir,verifyFormat)) lease = await writerLease(dir,{verify:verifyFormat})
   else throw Error('Storage preparation required.')
@@ -106,6 +107,29 @@ async function existingSave(root, entry, systems, {change, inspect = false} = {}
     close()
     throw error
   }
+}
+
+// Windows has no flat-save migration. If the game is gone, only an exact,
+// unambiguous visible catalog path can identify the existing save to copy.
+export async function copyWindowsSave({path,destination,root = home,systems}) {
+  if (process.platform !== 'win32' || !systems.authorize('gba','backup',{newDestination:true}).allowed)
+    throw Error('Backup unavailable.')
+  path = pastedPath(path)
+  destination = pastedPath(destination)
+  let entry
+  try {
+    const {profile} = systems.descriptors.find(item => item.system === 'gba')
+    entry = {game:profile.probe(path,{noFollow:true}).identity,path}
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+    const matches = peekCatalogV2(root,{registry:systems}).entries.filter(row =>
+      !row.hidden && row.game.system === 'gba' && row.path === path)
+    if (matches.length !== 1) throw Error('Choose one saved game.')
+    entry = matches[0]
+  }
+  const {lock,close} = await existingSave(root,entry,systems,{inspect:true})
+  try { return backupGame(lock,destination) }
+  finally { close() }
 }
 
 // Keep ownership across recovery prompts and uncertain retries. A launch
