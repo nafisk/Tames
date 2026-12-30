@@ -1,7 +1,7 @@
 import {memoryPaint, presentToMemory} from '../fixtures/presentation.mjs'
 import test, {mock} from 'node:test'
 import {fork} from 'node:child_process'
-import {once} from 'node:events'
+import {EventEmitter, once} from 'node:events'
 import {simulated, testRegistry} from '../fixtures/console.mjs'
 import {adapterFor} from '../../src/systems/adapter.mjs'
 import {playSession} from '../../src/app/routes.mjs'
@@ -18,6 +18,14 @@ import {openRunner} from '../fixtures/legacy-runner.mjs'
 import {openView, runnerFactory} from '../../src/app/controller.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
 import {keypadRom} from '../fixtures/keypad.mjs'
+import {nesRom} from '../fixtures/cartridges.mjs'
+import {nes} from '../../src/systems/nes.mjs'
+import {gameRunner} from '../../src/runtime/runner.mjs'
+import {inputTimeline} from '../../src/runtime/playback.mjs'
+import {lifecycle} from '../../src/runtime/lifecycle.mjs'
+import {checkpointService} from '../../src/runtime/checkpoints.mjs'
+import {presentFirst} from '../../src/app/startup.mjs'
+import {nesMarker, nesProgress, reference, verifyPlayer} from '../../tools/checks/timing.mjs'
 
 const changed = {width:2, height:2, aspect:16/9, fps:50, sampleRate:48000, channels:2}
 
@@ -59,6 +67,125 @@ function slow() {
   }}, metrics)
   return {calls, queue, metrics}
 }
+
+// Only the three marker rows are needed from the WIN03 cartridge.
+function nromPicture(count, pad) {
+  const pixels = new Uint32Array(256*240)
+  for (const [y, byte] of [[80,pad], [120,count], [160,count >> 8]]) {
+    for (let i=0; i<8; i++) pixels[y*256+40+i*24] = byte & (1 << i) ? 0xfffcfcfc : 0xff0055bb
+  }
+  return {...nes.modes[0], pixels}
+}
+
+test('NTSC NES timing and WIN03 input and frame markers are independent of core reports', () => {
+  const {build, fps} = reference('nes')
+  assert.ok(Math.abs(fps-60.098814)<1e-6)
+  const info = {...nes, system:'nes', build, clock:false}
+  verifyPlayer(info, 'nes')
+  assert.throws(() => verifyPlayer({...info, fps:60}, 'nes'))
+  const frame = nromPicture(0x93b4, 0x21)
+  assert.deepEqual(nesMarker(frame), {count:0x93b4, pad:0x21})
+  const observe = nesProgress()
+  observe({result:nromPicture(65535,0), status:{frameNumber:65539}})
+  observe({result:nromPicture(3,0), status:{frameNumber:65543}})
+  assert.throws(() => observe({result:nromPicture(3,0), status:{frameNumber:65544}}))
+  frame.pixels[120*256+40] = 0
+  assert.throws(() => nesMarker(frame), /blue or white/)
+})
+
+test('NTSC NES keeps input, pacing and save receipts live behind a slow view', async t => {
+  const {queue, calls, metrics} = slow()
+  const {fps, build} = reference('nes')
+  const game = nes.identify(nesRom())
+  const start = 1800000000000
+  t.mock.timers.enable({apis:['Date'], now:start})
+  let now = 0, steps = 0, ticket = 0, frame = nromPicture(0,0)
+  const pressed = []
+  const player = {
+    describe: () => ({...nes, snapshots:true, build}),
+    step(keys) {
+      ++steps
+      if (keys.includes('a')) pressed.push(steps)
+      return {samples:[]}
+    },
+    capture: () => ({game, build, width:256, height:240, format:'xrgb8888-le', cartridge:'none',
+      clock:'none', payloads:{state:Buffer.alloc(25272), frame:Buffer.from(frame.pixels.buffer)}})
+  }
+  const runner = gameRunner(player, {now:() => now, input:inputTimeline(nes), metrics, yieldStep:() => {}})
+  const life = lifecycle(runner)
+  const source = {ready:identity, request(action, data) {
+    if (action === 'picture') return {...identity, action, type:'result', sequence:++ticket,
+      result:frame, status:life.status()}
+    assert.equal(action, 'event')
+    assert.ok(queue.isCurrentPicture(data.receipt))
+    return {status:life.event(data.type)}
+  }}
+  const options = {pane:{epoch:1}}
+  const first = presentFirst(source, queue, options)
+  async function advance(ms) {
+    now += ms
+    t.mock.timers.tick(ms)
+    const status = await runner.advance()
+    frame = nromPicture(steps,0)
+    return status
+  }
+  assert.equal((await advance(500)).paused, true)
+  assert.equal(steps, 0)
+  assert.equal(life.key({action:'a', down:true, at:now}), 'paused')
+  calls[0].finish()
+  assert.equal((await first).status.paused, false)
+
+  // Hold the storage reply independently of the ordinary picture.
+  const worker = new EventEmitter()
+  let job
+  worker.postMessage = message => {
+    if (message.op === 'release') worker.emit('exit',0)
+    else job = message
+  }
+  const saves = await checkpointService(player, {game, session:identity.session, metrics,
+    lookup:() => nes.save, launch({identity, session}) {
+      queueMicrotask(() => worker.emit('message', {ready:true, identity, status:{session, branch:1, revision:0}}))
+      return worker
+    }})
+  options.observe = nesProgress()
+  await advance(1000)
+  const held = queue.pull(source,options)
+  async function blocked(speed, seconds) {
+    const state = await advance(1000)
+    assert.equal(state.speed, speed)
+    assert.equal(state.frameNumber, steps)
+    assert.equal(steps, Math.floor(seconds*fps))
+    assert.equal((await queue.pull(source,options)).outcome, 'busy')
+    assert.equal(queue.depth, 1)
+    assert.equal(calls.length, 2)
+    return state
+  }
+  for (let second=2; second<=60; second++) await blocked(1,second)
+  life.key({action:'fastForward', down:true, at:now})
+  life.key({action:'a', down:true, at:now})
+  life.key({action:'a', down:false, at:now+1})
+  const saving = saves.save('manual',await blocked(4,64))
+  assert.deepEqual(pressed, [3606])
+  life.key({action:'fastForward', down:false, at:now})
+  await blocked(1,65)
+  assert.equal(saves.status().active, 'manual')
+  const {snapshot, session, branch, sequence} = job.request
+  assert.deepEqual([snapshot.frameNumber,snapshot.activeMs,snapshot.capturedAt], [3846,61000,start+61500])
+  const status = {session, branch, sequence, revision:1}
+  worker.emit('message', {id:job.id, status, result:{...status, outcome:'committed'}})
+  assert.equal((await saving).outcome, 'committed')
+  assert.equal(metrics.report().saves.committed.count, 1)
+  await saves.close()
+  calls[1].finish()
+  assert.ok((await held).submitted)
+  const latest = queue.pull(source,options)
+  await Promise.resolve()
+  calls[2].finish()
+  assert.ok((await latest).submitted)
+  assert.deepEqual(calls.map(({data}) => nesMarker(data.frame).count), [0,60,3906])
+  assert.equal(metrics.report().game.steps, 3906)
+  assert.equal(queue.depth, 0)
+})
 
 function clock(t, draw) {
   t.mock.timers.enable({apis:['setTimeout']})
