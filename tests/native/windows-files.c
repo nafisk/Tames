@@ -28,6 +28,25 @@ static BOOL denied(ACCESS_MASK access, POBJECT_ATTRIBUTES attrs) {
         CompareStringOrdinal(name->Buffer, 7, L"private", 7, TRUE) == CSTR_EQUAL;
 }
 
+static BOOL unsupported;
+static int replacements, failFlush;
+static BOOL WINAPI replaceForTest(HANDLE file, FILE_INFO_BY_HANDLE_CLASS kind, LPVOID data, DWORD size) {
+    assert((int)kind == 22 && *(DWORD *)data == 3);
+    ++replacements;
+    if (!unsupported) return SetFileInformationByHandle(file, kind, data, size);
+    SetLastError(ERROR_NOT_SUPPORTED);
+    return FALSE;
+}
+static BOOL WINAPI flushForTest(HANDLE file) {
+    if (failFlush && !--failFlush) {
+        SetLastError(ERROR_WRITE_FAULT);
+        return FALSE;
+    }
+    return FlushFileBuffers(file);
+}
+
+#define SetFileInformationByHandle replaceForTest
+#define FlushFileBuffers flushForTest
 #define NtCreateFile(handle, access, attrs, ...) \
     (denied((access), (attrs)) ? (NTSTATUS)0xc0000022 : NtCreateFile(handle, access, attrs, __VA_ARGS__))
 #define QueryDosDeviceW deviceForTest
@@ -44,6 +63,86 @@ static Result checked(WCHAR *path, DWORD mode) {
     if (error) fprintf(stderr, "Open mode %lu failed with %lu\n", mode, error);
     assert(!error);
     return result;
+}
+
+static void verifyBytes(File *file, const char *expected) {
+    BYTE bytes[4];
+    assert(!tames_file_read(file, 0, bytes, 4) && !memcmp(bytes, expected, 4));
+}
+
+static File *staged(WCHAR *path, const char *value) {
+    File *file = checked(path, CREATE_FILE).file;
+    assert(!tames_file_append(file, (const BYTE *)value, 4));
+    assert(!tames_file_check(file, TRUE));
+    tames_file_close(file);
+    file = checked(path, STAGE_FILE).file;
+    verifyBytes(file, value);
+    return file;
+}
+
+static DWORD publish(File *stage, WCHAR *path, DWORD mode) {
+    File *target = checked(path, mode).file;
+    DWORD error = tames_file_publish(stage, target);
+    tames_file_close(target);
+    return error;
+}
+
+static void publication(WCHAR *dir) {
+    WCHAR path[1100], temp[1100];
+    lstrcpyW(path, dir);
+    lstrcatW(path, L"\\session.lock");
+    File *lock = checked(path, NEW_EXCLUSIVE_LOCK).file;
+    Result out;
+    assert(attempt(path, REPLACE_TARGET, &out) == ERROR_INVALID_NAME);
+    lstrcpyW(path, dir);
+    lstrcatW(path, L"\\index \x03a9.json");
+    lstrcpyW(temp, dir);
+    lstrcatW(temp, L"\\.stage");
+    File *stage = staged(temp, "prev");
+    assert(!publish(stage, path, NEW_TARGET));
+    tames_file_close(stage);
+    File *reader = checked(path, PRIVATE_READ).file;
+    stage = staged(temp, "next");
+    DWORD error = publish(stage, path, NEW_TARGET);
+    assert(error == ERROR_FILE_EXISTS || error == ERROR_ALREADY_EXISTS);
+    File *old = checked(path, REPLACE_TARGET).file;
+    verifyBytes(old, "prev");
+    HANDLE attributes = CreateFileW(path, FILE_WRITE_ATTRIBUTES, SHARE_ALL, NULL, OPEN_EXISTING, 0, NULL);
+    FILETIME time = {0, 30000000};
+    assert(attributes != INVALID_HANDLE_VALUE && SetFileTime(attributes, NULL, NULL, &time));
+    CloseHandle(attributes);
+    assert(tames_file_publish(stage, old) == STALE && !replacements);
+    tames_file_close(old);
+    unsupported = TRUE;
+    assert(publish(stage, path, REPLACE_TARGET) == ERROR_NOT_SUPPORTED && replacements == 1);
+    unsupported = FALSE;
+    old = checked(path, REPLACE_TARGET).file;
+    verifyBytes(old, "prev");
+    assert(!publish(stage, path, REPLACE_TARGET) && replacements == 2);
+    tames_file_close(stage);
+    verifyBytes(reader, "prev");
+    assert(tames_file_check(reader, FALSE) == STALE);
+    tames_file_close(reader);
+    stage = staged(temp, "last");
+    assert(tames_file_publish(stage, old) == STALE && replacements == 2);
+    tames_file_close(old);
+    reader = checked(path, PRIVATE_READ).file;
+    verifyBytes(reader, "next");
+    failFlush = 1;
+    assert(publish(stage, path, REPLACE_TARGET) == ERROR_WRITE_FAULT && replacements == 2);
+    assert(!tames_file_check(reader, FALSE));
+    failFlush = 2;
+    assert(publish(stage, path, REPLACE_TARGET) == UNCONFIRMED && replacements == 3 && !failFlush);
+    tames_file_close(stage);
+    verifyBytes(reader, "next");
+    tames_file_close(reader);
+    reader = checked(path, PRIVATE_SYNC).file;
+    verifyBytes(reader, "last");
+    assert(!tames_file_check(reader, TRUE));
+    tames_file_close(reader);
+    assert(!tames_file_check(lock, FALSE));
+    tames_file_close(lock);
+    puts("No-clobber, stale target, unsupported replace, passive reads and uncertain flush passed.");
 }
 
 int main(int argc, char **argv) {
@@ -69,6 +168,7 @@ int main(int argc, char **argv) {
     lstrcatW(dir, L"\\private");
     out = checked(dir, CREATE_DIR);
     tames_file_close(out.file);
+    publication(dir);
     lstrcpyW(path, dir);
     lstrcatW(path, L"\\game \x03a9.gba");
     out = checked(path, CREATE_FILE);

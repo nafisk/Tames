@@ -15,9 +15,13 @@
 #endif
 
 enum Mode { SOURCE, PRIVATE_READ, PRIVATE_SYNC, CREATE_FILE, RESUME_FILE, DIRECTORY, CREATE_DIR,
-            SHARED_LOCK, EXCLUSIVE_LOCK, NEW_SHARED_LOCK, NEW_EXCLUSIVE_LOCK };
+            SHARED_LOCK, EXCLUSIVE_LOCK, NEW_SHARED_LOCK, NEW_EXCLUSIVE_LOCK,
+            STAGE_FILE, STAGE_DIR, NEW_TARGET, REPLACE_TARGET };
 
-static BOOL isDirectory(DWORD mode) { return mode == DIRECTORY || mode == CREATE_DIR; }
+static BOOL isDirectory(DWORD mode) {
+    return mode == DIRECTORY || mode == CREATE_DIR || mode == STAGE_DIR;
+}
+static BOOL isLock(DWORD mode) { return mode >= SHARED_LOCK && mode <= NEW_EXCLUSIVE_LOCK; }
 typedef struct {
     FILE_ID_INFO id;
     LARGE_INTEGER size, written, changed;
@@ -236,7 +240,7 @@ static BOOL same(const Stamp *a, const Stamp *b) {
 // A PID can be stale or change under a live lease. Only its file identity
 // matters. Keep full stamp checks for catalog markers and ordinary files.
 static BOOL matches(File *f, Stamp current) {
-    if (f->mode >= SHARED_LOCK && lstrcmpW(f->leaf, L"catalog.lock")) {
+    if (isLock(f->mode) && lstrcmpW(f->leaf, L"catalog.lock")) {
         current.size = f->stamp.size;
         current.written = f->stamp.written;
         current.changed = f->stamp.changed;
@@ -244,13 +248,17 @@ static BOOL matches(File *f, Stamp current) {
     return same(&current, &f->stamp);
 }
 
+static BOOL sameDevice(File *f) {
+    WCHAR device[128];
+    if (!fixedDrive(&f->drive, device)) return FALSE;
+    int length = lstrlenW(device);
+    return CompareStringOrdinal(device, length, f->name, length, FALSE) == CSTR_EQUAL &&
+        f->name[length] == L'\\';
+}
+
 EXPORT DWORD tames_file_check(File *f, DWORD flush) {
     Stamp current;
-    WCHAR device[128];
-    if (!fixedDrive(&f->drive, device)) return STALE;
-    int length = lstrlenW(device);
-    if (CompareStringOrdinal(device, length, f->name, length, FALSE) != CSTR_EQUAL ||
-        f->name[length] != L'\\') return STALE;
+    if (!f->file || !sameDevice(f)) return STALE;
     if (flush && !FlushFileBuffers(f->file)) return ERROR_WRITE_FAULT;
     if (!snapshot(f, f->file, &current, FALSE) || !matches(f, current)) return STALE;
     HANDLE reopened;
@@ -296,7 +304,15 @@ static DWORD walk(File *f, DWORD root, const WCHAR *sid) {
         } else if (!protectedObject(f, *h, store, !parent)) return ERROR_ACCESS_DENIED;
         if (last) break;
     }
-    if (mode >= SHARED_LOCK) return openLock(f, sid);
+    if (isLock(mode)) return openLock(f, sid);
+    if (mode >= STAGE_FILE) {
+        int length = lstrlenW(f->leaf);
+        if (length >= 5 && CompareStringOrdinal(f->leaf+length-5, 5, L".lock", 5, TRUE) == CSTR_EQUAL)
+            return ERROR_INVALID_NAME;
+        // The destination does not exist yet. Keep its entire parent chain
+        // pinned and let the no-replace move decide any name collision.
+        if (mode == NEW_TARGET) return ERROR_SUCCESS;
+    }
     BOOL directory = isDirectory(mode);
     BOOL writable = mode == CREATE_FILE || mode == RESUME_FILE;
     BOOL create = mode == CREATE_FILE || mode == CREATE_DIR;
@@ -304,6 +320,9 @@ static DWORD walk(File *f, DWORD root, const WCHAR *sid) {
     if (!directory) access |= FILE_READ_DATA;
     if (writable || mode == PRIVATE_SYNC) access |= FILE_WRITE_DATA;
     DWORD share = directory ? FILE_SHARE_READ | FILE_SHARE_WRITE : writable ? FILE_SHARE_READ : SHARE_ALL;
+    if (mode == STAGE_FILE) access |= FILE_WRITE_DATA | DELETE;
+    if (mode == STAGE_FILE || mode == STAGE_DIR || mode == REPLACE_TARGET)
+        share = FILE_SHARE_READ | FILE_SHARE_DELETE;
     PSECURITY_DESCRIPTOR sd = create ? creation(sid) : NULL;
     if (create && !sd) return ERROR_ACCESS_DENIED;
     DWORD error = openAt(f->parents[f->depth-1], f->leaf, lstrlenW(f->leaf), directory, source,
@@ -316,7 +335,7 @@ static DWORD walk(File *f, DWORD root, const WCHAR *sid) {
 
 // On success return the verified spelling in the caller's same-length buffer.
 EXPORT DWORD tames_file_open(WCHAR *path, DWORD length, DWORD mode, Result *out) {
-    if (mode > NEW_EXCLUSIVE_LOCK || !validPath(path, length)) return ERROR_INVALID_NAME;
+    if (mode > REPLACE_TARGET || !validPath(path, length)) return ERROR_INVALID_NAME;
     WCHAR device[128];
     if (!fixedDrive(path, device)) return ERROR_BAD_NETPATH;
     DWORD prefix = lstrlenW(device), capacity = prefix + length + 1;
@@ -379,4 +398,80 @@ EXPORT DWORD tames_file_append(File *f, const BYTE *buffer, DWORD size) {
     f->stamp.written = after.written;
     f->stamp.changed = after.changed;
     return same(&after, &f->stamp) ? ERROR_SUCCESS : STALE;
+}
+
+// These APIs take Win32 names. Use the admitted device, never a fresh DOS
+// drive lookup. Every ancestor of both names stays pinned through confirmation.
+static const WCHAR globalRoot[] = L"\\\\?\\GLOBALROOT";
+#define UNCONFIRMED 0xe0000001u
+#ifndef FILE_RENAME_FLAG_REPLACE_IF_EXISTS
+#define FILE_RENAME_FLAG_REPLACE_IF_EXISTS 1
+#endif
+#ifndef FILE_RENAME_FLAG_POSIX_SEMANTICS
+#define FILE_RENAME_FLAG_POSIX_SEMANTICS 2
+#endif
+
+static DWORD moveStage(File *stage, File *target) {
+    DWORD chars = COUNT(globalRoot) + lstrlenW(target->name);
+    // Older SDKs expose only ReplaceIfExists in the Flags union.
+    union Rename { DWORD flags; FILE_RENAME_INFO info; };
+    DWORD bytes = sizeof(union Rename) + chars*sizeof(WCHAR);
+    union Rename *rename = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
+        bytes + (COUNT(globalRoot) + lstrlenW(stage->name))*sizeof(WCHAR));
+    if (!rename) return ERROR_NOT_ENOUGH_MEMORY;
+    lstrcpyW(rename->info.FileName, globalRoot);
+    lstrcatW(rename->info.FileName, target->name);
+    BOOL moved;
+    if (target->mode == NEW_TARGET) {
+        WCHAR *source = (WCHAR *)((BYTE *)rename + bytes);
+        lstrcpyW(source, globalRoot);
+        lstrcatW(source, stage->name);
+        moved = MoveFileExW(source, rename->info.FileName, MOVEFILE_WRITE_THROUGH);
+    } else {
+        // FileRenameInfoEx (22). Unsupported filesystems must fail closed.
+        rename->flags = FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS;
+        rename->info.FileNameLength = (chars-1)*sizeof(WCHAR);
+        moved = SetFileInformationByHandle(stage->file, (FILE_INFO_BY_HANDLE_CLASS)22, rename, bytes);
+    }
+    DWORD error = moved ? ERROR_SUCCESS : GetLastError();
+    HeapFree(GetProcessHeap(), 0, rename);
+    return error;
+}
+
+// Caller holds the writer lease and has compared the exact bytes on these
+// handles. A replacement can only consume the same checked target revision.
+EXPORT DWORD tames_file_publish(File *stage, File *target) {
+    BOOL directory = stage->mode == STAGE_DIR;
+    BOOL replace = target->mode == REPLACE_TARGET;
+    if ((!directory && stage->mode != STAGE_FILE) || (replace && directory) ||
+        (!replace && target->mode != NEW_TARGET) ||
+        !lstrcmpiW(stage->name, target->name)) return ERROR_INVALID_PARAMETER;
+    HANDLE parent = target->parents[target->depth-1];
+    FILE_ID_INFO volume;
+    if (!GetFileInformationByHandleEx(parent, FileIdInfo, &volume, sizeof(volume)) ||
+        volume.VolumeSerialNumber != stage->stamp.id.VolumeSerialNumber) return ERROR_NOT_SAME_DEVICE;
+    DWORD error = tames_file_check(stage, !directory);
+    if (error) return error;
+    if (!sameDevice(target) || !protectedObject(target, parent, TRUE, FALSE) ||
+        (replace && tames_file_check(target, FALSE))) return STALE;
+    error = moveStage(stage, target);
+    if (error) return tames_file_check(stage, FALSE) ? UNCONFIRMED : error;
+
+    // Release the stage's write exclusion for the writable reopen. Neither
+    // handle may be used to publish again, even when confirmation fails.
+    CloseHandle(stage->file);
+    stage->file = NULL;
+    if (target->file) CloseHandle(target->file);
+    target->file = NULL;
+    target->mode = directory ? DIRECTORY : PRIVATE_SYNC;
+    if (openAt(parent, target->leaf, lstrlenW(target->leaf), directory, FALSE,
+            READ_CONTROL | (directory ? 0 : FILE_READ_DATA | FILE_WRITE_DATA),
+            FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, &target->file) ||
+        !snapshot(target, target->file, &target->stamp, FALSE)) return UNCONFIRMED;
+    // A rename can change timestamps, but never the volume, file ID or size.
+    Stamp wanted = stage->stamp;
+    wanted.written = target->stamp.written;
+    wanted.changed = target->stamp.changed;
+    if (!same(&wanted, &target->stamp) || tames_file_check(target, !directory)) return UNCONFIRMED;
+    return ERROR_SUCCESS;
 }

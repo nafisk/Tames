@@ -5,6 +5,7 @@ import {test} from 'node:test'
 import {storageFixture} from '../../fixtures/storage.mjs'
 import {game, capture, build, manifest, savedMoment} from '../../fixtures/records.mjs'
 import {lockGame} from '../../../src/data/lock.mjs'
+import {publishWindowsFile} from '../../../src/data/files.mjs'
 import {readGeneration, stageGeneration} from '../../../src/data/storage/generation.mjs'
 import {initializeIndex, checkpointIndex, publishIndex, classifyIndexes} from '../../../src/data/storage/index.mjs'
 import {saveWriter, saveWriterV2} from '../../../src/data/storage/writer.mjs'
@@ -17,6 +18,88 @@ import {boundaryIdentity, checksum, filenames, fingerprintId} from '../../../src
 import {runStorageWorkerV2} from '../../../src/data/storage/worker.mjs'
 import {MessageChannel, Worker} from 'node:worker_threads'
 import {EventEmitter, once} from 'node:events'
+
+test('Windows publication needs the registered controller and a live lease', () => {
+  const publish = lock => publishWindowsFile(lock, 'C:\\test\\stage', 'C:\\test\\record', Buffer.alloc(0), null)
+  assert.throws(() => publish({assertHeld() { throw Error('Closed lease') }}), /Closed lease/)
+  assert.throws(() => publish({assertHeld() {}}), /Verified Windows file service unavailable/)
+})
+
+if (process.platform === 'win32') test('Windows registered file publication', async () => {
+  const {join} = await import('node:path')
+  const {execFileSync} = await import('node:child_process')
+  const {stageWindows,bootstrapHeader,launcherFlags} = await import('../../../scripts/inputs.mjs')
+  const {Stage:stage,UcrtBin:bin,SystemRoot} = process.env
+  const pin = stageWindows(stage,process.env,process.execPath)
+  const cwd = join(stage,'inputs'), exe = join(stage,'tames.exe')
+  const env = {SystemRoot,PATH:join(SystemRoot,'System32')}
+  // Re-seal the private controller with a synthetic store and the real DLL.
+  fs.writeFileSync(join(stage,'terminal.mjs'),`
+    import assert from 'node:assert/strict'
+    import {join} from 'node:path'
+    import {openWindowsFile} from './src/systems/identity.mjs'
+    import {lockSettings} from './src/data/lock.mjs'
+    import {createPrivateDirectory, publishWindowsDirectory, publishWindowsFile,
+      readPrivate, readWindowsRecord, writeNew} from './src/data/files.mjs'
+    await import('./src/systems/windows.mjs')
+    const root = join(import.meta.dirname,'inputs','publication')
+    createPrivateDirectory(root)
+    const lock = lockSettings(root)
+    const temp = join(root,'.stage'), path = join(root,'settings.json')
+    const first = Buffer.from('{"revision":1}'), next = Buffer.from('{"revision":2}')
+    const publish = (bytes,prior,owner = lock) => publishWindowsFile(owner,temp,path,bytes,prior)
+    const record = () => readWindowsRecord(path,32,{sync:true})
+    writeNew(temp,first)
+    assert.throws(() => publish(next,null),{code:'ESTALE'})
+    publish(first,null)
+    const prior = record()
+    const reader = openWindowsFile(path,'read')
+    writeNew(temp,next)
+    assert.throws(() => publish(next,null),{code:'EEXIST'})
+    assert.throws(() => publish(next,{...prior,bytes:next}),{code:'ESTALE'})
+    assert.deepEqual(record(),prior)
+    publish(next,prior)
+    assert.deepEqual(reader.read(Buffer.alloc(first.length)),first)
+    assert.throws(() => reader.check(),{code:'ESTALE'})
+    reader.close()
+    const current = record()
+    assert.deepEqual(current.bytes,next)
+    assert.notEqual(current.info.ino,prior.info.ino)
+    writeNew(temp,next)
+    publish(next,current)
+    writeNew(temp,first)
+    assert.throws(() => publish(first,current),{code:'ESTALE'})
+    let checks = 0
+    const owner = {assertHeld() {
+      lock.assertHeld()
+      if (++checks === 3) throw Error('Lost confirmation')
+    }}
+    assert.throws(() => publish(first,record(),owner),{code:'EUNCERTAIN'})
+    assert.deepEqual(record().bytes,first)
+    createPrivateDirectory(temp)
+    writeNew(join(temp,'part'),next)
+    const final = join(root,'generation')
+    const verify = dir => readPrivate(join(dir,'part'),32).equals(next)
+    publishWindowsDirectory(lock,temp,final,verify)
+    assert.ok(verify(final))
+    lock.close()
+    assert.throws(() => publish(next,null),/closed/)
+    console.log('Windows publication passed')
+  `)
+  const files = {}
+  for (const name of fs.readdirSync(stage,{recursive:true})) {
+    const id = name.replaceAll('\\','/')
+    if (id !== 'tames.exe' && !/^(inputs|images)\//.test(id) && fs.statSync(join(stage,name)).isFile())
+      files[id] = checksum(fs.readFileSync(join(stage,name)))
+  }
+  assert.equal(files['registration.json'],pin)
+  fs.writeFileSync(join(cwd,'bootstrap.h'),bootstrapHeader(files),{flag:'wx'})
+  execFileSync(join(bin,'gcc.exe'),launcherFlags,{cwd,timeout:30000,
+    env:{...env,PATH:bin+';'+env.PATH,TMP:cwd,TEMP:cwd}})
+  fs.copyFileSync(join(cwd,'tames.exe'),exe)
+  const output = execFileSync(exe,[],{cwd,env,encoding:'utf8',timeout:20000,stdio:'pipe'})
+  assert.match(output,/Windows publication passed/)
+})
 
 test('v2 interrupts every sync and rename on the first three saves', checkV2Crashes)
 

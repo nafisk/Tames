@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import {createHash} from 'node:crypto'
 import {isAbsolute, join} from 'node:path'
-import {getSystemErrorName} from 'node:util'
+import {getSystemErrorName, isDeepStrictEqual} from 'node:util'
 import {openWindowsFile} from '../systems/identity.mjs'
 
 const windows = process.platform === 'win32'
@@ -149,6 +149,55 @@ function inspectPrivate(path, limit, read, sync = false) {
 
 export function readPrivate(path, limit, {sync = false} = {}) {
   return inspectPrivate(path, limit, (fd, size) => readInto(fd, Buffer.alloc(size)), sync)
+}
+
+// Retain the identity of the handle that supplied the caller's revision.
+export function readWindowsRecord(path, limit, {sync = false} = {}) {
+  if (!windows) throw Error('Expected Windows storage.')
+  return inspectPrivate(path, limit, (file, size, info) => ({info, bytes:file.read(Buffer.alloc(size))}), sync)
+}
+
+function verifyBytes(file, bytes) {
+  if (!Buffer.isBuffer(bytes) || bytes.buffer instanceof SharedArrayBuffer ||
+      file.info.size !== BigInt(bytes.length) || !file.read(Buffer.alloc(bytes.length)).equals(bytes))
+    throw Object.assign(Error('Publication contents changed.'), {code:'ESTALE'})
+}
+
+// Pass null only for exclusive creation. Existing records require both the
+// original file identity and the complete encoded revision, including its hash.
+export function publishWindowsFile(lock, source, target, bytes, expected) {
+  return publishWindows(lock, source, target, expected, 'stage', file => verifyBytes(file, bytes))
+}
+
+// The generation owner checks every constituent file under the directory pin.
+export function publishWindowsDirectory(lock, source, target, verify) {
+  return publishWindows(lock, source, target, null, 'stageDirectory', () => {
+    if (verify(source) !== true) throw Error('Unverified staged directory.')
+  })
+}
+
+function publishWindows(lock, source, target, expected, mode, verify) {
+  lock.assertHeld()
+  const stage = openWindowsFile(source, mode)
+  let destination
+  try {
+    destination = openWindowsFile(target, expected === null ? 'newTarget' : 'replaceTarget')
+    verify(stage)
+    if (expected !== null) {
+      if (!isDeepStrictEqual(destination.info, expected?.info))
+        throw Object.assign(Error('Publication target changed.'), {code:'ESTALE'})
+      verifyBytes(destination, expected.bytes)
+    }
+    lock.assertHeld()
+    stage.publish(destination)
+    try { lock.assertHeld() }
+    catch (cause) {
+      throw Object.assign(Error('Published file is unconfirmed.', {cause}), {code:'EUNCERTAIN'})
+    }
+  } finally {
+    destination?.close()
+    stage.close()
+  }
 }
 
 // Inventory can include many generations and managed ROMs. Hash each file
