@@ -526,7 +526,10 @@ export function consoleSource() {
     COORD home = {buffer.srWindow.Left,buffer.srWindow.Top};
     outputOK = ReadConsoleOutputCharacterW(screen,active,5,home,&read);
   }
-  BOOL cursorOK = GetConsoleCursorInfo(screen,&hidden);
+  // Establish a measurable Win32 cursor change independently of the VT
+  // request. The console can still report a visible cursor after DECTCEM.
+  CONSOLE_CURSOR_INFO interrupted = {cursor.dwSize,FALSE};
+  BOOL cursorOK = SetConsoleCursorInfo(screen,&interrupted) && GetConsoleCursorInfo(screen,&hidden);
   BOOL running = child && WaitForSingleObject(child,0) == WAIT_TIMEOUT;
   if (!owner || !running || !inputOK || (raw & ENABLE_ECHO_INPUT) ||
       !outputOK || read != 5 || memcmp(active,L"WIN33",sizeof active) ||

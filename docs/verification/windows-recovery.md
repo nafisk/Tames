@@ -1,6 +1,6 @@
 # WIN33 recovery under a standard account
 
-**Pending Windows evidence.** This procedure covers the Windows protection and recovery checks (Q5) on the private WIN30D keyboard GBA stage. It uses generated cartridges, the real launcher, restricted children and a disposable NTFS store. The controller acknowledges game pictures in memory. The shell case also uses a separate native console. The checks exercise process interruption, with no claim about hardware power loss.
+This procedure covers the Windows protection and recovery checks (Q5) on the private WIN30D keyboard GBA stage. It uses generated cartridges, the real launcher, restricted children and a disposable NTFS store. The controller acknowledges game pictures in memory. The shell case also uses a separate native console. The checks exercise process interruption, with no claim about hardware power loss.
 
 ## Inputs and isolation
 
@@ -53,7 +53,7 @@ function Invoke-Win33Group([string]$Group) {
 | `Invoke-Win33Group receipt` | Block fallback replacement with a writable handle. Require EBUSY, unchanged pair, paused position, busy game and no receipt. Release the blocker, retry, then drop only the committed worker response. Require EWORKER and uncertainty. Reacquire with the publication proof, confirm the original ticket once with shortcut unconfirmed, reject duplicate retry, verify both indexes remain unchanged and restore the saved picture in a new process. |
 | `Invoke-Win33Group play` | After the initial capture, allow five active steps and block step six. Require progress and the step marker. From the last completed frame, check forced exit and rejected input, recover the committed picture, advance the game and play a second generated game. |
 | `Invoke-Win33Group load` | Save slot one, resume, advance, pause and dispatch Load. Require a source trial followed by a verified load reply whose child stalls before exit. Check the shared deadline, unavailable result, paused source frame and pixels, retained lease, explicit resume, clean save and another game advancing. |
-| `Invoke-Win33Group shell` | In a new private console, observe raw input with echo off, a hidden cursor, the alternate screen marker and a live runner. Interrupt only the fixture controller. Require controller and runner handles signaled, launcher exit 1, restored input and output modes, cursor and original screen marker. Reopen the last automatic position and verify the independent manual slot. |
+| `Invoke-Win33Group shell` | In a new private console, observe raw input with echo off, the alternate screen marker and a live runner. Explicitly hide the cursor with SetConsoleCursorInfo and verify it with GetConsoleCursorInfo before interruption. Interrupt only the fixture controller. Require controller and runner handles signaled, launcher exit 1, restored input and output modes, cursor and original screen marker. Reopen the last automatic position and verify the independent manual slot. |
 
 The list command exposes short IDs and play status. The controller reads revisions separately. Home changes the shortcut. Detach can legitimately keep the catalog byte-for-byte unchanged, so the second catalog reader opens before the launch that replaces it and stays open until detach finishes.
 
@@ -70,12 +70,36 @@ Run each command separately. The new game already has a committed automatic posi
 
 The two middle results need distinct markers even though the durable contents agree. A pass requires the expected pair hashes, generation validation, restored frame number and pixel digest, further progress and a confirmed Home save. Any missed marker, early crash, watchdog escape, process timeout, or missing final `passed:true` result fails the group.
 
+## Windows observations
+
+WIN33C used the QA fixtures at `e7e61faaba001c0a30e7587d99b2e9a99acf9bfb` (tree `5d77eff8ee0d988e49d9b81184adde1d4fee025e`, 436 LF files) with the WIN30D inputs above. The first attempt stopped at launcher exit 125 because copying the directory inherited permissions at the root. No store was created. Creating each empty sibling with the verified protected ACL fixed the test setup. A separate process checked the disposable Known Folder with exactly the six launcher variables. No production permission check changed.
+
+The restricted probe could read the canary and could not write it. Decoys did not load. Substitution failed at the registered digest and removal failed at file identity. Backup preserved the missing game's files and reported unverified progress. The import exited 73 at the decision. Pristine list exited 1, then 0 after one fresh probe recovered one entry at revision 2.
+
+Each save interruption hit its own marker and exited 73. Each reopen exited 0, matched the expected pixels and slot, advanced and saved to Home.
+
+| Interruption | Primary revision | Fallback revision | Restored frame |
+| --- | ---: | ---: | ---: |
+| Before fallback | 2 | 1 | 1 |
+| After fallback | 2 | 2 | 1 |
+| Before primary | 2 | 2 | 1 |
+| After primary | 3 | 2 | 6 |
+
+The lost detach response was reconciled once at revision 3, sequence 2. Reopening the 3/2 pair restored frame 6. Passive handles held their old bytes. A second writer returned Busy in 28.060 ms. The game reached revision 5 and the catalog advanced from 3 through 4 to 6. Pristine list returned 1 during publication and 0 afterward.
+
+| Stall | Blocked (ms) | Termination requested (ms) | Exit (ms) | Recovered (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Play | 22.285 | 9011.683 | 9040.980 | 9041.188 |
+| Paused load | 2009.863 | 8024.629 | 8036.033 | 8281.409 |
+
+Both stalls confirmed ownership through termination and advanced another game. The paused load preserved the source. Both children exited unsuccessfully as expected. The driver checked the failure without recording numeric child exit codes.
+
 ## Evidence and limits
 
 [WIN29's stalls](../../tests/fixtures/windows-stall.mjs) use the real monotonic clock on the PC. Record blocked, kill, exit and recovery milliseconds relative to the last completed frame or the paused load dispatch. Require the game busy at the marker and immediately before termination. Require confirmed exit and recovery within 10,000 ms. A trial exit must leave the source busy and paused. A runner exit must free the lease. The twenty-second escape is a failure. Launching another game is checked separately from the recovery interval.
 
 Retain private traces, markers, profiles and stage paths outside the repository. Record only sanitized revision, input and QA launcher hashes, observed stages, timings, exit codes, shell and process checks, and gaps. Launcher exit 125 is a failure. Confirm the external job and both staged process sets are empty before cleanup. Keep a failed store for diagnosis. No broad process termination.
 
-Review [prior component evidence](../../specs/tames-windows/verification.md) against the checked inputs before crediting it. WIN08E covers native and JS denial in probe and trial. WIN18D covers the earlier managed import boundaries. WIN17A covers failed reflush, ambiguity and Undo. WIN20C covers offline inspection and backup through the command and menu. WIN29 covers controlled-clock quarantine and view loss. WIN10C rejected mapper 4 on the separate Windows NES trial. WIN30D cannot independently qualify an NES mapper. Carry changed or unverified evidence forward.
+Review prior component evidence against the checked inputs before crediting it. WIN08E covers native and JS denial in probe and trial. WIN18D covers the earlier managed import boundaries. WIN17A covers failed reflush, ambiguity and Undo. WIN20C covers offline inspection and backup through the command and menu. WIN29 covers controlled-clock quarantine and view loss. WIN10C rejected mapper 4 on the separate Windows NES trial. WIN30D cannot independently qualify an NES mapper. Carry changed or unverified evidence forward.
 
-All PC groups and final qualification remain open. This automated procedure uses synthetic actions and a memory view. It does not verify visible Windows Terminal warnings, a human typing after interruption, physical input or audible output. Record those observations separately if available. No shared runtime changes are included.
+The shell check and final qualification remain open. This automated procedure uses synthetic actions and a memory view. It does not verify visible Windows Terminal warnings, a human typing after interruption, physical input or audible output. Record those observations separately if available. No shared runtime changes are included.
