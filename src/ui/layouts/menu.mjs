@@ -1,3 +1,4 @@
+import {themePalette, themes} from '../../contracts/themes.mjs'
 import {clean} from './width.mjs'
 import {renderFooter} from './footer.mjs'
 import {fitTitle, listWindow, previewPanel} from './library.mjs'
@@ -6,6 +7,35 @@ import {fitTitle, listWindow, previewPanel} from './library.mjs'
 function escapeHint(put, width, left, row, size, model) {
   const exit = (model.shortcuts?.full ?? model.footer)?.find(pair => pair.key === (model.xbox ? 'B' : 'Esc'))
   if (exit) renderFooter(put,width,left,row,size,{shortcuts:{full:[{key:'Esc',label:exit.label}],short:[]}})
+}
+
+function pathLayout(model,{columns,rows,width,put,putInput,wrap,finish,scale}) {
+  // The pixel font lacks box drawing. Keep the three border rows adjacent.
+  if (scale > 1) return finish({accepts:false})
+  const size = columns < 38 ? columns : columns-2
+  const left = Math.floor((columns-size)/2)
+  if (size < 14 || rows < 6) {
+    put(left,1,'Enlarge','hint',size)
+    return finish({accepts:false})
+  }
+  const warning = wrap(clean(model.warning),size) ?? []
+  const top = Math.max(0,Math.floor((rows-6-warning.length)/2))
+  put(left,top,model.title,'quiet',size)
+  put(left,top+1,fitTitle(clean(model.subject),size,width),'title',size)
+  const y = top + (rows === 6 && warning.length ? 3 : 4)
+  const rule = '─'.repeat(size-2)
+  put(left,y-1,'╭'+rule+'╮','outline')
+  put(left,y,'│','outline')
+  // Keep the character after the caret visible while editing a long path.
+  const {before,after} = model.field
+  const room = size-7
+  const field = after && width(before)+width(after) > room
+    ? {before:fitTitle(clean(before),Math.floor(room*2/3),width),after} : model.field
+  putInput(left+1,y,size-4,field,model.placeholder)
+  put(left+size-3,y,'↵ │','outline')
+  put(left,y+1,'╰'+rule+'╯','outline')
+  for (const [i,line] of warning.entries()) put(left,y+2+i,line,'error',size)
+  return finish({accepts:true,palette:{...themePalette(model.theme),outline:themes.moonrise.active}})
 }
 
 function pickerLayout(model,surface) {
@@ -21,9 +51,8 @@ function pickerLayout(model,surface) {
   const split = overflows && size >= 32
   const hint = model.busy ? 'Reading…' : model.empty && !warning.length
     ? 'No ' + model.extensions.join(' or ') + ' files here' : ''
-  const instruction = model.single ? wrap('Paste a game path or drag a file here',size) ?? [] : []
   const required = 3 + Number(split) + warning.length + Number(!!hint)
-  const lead = model.single ? 1+instruction.length : model.prompt && rows >= required+3 ? (rows >= 14 ? 3 : 2) : Number(!model.locating)
+  const lead = model.prompt && rows >= required+3 ? (rows >= 14 ? 3 : 2) : 1
   const overhead = required + lead
   const stride = compact ? 1
     : menuSize === 'large' && Math.floor((rows - overhead) / 2) >= Math.min(Math.max(1, total), 6) ? 2
@@ -38,24 +67,20 @@ function pickerLayout(model,surface) {
     Math.min(model.top,selected,Math.max(0,total-capacity)))
   const count = Math.min(capacity,model.itemOffset+model.items.length-top)
   const start = Math.max(0,Math.floor((rows-overhead-count*stride-1)/2)) + lead
-  if (lead) {
-    put(left,start-lead,model.title,'title',size)
-  }
-  if (model.single) {
-    for (const [i,line] of instruction.entries()) put(left,start-lead+1+i,line,'detail',size)
-  } else if (lead > 1 && !model.xbox) put(left,start-lead+1,'Paste or drag a ROM path','detail',size)
-  if (!model.single) put(left,start,fitTitle(clean(model.directory),room,width),lead ? 'quiet' : 'title',room)
-  put(model.single ? left : left+size-width(types),start,types,'quiet')
+  put(left,start-lead,model.title,'title',size)
+  if (lead > 1 && !model.xbox) put(left,start-lead+1,'Paste or drag a ROM path','detail',size)
+  put(left,start,fitTitle(clean(model.directory),room,width),'quiet',room)
+  put(left+size-width(types),start,types,'quiet')
   if (more && model.listing && !split && overflows) {
     put(left,start+1,more.key+' '+more.label,'detail',size)
   } else if (model.places) put(left,start+1,'Places','detail')
-  else if (model.listing && !model.locating) {
+  else if (model.listing) {
     const help = model.shortcuts.help?.map(({key,label}) => key+' '+label) ?? []
     if (!model.xbox) help.push('Paste a path')
     put(left,start+1,help.join(' · '),'detail',size)
   } else {
-    put(left,start+1,'›',model.listing ? 'quiet' : 'detail')
-    putInput(left+1,start+1,size-1,model.field,model.single ? 'Game path' : model.listing ? undefined : 'Path or cd <folder>')
+    put(left,start+1,'›','detail')
+    putInput(left+1,start+1,size-1,model.field,'Path or cd <folder>')
   }
   for (const [i,line] of warning.entries()) put(left,start+2+i,line,'error',size)
   const first = start+2+warning.length
@@ -109,7 +134,7 @@ function editorLayout(model, {columns,rows,width,put,putInput,finish}) {
 
 export function menuLayout(model, surface, footer) {
   if (model.mode === 'editor') return editorLayout(model,surface)
-  if (model.mode === 'picker') return pickerLayout(model,surface)
+  if (model.mode === 'picker') return model.single ? pathLayout(model,surface) : pickerLayout(model,surface)
   const {columns, rows, width, wrap, put, putPill, putInput, finish, selected, total, menuSize = 'auto'} = surface
   const {items} = model
   const compact = menuSize === 'compact'

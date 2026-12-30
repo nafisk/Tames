@@ -7,10 +7,11 @@ import fs from 'node:fs'
 import {join} from 'node:path'
 import {test} from 'node:test'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
+import {archive} from '../fixtures/archive.mjs'
 import {storageFixture, snapshot} from '../fixtures/storage.mjs'
 import {gameKey, libraryEntry, peekCatalog, readCatalog, updateCatalog} from '../../src/data/library/catalog.mjs'
 import {browse, favorite, locate, rememberView, resolveId, rowAction} from '../../src/data/library/query.mjs'
-import {lockGame, lockGuard} from '../../src/data/lock.mjs'
+import {lockCatalog, lockGame, lockGuard} from '../../src/data/lock.mjs'
 import {capture} from '../fixtures/records.mjs'
 import {stageGeneration} from '../../src/data/storage/generation.mjs'
 import {initializeIndex, publishIndex, checkpointIndex} from '../../src/data/storage/index.mjs'
@@ -251,6 +252,153 @@ test('locate requires the same bytes, survives removal and keeps a saved positio
   finally { reopened.close() }
 })
 
+test('v1 Locate verifies one ZIP member, keeps progress and reopens without the archive', async t => {
+  const {dir,folder,put} = collection(t)
+  const path = put('Town.gba')
+  const {identity:game,rom} = readGba(path)
+  fs.unlinkSync(path)
+  const key = gameKey(game)
+  const row = {...libraryEntry(game,path,1),title:'My Town',favorite:true,activity:{order:1,playedAt:100}}
+  await updateCatalog(dir,data => {
+    data.entries.push(row)
+    data.target = {key,order:1}
+    data.nextOrder = 2
+  })
+  const lock = lockGame(game,dir)
+  try {
+    const base = initializeIndex(lock)
+    const ref = stageGeneration(lock,capture(25))
+    publishIndex(lock,base,checkpointIndex(base,build,ref))
+  } finally { lock.close() }
+  const saves = snapshot(join(dir,'games'))
+  const before = snapshot(dir)
+  const packed = join(folder,'東京.ZIP')
+  const match = {name:'games/Correct.gba',data:rom,method:8}
+  const wrong = {name:'Town.gba',data:fs.readFileSync(put('Other.gba',7))}
+  const write = (...entries) => fs.writeFileSync(packed,archive(entries).bytes)
+  const page = libraryPages.findGame(row,dir)
+  t.after(page.close)
+  page.handle({type:'paste',text:packed})
+  write(wrong,{name:'Other.gb',data:rom})
+  assert.equal((await press(page,'return')).kind,'paint')
+  assert.match(page.model.warning,/Different game/)
+  write(match,{...match,name:'Duplicate.gba'})
+  assert.equal((await press(page,'return')).kind,'paint')
+  assert.match(page.model.warning,/one matching game/)
+  assert.equal(page.value,packed)
+  write({...match,crc:0})
+  await assert.rejects(locate(dir,game,packed,row),{code:'EZIP'})
+  write(wrong,match)
+  const bytes = fs.readFileSync(packed)
+  const pending = locate(dir,game,packed,row)
+  fs.renameSync(packed,packed+'.old')
+  fs.writeFileSync(packed,bytes)
+  await assert.rejects(pending,{code:'ESTALE'})
+  assert.deepEqual(snapshot(dir),before)
+
+  const stale = locate(dir,game,packed,row)
+  await updateCatalog(dir,data => { data.entries[0].visibility++ })
+  await assert.rejects(stale,{code:'ESTALE'})
+  assert.equal(fs.existsSync(join(dir,'roms')),false)
+  const selected = peekCatalog(dir).entries[0]
+  const current = libraryPages.findGame(selected,dir)
+  t.after(current.close)
+  current.handle({type:'paste',text:packed})
+  const result = await press(current,'return')
+  assert.equal(result.selected,key)
+  assert.equal(result.kind,'library')
+  assert.deepEqual(fs.readFileSync(packed),bytes)
+  fs.unlinkSync(packed)
+  const reopened = await readCatalog(dir)
+  const [linked] = reopened.entries
+  assert.ok(isManagedCopy(dir,game,linked.path))
+  assert.deepEqual(linked,{...selected,path:linked.path})
+  assert.deepEqual(reopened.target,{key,order:1})
+  const launch = await resolveLaunch({kind:'resume'},{root:dir,inspect:()=>({status:'ready'})})
+  assert.equal(launch.screen,'ready')
+  assert.deepEqual(launch.rom,rom)
+  assert.deepEqual(snapshot(join(dir,'games')),saves)
+})
+
+test('v1 raw Locate rejects a link and a replacement while waiting for the catalog',async t => {
+  const {dir,folder,put} = collection(t)
+  const path = put('Game.gba')
+  const game = readGba(path).identity
+  const missing = join(folder,'Lost.gba')
+  await updateCatalog(dir,data => { data.entries.push(libraryEntry(game,missing,1)) })
+  const before = snapshot(dir)
+  const link = join(folder,'Link.gba')
+  fs.symlinkSync(path,link)
+  await assert.rejects(locate(dir,game,link),{code:'ELOOP'})
+  const lock = lockCatalog(dir)
+  let pending
+  try {
+    pending = locate(dir,game,path)
+    put('Game.gba',7)
+  } finally { lock.close() }
+  await assert.rejects(pending,{code:'ESTALE'})
+  assert.deepEqual(snapshot(dir),before)
+})
+
+test('v1 raw Add follows the submitted parent and requires fresh approval if the game changes',async t => {
+  const {dir,folder,put} = collection(t)
+  fs.mkdirSync(join(folder,'actual','sub'),{recursive:true})
+  fs.symlinkSync(join(folder,'actual','sub'),join(folder,'alias'))
+  put('Town.gba',3)
+  const file = put('actual/Town.gba',4)
+  const page = libraryPages.addGameScreen({root:dir,cwd:folder})
+  t.after(page.close)
+  page.handle({type:'paste',text:'alias/../Town.gba'})
+  const initial = await press(page,'return')
+  assert.equal(initial.screen,'add-confirm')
+  put('actual/Town.gba',5)
+  const changed = await press(initial,'return')
+  assert.equal(changed.screen,'add-confirm')
+  assert.deepEqual(snapshot(dir),[])
+  const {identity,rom} = readGba(file)
+  assert.equal((await press(changed,'return')).selected,gameKey(identity))
+  const [entry] = peekCatalog(dir).entries
+  assert.deepEqual(fs.readFileSync(entry.path),rom)
+  assert.deepEqual(fs.readFileSync(file),rom)
+})
+
+test('v1 Add rechecks its ZIP before a single confirmed copy and never links the archive',async t => {
+  const {dir,folder} = collection(t)
+  const path = join(folder,'Bundle.zip')
+  const game = {name:'games/Town.gba',data:testRom(),method:8}
+  const bytes = archive([game]).bytes
+  const page = libraryPages.addGameScreen({root:dir,cwd:folder})
+  t.after(page.close)
+  const review = () => press(page,'return')
+  fs.writeFileSync(path,archive([game,{...game,name:'Other.gba'}]).bytes)
+  page.handle({type:'paste',text:'Bundle.zip'})
+  assert.equal((await review()).kind,'paint')
+  assert.match(page.model.warning,/one game/)
+  fs.writeFileSync(path,bytes)
+  const cancelled = await review()
+  assert.equal(cancelled.screen,'add-confirm')
+  assert.match(cancelled.model.title,/Town/)
+  assert.equal((await cancel(cancelled)).kind,'library')
+  const changed = await review()
+  fs.renameSync(path,path+'.old')
+  fs.writeFileSync(path,bytes)
+  const retry = await press(changed,'return')
+  assert.equal(retry.value,'Bundle.zip')
+  assert.match(retry.warning,/changed/)
+  assert.deepEqual(snapshot(dir),[])
+  const confirm = await review()
+  const pending = press(confirm,'return')
+  assert.equal(press(confirm,'return'),pending)
+  const result = await pending
+  const [row] = (await readCatalog(dir)).entries
+  assert.equal(result.selected,gameKey(row.game))
+  assert.equal(row.title,'Town')
+  assert.ok(isManagedCopy(dir,row.game,row.path))
+  assert.deepEqual(fs.readFileSync(path),bytes)
+  fs.unlinkSync(path)
+  assert.deepEqual(fs.readFileSync(row.path),game.data)
+})
+
 test('a passive browse or cancelled add never creates the library or replays a pending update', async t => {
   const f = collection(t)
   const missing = join(f.dir, 'missing')
@@ -450,14 +598,16 @@ test('selected preview checks the real bytes, shows all actions and preserves sa
   const moved=join(folder,'Moved.gba')
   fs.renameSync(path,moved)
   const locatePage=await press(await show('Locate'),'return')
-  const wrong=put('Other.gba',4)
+  const wrong=put('Town.gba',4)
   locatePage.handle({type:'paste',text:wrong})
-  const mismatch=await press(locatePage,'return')
-  assert.equal(mismatch.screen,'mismatch')
-  await press(mismatch,'down')
-  assert.equal((await press(mismatch,'return')).screen,'import')
+  assert.equal((await press(locatePage,'return')).kind,'paint')
+  assert.match(locatePage.model.warning,/Different game/)
+  assert.equal(locatePage.value,wrong)
   assert.equal(peekCatalog(dir).entries[0].path,path)
-  await locate(dir,row.game,moved)
+  locatePage.handle({type:'paste',text:moved})
+  assert.equal(locatePage.model.warning,undefined)
+  assert.equal((await press(locatePage,'return')).selected,row.key)
+  assert.equal(peekCatalog(dir).entries[0].path,moved)
   assert.deepEqual(snapshot(join(dir,'games')),before)
   fs.unlinkSync(join(dir,'games','gba',row.game.digest,'generations',second.id,'manifest.json'))
   assert.equal((await press(await show('Recover'),'return')).kind,'recovery')

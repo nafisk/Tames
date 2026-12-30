@@ -23,7 +23,7 @@ import {menuShortcuts} from '../ui/menu.mjs'
 import {candidatePauseMenu} from '../ui/screens/pause.mjs'
 import {candidateSlotsMenu} from '../ui/screens/slots.mjs'
 import {consoleMenu as consoles} from '../ui/screens/console.mjs'
-import {library as showLibrary, libraryV2, differentGame} from '../ui/screens/library.mjs'
+import {library as showLibrary, libraryV2} from '../ui/screens/library.mjs'
 import {addGameScreen as add} from '../ui/screens/add.mjs'
 import {previewFiles} from './selection.mjs'
 import {reviewAdd} from '../ui/screens/import.mjs'
@@ -47,6 +47,28 @@ function choices(directory,adding) {
 function inspectPath(path) {
   const stat = lstatSync(path, {throwIfNoEntry:false})
   if (stat) return stat.isDirectory() ? 'folder' : 'file'
+}
+
+function locatePicker(entry,systems,changed,locate) {
+  const {system} = entry.game
+  const extensions = [...systems.profile(system).extensions,'.zip']
+  const gameTitle = entry.label || entry.title || (entry.path && displayNameForPath(entry.path)) ||
+    entry.id || entry.game.digest.slice(0,8)
+  return pathPicker({browser:directoryBrowser({extensions}),extensions,system,gameTitle,changed,
+    async review({path,signal}) {
+      try {
+        const result = await locate(path,signal)
+        if (result.status === 'located')
+          return {kind:'library',system,selected:gameKey(entry.game),notice:'Game located'}
+        if (result.status !== 'mismatch') return result
+        return {kind:'error',message:'Different game. Choose the matching file.'}
+      } catch (error) {
+        const message = error.code === 'EBUSY' ? 'Game or library busy. Try again.'
+          : error.code === 'ESTALE' ? 'Selection changed. Choose the game again.'
+          : 'Could not verify this file. Choose the original game.'
+        return {kind:'error',message}
+      }
+    }})
 }
 
 // Bind each page to the controller's root and console. A page receives
@@ -133,33 +155,33 @@ export function libraryActions({resolve = resolveLaunch, exists = existsSync, pe
   function picker(mode, options = {}) {
     const {root = home, cwd = process.cwd(), launch = open, system} = options
     return pick(mode, {cwd:absolute(cwd), value:options.value, flags:options.flags, back:options.back,
-      warning:options.warning, onLocate:options.onLocate, list, parent:dirname, parse:pastedPath,
+      warning:options.warning, list, parent:dirname, parse:pastedPath,
       launch:request => launch(request, options),
-      review:(path, input) => reviewAdd(previewSelection(path, input, root, {system, copy:true}), system)})
+      review:async (path, input) => reviewAdd(await previewSelection(path, input, root, {system, copy:true}), system)})
   }
 
   function addGameScreen({root = home, cwd = process.cwd(), system = 'gba', ...options} = {}) {
-    const directory = absolute(cwd)
-    return add({system, ...options, inspect, parse:input => pastedPath(input, directory),
-      previewAt:(path, input) => previewSelection(path, input, root, {system, copy:true})})
+    if (options.restore) return picker('add',{...options,root,cwd,system})
+    const {profile,label} = systems.resolve(system)
+    const extensions = [...profile.extensions,'.zip']
+    return add({...options,system,extensions,consoleName:label,inspect,
+      browser:directoryBrowser({cwd:absolute(cwd),extensions}),
+      previewAt:(path,input,signal) => previewSelection(path,input,root,{system,copy:true,single:true,signal})})
   }
 
-  function findGame(entry, root) {
-    const name = entry.label || entry.title || (entry.path ? displayNameForPath(entry.path) : '') ||
-      entry.id || entry.game.digest.slice(0, 8)
-    return picker('locate', {
-      root,
-      back: 'library',
-      warning: 'Choose the original file for ' + name + '.',
-      async onLocate(path) {
-        const result = await locate(root, entry.game, path, entry)
-        if (result.status === 'located') return {kind:'library', selected:gameKey(entry.game)}
-        if (result.status !== 'mismatch') return guidance
-          ? {kind:'library', selected:gameKey(entry.game), warning:guidance.emulator('unsupported')}
-          : {kind:'setup'}
-        const {system} = entry.game
-        return differentGame(() => reviewAdd(previewSelection(path, '"' + path + '"', root, {system, copy:true}), system))
+  function findGame(entry,root = home,changed) {
+    if (!systems.has(entry.game.system)) return {kind:'setup'}
+    return locatePicker(entry,systems,changed,async (path,signal) => {
+      let result
+      try { result = await locate(root,entry.game,path,entry,{signal}) }
+      catch (error) {
+        if (error.code === 'EAMBIGUOUS') return {kind:'error',message:'Choose a ZIP with one matching game.'}
+        throw error
       }
+      if (result.status !== 'unsupported') return result
+      return guidance
+        ? {kind:'library',selected:gameKey(entry.game),warning:guidance.emulator('unsupported')}
+        : {kind:'setup'}
     })
   }
 
@@ -319,29 +341,14 @@ export function launchPagesV2({systems = v2Registry, inspectCore = inspectCandid
     findGame(entry,root = home,changed) {
       const {system} = entry.game
       if (!systems.has(system)) return menuGuidance.launch({status:'unsupported'})
-      const extensions = systems.profile(system).extensions
-      const browser = directoryBrowser({extensions})
-      return directoryPicker({browser,extensions,system,resolve:absolute,display:browser.display,changed,
-        locating:true,warning:'Choose the original ' + extensions.join(' or ') + ' file for ' +
-          (entry.label ?? entry.title ?? entry.game.digest.slice(0,8)) + '.',
-        async review({path,signal}) {
-          try {
-            const {status} = await operationBuild(systems,system,'repair',inspectCore)
-            if (status !== 'ready') return {kind:'error',message:menuGuidance.emulator(status,system)}
-            const result = await withCatalogWriter(root,lease => {
-              signal.throwIfAborted()
-              return locateGameV2(lease,entry,path,{registry:systems})
-            },{registry:systems})
-            if (result.status === 'located')
-              return {kind:'library',system,selected:result.key,notice:'Game located'}
-            return {kind:'error',message:'Different game. Choose the matching file or add it separately.'}
-          } catch (error) {
-            const message = error.code === 'EBUSY' ? 'Game or library busy. Try again.'
-              : error.code === 'ESTALE' ? 'Selection changed. Choose the game again.'
-              : 'Could not verify this file. Choose the original game.'
-            return {kind:'error',message}
-          }
-        }})
+      return locatePicker(entry,systems,changed,async (path,signal) => {
+        const {status} = await operationBuild(systems,system,'repair',inspectCore)
+        if (status !== 'ready') return {kind:'error',message:menuGuidance.emulator(status,system)}
+        return withCatalogWriter(root,lease => {
+          signal.throwIfAborted()
+          return locateGameV2(lease,entry,path,{registry:systems,signal})
+        },{registry:systems})
+      })
     },
     async library(options) {
       const {system} = options
