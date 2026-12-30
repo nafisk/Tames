@@ -3,7 +3,8 @@ import {deflateRawSync} from 'node:zlib'
 import {randomBytes} from 'node:crypto'
 import {join} from 'node:path'
 import {ownedGame, privateDirectory} from '../lock.mjs'
-import {renameExclusive, syncDirectory, writeNew} from '../files.mjs'
+import {openWindowsFile} from '../../systems/identity.mjs'
+import {createPrivateDirectory, publishWindowsDirectory, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
 import {verifyGeneration} from './read.mjs'
 import {checkSaveOwner, initializeIndex, initializeIndexV2, ownedIndexesV2} from './index.mjs'
 import {checkGame, checkGenerationCapture, checksum, filenames} from '../../contracts/records.mjs'
@@ -101,24 +102,44 @@ function stageOwned(lock, capture, parent, renamed, compress, expected, initiali
   checkSaveOwner(lock)
   initialize(lock)
   const dir = privateDirectory(lock.dir, 'generations')
-  syncDirectory(lock.dir)
-  const temp = fs.mkdtempSync(join(dir, '.stage-'))
+  const windows = process.platform === 'win32'
+  if (!windows) syncDirectory(lock.dir)
+  const temp = windows ? join(dir, '.stage-' + id) : fs.mkdtempSync(join(dir, '.stage-'))
+  if (windows) createPrivateDirectory(temp)
   try {
     for (const [part, bytes] of Object.entries(capture.payloads))
       writeNew(join(temp, filenames[part]), encoded[part] ?? bytes)
     writeNew(join(temp, 'manifest.json'), manifest)
-    verifyGeneration(temp, game, ref, lookup)
-    syncDirectory(temp)
-    checkSaveOwner(lock)
-    renameExclusive(temp, join(dir, id))
+    if (windows) {
+      publishWindowsDirectory(lock, temp, join(dir, id), stage => {
+        verifyGeneration(stage, game, ref, lookup)
+        checkSaveOwner(lock)
+        return true
+      })
+    } else {
+      verifyGeneration(temp, game, ref, lookup)
+      syncDirectory(temp)
+      checkSaveOwner(lock)
+      renameExclusive(temp, join(dir, id))
+    }
   } catch (error) {
-    fs.rmSync(temp, {force: true, recursive: true})
+    if (!windows) fs.rmSync(temp, {force: true, recursive: true})
+    else if (error.code !== 'EUNCERTAIN') {
+      // Never recursively remove an unknown child or a moved stage.
+      const folder = openWindowsFile(temp, 'directory')
+      try {
+        checkSaveOwner(lock)
+        for (const part of Object.keys(capture.payloads)) fs.rmSync(join(temp, filenames[part]), {force:true})
+        fs.rmSync(join(temp, 'manifest.json'), {force:true})
+      } finally { folder.close() }
+      fs.rmdirSync(temp)
+    }
     throw error
   }
   // A failed directory sync can leave a complete but unreferenced copy.
   // It must never advance the checkpoint or trigger cleanup on its own.
   renamed?.(ref)
-  syncDirectory(dir)
+  if (!windows) syncDirectory(dir)
   lock.assertHeld()
   return ref
 }
