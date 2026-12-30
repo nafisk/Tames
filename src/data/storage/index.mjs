@@ -279,7 +279,7 @@ export function initializeIndexV2(lock, staged) {
 
 // WIN13 flushes each promotion. Reopen the selected records for write
 // access as a pair as well, including on retry after a visible replacement.
-function syncIndexes(lock, current, previous) {
+export function syncIndexes(lock, current, previous) {
   if (!windows) return syncDirectory(lock.dir)
   for (const [name, bytes] of [[fallback, previous], [primary, current]]) {
     if (bytes && !readPrivate(join(lock.dir, name), limits.index, {sync:true}).equals(bytes))
@@ -666,11 +666,11 @@ export function confirmPublication(lock, positions, proof) {
     verifyPositionsV2(lock, state)
     positions.read(lock.dir, state.current.index)
     lock.assertHeld()
-    return state.current.index
+    return state
   }
-  inspect()
-  syncDirectory(lock.dir)
-  return inspect()
+  const state = inspect()
+  syncIndexes(lock, state.current.bytes, state.previous.bytes)
+  return inspect().current.index
 }
 
 export function retryPublication(lock, expected) {
