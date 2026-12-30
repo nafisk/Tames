@@ -7,6 +7,11 @@ import {candidatePages} from '../../src/app/library.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
 import {terminalInput} from '../../src/terminal/input.mjs'
 import {runApplication} from '../../src/app/application.mjs'
+import {windowsPadFixture} from '../fixtures/focus.mjs'
+import {inputTimeline} from '../../src/runtime/playback.mjs'
+import {gameRunner} from '../../src/runtime/runner.mjs'
+import {lifecycle} from '../../src/runtime/lifecycle.mjs'
+import {gba} from '../../src/systems/profile.mjs'
 import {memoryPaint} from '../fixtures/presentation.mjs'
 import {menuShortcuts, xboxMenu} from '../../src/ui/menu.mjs'
 import {layout, menuPage} from '../../src/ui/layouts/layout.mjs'
@@ -169,13 +174,13 @@ test('discrete settings wrap in both directions and zero volume stays at zero', 
   assert.match((await speed(true)).model.description,/Press once to toggle/)
 })
 
-async function menuSession(t, openMenu, pages = {}) {
+async function menuSession(t, openMenu, pages = {}, pad) {
   const closed = Promise.withResolvers()
   const screens = []
   let input, receive, raw, report, sequence = 0
   const run = runApplication({kind:'home'}, {
     pages:{resolve:() => ({screen:'home'}), openMenu,...pages},
-    openPad:callback => { receive = callback },
+    pad, openPad:pad ? undefined : callback => { receive = callback },
     openSession({onInput, literalText, pane}) {
       input = onInput
       raw = terminalInput(input,{literalText})
@@ -402,6 +407,150 @@ test('Xbox hints follow accepted presses, ignore idle samples and reset on disco
   sample(null)
   await nextTurn()
   assert.match(footer(), /Enter Open.*Esc Quit/)
+})
+
+test('Windows stick and D-pad share a single repeat and only fresh presses change Home hints', async t => {
+  t.mock.timers.enable({apis:['setTimeout']})
+  const f = windowsPadFixture()
+  const {input,screens} = await menuSession(t, () => homeMenu({},homeShortcuts), {}, f.pad)
+  const check = async (ms, row, xbox) => {
+    t.mock.timers.tick(ms)
+    await nextTurn()
+    assert.equal(screens.at(-1).selected,row)
+    assert.equal(!!screens.at(-1).xbox,xbox)
+  }
+  input({type:'focus',focused:true})
+  await check(8,0,false)
+  // Adjacent raw stick values straddle the 0.55 press threshold.
+  f.y = -18022
+  await check(8,0,false)
+  f.buttons = 2
+  await check(8,1,true)
+  f.y = -18023
+  await check(8,1,true)
+  f.buttons = 0
+  await check(271,1,true)
+  await check(1,2,true)
+  f.y = 0
+  input({type:'key',key:{name:'up'}})
+  await check(8,1,false)
+  f.buttons = 0x3000 // A+B must only highlight Quit.
+  await check(8,2,true)
+  f.buttons = 0x1000
+  await check(8,2,true)
+  f.failed = true
+  await check(8,2,false)
+  assert.equal(f.closed,1)
+})
+
+for (const speedMode of ['hold','toggle']) test('Windows RT '+speedMode+' across pause, blur and held reconnect', async t => {
+  t.mock.timers.enable({apis:['setTimeout']})
+  const f = windowsPadFixture(), done = Promise.withResolvers()
+  let input, play, report, muted, held, time = 0, sequence = 0
+  const now = () => time
+  const runner = gameRunner({describe:() => gba, step:buttons => { held = buttons }},
+    {now,input:inputTimeline(gba,{speedMode})})
+  const life = lifecycle(runner,{resetAudio:value => { muted = value }})
+  const ready = {session:'game',branch:'live',info:{...gba,snapshots:true}}
+  const picture = {width:1,height:1,aspect:1,pixels:new Uint32Array(1)}
+  function request(action,data,at = time) {
+    const result = action === 'picture' ? picture : action === 'key' ? life.key({...data,at}) : life.event(data.type,{...data,at})
+    return {...ready,sequence:++sequence,type:'result',action,geometry:data.geometry,result,status:life.status(),audio:{}}
+  }
+  const run = runApplication({kind:'open'}, {
+    pad:f.pad, resolve:() => ({screen:'ready',settings:resolveSettings({user:{speedMode}})}),
+    openRunner:() => ({ready,request,now}), observe:active => { play = active.play },
+    openSession({onInput,pane}) {
+      input = onInput
+      report = () => pane.report({epoch:1,source:'kitty',state:{columns:80,rows:24}})
+      return {measured:Promise.resolve().then(report),closed:done.promise,force:done.resolve,setRunner(){},
+        view:{request:(_,message) => memoryPaint(message)}}
+    }
+  })
+  t.after(() => { done.resolve({clean:true}); return run })
+  async function sample(buttons,trigger = 0,ms = 8) {
+    Object.assign(f,{buttons,trigger})
+    t.mock.timers.tick(ms)
+    await nextTurn()
+    await runner.advance(time += 20)
+  }
+  function check(paused,speed = 1) {
+    assert.equal(life.status().paused,paused)
+    assert.equal(life.status().speed,speed)
+    assert.equal(muted,paused)
+  }
+  const pane = focused => input({type:'focus',focused})
+  const a = 0x1000, stickClick = 0x40, right = 8
+  async function accelerate() {
+    await play.draw()
+    await sample(0)
+    await sample(right,255)
+    check(false,4)
+    assert.deepEqual(held,['right'])
+  }
+  await nextTurn()
+  // RT starts down. The first new-generation sample is in the hysteresis band.
+  f.trigger = 255
+  pane(true)
+  await sample(0,100)
+  await sample(a,141)
+  check(false)
+  assert.deepEqual(held,[])
+  await sample(0,89)
+  await sample(0x3330,141) // A, B, LB, RB, Menu and View
+  check(false,4)
+  assert.deepEqual(held,['a','b','l','r','start','select'])
+  await sample(0,90)
+  check(false,4)
+  await sample(0,89)
+  check(false,speedMode === 'hold' ? 1 : 4)
+  await sample(stickClick,255)
+  check(true)
+  await sample(a,255)
+  check(true)
+  await sample(0)
+  await sample(a)
+  check(false)
+  await accelerate()
+  pane(false)
+  check(true)
+  pane(true)
+  report()
+  await nextTurn()
+  await play.draw()
+  await sample(right,255)
+  check(true)
+  await sample(0)
+  await sample(stickClick,255)
+  check(false)
+  assert.deepEqual(held,[])
+  await accelerate()
+  pane(false)
+  f.proof = 15 // Slot loss is observed on the first poll after blur.
+  pane(true)
+  report()
+  await nextTurn()
+  check(true)
+  assert.equal(play.focus.status().owner,'pause')
+  f.proof = 31
+  await sample(a,255,500)
+  await sample(a)
+  check(true)
+  await sample(0)
+  check(true)
+  await sample(a)
+  check(false)
+  await accelerate()
+  f.failed = true
+  await sample(right,255)
+  check(true)
+  input({type:'key',key:{name:'return'}})
+  await nextTurn()
+  check(false)
+  await play.draw()
+  input({type:'key',key:{name:'z'}})
+  await runner.advance(time += 20)
+  assert.deepEqual(held,['a'])
 })
 
 function xboxModel(page) {

@@ -14,6 +14,7 @@ export function windowsPadFixture() {
       bytes.writeUInt16LE(state.buttons,4)
       bytes[7] = state.trigger ?? 0
       bytes.writeInt16LE(state.x ?? 0,8)
+      bytes.writeInt16LE(state.y ?? 0,10)
       return state.proof
     },
     tames_gamepad_close() { ++state.closed }
