@@ -46,7 +46,7 @@ export async function resolveLaunch(request, {root = home, inspect = inspectBuil
   if (!direct && !demo && kind !== 'auto' && kind !== 'resume' && kind !== 'play')
     throw Error('Not a launch command.')
   if (demo && request.demo !== 'stripe-v1') throw Error('Unknown demo.')
-  let entry, file, build, descriptor
+  let entry, file, build, descriptor, launchDeadline
   try {
     if (!direct && !demo) {
       const old = existsSync(join(root, 'last.json')) ||
@@ -55,7 +55,8 @@ export async function resolveLaunch(request, {root = home, inspect = inspectBuil
       // check. A new Home is usable even without an emulator installed.
       if (kind === 'auto' && !old && !existsSync(join(root, 'catalog.pending.json')) &&
           !peekCatalog(root).target) return {screen:'home'}
-      build = await inspect()
+      launchDeadline = pictureDeadline(10000)
+      build = await inspect(undefined,undefined,launchDeadline)
       if (build.status !== 'ready') return unavailable(request, build)
       let catalog = await readCatalog(root)
       // Reconciliation can briefly open a migration core. It must not
@@ -104,11 +105,12 @@ export async function resolveLaunch(request, {root = home, inspect = inspectBuil
       }
       if (entry) checkGame(file.identity, entry.game)
     } else descriptor = resolveSystem('gba')
-    build ??= await inspect({system:descriptor.system})
+    launchDeadline ??= pictureDeadline(10000)
+    build ??= await inspect({system:descriptor.system},undefined,launchDeadline)
     if (build.status !== 'ready') return unavailable(request, build)
     const rom = demo ? testRom() : file.rom
     const identity = boundaryIdentity(demo ? descriptor.profile.identify(rom) : file.identity, descriptor.defaultBuildId)
-    return {screen:'ready', entry, system:descriptor.system, identity, root:demo ? privateDirectory(root, 'demos', 'stripe-v1') : root,
+    return {screen:'ready', launchDeadline, entry, system:descriptor.system, identity, root:demo ? privateDirectory(root, 'demos', 'stripe-v1') : root,
       rom, resumePaused: !!request.paused,
       route: {direct: direct || entry?.visibility === 0, demo, resume:!!entry?.activity, path:file?.location, choice, flags}}
   } catch (error) { return recovery(error, entry, request) }
@@ -121,13 +123,16 @@ export async function resolveLaunchV2(request, {
   interactive = !!(process.stdin.isTTY && process.stdout.isTTY), signal, changed:notify
 } = {}) {
   const {kind, flags = {}} = request
+  let launchDeadline
   async function preflight(system, operation, additional) {
-    const report = await operationBuild(systems,system,operation,inspect)
+    launchDeadline = pictureDeadline(10000)
+    const report = await operationBuild(systems,system,operation,inspect,launchDeadline)
     if (report.status !== 'ready') return unavailable(request,report,systems)
     if (additional && !systems.authorize(system,additional,report).allowed)
       return unavailable(request,{status:'unavailable',system},systems)
   }
   function checkSwitch(target) {
+    target.launchDeadline = launchDeadline
     if (!switching) return target
     const {system,digest} = target.identity
     const tag = switchPosition(target.root,{system,digest},systems,target.route)
@@ -312,13 +317,13 @@ export async function launchResolved(openRunner, destination, options) {
   const {root, rom, resumePaused, route, entry, system} = destination
   let runner, delivery
   try {
-    const deadline = pictureDeadline(10000)
-    runner = await openRunner({root, rom, resumePaused, route, system, identity:destination.identity, scripted:options.scripted,
+    const deadline = Math.min(destination.launchDeadline ?? Infinity,pictureDeadline(10000))
+    runner = await openRunner({launchDeadline:deadline, root, rom, resumePaused, route, system, identity:destination.identity, scripted:options.scripted,
       measure:options.measure, audioSink:options.audioSink, onSaveFailure:options.onSaveFailure})
     const {preparation, game} = runner.ready
     delivery = frameDelivery(options.view)
     const settings = preparation?.settings ?? destination.settings
-    const limit = {deadline:Math.min(deadline, pictureDeadline())}
+    const limit = {deadline:Math.min(deadline-2000, pictureDeadline())}
     let first
     for (;;) {
       const current = options.beforePresent

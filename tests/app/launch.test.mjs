@@ -61,14 +61,17 @@ test('launch probes the selected system and never asks to locate an unsupported 
   const game = {...f.game,system:'other'}
   await updateCatalog(root,catalog=>{catalog.entries.push(libraryEntry(game,f.path,1))})
   const before = f.snapshot()
-  const unsupported = await resolveLaunch({kind:'play',id:'other:'+game.digest},
-    {root,inspect:async()=>({status:'ready'})})
-  assert.equal(unsupported.screen,'setup')
-  assert.equal(unsupported.report.status,'incompatible')
-  const result = await resolveLaunch({kind:'open',path:f.path},{root,inspect:async options=>{
-    assert.deepEqual(options,{system:'gba'})
-    return {status:'ready'}
-  }})
+  // The initial installation check has no selected cartridge.
+  const probe = t.mock.fn(() => ({status:'ready'}))
+  const inspect = request => request === undefined ? {status:'ready'} : probe(request)
+  const unsupported = await resolveLaunch({kind:'play',id:'other:'+game.digest},{root,inspect})
+  assert.equal(unsupported.screen,'library')
+  assert.equal(unsupported.error,true)
+  assert.equal(probe.mock.callCount(),0)
+  assert.deepEqual(f.snapshot(),before)
+  const result = await resolveLaunch({kind:'open',path:f.path},{root,inspect})
+  assert.equal(probe.mock.callCount(),1)
+  assert.deepEqual(probe.mock.calls[0].arguments,[{system:'gba'}])
   assert.equal(result.screen,'ready')
   assert.equal(result.identity.digest,f.game.digest)
   assert.deepEqual(f.snapshot(),before)

@@ -31,6 +31,8 @@ function checkOwner(game) {
 // message alone. Both successful exit and a single complete reply are required.
 export function runPlayerTrial(request,signal,deadline = monotonic()+10000) {
   signal?.throwIfAborted()
+  deadline = Math.min(deadline,monotonic()+10000)
+  if (!(monotonic() < deadline-2000)) throw Object.assign(Error('Trial timed out.'),{code:'ETRIAL'})
   fields(request,['ticket','rom','input'])
   if (!request.rom) throw Error('Missing trial cartridge.')
   const {descriptor} = registry.verifyBoundary(request.ticket.identity, {rom:request.rom})
@@ -91,7 +93,8 @@ export function controllerTrials(child, session, runnerBranch, identity, execute
       op.used ??= new Set()
       op.used.add(ticket.operation)
       active = ticket.operation
-      const deadline = op.deadline ?? Math.min(monotonic()+10000,message.deadline ?? Infinity)
+      const deadline = Math.min(op.deadline ?? monotonic()+10000,message.deadline ?? Infinity)
+      if (!(monotonic() < deadline-2000)) throw Error('Trial timed out.')
       const answer = await owner.run({ticket,rom,input},deadline)
       result = answer.result
     } catch (error) {
@@ -151,9 +154,10 @@ export const openPlayerRunner = runnerFactory(registry, (args, options) =>
   fork(new URL('../runtime/runner-entry.mjs', import.meta.url), args, options), {allowSlot:true})
 export const openRunner = openPlayerRunner
 
-async function connect(systems, spawn, {purpose = 'play', scripted = false, onSaveFailure, presentPosition, ...options},
+async function connect(systems, spawn, {purpose = 'play', scripted = false, onSaveFailure, presentPosition,
+  launchDeadline = Infinity, ...options},
   {allowSlot = false, stage = stageRunner, trial = runPlayerTrial}) {
-  let startup = monotonic()+10000
+  let startup = Math.min(monotonic()+10000,launchDeadline)
   if (!['play', 'recovery'].includes(purpose)) throw RangeError('Invalid runner purpose.')
   checkRunnerFields(options,allowSlot)
   // Only a standalone diagnostic can omit a profile.
@@ -183,6 +187,7 @@ async function connect(systems, spawn, {purpose = 'play', scripted = false, onSa
     stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
     serialization: 'advanced'
   })
+  if (!(monotonic() < startup-2000)) throw Object.assign(Error('Game launch timed out.'),{code:'ECHILD'})
   const child = systems.resolve(system).bridge === null ? launch() : stage(systems.resolve(system),launch)
   const pending = new Map()
   const trials = controllerTrials(child,session,branch,identity,trial,
@@ -197,6 +202,11 @@ async function connect(systems, spawn, {purpose = 'play', scripted = false, onSa
   const first = () => pending.values().next().value
   const budget = () => Math.min(startup,play,leaving,first()?.deadline ?? Infinity)
 
+  // IPC may run before an overdue timer. Neither a delayed frame nor
+  // an acknowledgement can revive a command once cleanup is due.
+  function overdue() {
+    return alarm !== undefined && monotonic() >= alarm
+  }
   function watch() {
     if (stopping) return
     const deadline = budget()
@@ -205,26 +215,31 @@ async function connect(systems, spawn, {purpose = 'play', scripted = false, onSa
     alarm = at
     clearTimeout(timer)
     if (!Number.isFinite(at)) return
-    timer = setTimeout(() => {
+    timer = setTimeout(expire, Math.ceil(at-monotonic())).unref()
+  }
+  function expire() {
+    if (stopping) return
+    clearTimeout(timer)
+    if (!overdue()) {
       alarm = undefined
-      if (monotonic() < at) return watch()
-      const op = first()
-      if (checking || !paused || op?.request.action !== 'slots') return void stop()
-      if (op.cancelled) {
-        // The trial exited at the cutoff before this timer ran. Allow the
-        // failure reply to unwind, still forcing an unresponsive owner at nine.
-        checking = {sequence:op.request.sequence}
-        return watch()
-      }
-      if (!trials.busy) return void stop()
-      // The trial has its own TERM/KILL stages on this same deadline.
-      // Only a responsive, parked owner may wait for the source to reopen.
-      checking = {sequence:op.request.sequence,operation:trials.operation}
-      watch()
-      try {
-        child.send({type:'trial-cancel',session,branch,...checking}, error => { if (error) stop() })
-      } catch { stop() }
-    }, Math.ceil(at-monotonic())).unref()
+      return watch()
+    }
+    const op = first()
+    if (checking || !paused || op?.request.action !== 'slots' || monotonic() >= op.deadline-1100) return void stop()
+    if (op.cancelled) {
+      // The trial exited at the cutoff before this timer ran. Allow the
+      // failure reply to unwind, still forcing an unresponsive owner at nine.
+      checking = {sequence:op.request.sequence}
+      return watch()
+    }
+    if (!trials.busy) return void stop()
+    // The trial has its own TERM/KILL stages on this same deadline.
+    // Only a responsive, parked owner may wait for the source to reopen.
+    checking = {sequence:op.request.sequence,operation:trials.operation}
+    watch()
+    try {
+      child.send({type:'trial-cancel',session,branch,...checking}, error => { if (error) stop() })
+    } catch { stop() }
   }
 
   function finish(code, signal) {
@@ -247,6 +262,8 @@ async function connect(systems, spawn, {purpose = 'play', scripted = false, onSa
     stopping = closing = true
     clearTimeout(timer)
     const now = monotonic(), deadline = Math.min(budget(),now+2000)
+    currentPicture = undefined
+    if (!exited) quarantine(game,child)
     void trials.close()
     if (child.connected) child.disconnect()
     if (!exited) force = setTimeout(() => {
@@ -254,7 +271,6 @@ async function connect(systems, spawn, {purpose = 'play', scripted = false, onSa
     },Math.ceil(deadline-1000-now)).unref()
     limit = setTimeout(() => {
       uncertain = true
-      if (!exited) quarantine(game,child)
       finish()
     },Math.ceil(deadline-100-now)).unref()
     return closed
@@ -299,7 +315,8 @@ async function connect(systems, spawn, {purpose = 'play', scripted = false, onSa
     } catch {
       // No receipt cancels publication. The worker reopens the frozen source.
     }
-    if (!child.connected || first() !== op) return
+    if (stopping || !child.connected || first() !== op) return
+    if (overdue()) return void stop()
     try {
       child.send({...request, type:'slot-receipt', transitionId, proof:closing ? undefined : proof},
         error => { if (error) stop() })
@@ -307,6 +324,8 @@ async function connect(systems, spawn, {purpose = 'play', scripted = false, onSa
   }
   child.on('message', function(reply) {
     if (this !== child || stopping || reply?.session !== session || reply.branch !== branch) return
+    if (overdue()) expire()
+    if (stopping) return
     if (reply.type === 'progress') {
       if (paused || !position || reply.position !== position || !Number.isSafeInteger(reply.frameNumber) ||
           reply.frameNumber <= frameNumber || !Number.isFinite(reply.completedAt) ||
@@ -326,7 +345,7 @@ async function connect(systems, spawn, {purpose = 'play', scripted = false, onSa
       return
     }
     if (reply.type === 'trial-request') {
-      if (!checking) void trials.relay(this,first(),reply,writerBranch ?? 0)
+      if (!checking && !first()?.cancelled) void trials.relay(this,first(),reply,writerBranch ?? 0)
       return
     }
     if (reply.type === 'save-failure') {
@@ -385,15 +404,21 @@ async function connect(systems, spawn, {purpose = 'play', scripted = false, onSa
     }
     if (action === 'event' && data?.type === 'presented' && currentPicture && !currentPicture())
       throw Object.assign(Error('Stale first picture.'), {type:'failure', action, code:'EPICTURE'})
-    last = at
-    const seq = ++sequence
     const sent = monotonic()
     if (action === 'rollback') startup = Math.min(startup,sent+10000)
-    const deadline = Math.min(sent+10000,startup,leaving,
-      action === 'close' || action === 'park' ? budget() : Infinity)
+    const retrying = action === 'slots' && data?.action === 'retry'
+    const nested = action === 'close' || action === 'park' || action === 'slots' ||
+      data?.action === 'retry' || data?.action === 'detach' || data?.type === 'detach'
+    const deadline = Math.min(sent+10000,startup,leaving,nested ? budget() : Infinity)
+    if (overdue()) expire()
+    if (checking) throw failure()
+    if (sent >= deadline-2000) stop()
+    if (stopping) throw failure()
+    last = at
+    const seq = ++sequence
     const request = {session, branch, sequence: seq, action, at, deadline}
     const op = Promise.withResolvers()
-    const slotAction = action === 'slots' && (data?.action === 'retry' ? retryAction : data?.action)
+    const slotAction = action === 'slots' && (retrying ? retryAction : data?.action)
     const preparing = (action === 'open' && seq === 1 && !options.standby ||
       action === 'activate' && options.standby) && options.route && writerBranch === undefined
     const kinds = preparing ? [['migrate']] : slotAction && writerBranch !== undefined && slotTrials(slotAction)
