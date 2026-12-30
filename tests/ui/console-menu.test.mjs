@@ -64,7 +64,7 @@ test('first launch offers only Add game and leaves the library untouched', async
   assert.deepEqual(await hit(empty, 'a'), {kind:'add', system:'gba'})
   const add = await nav.route(await hit(empty, 'return'), empty)
   assert.equal(add.screen, 'add')
-  assert.match(add.model.description, /\.gba/)
+  assert.equal(add.model.placeholder, 'Paste or drop a .gba or .zip')
   const back = await nav.route(cancel(add), add)
   assert.equal(back.model.items[back.model.selected].label, '+ Add game')
   back.close()
@@ -302,7 +302,8 @@ test('reordered consoles drive the carousel, search, counts, labels and file sug
   const add = await pages.addGameScreen({root,cwd:root})
   await add.ready
   assert.deepEqual(add.model.extensions,['.sim','.zip'])
-  assert.equal(add.model.title,'Add to Test machine')
+  assert.equal(add.model.subject,'Test machine')
+  assert.equal(add.model.placeholder,'Paste or drop a .sim or .zip')
   const path = join(root,'Example.sim')
   fs.writeFileSync(path,simulated.probe('fixture.sim').rom)
   await paste(add,path)
@@ -708,8 +709,9 @@ test('Add game handles errors inline, copies & verifies ROMs, survives moving or
     refresh() {}
   })
   const locatePage = await nav.initial({kind: 'auto'}, {screen: 'locate', entry: rawEntry})
-  assert.match(locatePage.model.warning, /Emerald Version/)
-  assert.doesNotMatch(locatePage.model.warning, /undefined/)
+  assert.equal(locatePage.model.warning, undefined)
+  assert.equal(locatePage.model.subject, rawEntry.title)
+  assert.match(locatePage.model.subject, /Emerald Version/)
 })
 
 test('Older linked external game upgrades cleanly into a managed copy via Add game', async t => {

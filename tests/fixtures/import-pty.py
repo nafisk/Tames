@@ -16,8 +16,7 @@ PAUSE = ('Resume Esc', 'Save & return home H', 'Save & detach Ctrl+D',
 
 
 def picker(p, system):
-    p.expect('Add to ' + CONSOLES[system], f'.{system} .zip', 'Paste a game path or drag a file here',
-             'Enter Check', 'Tab Actions', gone='Places')
+    p.expect('Add game', CONSOLES[system], f'Paste or drop a .{system} or .zip', '↵', gone='Places')
 
 
 def add_folder(p, system, north):
@@ -86,7 +85,7 @@ def readd(p, source, managed, system):
     p.key('a')
     picker(p, system)
     p.paste('~/Incoming/' + source.name)
-    p.expect('Enter Check', gone='▸ ../')
+    p.expect('↵', gone='▸ ../')
     p.step('enter', source.name, 'Re-add removed game.', 'Enter Add game', 'Esc Back')
     p.step('enter', 'Added · Save restored', '▸ South Resume', 'Enter Resume')
     assert managed.read_bytes() == source.read_bytes()

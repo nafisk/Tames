@@ -5,7 +5,10 @@ import {hasSystem, profileFor, v2Registry as defaultRegistry} from '../../system
 import {priorEntries, checkedPriorEntry, retiredTitle} from '../upgrade/starters.mjs'
 import {checkGame} from '../../contracts/records.mjs'
 import {editCatalogV2, gameKey, peekCatalog, updateCatalog, updateCatalogV2} from './catalog.mjs'
-import {isManagedCopy} from './managed.mjs'
+import {copyManagedRom, isManagedCopy} from './managed.mjs'
+import {probePath, sourceGuard, withSource} from './source.mjs'
+import {zipCandidates} from './zip-names.mjs'
+import {fitsSize, readZipGame} from './zip-stream.mjs'
 
 const collate = new Intl.Collator('en', {numeric: true, sensitivity: 'base'})
 const fold = text => text.normalize('NFKC').toLowerCase()
@@ -208,22 +211,57 @@ export function rowAction(row, {available = true, recovery} = {}) {
   return 'Recover'
 }
 
-export async function locate(root, game, path, selected) {
+// Check every eligible member on the same descriptor. A second match
+// invalidates the selection before any managed copy can be published.
+export function readLocatedArchive(path, game, {registry = defaultRegistry, signal} = {}) {
+  const {system} = game
+  const profile = registry.profile(system)
+  return withSource(path, async source => {
+    let match
+    for (const {entry,index} of zipCandidates(source,{registry,system})) {
+      if (!fitsSize(entry,profile)) continue
+      const file = await readZipGame(source,index,{registry,system,signal})
+      if (file.game.system !== system || file.game.digest !== game.digest) continue
+      if (match) throw Object.assign(Error('Multiple matching games in ZIP.'),{code:'EAMBIGUOUS'})
+      match = file
+    }
+    return match
+  },undefined,{signal})
+}
+
+export async function locate(root, game, path, selected, {signal} = {}) {
   checkGame(game)
+  signal?.throwIfAborted()
   const key = gameKey(game)
   const find = data => data.entries.find(entry => gameKey(entry.game) === key)
   const before = checkedPriorEntry(root,game,find(peekCatalog(root)),selected)
   if (!before || before.hidden) throw Object.assign(Error('Choose the game again.'),{code:'ESTALE'})
   if (!hasSystem(game.system)) return {status: 'unsupported', actions: ['cancel']}
-  const system = profileFor(game.system)
-  const file = system.probe(path)
-  if (gameKey(file.identity) !== key) return {status: 'mismatch', actions: ['add', 'cancel']}
+  const checkSource = sourceGuard(path)
+  const mismatch = {status:'mismatch',actions:['add','cancel']}
+  let location, checkCopy
+  if (extname(path).toLowerCase() === '.zip') {
+    const file = await readLocatedArchive(path,game,{signal})
+    signal?.throwIfAborted()
+    if (!file) return mismatch
+    checkedPriorEntry(root,game,find(peekCatalog(root)),before)
+    checkSource()
+    location = copyManagedRom(root,game,file.rom)
+    checkCopy = sourceGuard(location)
+  } else {
+    const file = readLinkedGame(probePath(path),game.system,defaultRegistry)
+    if (!file || gameKey(file.identity) !== key) return mismatch
+    location = file.location
+  }
   await updateCatalog(root, data => {
     const stored = find(data)
     const row = checkedPriorEntry(root,game,stored,before)
-    if (stored?.path === file.location) return false
-    if (stored) stored.path = file.location
-    else data.entries.push({...row,path:file.location,visibility:data.revision+1})
+    signal?.throwIfAborted()
+    checkSource()
+    checkCopy?.()
+    if (stored?.path === location) return false
+    if (stored) stored.path = location
+    else data.entries.push({...row,path:location,visibility:data.revision+1})
   })
   return {status: 'located', key}
 }

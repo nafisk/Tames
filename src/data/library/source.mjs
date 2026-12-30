@@ -1,5 +1,5 @@
 import fs from 'node:fs'
-import {extname, isAbsolute} from 'node:path'
+import {basename, dirname, extname, isAbsolute, join} from 'node:path'
 import {registry as defaultRegistry} from '../../systems/registry.mjs'
 import {openWindowsFile} from '../../systems/identity.mjs'
 import {parseWindowsPath} from './paths.mjs'
@@ -58,6 +58,13 @@ function initialStat(path) {
   if (before.isSymbolicLink()) throw error('ELOOP', 'Choose the original file instead of a link.')
   if (!before.isFile()) throw error('EINVAL', 'Choose a regular file.')
   return before
+}
+
+// Let the filesystem interpret ".." after directory links before the probe
+// normalizes the path. Leave the final component for the no-follow open.
+export function probePath(path) {
+  if (windows || !path.split('/').includes('..')) return path
+  return join(fs.realpathSync.native(dirname(path)),basename(path))
 }
 
 // Confirmation verifies the selected bytes. Recheck the path once more
