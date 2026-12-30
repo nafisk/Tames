@@ -1,6 +1,7 @@
 #define _WIN32_WINNT 0x0a00
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <winioctl.h>
 #include <winternl.h>
 
 // ProcessHandleInformation (51), Windows x64. A full snapshot is required.
@@ -34,8 +35,19 @@ static BOOL privateHandles(int probe) {
     for (ULONG_PTR i = 0; i < handles.count; ++i) {
         const HandleEntry *entry = &handles.entries[i];
         if (entry->type != fileType || !(entry->access & writes)) continue;
+        SetLastError(ERROR_SUCCESS);
         DWORD type = GetFileType(entry->handle);
-        if (type != FILE_TYPE_PIPE && type != FILE_TYPE_CHAR) return FALSE;
+        if (type == FILE_TYPE_PIPE || type == FILE_TYPE_CHAR) continue;
+        if (type != FILE_TYPE_UNKNOWN || GetLastError() != ERROR_SUCCESS) return FALSE;
+
+        // Node's KSEC handle has write bits but is a security device.
+        // Require a complete synchronous identification before accepting it.
+        IO_STATUS_BLOCK io = {0};
+        io.Status = -1;
+        struct { ULONG DeviceType, Characteristics; } device = {0};
+        if (NtQueryVolumeInformationFile(entry->handle, &io, &device, sizeof device,
+                FileFsDeviceInformation) != 0 || io.Status != 0 || io.Information != sizeof device ||
+            device.DeviceType != FILE_DEVICE_KSEC) return FALSE;
     }
     return TRUE;
 }
