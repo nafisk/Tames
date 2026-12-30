@@ -4,12 +4,45 @@ import {isDeepStrictEqual as equal} from 'node:util'
 import {emptyCatalogV2, isManagedProofShape, validateCatalogV2} from './catalog-records.mjs'
 import {checkGame, checksum, fields, number} from '../../contracts/records.mjs'
 import {ownedGame} from '../lock.mjs'
-import {checkPrivateDirectory, readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
+import {openWindowsFile} from '../../systems/identity.mjs'
+import {checkPrivateDirectory, publishWindowsFile, readPrivate, readWindowsRecord,
+  renameExclusive, syncDirectory, writeNew} from '../files.mjs'
 
+const windows = process.platform === 'win32'
 const limit = 256 * 1024
-const exists = path => fs.lstatSync(path, {throwIfNoEntry:false})
 const conflict = () => {
   throw Object.assign(Error('Unresolved game import. Keep the files for recovery.'), {code:'ERECOVERY'})
+}
+
+function exists(path) {
+  if (!windows) return !!importFileInfo(path)
+  try { return !!importFileInfo(path) }
+  catch { conflict() }
+}
+
+function windowsJournal(path, optional = false) {
+  try { return readWindowsRecord(path,limit) }
+  catch (error) {
+    if (optional && error.code === 'ENOENT') return null
+    conflict()
+  }
+}
+
+// NTFS identities use the complete handle ID, including the high 64 bits.
+export function importFileInfo(path, mode = 'read') {
+  if (!windows) return fs.lstatSync(path,{bigint:true,throwIfNoEntry:false})
+  if (mode !== 'read' && mode !== 'directory') conflict()
+  let file
+  try {
+    file = openWindowsFile(path,mode)
+    return file.info
+  } catch (error) {
+    if (error.code !== 'ENOENT' || mode !== 'read') throw error
+  } finally { file?.close() }
+}
+
+export function windowsImportProof(info, digest) {
+  return {platform:'win32',path:info.path,owner:info.owner,volume:String(info.dev),fileId:info.ino,digest}
 }
 
 // Check the session before creating a profile directory or its journal.
@@ -24,10 +57,18 @@ export function importOwner(lease, lock) {
 function journalFiles(lease,lock) {
   const game = importOwner(lease, lock)
   const key = game.system + '/' + game.digest
-  const dir = join(lease.dir, 'roms', game.system)
+  const root = windows ? lease.dir[0].toUpperCase() + lease.dir.slice(1) : lease.dir
+  const dir = join(root, 'roms', game.system)
   function assertOwner() {
     lease.assertHeld()
     lock.assertHeld()
+    if (windows) {
+      const session = importFileInfo(lock.dir,'directory')
+      checkPrivateDirectory(join(lease.dir,'roms'))
+      const roms = importFileInfo(dir,'directory')
+      if (session.dev !== roms.dev || session.owner !== roms.owner) conflict()
+      return roms
+    }
     checkPrivateDirectory(lock.dir)
     checkPrivateDirectory(join(lease.dir, 'roms'))
     checkPrivateDirectory(dir)
@@ -39,6 +80,13 @@ function journalFiles(lease,lock) {
   const file = join(lock.dir, 'import.json')
   const next = join(lock.dir, '.import-next')
   function remove(file,expected) {
+    if (windows) {
+      assertOwner()
+      if (!equal(windowsJournal(file),expected)) conflict()
+      fs.unlinkSync(file)
+      assertOwner()
+      return
+    }
     fs.unlinkSync(file)
     try { syncDirectory(lock.dir) }
     catch (error) {
@@ -73,6 +121,10 @@ export function beginImportIntent(lease, lock, initial) {
       if (exists(file)) conflict()
       return
     }
+    if (windows) {
+      if (!equal(windowsJournal(file),expected)) conflict()
+      return
+    }
     let bytes
     try { bytes = readPrivate(file, limit) }
     catch { conflict() }
@@ -90,6 +142,15 @@ export function beginImportIntent(lease, lock, initial) {
     const bytes = seal(record)
     if (bytes.length > limit) conflict()
     writeNew(next, bytes)
+    if (windows) {
+      const staged = windowsJournal(next)
+      check()
+      publishWindowsFile({assertHeld:assertOwner},next,file,bytes,expected)
+      expected = windowsJournal(file)
+      if (expected.info.dev !== staged.info.dev || expected.info.ino !== staged.info.ino ||
+          !expected.bytes.equals(bytes)) conflict()
+      return current()
+    }
     if (!readPrivate(next, limit).equals(bytes)) conflict()
     check()
     if (expected) fs.renameSync(next, file)
@@ -112,7 +173,7 @@ export function beginImportIntent(lease, lock, initial) {
 }
 
 // A fully written successor may survive before its rename. Accept only the
-// next phase of the same operation, with the original stage inode intact.
+// next phase of the same operation, with the original stage identity intact.
 export function readImportIntent(lease,lock) {
   if (!exists(join(lock.dir,'import.json')) && !exists(join(lock.dir,'.import-next'))) return null
   const {game,key,file,next,dir,assertOwner,remove} = journalFiles(lease,lock)
@@ -122,6 +183,7 @@ export function readImportIntent(lease,lock) {
   const profile = registry.profile(game.system)
   const ext = profile.extension
   function read(path) {
+    if (windows) return windowsJournal(path,true)
     const before = fs.lstatSync(path,{bigint:true,throwIfNoEntry:false})
     if (!before) return null
     const bytes = readPrivate(path,limit)
@@ -149,14 +211,20 @@ export function readImportIntent(lease,lock) {
     }
     if (phase === 'preparing') {
       if (identity !== null) conflict()
-    } else if (phase === 'writing') {
-      if (existed) conflict()
-      fields(identity,['device','inode'])
-      if (!isManagedProofShape({...identity,owner:process.getuid(),path:record.stage,digest:game.digest})) conflict()
-    } else if (phase !== 'ready' || !isManagedProofShape(identity) || identity.owner !== process.getuid() ||
-        identity.digest !== game.digest || identity.path !== (existed ? record.path : record.stage) ||
-        existed && prior?.managedCopy && !equal(prior.managedCopy,identity)) conflict()
-    if (identity && identity.device !== assertOwner()) conflict()
+    } else {
+      if (phase !== 'ready' && (phase !== 'writing' || existed)) conflict()
+      const directory = assertOwner()
+      const owner = windows ? directory.owner : process.getuid()
+      let proof = identity
+      if (!windows && phase === 'writing') {
+        fields(identity,['device','inode'])
+        proof = {...identity,owner,path:record.stage,digest:game.digest}
+      }
+      if (!isManagedProofShape(proof) || proof.owner !== owner ||
+          (windows ? proof.volume !== String(directory.dev) : proof.device !== directory) ||
+          proof.digest !== game.digest || proof.path !== (existed ? record.path : record.stage) ||
+          existed && prior?.managedCopy && !equal(prior.managedCopy,proof)) conflict()
+    }
     return record
   }
   try {
@@ -168,7 +236,8 @@ export function readImportIntent(lease,lock) {
         const {phase,identity,...base} = first
         const wanted = first.existed || phase === 'writing' ? 'ready' : 'writing'
         if (phase === 'ready' || !equal({...base,phase:wanted,identity:second.identity},second) ||
-            identity && (identity.device !== second.identity.device || identity.inode !== second.identity.inode)) conflict()
+            identity && (windows ? !equal(identity,second.identity) :
+              identity.device !== second.identity.device || identity.inode !== second.identity.inode)) conflict()
       }
     }
     function current() {
@@ -177,10 +246,10 @@ export function readImportIntent(lease,lock) {
     }
     function retire() {
       current()
-      if (b) remove(next,b.bytes)
+      if (b) remove(next,windows ? b : b.bytes)
       if (a) {
         if (!equal(read(file),a) || exists(next)) conflict()
-        remove(file,a.bytes)
+        remove(file,windows ? a : a.bytes)
       }
       if (exists(file) || exists(next)) conflict()
     }
