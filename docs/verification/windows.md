@@ -29,8 +29,31 @@ Get-ChildItem -LiteralPath "$player\images" -File | Get-FileHash
 
 If execution policy blocks the wrapper, record it and leave policy intact. For direct QA staging use [build.ps1](../../scripts/windows/build.ps1)’s clean Node environment, owner-only empty stage, verified common/GBA/NES reports in order and `Core=all Gba=1 Nes=1 Audio=1 CombinedPlayer=1`. Omit both keyboard flags. Call `stageWindows(process.env.Stage, process.env, process.execPath)` from [inputs.mjs](../../scripts/inputs.mjs). Move only a verified stage to a fresh private sibling.
 
-- [ ] Record revision, OS and terminal builds, preflight receipts, inventory, launcher and DLL hashes. Require the original `terminal.mjs`, all eight `playerImages` pins, both enabled core IDs, gamepad ABI 1 and audio ABI 3 with `sound_endpoint`. Stop on any mismatch.
-- [ ] Keep `-KeyboardGba` and `-KeyboardBoth` device-free. Reject mixed modes and incomplete inputs. Linking both cores and audio alone must leave the adapter-only entry inert.
+- [x] Record revision, OS and terminal builds, preflight receipts, inventory, launcher and DLL hashes. Require the original `terminal.mjs`, all eight `playerImages` pins, both enabled core IDs, gamepad ABI 1 and audio ABI 3 with `sound_endpoint`. Stop on any mismatch.
+- [x] Keep `-KeyboardGba` and `-KeyboardBoth` device-free. Reject mixed modes and incomplete inputs. Linking both cores and audio alone must leave the adapter-only entry inert.
+
+## Verified private build
+
+WIN32A used revision `1b6408fc326ccb15f507c08f4943d273aa087fed` on Windows 11 x64 build 26300 with Windows Terminal 1.25.3551.0 installed. Windows PowerShell 5.1 parsed the wrapper. Its Restricted execution policy stayed in effect. The direct Node build above exited 0 after 135.324 seconds with two compiler warnings. The build used verified common, GBA and NES reports, 435 LF source files, 602 dependency files and 11 package archives. The protected 789-file stage passed `verifyWindowsStage` and all eight image pins matched. The audio registration has ABI 3 and `sound_endpoint`. The gamepad registration has ABI 1.
+
+| Artifact | SHA256 or build ID |
+| --- | --- |
+| Registration | `f9abd9d53529d9253ee75a3576a565a49ed58c3eb2977ddd8951617a408653e8` |
+| Launcher | `11b4bfcd6eb635c549cf7345718cfab8aed8b8b0b4c0a5cf403ffc63d5a8622a` |
+| Original terminal entry | `0070540304a6dadd10bcad63bdce09c0427ac665e33d46f1a5512f2fe2725c6a` |
+| Inventory | `7211579530642fe4c409f1c0cce2fb4e41dbe3ba78121cef1193d57e1c4288a9` |
+| GBA | `778d41518caac133fd5fb02ce37a4f3ebefd180bab12bdd85cd0e9cf81462dd3` |
+| NES | `5eee9acf9219a201234a40d374656d4362a6a65dbf83463069fa197024964bf8` |
+| audio.dll | `c214ef10b6b7f950593e8d8f9c09953f4a309287ca33c318bda25f436489949d` |
+| bridge.dll | `6a40a5f59e9ebc62613a1563ef3870c311966ed0bc22859321d307a9ffee1e5b` |
+| fceumm.dll | `125ab0d18754d689509da857fa9df141cebbb142fd340a393f2ff4b455ab72e2` |
+| files.dll | `2c247491d1f6c00b0d5b645b611d17dca2354a28a50b433e9cf00d1ac1aa2e47` |
+| gamepad.dll | `5c094845e2fedfc8035cfed860166c70423eb97964e4914a967983590457794e` |
+| images.dll | `e0fdd303fa7530f0e82bc291ef772f437affbaf00934d62b8b407260a7554cd7` |
+| libretro-host.dll | `0f485da30c51bf2ee106694ae6652ca6cbb3c975003a463027d949f4cd194387` |
+| restrict.dll | `16e7c9e3f8d0d86cf86b73acb0f4a79a4951191b1cb8fd9315944ae65b76b9be` |
+
+Both warnings came from the pinned GBA libretro source, an unused rate parameter and a possible switch fallthrough. Neither changed the expected image. The initial redirected PowerShell call returned before the launcher result was available. A fresh PowerShell process started the launcher directly using `System.Diagnostics.ProcessStartInfo` with redirected streams, drained both streams and waited for the launcher. `doctor --json` exited 0 in 467 ms with empty standard error. The restricted mGBA probe reported Ready (ABI 4, serialization 11), as did FCEUmm (ABI 1, serialization 1). Storage was new and the diagnostic created no library. The default audio endpoint was available. Redirection left graphics, pixel measurements, focus and keyboard releases untested.
 
 ## Q1 and keyboard Q2
 
@@ -52,14 +75,36 @@ $env:Path = [Environment]::SystemDirectory
 
 ## Evidence from disposable QA copies
 
+Run each command separately from the verified test checkout with a fresh private profile and empty protected sibling for each. Use the [recovery isolation procedure](windows-recovery.md#inputs-and-isolation) with the combined stage in `Win32A` as the ACL source, the registration and launcher hashes above in `Win32Pin` and `Win32Launcher`, and the new directory in `Stage`. Set `KnownLocal` to the independently verified empty profile's Local AppData. Set `Win03` to the checked fixture directory containing `sram.gba`, `rtc.gba` and `ram.nes`. Set `UcrtBin` to the pinned compiler directory. Use a separate fresh sibling and profile for a failed group retry.
+
+```powershell
+& $NodeExe --experimental-ffi --no-global-search-paths tests/fixtures/windows-player.mjs sram rtc nes
+```
+
+The combined import and storage driver generates its own games. It loads audio into the offline sink only.
+
+```powershell
+& $NodeExe --experimental-ffi --no-global-search-paths tests/fixtures/windows-combined.mjs
+```
+
 Preserve the original candidate. Label resealed harnesses and synthetic results separately. Match registration, DLLs and role checks.
 
 - [ ] For each system interrupt import at the [decided cut](../../tests/data/import.test.mjs) before replacing `library.json`. Reopen under lock. Require a fresh restricted `probeImport(system)` matching the build ID, one commit and intact unrelated saves.
 - [ ] Check inert DLL decoys beside a game, in the caller directory and on PATH never map. Reject a changed registered DLL.
 - [ ] Start storage before audio loads. After audio binds, exit the worker between publication and receipt. Retry paused. Require replacement to confirm the same revision once with the pinned audio mapping. Reject wrong handles, paths, bytes and extra images. Storage must refuse audio binding.
 - [ ] For both detaches match all decoded XRGB8888-LE pixels before stepping. Match the next B + Right picture and state markers against uninterrupted play. Fixed counts below apply only to the controlled [GBA](../../tests/systems/windows-gba.test.mjs) and [NES](../../tests/systems/windows-nes.test.mjs) sequences.
-- [ ] GBA after 12 neutral steps and one A has LE16 boot, frame and keys at state offsets `0x1000`, `0x1002`, `0x1004` of `1,12,1`. Next expect `1,13,0x12`. Compare live `readMemory()` with all 32768 saved bytes. Seed a fresh machine with only those bytes via `seedMemory`. After 12 neutral steps require `2,11,0`, battery byte 1 still `0x3c` and last byte `0x6d`.
-- [ ] Restore the RTC game separately. Advance injected civil time across a minute. Check seven BCD bytes at `0x21000` against local time and the RTC1 offset and latch. Leave the PC clock unchanged.
-- [ ] CHR RAM NES after 12 neutral steps, A and two neutral steps has count 11 and pad 0. Next expect 12 and `0x82`. Verify RAM and CHRR tags and lengths first. Tile 3's high plane stays all `ff` and pixel (40,40) stays red through restore and the next input.
+- [x] GBA after 12 neutral steps and one A has LE16 boot, frame and keys at state offsets `0x1000`, `0x1002`, `0x1004` of `1,12,1`. Next expect `1,13,0x12`. Compare live `readMemory()` with all 32768 saved bytes. Seed a fresh machine with only those bytes via `seedMemory`. After 12 neutral steps require `2,11,0`, battery byte 1 still `0x3c` and last byte `0x6d`.
+- [x] Restore the RTC game separately. Advance injected civil time across a minute. Check seven BCD bytes at `0x21000` against local time and the RTC1 offset and latch. Leave the PC clock unchanged.
+- [x] CHR RAM NES after 12 neutral steps, A and two neutral steps has count 11 and pad 0. Next expect 12 and `0x82`. Verify RAM and CHRR tags and lengths first. Tile 3's high plane stays all `ff` and pixel (40,40) stays red through restore and the next input.
 
-Keep live output and timing for WIN34 and physical Xbox and pane focus for WIN35. Record blocked observations as pending.
+### Adapter results
+
+WIN32B ran all three groups on Windows from `2f05ad9539e28d58901c70b4860842c66f6f0f7b` in 6.440 seconds. The driver and all three launcher invocations exited 0. The QA launcher SHA256 was `54bd499b673b5c499375d5e4ce03e0fee5c04826bc11b2a4d324e0c93e5452be`. Each restricted restore reproduced the full decoded frame before stepping. The next input matched uninterrupted execution. The clockless game booted again from battery bytes alone. The clocked game crossed the injected minute. CHR RAM retained the modified red tile. The original 789 files matched afterward, and no fixture processes remained.
+
+| Fixture | First picture SHA256 | Next picture SHA256 |
+| --- | --- | --- |
+| sram | `f3b3bb46834245c67906288ac182a39bcb9ced5349e1e67befb7427f881b638d` | `b1e5733ba1a35fdbd0511be3b2c72ebf41d585532b683713c8a26f126f85eebe` |
+| rtc | `be73a03b2e726a11f48307353497207c08bdff589c73a1bd354391019e51483e` | `4f11d7892bd8101c9b1fe0275071d6280341e0a279ef8753b16f4e948d1f79d7` |
+| nes | `723c9cf5cd23b5b3dd39c208b99a9407eb25b4d98e359db81cef77aee7b02fbc` | `f74d831153287ac3f9367dfb28f9af6f0aaa313169be28f88b5b624dbfaa7a50` |
+
+These are controlled adapter checks. The keyboard journey separately exercises detaching and relaunching the player. Live output and timing belong to WIN34. The physical Xbox and pane focus checks belong to WIN35.
