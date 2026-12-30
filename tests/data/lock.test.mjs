@@ -14,7 +14,7 @@ import {inspectIndexesV2} from '../../src/data/storage/index.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
 import {storageRoot} from '../../src/data/root.mjs'
 import {preparationLease, writerLease} from '../../src/data/upgrade/lease.mjs'
-import {lockGame, protectPublication} from '../../src/data/lock.mjs'
+import {lockCatalog, lockGame, lockSettings, lockUpgrade, protectPublication, sessionBusy} from '../../src/data/lock.mjs'
 
 const game = {system: 'gba', digest: 'a'.repeat(64)}
 const other = {...game, digest: 'b'.repeat(64)}
@@ -142,6 +142,89 @@ test('two processes race for one game, a third opens another, and death permits 
     assert.throws(() => lockGame(other, dir), {code: 'EBUSY', owner: kids[2].pid})
   } finally { replacement.close() }
   await kids[2].stop()
+})
+
+test('a pending retry keeps its lease despite a misleading PID until owner exit', async t => {
+  const {env,dir} = storageFixture(t)
+  const owner = contender(t,env)
+  await owner.ready
+  const held = await owner.run({retry:game})
+  const path = join(held.dir,'session.lock')
+  writeFileSync(path,process.pid+'\n')
+  const blocked = () => {
+    const start = performance.now()
+    assert.equal(sessionBusy(game,dir),true)
+    assert.throws(() => lockGame(game,dir),{code:'EBUSY',owner:process.pid})
+    assert.ok(performance.now()-start < 2000)
+    assert.equal(readFileSync(path,'utf8'),process.pid+'\n')
+  }
+  blocked()
+  assert.equal(await owner.run('retry'),'retried')
+  blocked()
+  await owner.stop()
+  assert.equal(sessionBusy(game,dir),false)
+  lockGame(game,dir).close()
+})
+
+test('shared upgrade readers exclude setup while catalog and settings exclude other writers', t => {
+  const {dir} = storageFixture(t)
+  const first = lockUpgrade(dir,false)
+  const second = lockUpgrade(dir,false,true)
+  try {
+    assert.equal(first.identity(),second.identity())
+    assert.throws(() => lockUpgrade(dir,true),{code:'EBUSY'})
+    first.close()
+    assert.throws(() => lockUpgrade(dir,true),{code:'EBUSY'})
+    for (const open of [lockSettings,lockCatalog]) {
+      const owner = open(dir)
+      try { assert.throws(() => open(dir),{code:'EBUSY'}) }
+      finally { owner.close() }
+      open(dir).close()
+    }
+  } finally { second.close(); first.close() }
+  lockUpgrade(dir,true,true).close()
+})
+
+test('populated games and catalogs never replace a missing stable lock', t => {
+  const {dir,snapshot} = storageFixture(t)
+  const owner = lockGame(game,dir)
+  owner.close()
+  unlinkSync(join(owner.dir,'session.lock'))
+  writeFileSync(join(owner.dir,'save'),'keep')
+  writeFileSync(join(dir,'library.json'),'keep')
+  const before = snapshot()
+  assert.throws(() => lockGame(game,dir),{code:'ERECOVERY'})
+  assert.throws(() => lockCatalog(dir),{code:'ECATALOG'})
+  assert.deepEqual(snapshot(),before)
+})
+
+if (process.platform === 'win32') test('Windows registered writer leases', async () => {
+  const fs = await import('node:fs')
+  const {stageWindows,bootstrapHeader,launcherFlags} = await import('../../scripts/inputs.mjs')
+  const {checksum} = await import('../../src/contracts/records.mjs')
+  const {Stage:stage,UcrtBin:bin,SystemRoot} = process.env
+  const pin = stageWindows(stage,process.env,process.execPath)
+  const cwd = join(stage,'inputs'), exe = join(stage,'tames.exe')
+  const env = {SystemRoot,PATH:join(SystemRoot,'System32')}
+  // Re-seal the disposable launcher with the fixture as its only controller.
+  const holder = 'tests/fixtures/lock-holder.mjs'
+  mkdirSync(join(stage,'tests/fixtures'),{recursive:true})
+  fs.copyFileSync(new URL('../fixtures/lock-holder.mjs',import.meta.url),join(stage,holder))
+  writeFileSync(join(stage,'terminal.mjs'),
+    "await import('./src/systems/windows.mjs')\nawait import('./"+holder+"')\n")
+  const files = {}
+  for (const name of fs.readdirSync(stage,{recursive:true})) {
+    const id = name.replaceAll('\\','/')
+    if (id !== 'tames.exe' && !/^(inputs|images)\//.test(id) && statSync(join(stage,name)).isFile())
+      files[id] = checksum(readFileSync(join(stage,name)))
+  }
+  assert.equal(files['registration.json'],pin)
+  writeFileSync(join(cwd,'bootstrap.h'),bootstrapHeader(files),{flag:'wx'})
+  execFileSync(join(bin,'gcc.exe'),launcherFlags,{cwd,timeout:30000,
+    env:{...env,PATH:bin+';'+env.PATH,TMP:cwd,TEMP:cwd}})
+  fs.copyFileSync(join(cwd,'tames.exe'),exe)
+  const output = execFileSync(exe,[],{cwd,env,encoding:'utf8',timeout:20000,stdio:'pipe'})
+  assert.match(output,/Windows writer leases passed/)
 })
 
 test('private directories and stable lock survive failed contenders and stale owner metadata', t => {

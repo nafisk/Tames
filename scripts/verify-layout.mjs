@@ -5,8 +5,8 @@ import {lstatSync} from 'node:fs'
 import {basename, join} from 'node:path'
 import {writerHistory} from './history.mjs'
 
-export const recordedStep = 256
-const steps = [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, 32, 37, 38, 39, 40, 41, 42, 43, 46, 47, 49, 50, 51, 55, 56, 57, 59, 61, 63, 65, 71, 75, 76, 80, 83, 86, 87, 89, 90, 91, 92, 93, 94, 97, 100, 101, 102, 103, 104, 105, 106, 116, 117, 118, 119, 120, 121, 122, 123, 125, 126, 140, 141, 142, 143, 144, 145, 229, 230, 232, 237, 238, 240, 250, 251, 252, 253, 254, 255, 256]
+export const recordedStep = 257
+const steps = [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, 32, 37, 38, 39, 40, 41, 42, 43, 46, 47, 49, 50, 51, 55, 56, 57, 59, 61, 63, 65, 71, 75, 76, 80, 83, 86, 87, 89, 90, 91, 92, 93, 94, 97, 100, 101, 102, 103, 104, 105, 106, 116, 117, 118, 119, 120, 121, 122, 123, 125, 126, 140, 141, 142, 143, 144, 145, 229, 230, 232, 237, 238, 240, 250, 251, 252, 253, 254, 255, 256, 257]
 
 // Step, destination directory, original paths. Zero keeps the entire path.
 const originals = [
@@ -224,7 +224,8 @@ const additions = [
   [0, '', 'native/windows/files.c src/systems/windows-files.mjs tests/native/windows-files.c', 254],
   [0, '', 'native/windows/audio.c native/windows/audio-probe.c scripts/windows/audio.mjs tests/native/windows-audio-test.c', 255],
   [0, '', `native/windows/restrict.c src/systems/windows-role.mjs tests/fixtures/windows-adapter.mjs
-    tests/native/windows-restrict.c tests/systems/windows-role.test.mjs`, 256]
+    tests/native/windows-restrict.c tests/systems/windows-role.test.mjs`, 256],
+  [0, '', 'native/windows/locks.c tests/native/windows-locks.c', 257]
 ]
 
 export function sourcePath(file) {

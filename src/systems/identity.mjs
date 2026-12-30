@@ -46,8 +46,9 @@ if (process.platform === 'win32' && !process.permission &&
   fileService = verifiedWindowsFiles
 }
 
-const operations = ['source','read','sync','create','resume','directory','mkdir']
-const codes = {2:'ENOENT',3:'ENOENT',5:'EACCES',32:'EBUSY',50:'ENOTSUP',53:'ENOTSUP',
+const operations = ['source','read','sync','create','resume','directory','mkdir',
+  'shared','exclusive','ensureShared','ensureExclusive']
+const codes = {2:'ENOENT',3:'ENOENT',5:'EACCES',32:'EBUSY',33:'EBUSY',50:'ENOTSUP',53:'ENOTSUP',
   80:'EEXIST',87:'EINVAL',123:'EINVAL',183:'EEXIST',206:'ENAMETOOLONG',267:'ENOTDIR',
   1006:'ESTALE',1920:'ELOOP',4395:'ELOOP'}
 
@@ -104,7 +105,13 @@ export function openWindowsFile(path, operation) {
       const pointer = current()
       if (size) checkFile(api.tames_file_append(pointer, bytes, size))
     }
-    return Object.freeze({info, read, check, close, append})
+    function mark(text) {
+      if (typeof text !== 'string' || !/^(?:1|[1-9][0-9]{0,9}\n)$/.test(text)) checkFile(87)
+      const bytes = Buffer.from(text)
+      checkFile(api.tames_lock_mark(current(), bytes, bytes.length))
+    }
+    const writableLock = operation === 'exclusive' || operation === 'ensureExclusive'
+    return Object.freeze({info, read, check, close, append, ...(writableLock && {mark})})
   } catch (error) {
     close()
     throw error
