@@ -603,12 +603,18 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
       })
       let result=initial
       if (initial.screen==='ready') {
-        // A background launch cannot present or claim the game yet.
+        let {launchDeadline}=initial
+        // Only the initial wait for the player is idle. Probing, writing
+        // the prompt and presenting a runner still consume launch time.
         if (!usablePane()) {
           if (!checking) await owner.view.request('text',focus.status().focused ? 'Enlarge the terminal' : 'Waiting for focus')
-          if (!await waitForPane()) return {...await owner.closed,failed}
+          const wait=waitForPane()
+          const idle=waitingForPane && process.hrtime.bigint()
+          if (!await wait) return {...await owner.closed,failed}
+          if (idle!==undefined && launchDeadline!==undefined)
+            launchDeadline+=Number(process.hrtime.bigint()-idle)/1e6
         }
-        result=await launchResolved(openRunner,{...initial,resumePaused:initial.resumePaused || !!lastHold},launchOptions())
+        result=await launchResolved(openRunner,{...initial,launchDeadline,resumePaused:initial.resumePaused || !!lastHold},launchOptions())
         if (closing) {
           await result.runner?.disconnect()
           return {...await owner.closed,failed}
