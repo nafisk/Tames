@@ -33,7 +33,7 @@ export async function runApplicationV2(request, options) {
 // runner, independent of the view. Menus serialize their own decisions.
 export async function runApplication(request,{root=home,measure=false,audioSink,observe,openSession=openMeasuredTerminal,
   initialize=false,scripted=false,pages=libraryPages,resolve=pages.resolve ?? resolveLaunch,openRunner:createRunner=productionRunner,openFeedback,
-  audioProbe=inspectAudio,onGamepad,openPad=openGamepad}={}) {
+  audioProbe=inspectAudio,onGamepad,openPad=openGamepad,pad}={}) {
   const {openMenu} = pages
   const focus=inputFocus({owner:'menu'})
   const openRunner = options => createRunner({...options, presentPosition})
@@ -223,7 +223,7 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
   function launchOptions(choice) {
     stopGamepad?.invalidate?.()
     lastHold=undefined
-    return {root,pane,choice,view:owner.pad ? playView : owner.view,measure,audioSink,scripted,resolve,openRunner,setRunner:owner.setRunner,
+    return {root,pane,choice,view:pad ? playView : owner.view,measure,audioSink,scripted,resolve,openRunner,setRunner:owner.setRunner,
       confirmLeave,rollbackPane:waitForPane,onSaveFailure:reply=>enqueue(()=>recover(reply)),
       async beforePresent(runner,signal) {
         // Until adoption only the outgoing game receives terminal events.
@@ -597,8 +597,8 @@ export async function runApplication(request,{root=home,measure=false,audioSink,
     if (!closing && pane) {
       // Rex may omit the first focus report. Never replace a real report.
       if (!scripted) stopGamepad = openPad(gamepad, {
-        ...owner.pad, paneFocus:focus.status().paneFocus, guidance,
-        initialFocus: process.platform!=='win32' && !owner.pad && pane.focus==='supported' && focus.status().paneFocus===undefined
+        ...pad, paneFocus:focus.status().paneFocus, guidance,
+        initialFocus: (pad?.platform ?? process.platform)!=='win32' && pane.focus==='supported' && focus.status().paneFocus===undefined
           ? () => terminal({type:'focus',focused:true}) : undefined
       })
       let result=initial

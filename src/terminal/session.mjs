@@ -24,7 +24,6 @@ async function measuredSession({onInput, literalText, pane: options = {}, ...con
   // A byte-only session never needs OpenTUI's keyboard parser or its FFI.
   const {terminalInput} = await import('./input.mjs')
   const windows = process.platform === 'win32'
-  const pad = windows ? {platform:'win32', verifiedGamepad:(await import('../systems/windows.mjs')).verifiedGamepad} : undefined
   const probes = terminalProbes()
   let pane, focused, canRecheck = false
   const input = terminalInput(event => {
@@ -64,7 +63,7 @@ async function measuredSession({onInput, literalText, pane: options = {}, ...con
     pane = measure({...options, probes, view: owner.view, failure, startup: output})
     const measured = pane.refresh()
     measured.catch(failure)
-    return {...owner, pane, measured, pad}
+    return {...owner, pane, measured}
   } catch (error) {
     // The first size read and invalidation run synchronously, after raw
     // mode is claimed but before the caller has an owner it can close.

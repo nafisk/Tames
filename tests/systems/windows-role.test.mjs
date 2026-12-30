@@ -37,6 +37,7 @@ for (const system of ['gba','nes']) test('Windows '+system+' enforces exact core
     } else {
       const read = file => child.execArgv.includes('--allow-fs-read='+join(root,file))
       assert.ok(read('registration.json') && read('images/restrict.dll'))
+      assert.equal(read('images/gamepad.dll'),false)
       assert.equal(read('images/bridge.dll'),system === 'gba')
       assert.equal(read('images/fceumm.dll'),system === 'nes')
       assert.equal(read('src/runtime/trial.mjs'),role === 'trial')
@@ -87,7 +88,7 @@ if (process.platform === 'win32') test('Windows launcher restricts Node probes a
   const {stageWindows,bootstrapHeader,launcherFlags} = await import('../../scripts/inputs.mjs')
   const {checksum} = await import('../../src/contracts/records.mjs')
   const {execFileSync} = await import('node:child_process')
-  const {copyFileSync,readdirSync,writeFileSync} = await import('node:fs')
+  const {appendFileSync,copyFileSync,readdirSync,writeFileSync} = await import('node:fs')
   const {Stage:stage,UcrtBin:bin,SystemRoot} = process.env
   const pin = stageWindows(stage,process.env,process.execPath)
   const cwd = join(stage,'inputs'), exe = join(stage,'tames.exe')
@@ -130,6 +131,8 @@ if (process.platform === 'win32') test('Windows launcher restricts Node probes a
       process.exit(17)
     })
     assert.ok(loaded('restrict.dll'))
+    assert.throws(gate.verifiedGamepad,/gamepad role/)
+    assert.ok(!loaded('gamepad.dll'))
     assert.throws(() => writeFileSync(path,'changed'),{code:'ERR_ACCESS_DENIED'})
     assert.ok(access(0x80000000))
     assert.ok(!access(0x40000000))
@@ -149,7 +152,16 @@ if (process.platform === 'win32') test('Windows launcher restricts Node probes a
     import {fork,spawnSync} from 'node:child_process'
     import {once} from 'node:events'
     import {windowsChild} from './src/systems/windows-role.mjs'
-    await import('./src/systems/windows.mjs')
+    const {verifiedGamepad} = await import('./src/systems/windows.mjs')
+    const pad = verifiedGamepad()
+    assert.ok(loaded('gamepad.dll') && Object.isFrozen(pad))
+    assert.equal(pad.tames_gamepad_abi(),1)
+    // Both streams must be pipes. The console guard returns before XInput.
+    assert.ok(!process.stdin.isTTY && !process.stdout.isTTY)
+    const sample = Buffer.alloc(16,0xa5)
+    assert.equal(pad.tames_gamepad_sample(1,sample),0)
+    assert.deepEqual(sample,Buffer.alloc(16,0xa5))
+    pad.tames_gamepad_close()
     assert.ok(access(0x40000000))
     const {execArgv,...options} = windowsChild({system:'gba'},'probe')
     function probe(stderr) {
@@ -189,6 +201,9 @@ if (process.platform === 'win32') test('Windows launcher restricts Node probes a
   execFileSync(join(bin,'gcc.exe'),launcherFlags,{cwd,timeout:30000,
     env:{...env,PATH:bin+';'+env.PATH,TMP:cwd,TEMP:cwd}})
   copyFileSync(join(cwd,'tames.exe'),exe)
-  assert.equal(execFileSync(exe,[],{cwd,env,encoding:'utf8',timeout:20000}),'controller intact')
+  const run = () => execFileSync(exe,[],{cwd,env,stdio:'pipe',encoding:'utf8',timeout:20000})
+  assert.equal(run(),'controller intact')
+  appendFileSync(join(stage,'images/gamepad.dll'),'changed')
+  assert.throws(run,error => error.status !== 0 && /registered digest/.test(error.stderr))
   assert.equal(readFileSync(canary,'utf8'),'intact')
 })

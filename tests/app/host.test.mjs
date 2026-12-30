@@ -231,13 +231,13 @@ test('Windows gamepad waits for a pane event and fresh neutral, with temporary k
   const f = windowsPadFixture(), done = Promise.withResolvers(), seen = [], handled = []
   let input, model
   const app = runApplication({kind:'home'}, {
-    resolve:() => ({screen:'home'}), onGamepad:s => seen.push(s),
+    resolve:() => ({screen:'home'}), pad:f.pad, onGamepad:s => seen.push(s),
     pages:{openMenu:() => ({screen:'home',model:{items:[]},handle:command => { handled.push(command.key.name) }})},
     openSession({onInput,pane}) {
       input = onInput
       const measured = Promise.resolve().then(() =>
         pane.report({epoch:1,source:'kitty',focus:'supported',state:{columns:80,rows:24}}))
-      return {measured,pad:f.pad,closed:done.promise,force:done.resolve,
+      return {measured,closed:done.promise,force:done.resolve,
         view:{request(_,message) { model = message.model; return memoryPaint(message) }}}
     },
     openPad(receive,options) {
@@ -310,14 +310,14 @@ test('Windows gamepad discards delayed neutral and press across Pause and a game
   let input, active, label, count = 0
   const app = runApplication({kind:'open'}, {
     resolve:() => ({screen:'ready',settings:resolveSettings()}),
-    onGamepad:s => seen.push(s), observe:({play}) => { active = play },
+    pad:f.pad, onGamepad:s => seen.push(s), observe:({play}) => { active = play },
     pages:{pauseMenu:() => ({screen:'pause',owner:'pause',model:{items:[]},
       handle:command => command.key.name === 'return' && {kind:'play'}})},
     openSession({onInput,pane}) {
       input = onInput
       const measured = Promise.resolve().then(() =>
         pane.report({epoch:1,source:'kitty',state:{columns:80,rows:24}}))
-      return {measured,pad:f.pad,closed:done.promise,force:done.resolve,setRunner() {},
+      return {measured,closed:done.promise,force:done.resolve,setRunner() {},
         view:{request(_,message) { label = message.label; return memoryPaint(message) }}}
     },
     openRunner() {
