@@ -5,15 +5,18 @@ function block() {
   process.exit(91)
 }
 
-function stallPlay(player) {
+function stallPlay(player, active = true) {
   let steps = 0
-  return {...player,step(buttons) {
-    if (++steps === 6) {
-      process.send({type:'blocked',step:steps})
-      block()
-    }
-    return player.step(buttons)
-  }}
+  return {...player,
+    // A new launch captures the first presented checkpoint after cold boot.
+    capture() { active = true; return player.capture() },
+    step(buttons) {
+      if (active && ++steps === 6) {
+        process.send({type:'blocked',step:steps})
+        block()
+      }
+      return player.step(buttons)
+    }}
 }
 
 export function stallSource(source, role, digest) {
@@ -26,7 +29,7 @@ export function stallSource(source, role, digest) {
   // which is still mandatory before the controller can accept the result.
   const replacement = runner ?
     `const player = adapter.open(rom,options)
-    return options.boundary.digest === '${digest}' ? stallPlay(player) : player` :
+    return options.boundary.digest === '${digest}' ? stallPlay(player,false) : player` :
     `${anchor}
         else if (request.ticket.kind === 'load' && request.ticket.identity.digest === '${digest}') block()`
   return source.replace(anchor,replacement)+'\n'+block+'\n'+(runner ? stallPlay : '')
@@ -67,4 +70,108 @@ if (import.meta.main) {
       })
     })
   }
+}
+
+// Observe the real controller's own children. Do not forward a trial reply,
+// change the clock, or delay termination to give the assertions time to run.
+export function observeStalls(source) {
+  const sites = [
+    ['const trials = controllerTrials(child,', "globalThis.observeChild?.(child,'runner')"],
+    ['return receiveTrial(child, request, signal, deadline, registry)', 'globalThis.observeChild?.(child,request.ticket.kind,deadline)']
+  ]
+  for (const [anchor,addition] of sites) {
+    if (source.split(anchor).length !== 2) throw Error('Unexpected controller entry.')
+    source = source.replace(anchor,addition+'\n  '+anchor)
+  }
+  return source
+}
+
+// Included only in the sealed controller. Use the same monotonic clock as
+// the two processes. A late kill or an early crash must fail the measurement.
+export async function measureStall({group,open,pause,slot,busy,checkPosition,other,assert,delay}) {
+  const now = () => Number(process.hrtime.bigint()) / 1e6
+  const playing = group === 'play'
+  const events = []
+  let progress, blocked, killed, exited, dispatch, deadline
+  globalThis.observeChild = (child,role,limit) => {
+    events.push({role,limit,child})
+    if (role !== (playing ? 'runner' : 'load')) return
+    child.on('message',reply => {
+      if (playing && reply.type === 'progress') progress = reply
+      if (playing ? reply.type === 'blocked' : reply.ticket?.kind === 'load' && reply.result?.verified)
+        blocked = {step:reply.step,time:now(),busy:busy()}
+    })
+    const kill = child.kill.bind(child)
+    child.kill = signal => {
+      killed ??= {time:now(),busy:busy(),signal}
+      return kill(signal)
+    }
+    child.once('exit',(code,signal) => { exited = {time:now(),code,signal} })
+  }
+  const {runner,first} = await open()
+  const initial = first.status.frameNumber
+  assert.equal(first.audio.running,false)
+  let frozen, end
+  if (playing) {
+    const result = await runner.closed
+    end = now()
+    assert.ok(!result.quarantined)
+    assert.equal(blocked?.step,6)
+    assert.equal(progress?.frameNumber,initial+5)
+    dispatch = progress.completedAt
+    deadline = dispatch+10000
+    assert.equal(runner.deadline,deadline)
+    assert.equal(busy(),false)
+    await assert.rejects(runner.request('key',{action:'a',down:true}),{code:'ECHILD'})
+  } else {
+    const saved = await pause(runner,initial)
+    assert.equal((await slot(runner,'save')).result.status,'committed')
+    await runner.request('event',{type:'resume'})
+    frozen = await pause(runner,saved.frame)
+    const {stamp,revision} = (await runner.request('slots',{action:'read'})).result
+    assert.equal(runner.deadline,Infinity)
+    dispatch = now()
+    const load = runner.request('slots',{action:'load',stamp,revision,confirmed:'load',number:1})
+    deadline = runner.deadline
+    const result = await load
+    end = now()
+    assert.equal(result.result.status,'unavailable')
+    assert.deepEqual(result.status.reasons,['menu'])
+    assert.equal(result.status.frameNumber,frozen.frame)
+    assert.equal(result.audio.running,false)
+    assert.equal(busy(),true)
+    assert.equal(runner.deadline,Infinity)
+    assert.deepEqual(events.slice(1).map(({role,limit}) => [role,limit]),[['source',deadline],['load',deadline]])
+    await delay(150)
+    assert.deepEqual(await pause(runner),frozen)
+    checkPosition(frozen.frame)
+  }
+  delete globalThis.observeChild
+  assert.ok(blocked?.busy && killed?.busy && exited)
+  assert.ok(dispatch <= blocked.time && blocked.time < killed.time && killed.time <= exited.time && exited.time <= end)
+  assert.ok(killed.time >= deadline-2001 && end <= deadline && end-dispatch <= 10000)
+  assert.ok(exited.signal || exited.code !== 0)
+  assert.notEqual(exited.code,91)
+  for (const {role,child} of events) {
+    if (!playing && role === 'runner') continue
+    assert.ok(child.exitCode !== null || child.signalCode)
+  }
+  if (playing) {
+    // A resume does not capture a new initial checkpoint. The same sealed
+    // entry can therefore demonstrate recovery before its next save.
+    const resumed = await open(undefined,checkPosition(initial))
+    await pause(resumed.runner,initial)
+    assert.equal((await resumed.runner.close()).code,0)
+    assert.equal(resumed.runner.receipt.outcome,'committed')
+  } else {
+    await runner.request('event',{type:'resume'})
+    await pause(runner,frozen.frame)
+    assert.equal((await runner.close()).code,0)
+    assert.equal(runner.receipt.outcome,'committed')
+    assert.equal(busy(),false)
+  }
+  await other()
+  return {marker:playing ? 'runner step 6' : 'verified load before exit',
+    frame:playing ? progress.frameNumber : frozen.frame,blockedMs:blocked.time-dispatch,
+    killMs:killed.time-dispatch,exitMs:exited.time-dispatch,recoveryMs:end-dispatch,other:'advanced'}
 }
