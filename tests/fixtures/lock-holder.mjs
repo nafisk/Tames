@@ -65,7 +65,7 @@ if (process.platform === 'win32') {
   assert.equal(existsSync(path),false)
   reader.close()
   for (const [name,open,code] of [['catalog',lockCatalog,'ECATALOG'],['settings',lockSettings,'ERECOVERY'],
-    ['upgrade',lockUpgrade,'ERECOVERY']]) {
+    ['windows-upgrade',lockUpgrade,'ERECOVERY']]) {
     const path = join(root,name+'.lock')
     unlinkSync(path)
     assert.throws(() => open(root),{code})

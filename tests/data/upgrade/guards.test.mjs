@@ -145,11 +145,16 @@ if (process.platform === 'win32') test('Windows registered root admission', asyn
   const pin = stageWindows(stage,process.env,process.execPath)
   const cwd = join(stage,'inputs'), exe = join(stage,'tames.exe')
   const env = {SystemRoot,PATH:join(SystemRoot,'System32')}
-  // Only the re-sealed fixture exits after an actual NTFS publication.
+  // Exit inside the disposable controller, once during the first write
+  // and once after the first catalog publication. Neither runs JS cleanup.
   const service = join(stage,'src/data/files.mjs')
   const cut = 'stage.publish(destination)'
-  fs.writeFileSync(service,fs.readFileSync(service,'utf8').replace(cut,cut+
-    "\n    if (process.argv[2] === 'cut' && target === join(import.meta.dirname,'../../inputs/store/library.json')) process.exit(73)"))
+  const write = 'createPrivate(path, fd => writeBytes(fd, bytes))'
+  fs.writeFileSync(service,fs.readFileSync(service,'utf8')
+    .replace(write,"if (process.argv[2] === 'short' && path === join(import.meta.dirname,'../../inputs/short/.upgrade-next')) "+
+      "createPrivate(path, fd => { writeBytes(fd,bytes.subarray(0,64)); process.exit(72) })\n  "+write)
+    .replace(cut,cut+
+      "\n    if (process.argv[2] === 'cut' && target === join(import.meta.dirname,'../../inputs/store/library.json')) process.exit(73)"))
   fs.writeFileSync(join(stage,'terminal.mjs'),`
     import assert from 'node:assert/strict'
     import child from 'node:child_process'
@@ -157,6 +162,7 @@ if (process.platform === 'win32') test('Windows registered root admission', asyn
     import {join} from 'node:path'
     import {home,storageRoot,freshRoot,preparedRoot} from './src/data/root.mjs'
     import {createPrivateDirectory,readWindowsRecord,writeNew} from './src/data/files.mjs'
+    import {lockUpgrade,lockGuard} from './src/data/lock.mjs'
     import {decodeCatalogV2} from './src/data/library/catalog-records.mjs'
     import {openCurrentWriter,verifyCurrentFormat} from './src/data/upgrade/replay.mjs'
     import {writerLease} from './src/data/upgrade/lease.mjs'
@@ -168,6 +174,11 @@ if (process.platform === 'win32') test('Windows registered root admission', asyn
     assert.equal(dir,join(base,'store'))
     const path = name => join(dir,name)
     const record = name => readWindowsRecord(path(name),16384)
+    const short = join(base,'short')
+    if (process.argv[2] === 'short') {
+      await openCurrentWriter(short)
+      assert.fail('The short write did not fire')
+    }
     if (process.argv[2] === 'cut') {
       assert.equal(freshRoot(dir),true)
       assert.equal(preparedRoot(dir,verifyCurrentFormat),false)
@@ -185,6 +196,45 @@ if (process.platform === 'win32') test('Windows registered root admission', asyn
       const before = snapshot(root)
       await assert.rejects(openCurrentWriter(root))
       assert.deepEqual(snapshot(root),before)
+    }
+    const stage = join(short,'.upgrade-next')
+    const partial = readWindowsRecord(stage,64)
+    assert.equal(partial.bytes.length,64)
+    fs.appendFileSync(stage,Buffer.from([0]))
+    await refuse(short)
+    fs.truncateSync(stage,64)
+    ;(await openCurrentWriter(short)).close()
+    assert.equal(verifyCurrentFormat(short),true)
+    assert.equal(readWindowsRecord(join(short,'format.json'),16384).info.ino,partial.info.ino)
+    const upgrade = 'windows-upgrade.lock'
+    for (let n = 0; n <= 3; ++n) {
+      const root = join(base,'prefix'+n)
+      createPrivateDirectory(root)
+      const owner = lockUpgrade(root,n !== 0)
+      if (!n) await assert.rejects(openCurrentWriter(root),{code:'EBUSY'})
+      const held = ['migration','settings','catalog'].slice(0,n).map(name =>
+        lockGuard({...owner,exclusive:true},name))
+      for (const lock of held.reverse()) lock.close()
+      owner.close()
+      assert.ok(fs.existsSync(join(root,upgrade)))
+      assert.equal(freshRoot(root),true)
+      const before = snapshot(root)
+      ;(await openCurrentWriter(root)).close()
+      assert.equal(verifyCurrentFormat(root),true)
+      for (const [name,{info}] of before) assert.equal(readWindowsRecord(join(root,name),1).info.ino,info.ino)
+    }
+    for (const [label,files] of Object.entries({
+      unix:{'upgrade.lock':''},
+      mixed:{[upgrade]:'','upgrade.lock':''},
+      gap:{[upgrade]:'','settings.lock':''},
+      foreign:{[upgrade]:'',other:''},
+      marked:{[upgrade]:'','migration.lock':'1'},
+      early:{[upgrade]:'','migration.lock':'','.upgrade-next':''}
+    })) {
+      const root = join(base,'invalid-'+label)
+      createPrivateDirectory(root)
+      for (const [name,bytes] of Object.entries(files)) writeNew(join(root,name),Buffer.from(bytes))
+      await refuse(root)
     }
     const journal = record('upgrade.json'), first = record('library.json')
     assert.equal(JSON.parse(journal.bytes).platform,'win32')
@@ -246,6 +296,8 @@ if (process.platform === 'win32') test('Windows registered root admission', asyn
   fs.copyFileSync(join(cwd,'tames.exe'),exe)
   const run = mode => spawnSync(exe,[mode],{cwd,env:{...env,LOCALAPPDATA:cwd,TAMES_HOME:cwd},
     timeout:20000,encoding:'utf8',stdio:'pipe'})
+  const partial = run('short')
+  assert.equal(partial.status,72,partial.stderr)
   const interrupted = run('cut')
   assert.equal(interrupted.status,73,interrupted.stderr)
   const retried = run('retry')

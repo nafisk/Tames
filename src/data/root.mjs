@@ -20,6 +20,14 @@ export function storageRoot(env = process.env) {
 }
 export const home = storageRoot()
 
+// The first lock distinguishes an interrupted Windows setup from Unix data.
+export const windowsLocks = Object.freeze(['windows-upgrade.lock','migration.lock','settings.lock','catalog.lock'])
+
+export function windowsGuardPrefix(names) {
+  return names.size > 0 && names.size <= windowsLocks.length &&
+    windowsLocks.slice(0,names.size).every(name => names.has(name))
+}
+
 // Enumerate only after pinning the whole path. Missing is a passive result.
 export function windowsRoot(dir) {
   let folder
@@ -40,7 +48,8 @@ export function windowsRoot(dir) {
 export function freshRoot(dir) {
   if (windows) {
     const names = windowsRoot(dir)?.names
-    return !names?.size || !names.has('format.json') && (names.has('upgrade.json') || names.has('.upgrade-next'))
+    return !names?.size || windowsGuardPrefix(names) ||
+      !names.has('format.json') && (names.has('upgrade.json') || names.has('.upgrade-next'))
   }
   const stat = lstatSync(dir,{throwIfNoEntry:false})
   if (!stat) return true

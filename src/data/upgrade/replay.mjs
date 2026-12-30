@@ -314,15 +314,12 @@ function complete(context) {
   finish(context)
 }
 
-export function prepareStorage(lease, {version = 2, fresh = false} = {}) {
+export function prepareStorage(lease, {version = 2} = {}) {
   assertPreparing(lease)
   if (windows) {
     if (version !== 3) stop()
     const {names} = windowsRoot(lease.dir)
-    if (fresh) {
-      if (names.size !== 1 || !names.has('upgrade.lock')) stop()
-      readPrivate(join(lease.dir,'upgrade.lock'),0)
-    } else if (!names.has('upgrade.json') && !names.has('.upgrade-next')) stop()
+    const fresh = !names.has('upgrade.json') && !names.has('.upgrade-next')
     const {guards} = lease.claim({existing:!fresh})
     const store = windowsRoot(lease.dir)
     prepareWindowsJournal(lease,guards.catalog,store.names,windowsGuards(lease.dir,store),fresh)
@@ -357,7 +354,7 @@ export const verifyCurrentFormat = (dir = defaultRoot) => verifyFormat(dir,3)
 export async function openWriter(root, {version = 2, registry = v2Registry, inspectImport = probeImport} = {}) {
   if (version !== 3 && (windows || version !== 2)) stop()
   const verify = version === 3 ? dir => formatVersion(dir) === 3 : verifyFormat
-  const lease = await writerLease(root,{verify,prepare:(owner,fresh) => prepareStorage(owner,{version,fresh})})
+  const lease = await writerLease(root,{verify,prepare:owner => prepareStorage(owner,{version})})
   let claimed = false
 
   function reconcile(game,lock,catalog,expected) {

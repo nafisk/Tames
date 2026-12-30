@@ -44,7 +44,7 @@ export function prepareWindowsJournal(lease, catalog, names, {body,initialized},
   }
   if (pending) check(journal,marker)
   else {
-    if (names.has(stage)) check(stage,marker)
+    if (names.has(stage)) finishStaged(path(stage),marker)
     else writeNew(path(stage),marker)
     publishWindowsFile(lease,path(stage),path(journal),marker,null)
   }

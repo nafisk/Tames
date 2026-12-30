@@ -2,8 +2,10 @@
 // Bytes [0, 4096) hold advisory data. The lease never overlaps a marker.
 #define LEASE_BYTE 4096
 
+static const WCHAR upgradeLock[] = L"windows-upgrade.lock";
+
 static BOOL guardName(const WCHAR *name, DWORD length) {
-    static const WCHAR *const guards[] = {L"upgrade.lock", L"migration.lock", L"settings.lock", L"catalog.lock"};
+    static const WCHAR *const guards[] = {upgradeLock, L"migration.lock", L"settings.lock", L"catalog.lock"};
     for (unsigned i = 0; i < COUNT(guards); ++i)
         if (CompareStringOrdinal(name, length, guards[i], -1, FALSE) == CSTR_EQUAL) return TRUE;
     return FALSE;
@@ -12,7 +14,7 @@ static BOOL guardName(const WCHAR *name, DWORD length) {
 // Enumerate the pinned directory only when a new lock is needed. A game
 // or upgrade starts empty. Root guards can be installed alongside each other.
 static DWORD allowNewLock(HANDLE parent, const WCHAR *leaf) {
-    BOOL guards = lstrcmpW(leaf, L"session.lock") && lstrcmpW(leaf, L"upgrade.lock");
+    BOOL guards = lstrcmpW(leaf, L"session.lock") && lstrcmpW(leaf, upgradeLock);
     union { FILE_FULL_DIR_INFO entry; BYTE bytes[1024]; } buffer;
     FILE_INFO_BY_HANDLE_CLASS query = FileFullDirectoryRestartInfo;
     for (;;) {

@@ -1,8 +1,8 @@
 import {lstatSync, realpathSync} from 'node:fs'
 import {join} from 'node:path'
 import {lockGame, lockGuard, lockUpgrade, publicationPending} from '../lock.mjs'
-import {checkPrivateDirectory, createPrivateDirectory} from '../files.mjs'
-import {preparedRoot, windowsRoot} from '../root.mjs'
+import {checkPrivateDirectory, createPrivateDirectory, readPrivate} from '../files.mjs'
+import {preparedRoot, windowsGuardPrefix, windowsLocks, windowsRoot} from '../root.mjs'
 import {sessionParts} from '../session.mjs'
 import {requireOlderPlayersStopped} from './legacy.mjs'
 
@@ -39,9 +39,17 @@ function own(owner, exclusive, identity, verify) {
         releases.push(session)
         sessions.set(key,session)
       }
+      // Before the first journal, take every existing guard in order and
+      // verify it is still empty while pinned. Only then fill the suffix.
+      const prefix = windows && exclusive && !existing ? windowsRoot(owner.dir).names : null
+      if (prefix) {
+        if (!windowsGuardPrefix(prefix)) throw Object.assign(Error('Unknown Windows preparation.'),{code:'ERECOVERY'})
+        readPrivate(join(owner.dir,windowsLocks[0]),0)
+      }
       for (const name of order) if (locks.includes(name)) {
-        const lock = lockGuard(lease,name,existing)
+        const lock = lockGuard(lease,name,existing || prefix?.has(name+'.lock'))
         releases.push(lock)
+        if (prefix) readPrivate(join(owner.dir,name+'.lock'),0)
         guards[name] = lock
       }
       if (exclusive && !windows) requireOlderPlayersStopped()
@@ -81,17 +89,23 @@ export function preparationLease(root) {
 // finish between acquisitions, so check again under the exclusive lease.
 export async function writerLease(root, {verify,prepare}) {
   if (typeof verify !== 'function') throw Error('Missing root verifier.')
-  let fresh = false
+  let reopening = false
   if (windows) {
-    const store = windowsRoot(root)
-    if (prepare && !store) createPrivateDirectory(root)
-    fresh = !!prepare && !store?.names.size
+    let store = windowsRoot(root)
+    if (prepare && !store) {
+      try { createPrivateDirectory(root) }
+      catch (error) {
+        if (error.code !== 'EEXIST') throw error
+        store = windowsRoot(root)
+      }
+    }
+    reopening = !prepare || !!store?.names.size
   } else if (!lstatSync(join(root,'upgrade.lock'),{throwIfNoEntry:false})) {
     // A transitional importer can already have passed its catalog check.
     // Refuse it before creating a lock and again under the exclusive lease.
     requireOlderPlayersStopped()
   }
-  const shared = lockUpgrade(root,false,windows && !fresh)
+  const shared = lockUpgrade(root,false,reopening)
   const dir = shared.dir
   let identity
   try {
@@ -105,7 +119,7 @@ export async function writerLease(root, {verify,prepare}) {
   if (!prepare) throw Error('Storage preparation required.')
   const exclusive = own(lockUpgrade(dir,true,true),true,identity)
   try {
-    if (!preparedRoot(dir,verify)) await prepare(exclusive,fresh)
+    if (!preparedRoot(dir,verify)) await prepare(exclusive)
     exclusive.assertHeld()
   } finally { exclusive.close() }
   return own(lockUpgrade(dir,false,true),false,identity,verify)

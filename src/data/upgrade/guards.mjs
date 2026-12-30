@@ -4,6 +4,7 @@ import {isDeepStrictEqual} from 'node:util'
 import {checksum} from '../../contracts/records.mjs'
 import {openPrivate, readPrivate, readWindowsRecord, syncDirectory} from '../files.mjs'
 import {checkExclusion} from '../lock.mjs'
+import {windowsLocks} from '../root.mjs'
 import {assertPreparing, inventoryTree} from './inventory.mjs'
 import {advanceIntent} from './journal.mjs'
 import {requireOlderPlayersStopped} from './legacy.mjs'
@@ -13,8 +14,6 @@ const parents = ['games/gba','roms/gba']
 const locks = ['migration','settings','catalog']
 const ignore = new Set(['upgrade.json'])
 const openDirectory = fs.constants.O_RDONLY | fs.constants.O_DIRECTORY
-
-const windowsLocks = ['upgrade.lock',...locks.map(name => name+'.lock')]
 
 // Only catalog.lock changes during preparation. Bind the permanent marker
 // to the directory and all four file IDs, independent of that one byte.
