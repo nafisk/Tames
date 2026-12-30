@@ -5,15 +5,18 @@ import {setTimeout as delay} from 'node:timers/promises'
 import {isDeepStrictEqual} from 'node:util'
 import {lockCatalog, lockGuard} from '../lock.mjs'
 import {home} from '../root.mjs'
-import {checkPrivateDirectory, readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
+import {checkPrivateDirectory, publishWindowsFile, readPrivate, readWindowsRecord,
+  renameExclusive, syncDirectory, writeNew} from '../files.mjs'
 import {decodePreferenceRecord, preferenceFiles} from '../preferences.mjs'
 import {v2Registry} from '../../systems/registry.mjs'
+import {openWindowsFile} from '../../systems/identity.mjs'
 import {checksum} from '../../contracts/records.mjs'
 import {catalogLimit as limit, emptyCatalogV1, emptyCatalogV2, encodeCatalogV1, encodeCatalogV2,
   convertCatalogV1ToV2, decodeCatalogV1, decodeCatalogV2, requireValid, gameKey} from './catalog-records.mjs'
 export {gameKey, libraryEntry} from './catalog-records.mjs'
 
 const primary = 'library.json', mirror = 'library.backup.json', pending = 'catalog.pending.json'
+const windows = process.platform === 'win32'
 
 function retiredSystems(registry = v2Registry) {
   return registry.descriptors?.filter(entry => entry.status === 'retired').map(entry => entry.system) ?? []
@@ -47,7 +50,8 @@ export function retiredContent(catalog, {root, registry} = {}) {
       target = {...catalog.target, game:{...game}}
   }
   if (root && fs.lstatSync(root, {throwIfNoEntry:false})?.isDirectory()) {
-    root = fs.realpathSync(root)
+    if (windows) checkPrivateDirectory(root)
+    else root = fs.realpathSync(root)
     const {main, good} = preferenceFiles(root, 'config')
     for (const file of [main, good]) {
       if (!file.bytes) continue
@@ -88,10 +92,15 @@ export function upgradeCatalogCopies(lock, original, next) {
   return new Map([[primary,bytes],[mirror,bytes]])
 }
 
+function catalogGuard(owner) {
+  if (windows && owner?.exclusive !== false) throw Error('An admitted Windows writer is required.')
+  return lockGuard(owner,'catalog',true)
+}
+
 // Only the three bounded catalog records are read while holding this
 // lock. Retry contention outside the critical section, including between
 // separate terminal processes. A busy game never blocks this lock.
-async function locked(root, action, acquire = lockCatalog) {
+async function locked(root, action, acquire = windows ? catalogGuard : lockCatalog) {
   const until = performance.now() + 5000
   let lock
   while (!lock) {
@@ -108,6 +117,39 @@ function same(copy, bytes) {
   return copy.status === 'valid' && copy.bytes.equals(bytes)
 }
 
+function windowsRecord(path, sync = false) {
+  try { return readWindowsRecord(path,limit,{sync}) }
+  catch (error) {
+    if (error.code !== 'ENOENT') throw error
+    return null
+  }
+}
+
+function checkCopies(dir, copies, code) {
+  for (const {name,info,bytes} of copies) {
+    const current = windowsRecord(join(dir,name))
+    if (!isDeepStrictEqual(current, info ? {info,bytes} : null))
+      throw Object.assign(Error('Library changed. Refresh the selection.'), {code})
+  }
+}
+
+function publishRecord(lock, temp, dest, bytes, old, operation) {
+  writeNew(temp,bytes)
+  const stage = readWindowsRecord(temp,limit)
+  try { publishWindowsFile(lock,temp,dest,bytes,old) }
+  catch (error) {
+    if (!operation && isDeepStrictEqual(stage,windowsRecord(temp))) {
+      lock.assertHeld()
+      fs.unlinkSync(temp)
+    }
+    throw error
+  }
+  const installed = readWindowsRecord(dest,limit)
+  if (installed.info.dev !== stage.info.dev || installed.info.ino !== stage.info.ino ||
+      !installed.bytes.equals(bytes)) throw Object.assign(Error('Library changed.'),{code:'ESTALE'})
+  return installed
+}
+
 function importDecision(operation, key, record) {
   const body = {kind:'managed-import', version:1, operation, key, record}
   const decision = Buffer.from(JSON.stringify({...body, checksum:checksum(JSON.stringify(body))}))
@@ -117,27 +159,30 @@ function importDecision(operation, key, record) {
 
 function catalogStore({emptyRecord, encode, decode, checkEdit, strictMarker = false}) {
   function inspectCopy(dir, name, options) {
-    let bytes
+    let bytes, info
     try {
-      bytes = readPrivate(join(dir,name),limit)
-      return {name, status:'valid', bytes, record:decode(bytes,options)}
+      if (windows) ({bytes,info} = readWindowsRecord(join(dir,name),limit))
+      else bytes = readPrivate(join(dir,name),limit)
+      return {name, status:'valid', bytes, info, record:decode(bytes,options)}
     } catch (error) {
+      if (windows && ['EBUSY','ESTALE'].includes(error.code)) throw error
       const status = error.code === 'ENOENT' ? 'missing' :
         error.reason === 'version' ? 'unsupported' : 'damaged'
-      return {name, status, bytes}
+      return {name, status, bytes, info}
     }
   }
 
   function install(lock, name, bytes, old, options, operation) {
     const temp = join(lock.dir, '.catalog-' + (operation ?? randomUUID()))
     const dest = join(lock.dir, name)
+    if (windows) return publishRecord(lock,temp,dest,bytes,old,operation)
     let moved = false
     try {
       writeNew(temp, bytes)
       requireValid(readPrivate(temp, limit).equals(bytes))
       lock.assertHeld()
       if (old) {
-        requireValid(same(inspectCopy(lock.dir, name, options), old))
+        requireValid(same(inspectCopy(lock.dir, name, options), old.bytes))
         fs.renameSync(temp, dest)
       } else renameExclusive(temp, dest)
       moved = true
@@ -152,7 +197,10 @@ function catalogStore({emptyRecord, encode, decode, checkEdit, strictMarker = fa
   function complete(lock, candidate, options, repairing = false) {
     const {dir} = lock
     const {bytes, record, decision = bytes, verifyImport} = candidate
+    const intent = windows && (candidate.intent ?? windowsRecord(join(dir,pending),true))
+    if (windows && candidate.name === pending) requireValid(isDeepStrictEqual(candidate.info,intent?.info))
     function matchesDecision() {
+      if (windows) return intent?.bytes.equals(decision) && isDeepStrictEqual(intent,windowsRecord(join(dir,pending)))
       if (decision === bytes) return same(inspectCopy(dir, pending, options), bytes)
       try { return readPrivate(join(dir, pending), limit).equals(decision) }
       catch { return false }
@@ -161,51 +209,101 @@ function catalogStore({emptyRecord, encode, decode, checkEdit, strictMarker = fa
     requireValid(!strictMarker || record.revision === 1 || lock.initialized())
     // A pending operation alone cannot authorize overwriting a conflicting
     // pair. Check both parents before even marking a new library initialized.
-    const copies = [inspectCopy(dir, primary, options), inspectCopy(dir, mirror, options)]
+    // A live edit must still target the handles' identities from current().
+    // Only replay discovers its parents from the durable decision.
+    const copies = candidate.parents ?? [inspectCopy(dir, primary, options), inspectCopy(dir, mirror, options)]
     for (const copy of copies) {
       if (same(copy, bytes)) continue
       requireValid(copy.status === 'missing' ? repairing || record.revision === 1 :
         copy.status === 'valid' && copy.record.revision + 1 === record.revision &&
         checksum(copy.bytes) === record.parent)
     }
-    syncDirectory(dir)
+    if (!windows) syncDirectory(dir)
     verifyImport?.()
     lock.confirmMarker()
-    if (record.revision === 1) syncDirectory(dirname(dir))
+    if (!windows && record.revision === 1) syncDirectory(dirname(dir))
     for (const copy of copies) {
-      if (!same(copy, bytes)) install(lock, copy.name, bytes, copy.bytes, options, candidate.operation)
+      if (!same(copy, bytes)) {
+        const installed = install(lock, copy.name, bytes, copy.bytes ? copy : null, options, candidate.operation)
+        if (windows) Object.assign(copy,installed,{record,status:'valid'})
+      } else if (windows) {
+        requireValid(isDeepStrictEqual(windowsRecord(join(dir,copy.name),true),{info:copy.info,bytes}))
+      }
       // A visible rename from a killed writer still needs this barrier.
-      syncDirectory(dir)
+      if (!windows) syncDirectory(dir)
     }
     lock.assertHeld()
-    requireValid([primary, mirror].every(name => same(inspectCopy(dir, name, options), bytes)) &&
-      matchesDecision())
+    if (windows) checkCopies(dir,copies,'ESTALE')
+    else requireValid([primary, mirror].every(name => same(inspectCopy(dir, name, options), bytes)))
+    requireValid(matchesDecision())
     verifyImport?.()
     fs.unlinkSync(join(dir, pending))
-    syncDirectory(dir)
-    return candidate
+    if (!windows) syncDirectory(dir)
+    return windows ? {record,bytes,copies} : candidate
   }
 
   function current(lock, options) {
-    fs.accessSync(lock.dir, fs.constants.W_OK)
+    if (!windows) fs.accessSync(lock.dir, fs.constants.W_OK)
     const pendingCopy = inspectCopy(lock.dir, pending, options)
     if (pendingCopy.status === 'valid') return complete(lock, pendingCopy, options)
     requireValid(pendingCopy.status === 'missing')
     const a = inspectCopy(lock.dir, primary, options), b = inspectCopy(lock.dir, mirror, options)
     const initialized = lock.initialized()
-    if (!initialized && a.status === 'missing' && b.status === 'missing')
+    if (!windows && !initialized && a.status === 'missing' && b.status === 'missing')
       return {record: emptyRecord(), bytes: null}
     requireValid((!strictMarker || initialized) && a.status === 'valid' && same(b, a.bytes))
+    if (windows) {
+      checkCopies(lock.dir,[a,b],'ESTALE')
+      return {...a,copies:[a,b]}
+    }
     return a
   }
 
-  function read(root, options = {}) {
+  async function read(root, options = {}) {
+    if (windows && typeof root !== 'object') return peek(root,options)
     return locked(root, lock => current(lock, options).record)
   }
 
   // list and ID resolution must never create a root or replay a pending
   // change. Read a matching pair and reject a concurrent transition.
   function peek(root = home, options = {}) {
+    if (windows) {
+      try {
+        try { checkPrivateDirectory(root) }
+        catch (error) {
+          if (error.code === 'ENOENT') return emptyRecord()
+          throw error
+        }
+        const busy = () => { throw Object.assign(Error('Library update in progress.'),{code:'EBUSY'}) }
+        if (windowsRecord(join(root,pending))) {
+          // Only a pending decision that outlived its writer needs repair.
+          let reader
+          try { reader = openWindowsFile(join(root,'catalog.lock'),'shared') }
+          catch (error) {
+            if (error.code === 'ENOENT') requireValid(false)
+            throw error
+          }
+          try {
+            const remaining = windowsRecord(join(root,pending))
+            reader.check()
+            requireValid(!remaining)
+          } finally { reader.close() }
+          busy()
+        }
+        const marker = windowsRecord(join(root,'catalog.lock'))
+        const copies = [primary,mirror].map(name => inspectCopy(root,name,options))
+        checkCopies(root,copies,'EBUSY')
+        if (windowsRecord(join(root,pending)) ||
+            !isDeepStrictEqual(marker,windowsRecord(join(root,'catalog.lock')))) busy()
+        const [a,b] = copies
+        if (!marker?.bytes.length && copies.every(copy => copy.status === 'missing')) return emptyRecord()
+        requireValid(marker?.bytes.toString() === '1' && a.status === 'valid' && same(b,a.bytes))
+        return a.record
+      } catch (error) {
+        if (error.code === 'ESTALE') error.code = 'EBUSY'
+        throw error
+      }
+    }
     const stat = fs.lstatSync(root, {throwIfNoEntry: false})
     if (!stat) return emptyRecord()
     requireValid(stat.isDirectory() && stat.uid === process.getuid() && !(stat.mode & 0o022))
@@ -256,17 +354,20 @@ function catalogStore({emptyRecord, encode, decode, checkEdit, strictMarker = fa
       copying.publish()
     }
     const operation = copying?.operation
-    install(lock, pending, decision, null, options, operation)
-    return complete(lock, {bytes, record:next, decision, operation, verifyImport:copying?.verify}, options).record
+    if (windows) checkCopies(lock.dir,base.copies,'ESTALE')
+    const intent = install(lock, pending, decision, null, options, operation)
+    return complete(lock, {bytes, record:next, decision, operation, verifyImport:copying?.verify,
+      intent, parents:base.copies}, options).record
   }
 
   // Explicit repair only. Never promote a lone primary or guess between
   // two conflicting revisions. Preserve damaged bytes before replacement.
-  function repair(root, options = {}, acquire = lockCatalog) {
+  function repair(root, options = {}, acquire) {
     return locked(root, lock => {
       const {dir} = lock
       const p = inspectCopy(dir, pending, options)
       const copies = [inspectCopy(dir, primary, options), inspectCopy(dir, mirror, options)]
+      if (windows) checkCopies(dir,[p,...copies],'ESTALE')
       requireValid(!strictMarker || lock.initialized() || (p.status === 'valid' && p.record.revision === 1))
       if (p.status === 'missing' && copies[0].status === 'valid' && same(copies[1], copies[0].bytes))
         return copies[0].record
@@ -281,15 +382,21 @@ function catalogStore({emptyRecord, encode, decode, checkEdit, strictMarker = fa
             checksum(copy.bytes) === record.parent)
         if (copy.status === 'damaged') requireValid(copy.bytes)
       }
-      if (p.status === 'missing') install(lock, pending, bytes, null, options)
-      syncDirectory(dir)
+      if (p.status === 'missing') candidate.intent = install(lock, pending, bytes, null, options)
+      if (!windows) syncDirectory(dir)
       for (const copy of copies) {
         if (copy.status !== 'damaged') continue
         const source = join(dir, copy.name)
         requireValid(readPrivate(source, limit).equals(copy.bytes))
         lock.assertHeld()
-        renameExclusive(source, join(dir, copy.name + '.damaged-' + randomUUID()))
-        syncDirectory(dir)
+        const target = join(dir, copy.name + '.damaged-' + randomUUID())
+        if (windows) {
+          checkCopies(dir,[copy],'ESTALE')
+          publishWindowsFile(lock,source,target,copy.bytes,null)
+        } else {
+          renameExclusive(source, target)
+          syncDirectory(dir)
+        }
       }
       return complete(lock, candidate, options, true).record
     }, acquire)
@@ -388,7 +495,7 @@ export function recoverImportCatalog(lock, intent, verify, expected) {
 }
 export async function editCatalogV2(lease, edit, options) {
   lease.recoverPendingImport?.()
-  return locked(lease, guard => guardedCatalogV2(guard, edit, options), owner => lockGuard(owner, 'catalog',true))
+  return locked(lease, guard => guardedCatalogV2(guard, edit, options), catalogGuard)
 }
 export const readCatalogV2 = (root, options) => v2Store.read(root, options)
 export const peekCatalogV2 = (root = home, options) => v2Store.peek(root, options)
@@ -407,7 +514,7 @@ export function previewCatalogV1(root) {
 export function previewCatalogV2(root = home, options) {
   try { return peekCatalogV2(root,options) }
   catch (error) {
-    if (error.code !== 'ECATALOG') throw error
+    if (windows || error.code !== 'ECATALOG') throw error
     return convertCatalogV1ToV2(previewCatalogV1(root),options)
   }
 }
@@ -415,14 +522,14 @@ export const updateCatalogV2 = (root, edit, options) => v2Store.update(root, edi
 export const repairCatalogV2 = (root, options) => v2Store.repair(root, options)
 export async function repairGuardedCatalogV2(lease, options) {
   lease.recoverPendingImport?.()
-  return v2Store.repair(lease, options, owner => lockGuard(owner,'catalog',true))
+  return v2Store.repair(lease, options, catalogGuard)
 }
 
 // This is a disposable projection. Even a stale writer must not leak a
 // hidden row or change the authoritative target. No game reads here.
 export function writeRecents(root, revision, rows) {
   return locked(root, lock => {
-    const catalog = v1Store.current(lock).record
+    const catalog = (windows ? v2Store : v1Store).current(lock).record
     if (catalog.revision !== revision) throw Object.assign(Error('Library changed.'), {code: 'ESTALE'})
     const visible = new Map(catalog.entries.filter(row => !row.hidden).map(row => [gameKey(row.game), row]))
     const items = rows.map(({key, order}) => {
@@ -434,9 +541,13 @@ export function writeRecents(root, revision, rows) {
     const bytes = Buffer.from(JSON.stringify({data, checksum: checksum(JSON.stringify(data))}))
     requireValid(bytes.length <= limit)
     const temp = join(lock.dir, '.recents-' + randomUUID())
+    const destination = join(lock.dir, 'recents.json')
+    if (windows) {
+      publishRecord(lock,temp,destination,bytes,windowsRecord(destination))
+      return data
+    }
     try {
       writeNew(temp, bytes)
-      const destination = join(lock.dir, 'recents.json')
       const existing = fs.lstatSync(destination, {throwIfNoEntry: false})
       if (existing) requireValid(existing.isFile() && existing.nlink === 1 && existing.uid === process.getuid())
       lock.assertHeld()

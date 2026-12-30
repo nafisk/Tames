@@ -21,8 +21,11 @@ function gameSummary({title, path, id, activity}) {
 
 function setupText({builds, build, ...report}) {
   const lines = []
-  for (const [system,info] of Object.entries(builds))
-    lines.push((system.toUpperCase() + ' build').padEnd(10) + describe(info))
+  for (const [system,info] of Object.entries(builds)) {
+    const detail = describe(info)
+    lines.push((system.toUpperCase() + ' build').padEnd(10) +
+      (process.platform === 'win32' ? detail[0].toUpperCase() + detail.slice(1) : detail))
+  }
   for (const [field,info] of Object.entries(report)) lines.push(field.padEnd(10) + describe(info))
   return lines.join('\n')
 }
@@ -117,6 +120,10 @@ export async function inspectCommand(request, {env = process.env, root = storage
       return {out: json ? JSON.stringify({version: 1, games}) : text}
     }
     if (kind === 'doctor') {
+      if (!json && terminal === undefined && process.platform === 'win32') {
+        const {probeForeground} = await import('../terminal/inspection.mjs')
+        terminal = await probeForeground()
+      }
       const report = await doctor({root, env, probes, registry, terminal: json ? {} : terminal})
       return {out: json ? JSON.stringify({version: 1, ...report}) : setupText(report)}
     }

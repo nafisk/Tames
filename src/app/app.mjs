@@ -22,6 +22,10 @@ export async function recover({path,destination}, {registry = systems, root, ins
   console.log('Recovery copy verified.')
 }
 
+export function windowsController() {
+  return process.platform === 'win32' && import('../systems/windows.mjs')
+}
+
 async function main([launcher,...args]) {
   const request=parseCommand(args,launcher)
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw Error('Start Tames in an interactive terminal.')
@@ -29,7 +33,7 @@ async function main([launcher,...args]) {
     try { return await recover(request) }
     catch { throw Object.assign(Error(),{publicMessage:'Could not verify an older save. Close older players, check the game and use a separate save folder.'}) }
   }
-  const windows = process.platform === 'win32' && await import('../systems/windows.mjs')
+  const windows = await windowsController()
   if (request.kind==='demo' && request.demo==='preview') {
     const {attachPreview}=await import('../diagnostics/player.mjs')
     const {launchPreview}=await import('../diagnostics/preview.mjs')

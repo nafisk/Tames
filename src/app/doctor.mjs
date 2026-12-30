@@ -1,15 +1,24 @@
 import {accessSync, constants, lstatSync, statSync} from 'node:fs'
 import {dirname, resolve} from 'node:path'
-import {v2Registry} from '../systems/registry.mjs'
-import {storageRoot} from '../data/root.mjs'
+import {v2Registry, windowsCores} from '../systems/registry.mjs'
+import {storageRoot, windowsRoot} from '../data/root.mjs'
+import {verifyCurrentFormat} from '../data/upgrade/replay.mjs'
 import {inspectBuild, inspectAudio} from './probe.mjs'
 
 function storage(env, path) {
+  const windows = process.platform === 'win32'
   const location = path !== storageRoot(env) ? 'Custom save folder'
     : env.TAMES_HOME ? 'TAMES_HOME' : env.TERMGBA_HOME ? 'TERMGBA_HOME'
+    : windows ? '%LOCALAPPDATA%\\Tames'
     : process.platform === 'linux' ? 'Linux data folder (tames)' : 'Application Support (termgba)'
-  const root = resolve(path)
   try {
+    if (windows) {
+      // Preserve the original components for the pinned NTFS walk. Never prepare a store here.
+      if (!windowsRoot(path)?.names.size) return {location, status: 'new'}
+      if (verifyCurrentFormat(path) !== true) throw Error()
+      return {location, status: 'accessible'}
+    }
+    const root = resolve(path)
     let dir = root, stat
     while (!(stat = lstatSync(dir, {throwIfNoEntry: false}))) {
       if (dirname(dir) === dir) throw Error()
@@ -22,7 +31,8 @@ function storage(env, path) {
     return {location, status: dir === root ? 'accessible' : 'new'}
   } catch {
     return {location, status: 'unavailable',
-      fix: 'Check save folder ownership and permissions or choose a private TAMES_HOME.'}
+      fix: windows ? 'Check that your Windows save folder is private and on local NTFS. Keep existing saves intact.'
+        : 'Check save folder ownership and permissions or choose a private TAMES_HOME.'}
   }
 }
 
@@ -56,11 +66,17 @@ async function component(probe, fix) {
 
 export async function doctor({env = process.env, root = storageRoot(env), terminal = {}, probes = {},
   liveAudio, liveBuild, registry = v2Registry} = {}) {
+  const windows = process.platform === 'win32'
   const {audio:audioPath,...coreProbes} = probes
   const entries = registry.descriptors.filter(entry => entry.status !== 'retired')
   async function measure({system,defaultBuildId}) {
-    if (!registry.authorize(system,'probe').allowed) return {status:'unavailable'}
-    return component(async () => {
+    const fix = windows ? 'Restore the verified Windows build with its matching ' + system.toUpperCase() + ' emulator.'
+      : 'Run npm run core from the Tames checkout.'
+    if (!registry.authorize(system,'probe').allowed) {
+      if (!windows) return {status:'unavailable'}
+      return {status:windowsCores?.[system]?.images ? 'incompatible' : 'missing',fix}
+    }
+    const measured = await component(async () => {
       const result = liveBuild && system === (liveBuild.system ?? 'gba')
         ? liveBuild : await inspectBuild({...coreProbes,system},registry)
       if (result.status !== 'ready') return result
@@ -68,11 +84,16 @@ export async function doctor({env = process.env, root = storageRoot(env), termin
       if (id !== undefined && id !== system || buildId !== undefined && buildId !== defaultBuildId)
         return {status:'incompatible'}
       return summary
-    }, 'Run npm run core from the Tames checkout.')
+    }, fix)
+    if (windows && !['ready','missing'].includes(measured.status))
+      return {status:'incompatible',fix:measured.status === 'timeout' ? 'Check timed out. Retry tames.exe doctor. ' + fix : fix}
+    return measured
   }
   const [results, audio] = await Promise.all([
     Promise.all(entries.map(measure)),
-    component(() => liveAudio ?? inspectAudio({audio:audioPath,run:probes.run}), 'Run npm run core and check system sound settings.')
+    component(() => liveAudio ?? inspectAudio({audio:audioPath,run:probes.run}), windows
+      ? 'Play silently or restore the verified Windows audio adapter.'
+      : 'Run npm run core and check system sound settings.')
   ])
   // Preserve the original GBA field for version 1 diagnostic clients.
   const builds = Object.fromEntries(entries.map(({system},i) => [system,results[i]]))

@@ -4,13 +4,16 @@ import {dirname,join} from 'node:path'
 import {chmodSync, existsSync, readFileSync, symlinkSync, unlinkSync, writeFileSync} from 'node:fs'
 import childProcess, {spawnSync} from 'node:child_process'
 import {syncBuiltinESMExports} from 'node:module'
+import {PassThrough} from 'node:stream'
 import {runPlayerTrial} from '../../src/app/controller.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
 import {bridgeFiles, checkedProbe, spawnWithBridge, stageBridge} from '../../src/systems/adapter.mjs'
-import {createRegistry,systemDescriptor,v2Registry} from '../../src/systems/registry.mjs'
+import {createRegistry,nesTrial,systemDescriptor,v2Registry} from '../../src/systems/registry.mjs'
 import {systemProfile} from '../../src/systems/profile.mjs'
 import {checksum} from '../../src/contracts/records.mjs'
 import {doctor} from '../../src/app/doctor.mjs'
+import {inspectCommand} from '../../src/app/inspection.mjs'
+import {probeForeground} from '../../src/terminal/inspection.mjs'
 import {capture, inspectBuild} from '../../src/app/probe.mjs'
 import {expectedAudioBuild} from '../../src/systems/audio-compat.mjs'
 import {candidateBuild as expectedBuild, gbBuild, sealSnapshot} from '../../src/systems/mgba/compat.mjs'
@@ -23,6 +26,82 @@ const healthy = system => ok(JSON.stringify(system === 'gba' ? expectedBuild : g
 const fake = (core, audio = 'available') => ({run: async (cmd, args) =>
   args.at(-1)?.endsWith('/systems/audio.mjs') ? ok(JSON.stringify(expectedAudioBuild)) :
   args.length ? typeof core === 'function' ? core(args.at(-1)) : ok(core) : ok(audio)})
+
+test('Windows doctor keeps missing consoles, audio and unsafe storage independent', async t => {
+  const f = storageFixture(t)
+  const env = {TAMES_HOME:join(f.dir,'private-home')}
+  t.mock.property(process,'platform','win32')
+  const registry = createRegistry([v2Registry.resolve('gba'),{profile:nesTrial.profile,status:'disabled'}])
+  const calls = []
+  let result = healthy('gba')
+  const probes = {run:async (_,args) => { calls.push(args.at(-1)); return result }}
+  const check = async json => {
+    const terminal = {graphics:'sixel',pixels:{width:800,height:480,raw:'SECRET'}}
+    const {out,error} = await inspectCommand({kind:'doctor',json},{env,registry,probes,terminal})
+    assert.equal(error,undefined)
+    assert.doesNotMatch(out,/private-home|SECRET|\x1b|npm run core/)
+    return json ? JSON.parse(out) : out
+  }
+  const text = await check(false)
+  assert.match(text,/GBA build +Ready/)
+  assert.match(text,/NES build +Missing .*Windows.*NES/)
+  assert.match(text,/audio +missing .*Windows audio/)
+  assert.match(text,/graphics +sixel/)
+  result = {status:'missing',output:'SECRET'}
+  const report = await check(true)
+  assert.deepEqual(report.build,report.builds.gba)
+  for (const system of ['gba','nes']) {
+    assert.equal(report.builds[system].status,'missing')
+    assert.match(report.builds[system].fix,/Windows/)
+  }
+  assert.equal(report.storage.status,'unavailable')
+  assert.match(report.storage.fix,/NTFS/)
+  assert.equal(report.audio.status,'missing')
+  assert.equal(report.graphics.status,'untested')
+  result = ok('SECRET\x1b[?1;4c')
+  assert.match(await check(false),/GBA build +Incompatible .*Windows.*GBA/)
+  result = {status:'timeout'}
+  assert.match(await check(false),/GBA build +Incompatible .*timed out.*tames.exe doctor/)
+  assert.deepEqual(calls,['gba','gba','gba','gba'])
+  assert.deepEqual(f.snapshot(),[])
+})
+
+test('Windows doctor skips redirected streams and restores input after replies, timeout or failure', async t => {
+  t.mock.property(process,'platform','win32')
+  const modes = [], writes = []
+  const input = Object.assign(new PassThrough(),{isTTY:true,setRawMode(raw) { this.isRaw = raw; modes.push(raw) }})
+  const output = Object.assign(new PassThrough(),{isTTY:false})
+  const probe = () => probeForeground({input,output})
+  let reply
+  output.on('data',bytes => { writes.push(bytes.toString()); reply?.() })
+  assert.deepEqual(await probe(),{})
+  output.isTTY = true
+  input.isTTY = false
+  assert.deepEqual(await probe(),{})
+  assert.deepEqual(modes,[])
+  assert.deepEqual(writes,[])
+  input.isTTY = true
+  reply = () => {
+    input.write('SECRET\x1b[?3u\x1b[4;72')
+    input.write('0;1280t\x1b[?1;4c\x1b[?1004;1$y')
+  }
+  const terminal = await probe()
+  assert.equal(terminal.graphics,'sixel')
+  assert.equal(terminal.releases,'supported')
+  assert.equal(terminal.focus,'untested')
+  assert.deepEqual(terminal.pixels,{width:1280,height:720})
+  assert.doesNotMatch(JSON.stringify(terminal),/SECRET|\\u001b/)
+  reply = undefined
+  const timeout = await probe()
+  for (const field of ['graphics','pixels','focus','releases']) assert.equal(timeout[field],'untested')
+  output.write = () => { throw Error('closed') }
+  assert.deepEqual(await probe(),{})
+  assert.deepEqual(modes,[true,false,true,false,true,false])
+  assert.equal(input.listenerCount('data'),0)
+  assert.equal(input.readableFlowing,false)
+  const query = '\x1b[>11u\x1b[?u\x1b[14t\x1b[<u\x1b[c'
+  assert.deepEqual(writes,[query,query])
+})
 
 test('the real build is measured in isolation without a game, storage writes or sound', async t => {
   const f = storageFixture(t)

@@ -57,7 +57,7 @@ export function switchPosition(root, game, registry, route, lock) {
   try {
     let dir = lock?.dir
     if (!lock) {
-      root = fs.realpathSync(root)
+      if (process.platform !== 'win32') root = fs.realpathSync(root)
       if (!preparedRoot(root,verifyCurrentFormat)) return
       dir = root
       for (const part of sessionParts(game)) {

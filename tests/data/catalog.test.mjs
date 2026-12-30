@@ -1473,3 +1473,148 @@ test('per-console views persist independently without changing activity', async 
   }, {registry}), {code: 'ESTALE'})
   assert.deepEqual(peekCatalogV2(f.dir,{registry}),after)
 })
+
+if (process.platform === 'win32') test('Windows registered catalog and preferences', async () => {
+  const {execFileSync} = await import('node:child_process')
+  const {stageWindows,bootstrapHeader,launcherFlags} = await import('../../scripts/inputs.mjs')
+  const {Stage:stage,UcrtBin:bin,SystemRoot} = process.env
+  const pin = stageWindows(stage,process.env,process.execPath)
+  const cwd = join(stage,'inputs'), exe = join(stage,'tames.exe')
+  const env = {SystemRoot,PATH:join(SystemRoot,'System32')}
+  // Only the disposable controller can interleave a full commit between
+  // reading both original names and reopening the first for confirmation.
+  const service = join(stage,'src/data/files.mjs')
+  const hook = 'export function readWindowsRecord(path, limit, {sync = false} = {}) {'
+  fs.writeFileSync(service,fs.readFileSync(service,'utf8').replace(hook,hook+'\n  globalThis.beforeRead?.(path)'))
+  fs.writeFileSync(join(stage,'terminal.mjs'),`
+    import assert from 'node:assert/strict'
+    import fs from 'node:fs'
+    import {join} from 'node:path'
+    import {openWindowsFile} from './src/systems/identity.mjs'
+    import {createRegistry} from './src/systems/registry.mjs'
+    import {gba} from './src/systems/profile.mjs'
+    import {candidateBuild} from './src/systems/mgba/compat.mjs'
+    import {openCurrentWriter} from './src/data/upgrade/replay.mjs'
+    import {lockGuard} from './src/data/lock.mjs'
+    import {publishWindowsFile,readWindowsRecord,writeNew} from './src/data/files.mjs'
+    import {gameKey,guardedCatalogV2,peekCatalogV2,repairGuardedCatalogV2,writeRecents} from './src/data/library/catalog.mjs'
+    import {switchPosition} from './src/data/launch.mjs'
+    import {finishTargetV2,recordActivityV2,reserveOrderV2} from './src/data/library/activity.mjs'
+    import {preferenceFiles,storePreferencesV2} from './src/data/preferences.mjs'
+    import {openSettingsV2} from './src/data/settings-writer.mjs'
+    await import('./src/systems/windows.mjs')
+    const root = join(import.meta.dirname,'inputs','store')
+    const registry = createRegistry([{profile:gba,factory:'fixture',bridge:null,builds:[candidateBuild]}])
+    const games = ['a','b'].map(id => ({system:'gba',digest:id.repeat(64)}))
+    const lease = await openCurrentWriter(root,{registry})
+    const {sessions} = lease.claim({games})
+    const path = join(root,'library.json')
+    const read = file => readWindowsRecord(file,65536)
+    const peek = () => peekCatalogV2(root,{registry})
+    function substitute(guard,file) {
+      const prior = read(file)
+      const stage = join(root,'.substitute')
+      writeNew(stage,prior.bytes)
+      publishWindowsFile(guard,stage,file,prior.bytes,prior)
+      assert.notEqual(read(file).info.ino,prior.info.ino)
+    }
+    if (process.argv[2] === 'write') {
+      const lock = sessions.get(gameKey(games[0]))
+      const prior = read(path), held = openWindowsFile(path,'read')
+      const ticket = await reserveOrderV2(lease,lock,{registry,path:join(root,'a.gba'),direct:true})
+      assert.deepEqual(held.read(Buffer.alloc(prior.bytes.length)),prior.bytes)
+      assert.throws(() => held.check(),{code:'ESTALE'})
+      held.close()
+      assert.equal((await recordActivityV2(lease,lock,ticket,100,{registry})).status,'target')
+      assert.deepEqual(peek().target,{key:ticket.key,order:ticket.order})
+      const guard = lockGuard(lease,'catalog',true)
+      const edit = change => guardedCatalogV2(guard,change,{registry})
+      const before = peek()
+      let reads = 0
+      globalThis.beforeRead = file => {
+        if (file !== path || ++reads !== 2) return
+        delete globalThis.beforeRead
+        edit(data => { data.entries[0].favorite = true })
+      }
+      assert.throws(peek,{code:'EBUSY'})
+      assert.equal(reads,2)
+      const after = peek()
+      assert.equal(after.revision,before.revision+1)
+      assert.equal(after.entries[0].favorite,true)
+      assert.deepEqual(read(path).bytes,read(join(root,'library.backup.json')).bytes)
+      assert.throws(() => edit(data => {
+        substitute(guard,path)
+        data.entries[0].favorite = false
+      }),{code:'ESTALE'})
+      assert.deepEqual(peek(),after)
+      writeNew(join(root,'catalog.pending.json'),read(path).bytes)
+      assert.throws(peek,{code:'EBUSY'})
+      guard.close()
+      assert.throws(peek,{code:'ECATALOG'})
+      assert.deepEqual(await repairGuardedCatalogV2(lease,{registry}),after)
+      assert.deepEqual(peek(),after)
+      const link = join(import.meta.dirname,'inputs','redirect')
+      const fresh = {system:'gba',digest:'c'.repeat(64)}
+      assert.equal(switchPosition(root,fresh,registry,{}),'new')
+      fs.symlinkSync(root,link,'junction')
+      try { assert.equal(switchPosition(link,fresh,registry,{}),undefined) }
+      finally { fs.unlinkSync(link) }
+      const rows = [{key:ticket.key,order:ticket.order}]
+      await writeRecents(lease,after.revision,rows)
+      assert.equal((await finishTargetV2(lease,lock,ticket,'home',{registry})).status,'cleared')
+      await writeRecents(lease,peek().revision,rows)
+      assert.deepEqual(JSON.parse(read(join(root,'recents.json')).bytes).data.items,rows)
+      assert.equal(peek().target,null)
+    }
+    for (const [i,game] of games.entries()) {
+      const lock = sessions.get(gameKey(game))
+      const settings = openSettingsV2({root,lease,lock,registry})
+      const edit = (scope,value) => settings.command({op:'edit',scope,field:'volume',value})
+      const volume = i ? 40 : 20
+      if (process.argv[2] === 'write') {
+        if (!i) await edit('user',80)
+        await edit('game',30)
+        await edit('game',volume)
+        const stale = preferenceFiles(lock.dir,'settings')
+        globalThis.beforeRead = file => {
+          if (file !== stale.good.path) return
+          delete globalThis.beforeRead
+          const writer = lockGuard(lease,'settings',true)
+          try { substitute(writer,stale.main.path) } finally { writer.close() }
+        }
+        assert.throws(() => preferenceFiles(lock.dir,'settings'),{code:'EBUSY'})
+        assert.equal(globalThis.beforeRead,undefined)
+        const guard = lockGuard(lease,'settings',true)
+        assert.throws(() => preferenceFiles(lock.dir,'settings'),{code:'EBUSY'})
+        assert.throws(() => storePreferencesV2(stale,{volume:90},() => guard.assertHeld(),guard),{code:'ESTALE'})
+        guard.close()
+      }
+      const report = await settings.command({op:'reload'})
+      assert.deepEqual(report.errors,[])
+      assert.equal(report.choices.user.values.volume,80)
+      assert.equal(report.actual.volume,volume)
+      assert.equal(report.source.volume,'game')
+      assert.deepEqual(report.lastGood,['user','game'])
+      await settings.close()
+    }
+    assert.equal(peek().entries[0].activity.playedAt,100)
+    assert.equal(peek().target,null)
+    lease.close()
+    console.log('Windows catalog passed',process.argv[2])
+  `)
+  const files = {}
+  for (const name of fs.readdirSync(stage,{recursive:true})) {
+    const id = name.replaceAll('\\','/')
+    if (id !== 'tames.exe' && !/^(inputs|images)\//.test(id) && fs.statSync(join(stage,name)).isFile())
+      files[id] = checksum(fs.readFileSync(join(stage,name)))
+  }
+  assert.equal(files['registration.json'],pin)
+  fs.writeFileSync(join(cwd,'bootstrap.h'),bootstrapHeader(files),{flag:'wx'})
+  execFileSync(join(bin,'gcc.exe'),launcherFlags,{cwd,timeout:30000,
+    env:{...env,PATH:bin+';'+env.PATH,TMP:cwd,TEMP:cwd}})
+  fs.copyFileSync(join(cwd,'tames.exe'),exe)
+  for (const mode of ['write','restart']) {
+    const output = execFileSync(exe,[mode],{cwd,env,timeout:30000,encoding:'utf8',stdio:'pipe'})
+    assert.ok(output.includes('Windows catalog passed '+mode))
+  }
+})
