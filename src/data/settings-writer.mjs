@@ -11,7 +11,7 @@ import {decodeSettingsV2, editSettingsV2, inspectPreferences, resetUserSettingsV
 // so those writes share the queue and the same settings guard.
 export function openSettingsV2({root, prepare, lease, lock, system, flags = {}, capabilities = {},
   registry = v2Registry}) {
-  root = settingsRoot(root)
+  if (process.platform !== 'win32') root = settingsRoot(root)
   if (lock) {
     const game = ownedGame(lock)
     if (lease?.dir !== root || lock.dir !== join(root, ...sessionParts(game)) || system && system !== game.system)
@@ -20,14 +20,15 @@ export function openSettingsV2({root, prepare, lease, lock, system, flags = {}, 
   }
   system ??= 'gba'
   const scopes = lock ? ['user','game'] : ['user']
-  const files = scope => scope === 'user' ? preferenceFiles(root, 'config') : preferenceFiles(lock.dir, 'settings')
+  const files = (scope,guard) => scope === 'user' ? preferenceFiles(root, 'config',guard) :
+    preferenceFiles(lock.dir, 'settings',guard)
   const resolve = layers => resolveSettingsV2(layers, capabilities, system, registry)
   let loaded, layers, errors, choice, pending, conflict
   let tail = Promise.resolve(), closed = false, listener, timer
   const watchers = new Map()
 
-  function refresh() {
-    const next = Object.fromEntries(scopes.map(scope => [scope, files(scope)]))
+  function refresh(guard) {
+    const next = Object.fromEntries(scopes.map(scope => [scope, files(scope,guard)]))
     if (loaded && scopes.every(key => next[key].stamp === loaded[key].files.stamp &&
         next[key].writable === loaded[key].files.writable)) return false
     layers = {}
@@ -141,7 +142,7 @@ export function openSettingsV2({root, prepare, lease, lock, system, flags = {}, 
       const guard = lockGuard(writer, 'settings')
       try {
         for (let attempt = 0; ; attempt++) {
-          refresh()
+          refresh(guard)
           const state = loaded[scope]
           if (op === 'reset') {
             if (!state.errors.length || state.files.stamp !== stamp) throw Error('Review settings first.')
@@ -155,15 +156,15 @@ export function openSettingsV2({root, prepare, lease, lock, system, flags = {}, 
             guard.assertHeld()
             if (lock) ownedGame(lock)
             if (rollback) return
-            for (const other of scopes) if (other !== scope && files(other).stamp !== loaded[other].files.stamp)
+            for (const other of scopes) if (other !== scope && files(other,guard).stamp !== loaded[other].files.stamp)
               throw Object.assign(Error('Settings changed.'), {code:'ESTALE'})
           }
           try {
             check()
             if (op === 'reset') backupPreferences(state.files)
-            storePreferencesV2(state.files, overrides, check)
+            storePreferencesV2(state.files, overrides, check, guard)
             loaded = undefined
-            refresh()
+            refresh(guard)
             pending = undefined
             return
           } catch (error) {
