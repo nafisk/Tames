@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import {randomBytes} from 'node:crypto'
 import {dirname, join} from 'node:path'
 import {spawnSync} from 'node:child_process'
-import {bridgeRecord, checkBridgeName, v2Registry} from './registry.mjs'
+import {bridgeRecord, checkBridgeName, v2Registry, windowsImages} from './registry.mjs'
 import {candidateFrameworks} from './mgba/compat.mjs'
 import {checkGame, checksum, fields, fingerprintId, limits, modeFields, withinTolerance} from '../contracts/records.mjs'
 import {sealSnapshot, verifySnapshot} from '../contracts/snapshot.mjs'
@@ -376,18 +376,26 @@ export function checkViewImports(names, count) {
   checkImports(names,count,name => viewImports.has(name))
 }
 
-export function checkFileImports(names, count) {
-  const required = new Set(['kernel32.dll','advapi32.dll','ntdll.dll'])
+function exactImports(names,count,expected) {
+  const required = new Set(expected)
   checkImports(names,count,name => required.delete(name))
   compatible(!required.size)
 }
 
+const systemImports = ['kernel32.dll','advapi32.dll','ntdll.dll']
+export function checkFileImports(names,count) {
+  exactImports(names,count,systemImports)
+}
+
+export function checkWindowsImports(names,count,bytes,expected = systemImports) {
+  exactImports(names,count,expected)
+  // The x64 reader includes both tables. Reject delayed imports outright.
+  compatible(bytes.readBigUInt64LE(bytes.readUInt32LE(60)+136+13*8) === 0n)
+}
+
 export function checkAudioImports(names, count, bytes) {
-  const required = new Set(['kernel32.dll','ole32.dll',
+  checkWindowsImports(names,count,bytes,['kernel32.dll','ole32.dll',
     ...['math','private','runtime','stdio','string'].map(name => 'api-ms-win-crt-'+name+'-l1-1-0.dll')])
-  checkImports(names,count,name => required.delete(name))
-  // The x64 reader includes both import tables. This build has no delayed imports.
-  compatible(!required.size && bytes.readBigUInt64LE(bytes.readUInt32LE(60)+136+13*8) === 0n)
 }
 
 function checkMachO(bytes, frameworks) {
@@ -460,10 +468,12 @@ function checkElf(bytes) {
   }
 }
 
+const windows = process.platform === 'win32' ? await import('./windows-role.mjs') : null
 const native = join(import.meta.dirname,'../../.native')
 const scratch = process.platform === 'darwin' ? '/private/tmp' : '/tmp'
 
 function imagePath(descriptor, stage, folder) {
+  compatible(!windows)
   checkBridgeName(descriptor.bridge)
   if (folder && !/^[a-z0-9-]+$/.test(folder)) throw Error('Invalid bridge directory.')
   if (stage !== undefined && (typeof stage !== 'string' || !/^build\.[A-Za-z0-9]{8}$/.test(stage)))
@@ -550,6 +560,10 @@ function stageImages(descriptor, source, frameworks, pin) {
 }
 
 function checkedImages(descriptor, stamp, frameworks, pin) {
+  if (windows) {
+    compatible(bridgeRecord(descriptor).defaultBuildId === stamp)
+    return windowsImages[descriptor.system].map(name => join(import.meta.dirname,'../../images',name))
+  }
   compatible(typeof stamp === 'string')
   const token = stamp.split(':',1)[0]
   const dir = copyDirectory(token)
@@ -645,6 +659,13 @@ export function bridgeEnvironment(stage) {
   return {env:{...process.env,TAMES_CORE_STAMP:stage?.stamp}}
 }
 
+// A single launch policy covers the menu and synchronous journal replay.
+export function windowsProbe(descriptor) {
+  const {execArgv,...options} = windows.windowsChild(bridgeRecord(descriptor),'probe')
+  const args = [...execArgv,join(import.meta.dirname,'../app/probe.mjs'),descriptor.system]
+  return {args,options}
+}
+
 export function checkedProbe(system, output) {
   const build = JSON.parse(output)
   if (JSON.stringify(build) !== output) throw Error('Invalid probe reply.')
@@ -658,15 +679,16 @@ export function checkedProbe(system, output) {
 export function probeImport(system) {
   const descriptor = v2Registry.verifyProbeRequest(system)
   if (!v2Registry.authorize(system,'probe').allowed) throw Error('Probe unavailable.')
-  const stage = stageBridge(descriptor)
+  const stage = windows ? null : stageBridge(descriptor)
   try {
-    const result = spawnSync(process.execPath,
-      ['--experimental-ffi',join(import.meta.dirname,'../app/probe.mjs'),system], {
-        argv0:'tames-core-probe', ...bridgeEnvironment(stage),
-        stdio:['ignore','pipe','ignore'], encoding:'utf8', maxBuffer:2048, timeout:3000, killSignal:'SIGKILL'
-      })
-    if (result.error || result.status !== 0) throw Error('Import probe failed.')
+    const {args,options} = windows ? windowsProbe(descriptor) : {
+      args:['--experimental-ffi',join(import.meta.dirname,'../app/probe.mjs'),system],
+      options:{argv0:'tames-core-probe',...bridgeEnvironment(stage)}
+    }
+    const result = spawnSync(process.execPath,args,{...options,
+      stdio:['ignore','pipe','ignore'],encoding:'utf8',maxBuffer:2048,timeout:3000,killSignal:'SIGKILL'})
+    if (result.error || result.signal || result.status !== 0) throw Error('Import probe failed.')
     const {buildId} = checkedProbe(system,result.stdout)
     return {status:'ready',system,buildId}
-  } finally { stage.close() }
+  } finally { stage?.close() }
 }

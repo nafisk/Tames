@@ -353,6 +353,7 @@ export function windowsBuild(common, system, source) {
 
 export const imageReaderInputs = 'ce2a0d1b63aafc28fdb84a0fc0c18c9d1401878d02a2443490ba38a7dab607b4'
 export const fileServiceInputs = 'eae82b613c359a1e17d1527ede00e8106cfb9273ca66d1b58164e9af8882fea1'
+export const restrictionInputs = 'a6ab63b9c72d67297a15c5b2ed651fe19ef91237fecf9aaa3560ec27a276e1c2'
 
 function registrationFor(bytes, pin, target) {
   requireDescriptor(checksum(bytes) === pin, 'Windows registration digest')
@@ -361,6 +362,7 @@ function registrationFor(bytes, pin, target) {
   const keys = ['common','cores','inventory','verifier']
   if (registration.verifier !== null) {
     keys.push('files')
+    if (Object.hasOwn(registration,'restriction')) keys.push('restriction')
     if (Object.hasOwn(registration,'audio')) keys.push('audio')
   }
   fields(registration,keys)
@@ -373,6 +375,14 @@ function registrationFor(bytes, pin, target) {
     requireDescriptor(files.abi === 1 && files.inputs === fileServiceInputs &&
       files.digest !== verifier.digest,'Windows file service')
     hash(files.digest)
+    if (Object.hasOwn(registration,'restriction')) {
+      const {restriction} = registration
+      fields(restriction,['abi','inputs','digest'])
+      hash(restriction.digest)
+      requireDescriptor(restriction.abi === 1 && restriction.inputs === restrictionInputs &&
+        ![verifier.digest,files.digest,registration.audio?.digest,registration.common.dll,
+          registration.common.tools.node.sha256].includes(restriction.digest),'Windows restriction')
+    }
     if (Object.hasOwn(registration,'audio')) {
       const {audio} = registration
       fields(audio,['abi','inputs','digest','probe'])
@@ -404,7 +414,8 @@ function registrationFor(bytes, pin, target) {
     fields(record.images,windowsImages[system])
     const digests = Object.values(record.images)
     digests.forEach(hash)
-    requireDescriptor(new Set(digests).size === digests.length && !digests.includes(registration.audio?.digest),'Windows images')
+    requireDescriptor(new Set(digests).size === digests.length && !digests.includes(registration.audio?.digest) &&
+      !digests.includes(registration.restriction?.digest),'Windows images')
   }
   return registration
 }
@@ -418,7 +429,8 @@ const installed = windowsPin === null ? null : registrationFor(
 export const windowsCores = installed?.cores ?? null
 export const windowsAudio = installed?.audio ?? null
 export const windowsView = installed?.verifier ? Object.freeze({
-  verifier:installed.verifier, files:installed.files, opentui:installed.common.dll, node:installed.common.tools.node.sha256
+  verifier:installed.verifier, files:installed.files, restriction:installed.restriction,
+  opentui:installed.common.dll, node:installed.common.tools.node.sha256
 }) : null
 
 function stagedDescriptor(profile, order) {
@@ -439,6 +451,15 @@ export {registry as v2Registry}
 
 // Only a descriptor from this installation can authorize a native load.
 export function bridgeRecord(descriptor) {
+  if (process.platform === 'win32') {
+    const system = descriptor?.system
+    const record = windowsCores?.[system]
+    if (windowsView?.restriction && record?.images && registry.has(system) && registry.resolve(system) === descriptor &&
+        registry.authorize(system,'probe').allowed && descriptor.defaultBuildId === fingerprintId(record.build) &&
+        descriptor.bridge === windowsImages[system][0] && descriptor.libretro?.core === windowsImages[system][1])
+      return descriptor
+    throw Error('Unsupported native bridge.')
+  }
   if (descriptor?.libretro && registry.has(descriptor.system) && registry.resolve(descriptor.system) === descriptor &&
       registry.authorize(descriptor.system,'probe').allowed && descriptor.libretro.platform === process.platform &&
       descriptor.libretro.arch === process.arch) return descriptor

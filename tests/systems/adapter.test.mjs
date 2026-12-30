@@ -1201,11 +1201,12 @@ if (process.platform === 'win32') test('Windows private view pins images and rej
   assert.equal(fs.existsSync(marker),false)
 })
 
-test('Windows image verification has only guarded view, controller and audio callers', async () => {
+test('Windows image verification has only guarded view, controller, audio and core callers', async () => {
   const {checkProject,verifyBoundaries} = await import('../../scripts/verify-boundaries.mjs')
   const windows = 'src/systems/windows.mjs', view = 'src/terminal/view/view.mjs'
   const callers = [...checkProject()].filter(([,edges]) => edges.some(e => e.to === windows))
-  assert.deepEqual(callers.map(([file]) => file).sort(),['src/app/app.mjs','src/systems/audio.mjs',view])
+  assert.deepEqual(callers.map(([file]) => file).sort(),['src/app/app.mjs','src/systems/audio.mjs',
+    'src/systems/libretro.mjs','src/systems/mgba/load.mjs',view])
   const check = files => verifyBoundaries(new Map(Object.entries({[windows]:'',...files})))
   for (const file of ['src/app/probe.mjs','src/app/view-channel.mjs','src/runtime/trial.mjs'])
     assert.throws(() => check({[file]:"await import('../systems/windows.mjs')"}),/Windows loader/)
@@ -1215,7 +1216,7 @@ test('Windows image verification has only guarded view, controller and audio cal
     assert.throws(() => check({'src/systems/audio.mjs':code}),/Windows|audio load/)
   assert.throws(() => check({[view]:"import './picture.mjs'; await import('../../systems/windows.mjs')",
     'src/terminal/view/picture.mjs':"import '@opentui/core'"}),/Static OpenTUI/)
-  for (const code of ["dlopen('other.dll',{})","import {dlopen as other} from 'node:ffi'",
+  for (const code of ["dlopen(restriction,{other:{}})","dlopen('other.dll',{})","import {dlopen as other} from 'node:ffi'",
     "k.LoadLibraryExW(wide(path),0n,0)",'const load = dlopen'])
     assert.throws(() => check({[windows]:code}),/Windows/)
 })
@@ -1239,6 +1240,18 @@ function peFixture() {
   set(dirs+12,24)
   return {bytes,pe,dirs,set}
 }
+
+test('Windows restriction requires the three pinned system imports with no delay table',async () => {
+  const {checkWindowsImports} = await import('../../src/systems/adapter.mjs')
+  const {bytes,dirs,set} = peFixture()
+  const names = Buffer.alloc(8192)
+  ;['ADVAPI32.dll','KERNEL32.dll','ntdll.dll'].forEach((name,i) => names.write(name,i*128))
+  checkWindowsImports(names,3,bytes)
+  assert.throws(() => checkWindowsImports(names,2,bytes))
+  assert.throws(() => checkWindowsImports(names,3,bytes,['kernel32.dll']))
+  set(dirs+13*8,4224)
+  assert.throws(() => checkWindowsImports(names,3,bytes))
+})
 
 test('Windows audio accepts exactly seven system imports and no delay table', async () => {
   const {checkAudioImports} = await import('../../src/systems/adapter.mjs')

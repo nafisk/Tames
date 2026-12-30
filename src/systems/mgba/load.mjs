@@ -5,6 +5,9 @@ import {adapterFor, bridgePath, checkedBridge, bindLocal} from '../adapter.mjs'
 import {gba} from '../profile.mjs'
 import {loadedCandidateBuild, openCandidateGba} from './candidate.mjs'
 
+const windows = process.platform === 'win32' ? await import('../windows-role.mjs') : null
+const gate = windows && await import('../windows.mjs')
+
 const bufferLen = {arguments:['buffer','uint32'],return:'int32'}
 const size = {arguments:[],return:'uint32'}
 const common = {
@@ -30,10 +33,14 @@ const candidateSymbols = {
 }
 
 // A runner reuses its controller's sealed copy for probing, play and rollback.
-function bind(descriptor, methods, buildStage) {
+function bind(descriptor, methods, operation, buildStage) {
   function open(stamp) {
     try { return dlopen(checkedBridge(descriptor,stamp),methods) }
     catch (cause) { throw Error('The native bridge is incompatible.',{cause}) }
+  }
+  if (windows) {
+    if (buildStage !== undefined || descriptor.system !== gba.id) throw Error('Unexpected Windows bridge.')
+    return open(windows.windowsStamp(descriptor,operation,gate))
   }
   if (process.permission) {
     if (!process.send) throw Error('Private trial channel required.')
@@ -46,7 +53,7 @@ function bind(descriptor, methods, buildStage) {
 }
 
 function probe(descriptor, buildStage) {
-  const handle = bind(descriptor,candidateSymbols,buildStage)
+  const handle = bind(descriptor,candidateSymbols,'probe',buildStage)
   try {
     const build = loadedCandidateBuild(handle.functions)
     if (fingerprintId(build) !== descriptor.defaultBuildId) throw Error('Unexpected bridge fingerprint.')
@@ -110,17 +117,19 @@ export function candidateBridgePath(request = gba.id) {
   return bridgePath(v2Registry.verifyProbeRequest(request))
 }
 
-function openSelected(descriptor, identity, rom, options) {
+function openSelected(received, rom, options, operation) {
+  if (rom === undefined) throw TypeError('Missing cartridge.')
+  const {descriptor, identity} = v2Registry.verifyBoundary(received, {rom})
   const {profile} = descriptor
   const adapter = adapterFor(profile, {open(bytes, config) {
-    return openCandidateGba(() => bind(descriptor,candidateSymbols),bytes,config)
+    return openCandidateGba(() => bind(descriptor,candidateSymbols,operation),bytes,config)
   }})
   return checkInstance(adapter.open(rom, checkOpenOptions(options)), descriptor, identity)
 }
 
 export function openTrialAdapter(received, rom, options) {
   if (!process.permission || !process.send) throw Error('Private trial channel required.')
-  return openCandidateAdapter(received,rom,options)
+  return openSelected(received,rom,options,'trial')
 }
 
 export function probeCandidateBuild(request = gba.id) {
@@ -128,9 +137,7 @@ export function probeCandidateBuild(request = gba.id) {
 }
 
 export function openCandidateAdapter(received, rom, options) {
-  if (rom === undefined) throw TypeError('Missing cartridge.')
-  const {descriptor, identity} = v2Registry.verifyBoundary(received, {rom})
-  return openSelected(descriptor, identity, rom, options)
+  return openSelected(received,rom,options,'runner')
 }
 
 export function loadCandidateAdapter(request = gba.id) {
