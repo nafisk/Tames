@@ -1488,6 +1488,7 @@ if (process.platform === 'win32') test('Windows registered catalog and preferenc
   fs.writeFileSync(service,fs.readFileSync(service,'utf8').replace(hook,hook+'\n  globalThis.beforeRead?.(path)'))
   fs.writeFileSync(join(stage,'terminal.mjs'),`
     import assert from 'node:assert/strict'
+    import fs from 'node:fs'
     import {join} from 'node:path'
     import {openWindowsFile} from './src/systems/identity.mjs'
     import {createRegistry} from './src/systems/registry.mjs'
@@ -1496,7 +1497,8 @@ if (process.platform === 'win32') test('Windows registered catalog and preferenc
     import {openCurrentWriter} from './src/data/upgrade/replay.mjs'
     import {lockGuard} from './src/data/lock.mjs'
     import {publishWindowsFile,readWindowsRecord,writeNew} from './src/data/files.mjs'
-    import {gameKey,guardedCatalogV2,peekCatalogV2,writeRecents} from './src/data/library/catalog.mjs'
+    import {gameKey,guardedCatalogV2,peekCatalogV2,repairGuardedCatalogV2,writeRecents} from './src/data/library/catalog.mjs'
+    import {switchPosition} from './src/data/launch.mjs'
     import {finishTargetV2,recordActivityV2,reserveOrderV2} from './src/data/library/activity.mjs'
     import {preferenceFiles,storePreferencesV2} from './src/data/preferences.mjs'
     import {openSettingsV2} from './src/data/settings-writer.mjs'
@@ -1545,7 +1547,18 @@ if (process.platform === 'win32') test('Windows registered catalog and preferenc
         data.entries[0].favorite = false
       }),{code:'ESTALE'})
       assert.deepEqual(peek(),after)
+      writeNew(join(root,'catalog.pending.json'),read(path).bytes)
+      assert.throws(peek,{code:'EBUSY'})
       guard.close()
+      assert.throws(peek,{code:'ECATALOG'})
+      assert.deepEqual(await repairGuardedCatalogV2(lease,{registry}),after)
+      assert.deepEqual(peek(),after)
+      const link = join(import.meta.dirname,'inputs','redirect')
+      const fresh = {system:'gba',digest:'c'.repeat(64)}
+      assert.equal(switchPosition(root,fresh,registry,{}),'new')
+      fs.symlinkSync(root,link,'junction')
+      try { assert.equal(switchPosition(link,fresh,registry,{}),undefined) }
+      finally { fs.unlinkSync(link) }
       const rows = [{key:ticket.key,order:ticket.order}]
       await writeRecents(lease,after.revision,rows)
       assert.equal((await finishTargetV2(lease,lock,ticket,'home',{registry})).status,'cleared')

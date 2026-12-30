@@ -9,6 +9,7 @@ import {checkPrivateDirectory, publishWindowsFile, readPrivate, readWindowsRecor
   renameExclusive, syncDirectory, writeNew} from '../files.mjs'
 import {decodePreferenceRecord, preferenceFiles} from '../preferences.mjs'
 import {v2Registry} from '../../systems/registry.mjs'
+import {openWindowsFile} from '../../systems/identity.mjs'
 import {checksum} from '../../contracts/records.mjs'
 import {catalogLimit as limit, emptyCatalogV1, emptyCatalogV2, encodeCatalogV1, encodeCatalogV2,
   convertCatalogV1ToV2, decodeCatalogV1, decodeCatalogV2, requireValid, gameKey} from './catalog-records.mjs'
@@ -274,7 +275,21 @@ function catalogStore({emptyRecord, encode, decode, checkEdit, strictMarker = fa
           throw error
         }
         const busy = () => { throw Object.assign(Error('Library update in progress.'),{code:'EBUSY'}) }
-        if (windowsRecord(join(root,pending))) busy()
+        if (windowsRecord(join(root,pending))) {
+          // Only a pending decision that outlived its writer needs repair.
+          let reader
+          try { reader = openWindowsFile(join(root,'catalog.lock'),'shared') }
+          catch (error) {
+            if (error.code === 'ENOENT') requireValid(false)
+            throw error
+          }
+          try {
+            const remaining = windowsRecord(join(root,pending))
+            reader.check()
+            requireValid(!remaining)
+          } finally { reader.close() }
+          busy()
+        }
         const marker = windowsRecord(join(root,'catalog.lock'))
         const copies = [primary,mirror].map(name => inspectCopy(root,name,options))
         checkCopies(root,copies,'EBUSY')
