@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import {homedir} from 'node:os'
-import {basename, dirname, extname, isAbsolute, join, resolve} from 'node:path'
+import {extname, isAbsolute, join, resolve} from 'node:path'
 import {lockGuard} from '../lock.mjs'
 import {profileForExtension, v2Registry} from '../../systems/registry.mjs'
 import {home} from '../root.mjs'
@@ -8,7 +8,7 @@ import {additionTime, gameKey, libraryEntry, peekCatalog, peekCatalogV2, preview
 import {libraryEntryV2, nextOrdinal} from './catalog-records.mjs'
 import {copyManagedRom, displayNameForPath, isManagedCopy, managedRomPath, readManagedCopy, stageManagedImport} from './managed.mjs'
 import {cancelSelection, confirmSelection, inspectSelection} from './selection.mjs'
-import {sourceGuard} from './source.mjs'
+import {probePath, sourceGuard} from './source.mjs'
 import {parseWindowsPath} from './paths.mjs'
 
 // A dropped path is text. Only strip a matching outer quote pair or
@@ -43,8 +43,7 @@ function stage(path, expectedSystem) {
     if (!profile) return {path, status: 'unsupported', reason: 'Unsupported file type'}
     if (expectedSystem && profile.id !== expectedSystem)
       return {path, status: 'unsupported', reason: 'Different console (' + profile.name + ')'}
-    const source = path.split('/').includes('..') ? join(fs.realpathSync.native(dirname(path)),basename(path)) : path
-    const {identity, rom} = profile.probe(source, {noFollow: true})
+    const {identity, rom} = profile.probe(probePath(path), {noFollow: true})
     const after = fs.lstatSync(path, {bigint: true})
     if (stat.dev !== after.dev || stat.ino !== after.ino || stat.ctimeNs !== after.ctimeNs)
       throw Error('File changed')

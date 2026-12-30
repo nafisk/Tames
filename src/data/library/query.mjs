@@ -1,5 +1,4 @@
-import {realpathSync} from 'node:fs'
-import {basename, dirname, extname, join} from 'node:path'
+import {basename, extname} from 'node:path'
 import {readCartridge} from '../../systems/identity.mjs'
 import {consoleSorts} from './catalog-records.mjs'
 import {hasSystem, profileFor, v2Registry as defaultRegistry} from '../../systems/registry.mjs'
@@ -7,7 +6,7 @@ import {priorEntries, checkedPriorEntry, retiredTitle} from '../upgrade/starters
 import {checkGame} from '../../contracts/records.mjs'
 import {editCatalogV2, gameKey, peekCatalog, updateCatalog, updateCatalogV2} from './catalog.mjs'
 import {copyManagedRom, isManagedCopy} from './managed.mjs'
-import {sourceGuard, withSource} from './source.mjs'
+import {probePath, sourceGuard, withSource} from './source.mjs'
 import {zipCandidates} from './zip-names.mjs'
 import {fitsSize, readZipGame} from './zip-stream.mjs'
 
@@ -250,10 +249,7 @@ export async function locate(root, game, path, selected, {signal} = {}) {
     location = copyManagedRom(root,game,file.rom)
     checkCopy = sourceGuard(location)
   } else {
-    // Resolve the parent through directory links before the probe normalizes
-    // "..". The final component still goes through the no-follow open.
-    if (path.split('/').includes('..')) path = join(realpathSync.native(dirname(path)),basename(path))
-    const file = readLinkedGame(path,game.system,defaultRegistry)
+    const file = readLinkedGame(probePath(path),game.system,defaultRegistry)
     if (!file || gameKey(file.identity) !== key) return mismatch
     location = file.location
   }

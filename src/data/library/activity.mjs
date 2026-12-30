@@ -2,7 +2,7 @@ import {dirname} from 'node:path'
 import {isDeepStrictEqual} from 'node:util'
 import {v2Registry} from '../../systems/registry.mjs'
 import {readLinkedGame} from './query.mjs'
-import {sourceGuard} from './source.mjs'
+import {probePath, sourceGuard} from './source.mjs'
 import {libraryEntryV2, nextOrdinal} from './catalog-records.mjs'
 import {editCatalogV2, gameKey, guardedCatalogV2, libraryEntry, peekCatalog, updateCatalog} from './catalog.mjs'
 import {isManagedCopy, managedRomPath, readManagedCopy, removeManagedRom, removeOwnedCopy, verifyManagedCopy} from './managed.mjs'
@@ -229,7 +229,7 @@ export async function locateGameV2(lease,selected,path,{registry = lease.registr
   const {game} = selected
   const key = gameKey(game)
   const check = sourceGuard(path)
-  const file = readLinkedGame(path,game.system,registry)
+  const file = readLinkedGame(probePath(path),game.system,registry)
   if (!file || gameKey(file.identity) !== key) return {status:'mismatch'}
   const lock = lease.claim({games:[game]}).sessions.get(key)
   await editCatalogV2(lease,data => {
