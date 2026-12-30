@@ -1,21 +1,7 @@
 #!/usr/bin/env -S node --experimental-ffi
 import {fstatSync} from 'node:fs'
 import {v2Registry, windowsView} from './src/systems/registry.mjs'
-import {parseCandidateCommand, commandHelp} from './src/app/cli.mjs'
-
-// Node 26 gives FFI no warning code. Filter only its default printer,
-// keeping user warning listeners and all other diagnostics intact.
-function screenWarnings() {
-  const print = process.rawListeners('warning').find(fn => fn.name === 'onWarning')
-  if (print) {
-    process.off('warning', print)
-    process.prependListener('warning', warning => {
-      if (warning.name === 'ExperimentalWarning' && warning.code === undefined &&
-          warning.message === 'FFI is an experimental feature and might change at any time') return
-      print(warning)
-    })
-  }
-}
+import {parseCandidateCommand, commandHelp, screenWarnings} from './src/app/cli.mjs'
 
 if (import.meta.url.endsWith('?screen')) screenWarnings()
 

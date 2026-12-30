@@ -112,6 +112,9 @@ export async function createView({width, height, measure}, output = process.stdo
   const replies = new PassThrough()
   const apple = !windows && directAppleTerminal()
   const stdout = windows || apple ? startupOutput(output, windows) : output
+  // OpenTUI prefers stdout's grid over the explicit dimensions. Only the
+  // controller refreshes the Windows console size, including before retries.
+  if (windows) Object.defineProperties(stdout, {columns:{value:undefined}, rows:{value:undefined}})
   const writer = new NativeSession(stdout, {closeTimeoutMs: 400})
   const metrics = measure
   const restore = metrics && measureWriter(writer, metrics)

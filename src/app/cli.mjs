@@ -2,6 +2,20 @@ import {posix, win32} from 'node:path'
 import {parseWindowsPath} from '../data/library/paths.mjs'
 import {v2Registry} from '../systems/registry.mjs'
 
+// Node 26 gives FFI no warning code. Filter only its default printer,
+// keeping user warning listeners and all other diagnostics intact.
+export function screenWarnings() {
+  const print = process.rawListeners('warning').find(fn => fn.name === 'onWarning')
+  if (print) {
+    process.off('warning', print)
+    process.prependListener('warning', warning => {
+      if (warning.name === 'ExperimentalWarning' && warning.code === undefined &&
+          warning.message === 'FFI is an experimental feature and might change at any time') return
+      print(warning)
+    })
+  }
+}
+
 function usage(message) {
   throw Object.assign(Error(message + ' Run tames --help for usage.'), {code: 'EUSAGE'})
 }

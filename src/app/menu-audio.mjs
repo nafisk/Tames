@@ -159,7 +159,10 @@ export function menuStream({functions: audio, lib}, {offline = false, trace, nex
 // Device initialization can block. Returning the owner immediately keeps
 // navigation live and drops keys accepted before the output is ready.
 export function warmMenuAudio({offline = false, trace} = {}) {
-  const worker = new Worker(new URL(import.meta.url), {workerData:{menuAudio:true, offline, measure:!!trace}})
+  // Windows workers do not inherit the Unix screen preload. Keep the
+  // sealed launch arguments intact and pass only the parent's TTY choice.
+  const screen = process.platform === 'win32' && !!process.stderr.isTTY
+  const worker = new Worker(new URL(import.meta.url), {workerData:{menuAudio:true, offline, measure:!!trace, screen}})
   const ready = Promise.withResolvers(), done = Promise.withResolvers()
   let active = false, closing = false, suspended = false, generation, music = 0
   // Unlike one-shot cues, the current music setting survives device changes.
@@ -242,6 +245,10 @@ export function menuDevice(bind, {offline,trace,report}) {
 }
 
 if (parentPort && workerData?.menuAudio && import.meta.main) {
+  if (workerData.screen) {
+    const {screenWarnings} = await import('./cli.mjs')
+    screenWarnings()
+  }
   const {loadCandidateAudio} = await import('../systems/audio.mjs')
   const device = menuDevice(loadCandidateAudio, {offline:workerData.offline,
     report:state => parentPort.postMessage(state),
