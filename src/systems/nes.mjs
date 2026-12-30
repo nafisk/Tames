@@ -33,12 +33,14 @@ function cartridgeState(header) {
 
 // Diagnostic only. Require an unambiguous iNES header and its exact payload,
 // including any trainer, even for cartridges outside the playable size range.
-function unsupportedMapper(header, size) {
+function unsupportedMapper(header, size, nromOnly = false) {
   if (header.length < 16 || header.readUInt32BE(0) !== 0x4e45531a || !header[4] ||
       (header[7] & 12) || header.subarray(12,16).some(Boolean)) return
   const trainer = header[6] & 4 ? 512 : 0
   if (size !== 16 + trainer + header[4]*16384 + header[5]*8192) return
   const mapper = (header[7] & 0xf0) | (header[6] >> 4)
+  if (mapper && nromOnly)
+    return 'Unsupported NES mapper '+mapper+'. Choose a plain NTSC iNES game with mapper 0.'
   if (mapper === 4) {
     if (!cartridgeState(header))
       return 'Unsupported NES mapper 4 layout. Choose mapper 0 or plain NTSC MMC3 with CHR ROM and no battery or trainer.'
@@ -49,7 +51,7 @@ export const nes = systemProfile({
   id:'nes', name:'Nintendo Entertainment System', extension:'.nes', firmware:'none', bindings, speeds:[1, 4],
   ...mode, modes:[mode], minBytes, maxBytes,
   probe: (path, options) => readCartridge(path, nes, minBytes+' through '+maxBytes+' bytes', options),
-  explainHeader:unsupportedMapper,
+  explainHeader:(header,size) => unsupportedMapper(header,size),
   validate(rom) {
     if (rom[0] !== 0x4e || rom[1] !== 0x45 || rom[2] !== 0x53 || rom[3] !== 0x1a ||
         !cartridgeState(rom) || rom.length !== 16 + rom[4] * 16384 + rom[5] * 8192)
@@ -70,3 +72,34 @@ export const nes = systemProfile({
     }
   }
 })
+
+// The private Windows registration supplies the pre-link build and both
+// post-link hashes. An input-only profile cannot infer a Mac build ID.
+export const windowsNesInputs = '61b712e88f0415cee2ae0ef3767bb702daa78eb6edb4aa48226a0d27598eeb44'
+
+export function windowsFceumm(images) {
+  return Object.freeze({...fceumm,platform:'win32',arch:'x64',core:'fceumm.dll',
+    hostDigest:images['libretro-host.dll'],coreDigest:images['fceumm.dll']})
+}
+
+export function windowsNes(build) {
+  const id = build && fingerprintId(build)
+  if (build) expect(id !== buildId && id === fingerprintId({...nesBuild,patch:build.patch}), 'Windows NES build')
+  const profile = systemProfile({...nes,
+    probe:(path,options) => readCartridge(path,profile,minBytes+' through '+maxBytes+' bytes',options),
+    explainHeader:(header,size) => unsupportedMapper(header,size,true),
+    validate(rom) {
+      if (rom[6] > 1 || rom.subarray(7,16).some(Boolean))
+        throw Error('Expected a plain NTSC iNES mapper 0 cartridge without battery or trainer.')
+      nes.validate(rom)
+    },
+    save:{...nes.save,
+      accepts: candidate => fingerprintId(candidate) === id,
+      layout(kind,clock,size,state,rom) {
+        expect(state !== mmc3State,'state length')
+        return nes.save.layout(kind,clock,size,state,rom)
+      }
+    }
+  })
+  return profile
+}
