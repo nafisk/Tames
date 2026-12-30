@@ -437,7 +437,11 @@ export function publishImportV2(lock, edit, copying) {
 // this read authorizes a write after the guard has been released.
 export function pendingImport(lease) {
   const path = join(lease.dir,pending)
-  if (!(windows ? windowsRecord(path) : fs.lstatSync(path,{throwIfNoEntry:false}))) return
+  if (windows) {
+    // Only absence is conclusive before locking. Recheck all other outcomes under the guard.
+    try { openWindowsFile(path,'read').close() }
+    catch (error) { if (error.code === 'ENOENT') return }
+  } else if (!fs.lstatSync(path,{throwIfNoEntry:false})) return
   const lock = lockGuard(lease,'catalog',true)
   try {
     const stat = windows ? windowsRecord(path) : fs.lstatSync(path,{bigint:true,throwIfNoEntry:false})

@@ -10,9 +10,22 @@ import {checkPrivateDirectory, publishWindowsFile, readPrivate, readWindowsRecor
 
 const windows = process.platform === 'win32'
 const limit = 256 * 1024
-const exists = path => !!importFileInfo(path)
 const conflict = () => {
   throw Object.assign(Error('Unresolved game import. Keep the files for recovery.'), {code:'ERECOVERY'})
+}
+
+function exists(path) {
+  if (!windows) return !!importFileInfo(path)
+  try { return !!importFileInfo(path) }
+  catch { conflict() }
+}
+
+function windowsJournal(path, optional = false) {
+  try { return readWindowsRecord(path,limit) }
+  catch (error) {
+    if (optional && error.code === 'ENOENT') return null
+    conflict()
+  }
 }
 
 // NTFS identities use the complete handle ID, including the high 64 bits.
@@ -69,7 +82,7 @@ function journalFiles(lease,lock) {
   function remove(file,expected) {
     if (windows) {
       assertOwner()
-      if (!equal(readWindowsRecord(file,limit),expected)) conflict()
+      if (!equal(windowsJournal(file),expected)) conflict()
       fs.unlinkSync(file)
       assertOwner()
       return
@@ -109,7 +122,7 @@ export function beginImportIntent(lease, lock, initial) {
       return
     }
     if (windows) {
-      if (!equal(readWindowsRecord(file,limit),expected)) conflict()
+      if (!equal(windowsJournal(file),expected)) conflict()
       return
     }
     let bytes
@@ -130,10 +143,10 @@ export function beginImportIntent(lease, lock, initial) {
     if (bytes.length > limit) conflict()
     writeNew(next, bytes)
     if (windows) {
-      const staged = readWindowsRecord(next,limit)
+      const staged = windowsJournal(next)
       check()
       publishWindowsFile({assertHeld:assertOwner},next,file,bytes,expected)
-      expected = readWindowsRecord(file,limit)
+      expected = windowsJournal(file)
       if (expected.info.dev !== staged.info.dev || expected.info.ino !== staged.info.ino ||
           !expected.bytes.equals(bytes)) conflict()
       return current()
@@ -170,13 +183,7 @@ export function readImportIntent(lease,lock) {
   const profile = registry.profile(game.system)
   const ext = profile.extension
   function read(path) {
-    if (windows) {
-      try { return readWindowsRecord(path,limit) }
-      catch (error) {
-        if (error.code !== 'ENOENT') throw error
-        return null
-      }
-    }
+    if (windows) return windowsJournal(path,true)
     const before = fs.lstatSync(path,{bigint:true,throwIfNoEntry:false})
     if (!before) return null
     const bytes = readPrivate(path,limit)

@@ -1012,8 +1012,7 @@ if (process.platform === 'win32') test('Windows registered managed import and re
       const result = await (await preview(raw)).confirm()
       assert.fail(JSON.stringify(result))
     } else {
-      const saved = record(journal)
-      const {record:intent} = JSON.parse(saved.bytes)
+      const {record:intent} = JSON.parse(record(journal).bytes)
       const {stage,path,identity,operation} = intent
       const early = cut === 'writing' || cut === 'ready'
       assert.equal(intent.phase,early ? cut : 'ready')
@@ -1040,6 +1039,18 @@ if (process.platform === 'win32') test('Windows registered managed import and re
           else lease.claim({games:[game]})
         } finally { lease.close() }
       }
+      if (cut === 'writing' || cut === 'decided') {
+        const target = early ? journal : pending
+        const originalRecord = record(target)
+        fs.renameSync(target,target+'.original')
+        fs.mkdirSync(target)
+        await assert.rejects(reopen(),{code:early ? 'ERECOVERY' : 'ECATALOG'})
+        fs.rmdirSync(target)
+        fs.renameSync(target+'.original',target)
+        assert.deepEqual(record(target).bytes,originalRecord.bytes)
+        probes = 0
+      }
+      const saved = record(journal)
       if (early) {
         fs.renameSync(stage,stage+'.original')
         writeNew(stage,original.bytes)
