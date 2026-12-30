@@ -1,4 +1,5 @@
-import {isAbsolute, posix} from 'node:path'
+import {basename, dirname, extname, isAbsolute, normalize, parse, sep} from 'node:path'
+import {parseWindowsPath} from './paths.mjs'
 import {checkGame, checksum} from '../../contracts/records.mjs'
 import {v2Registry as defaultRegistry} from '../../systems/registry.mjs'
 
@@ -8,6 +9,7 @@ const maxEntries = 50000
 const maxViews = 64
 const maxUint32 = 0xffffffff
 const maxUint64 = 0xffffffffffffffffn
+const windows = process.platform === 'win32'
 const v1ViewNames = new Set(['library', 'favorites', 'recent', 'alphabetical'])
 export const consoleSorts = Object.freeze(['last-played', 'recently-added', 'alphabetical'])
 
@@ -110,14 +112,14 @@ function validateLegacyEntry(entry) {
 
 function managedPathShape(filePath, game, registry = defaultRegistry) {
   if (!text(filePath, 16384) || !isAbsolute(filePath)) return false
-  if (posix.normalize(filePath) !== filePath || filePath.endsWith('/')) return false
-  const file = posix.basename(filePath)
-  const sysDir = posix.dirname(filePath)
-  const romsDir = posix.dirname(sysDir)
-  const rootDir = posix.dirname(romsDir)
-  if (rootDir === '/' || rootDir === romsDir) return false
-  if (posix.basename(romsDir) !== 'roms' || posix.basename(sysDir) !== game.system) return false
-  const ext = posix.extname(file)
+  if (normalize(filePath) !== filePath || filePath.endsWith(sep)) return false
+  const file = basename(filePath)
+  const sysDir = dirname(filePath)
+  const romsDir = dirname(sysDir)
+  const rootDir = dirname(romsDir)
+  if (rootDir === parse(filePath).root || rootDir === romsDir) return false
+  if (basename(romsDir) !== 'roms' || basename(sysDir) !== game.system) return false
+  const ext = extname(file)
   if (!/^\.[a-z0-9]{1,10}$/.test(ext) || file !== game.digest + ext) return false
   const profile = registry?.has(game.system) ? registry.profile(game.system) :
     registry?.descriptors?.find(entry => entry.system === game.system)?.profile
@@ -126,6 +128,13 @@ function managedPathShape(filePath, game, registry = defaultRegistry) {
 }
 
 export function isManagedProofShape(proof) {
+  if (windows) return fields(proof,['platform','path','owner','volume','fileId','digest']) &&
+    proof.platform === 'win32' && text(proof.path,16384) && /^[A-Z]:\\/.test(proof.path) &&
+    parseWindowsPath(proof.path).path === proof.path && !proof.path.endsWith('\\') &&
+    typeof proof.owner === 'string' && /^S-1(?:-(?:0|[1-9]\d{0,9})){2,16}$/.test(proof.owner) &&
+    proof.owner.split('-').slice(2).every(n => Number(n) <= maxUint32) &&
+    uint64Text(proof.volume) && typeof proof.fileId === 'string' &&
+    /^[a-f0-9]{32}$/.test(proof.fileId) && proof.fileId !== '0'.repeat(32) && digest(proof.digest)
   return fields(proof, ['path', 'owner', 'device', 'inode', 'digest']) &&
     text(proof.path, 16384) && isAbsolute(proof.path) &&
     integer(proof.owner) && proof.owner <= maxUint32 &&
@@ -228,7 +237,7 @@ export function validateCatalogV2(record, {registry = defaultRegistry} = {}) {
       requireValid(entry.path !== null && isManagedProofShape(proof) &&
         proof.path === entry.path && managedPathShape(proof.path, entry.game, registry) &&
         proof.digest === entry.game.digest)
-      const fileId = proof.device + ':' + proof.inode
+      const fileId = windows ? proof.volume + ':' + proof.fileId : proof.device + ':' + proof.inode
       requireValid(!seenFiles.has(fileId))
       seenFiles.add(fileId)
     }

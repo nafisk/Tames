@@ -437,12 +437,12 @@ export function publishImportV2(lock, edit, copying) {
 // this read authorizes a write after the guard has been released.
 export function pendingImport(lease) {
   const path = join(lease.dir,pending)
-  if (!fs.lstatSync(path,{throwIfNoEntry:false})) return
+  if (!(windows ? windowsRecord(path) : fs.lstatSync(path,{throwIfNoEntry:false}))) return
   const lock = lockGuard(lease,'catalog',true)
   try {
-    const stat = fs.lstatSync(path,{bigint:true,throwIfNoEntry:false})
+    const stat = windows ? windowsRecord(path) : fs.lstatSync(path,{bigint:true,throwIfNoEntry:false})
     if (!stat) return
-    const bytes = readPrivate(path,limit)
+    const bytes = windows ? stat.bytes : readPrivate(path,limit)
     const parsed = JSON.parse(bytes)
     if (parsed?.kind !== 'managed-import') return
     const {operation,key,record} = parsed
@@ -463,12 +463,12 @@ export function recoverImportCatalog(lock, intent, verify, expected) {
   const path = join(lock.dir,pending)
   const {operation,key,revision} = intent
   const stage = join(lock.dir,'.catalog-' + operation)
-  const staged = fs.lstatSync(stage,{bigint:true,throwIfNoEntry:false})
-  const published = fs.lstatSync(path,{bigint:true,throwIfNoEntry:false})
-  if (expected) requireValid(published && published.dev === expected.stat.dev &&
-    published.ino === expected.stat.ino && published.ctimeNs === expected.stat.ctimeNs)
+  const staged = windows ? windowsRecord(stage) : fs.lstatSync(stage,{bigint:true,throwIfNoEntry:false})
+  const published = windows ? windowsRecord(path,true) : fs.lstatSync(path,{bigint:true,throwIfNoEntry:false})
+  if (expected) requireValid(published && (windows ? isDeepStrictEqual(published,expected.stat) :
+    published.dev === expected.stat.dev && published.ino === expected.stat.ino && published.ctimeNs === expected.stat.ctimeNs))
   if (!published && !staged) return v2Store.current(lock).record
-  const decision = readPrivate(published ? path : stage,limit)
+  const decision = windows ? (published ?? staged).bytes : readPrivate(published ? path : stage,limit)
   if (expected) requireValid(decision.equals(expected.bytes))
   let parsed
   try { parsed = JSON.parse(decision) } catch { requireValid(false) }
@@ -484,14 +484,19 @@ export function recoverImportCatalog(lock, intent, verify, expected) {
     const current = published ? null : v2Store.current(lock)
     if (current) requireValid(current.record.revision === revision && checksum(current.bytes) === record.parent)
     lock.assertHeld()
-    requireValid(readPrivate(stage,limit).equals(published ? bytes : decision))
-    const now = fs.lstatSync(stage,{bigint:true})
-    requireValid(now.ino === staged.ino && now.dev === staged.dev && now.ctimeNs === staged.ctimeNs)
+    if (windows) {
+      requireValid(staged.bytes.equals(published ? bytes : decision) &&
+        isDeepStrictEqual(windowsRecord(path),published) && isDeepStrictEqual(windowsRecord(stage),staged))
+    } else {
+      requireValid(readPrivate(stage,limit).equals(published ? bytes : decision))
+      const now = fs.lstatSync(stage,{bigint:true})
+      requireValid(now.ino === staged.ino && now.dev === staged.dev && now.ctimeNs === staged.ctimeNs)
+    }
     fs.unlinkSync(stage)
-    syncDirectory(lock.dir)
+    if (!windows) syncDirectory(lock.dir)
     if (current) return current.record
   }
-  return v2Store.complete(lock,{bytes,record,decision,operation,verifyImport}).record
+  return v2Store.complete(lock,{bytes,record,decision,operation,verifyImport,intent:windows && published}).record
 }
 export async function editCatalogV2(lease, edit, options) {
   lease.recoverPendingImport?.()
