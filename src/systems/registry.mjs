@@ -2,6 +2,7 @@ import {readFileSync} from 'node:fs'
 import {extname} from 'node:path'
 import {boundaryIdentity, checkBoundary, checkBuildId, checksum, checkSystem, fields,
   fingerprintId, hash} from '../contracts/records.mjs'
+import {windowsAudioBuild} from './audio-compat.mjs'
 import {candidateBuild, coreSettings, gbBuild} from './mgba/compat.mjs'
 import {nes, nesBuild, fceumm} from './nes.mjs'
 import {gb, gbc} from './gb-profile.mjs'
@@ -358,7 +359,11 @@ function registrationFor(bytes, pin, target) {
   const registration = JSON.parse(bytes, (key,value) => Object.freeze(value))
   // Input-only stages contain no verifier or file service.
   const keys = ['common','cores','inventory','verifier']
-  fields(registration,registration.verifier === null ? keys : [...keys,'files'])
+  if (registration.verifier !== null) {
+    keys.push('files')
+    if (Object.hasOwn(registration,'audio')) keys.push('audio')
+  }
+  fields(registration,keys)
   if (registration.verifier !== null) {
     const {verifier,files} = registration
     fields(verifier,['abi','inputs','digest'])
@@ -368,6 +373,15 @@ function registrationFor(bytes, pin, target) {
     requireDescriptor(files.abi === 1 && files.inputs === fileServiceInputs &&
       files.digest !== verifier.digest,'Windows file service')
     hash(files.digest)
+    if (Object.hasOwn(registration,'audio')) {
+      const {audio} = registration
+      fields(audio,['abi','inputs','digest','probe'])
+      hash(audio.digest)
+      requireDescriptor(audio.abi === windowsAudioBuild.abi && audio.inputs === windowsAudioBuild.inputs &&
+        audio.probe === 'sound_endpoint' &&
+        ![verifier.digest,files.digest,registration.common.dll,registration.common.tools.node.sha256].includes(audio.digest),
+        'Windows audio')
+    }
   }
   hash(registration.inventory)
   const {common,cores} = registration
@@ -390,7 +404,7 @@ function registrationFor(bytes, pin, target) {
     fields(record.images,windowsImages[system])
     const digests = Object.values(record.images)
     digests.forEach(hash)
-    requireDescriptor(new Set(digests).size === digests.length,'Windows images')
+    requireDescriptor(new Set(digests).size === digests.length && !digests.includes(registration.audio?.digest),'Windows images')
   }
   return registration
 }
@@ -402,6 +416,7 @@ export function checkWindowsRegistration(bytes, pin, target) {
 const installed = windowsPin === null ? null : registrationFor(
   readFileSync(new URL('../../registration.json',import.meta.url)), windowsPin, process.platform + '-' + process.arch)
 export const windowsCores = installed?.cores ?? null
+export const windowsAudio = installed?.audio ?? null
 export const windowsView = installed?.verifier ? Object.freeze({
   verifier:installed.verifier, files:installed.files, opentui:installed.common.dll, node:installed.common.tools.node.sha256
 }) : null

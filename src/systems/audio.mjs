@@ -5,9 +5,11 @@ import {fileURLToPath} from 'node:url'
 import {audioOptions, expectedAudioBuild} from './audio-compat.mjs'
 
 const native = fileURLToPath(new URL('../../.native', import.meta.url))
+const windows = process.platform === 'win32'
 const size = {arguments: [], return: 'uint32'}
 const symbols = {
   sound_build: {arguments: ['buffer', 'uint32'], return: 'int32'},
+  ...(windows && {sound_endpoint: {arguments: [], return: 'int32'}}),
   sound_capacity: size, sound_capacity_bytes: size,
   sound_menu_start: {arguments: ['uint32'], return: 'int32'},
   sound_menu_music: {arguments: ['uint32'], return: 'void'},
@@ -32,7 +34,7 @@ function checkDirectory(path, mask) {
     throw Error('Invalid audio directory.')
 }
 
-function bindAudio(dir) {
+function localAudio(dir) {
   checkDirectory(native, 0o077)
   if (dir !== native) checkDirectory(dir, 0o077)
   const file = join(dir, 'audio.dylib')
@@ -40,8 +42,25 @@ function bindAudio(dir) {
   if (!stat.isFile() || stat.uid !== process.getuid() || stat.nlink !== 1 ||
       (stat.mode & 0o022) || realpathSync(file) !== file)
     throw Error('Invalid audio library.')
+  return file
+}
 
-  const handle = dlopen(file, symbols)
+// Preserve the synchronous owner API. An omitted adapter or a failed preload
+// must not make the runner import fail when silent play is selected.
+let checkedAudio, unavailable
+if (windows) {
+  try {
+    const {windowsAudio} = await import('./registry.mjs')
+    if (!windowsAudio) throw Object.assign(Error('Audio omitted.'), {code:'ENOENT'})
+    if (windowsAudio.abi !== expectedAudioBuild.abi || windowsAudio.inputs !== expectedAudioBuild.inputs ||
+        windowsAudio.probe !== 'sound_endpoint') throw Error('Incompatible audio registration.')
+    checkedAudio = (await import('./windows.mjs')).checkedAudio
+  } catch (error) { unavailable = error }
+}
+
+function bindAudio(dir) {
+  if (windows && !checkedAudio) throw unavailable ?? Error('Windows audio unavailable.')
+  const handle = dlopen(windows ? checkedAudio() : localAudio(dir), symbols)
   try {
     const expected = Buffer.from(expectedAudioBuild.inputs + '\0')
     const actual = Buffer.alloc(expected.length, 0xff)
@@ -61,19 +80,24 @@ export function loadCandidateAudio() {
   return bindAudio(native)
 }
 
-// The preflight child checks the promoted library without opening a stream.
+// Only the explicit Windows endpoint check negotiates an output. Neither probe starts playback.
 if (import.meta.main) {
   try {
-    loadCandidateAudio().lib.close()
-    process.stdout.write(JSON.stringify(expectedAudioBuild))
+    const endpoint = windows && process.argv.length === 3 && process.argv[2] === 'endpoint'
+    if (windows && !endpoint && process.argv.length !== 2) throw Error('Invalid audio probe.')
+    const {lib,functions} = loadCandidateAudio()
+    try {
+      const reply = endpoint ? {...expectedAudioBuild,endpoint:functions.sound_endpoint()} : expectedAudioBuild
+      process.stdout.write(JSON.stringify(reply))
+    } finally { lib.close() }
   } catch (error) {
-    process.exitCode = error.code === 'ENOENT' ? 2 : 1
+    process.exitCode = error.code === 'ENOENT' ? 2 : windows ? 3 : 1
   }
 }
 
 // A build can inspect an unpublished stage, but cannot choose a library path.
 export function probeStagedAudio(name) {
-  if (typeof name !== 'string' || !/^build\.[A-Za-z0-9]{8}$/.test(name))
+  if (windows || typeof name !== 'string' || !/^build\.[A-Za-z0-9]{8}$/.test(name))
     throw Error('Invalid audio stage.')
   const {lib} = bindAudio(join(native, name))
   lib.close()

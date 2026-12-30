@@ -9,7 +9,7 @@ if (process.platform === 'win32') {
 const {BoxRenderable, createCliRenderer, FrameBufferRenderable, NativeSession, TextRenderable, resolveImageRenderProtocol} = await import('@opentui/core')
 const {videoCounters} = await import('../../contracts/metrics.mjs')
 const {directAppleTerminal} = await import('../probes.mjs')
-const {measureWriter} = await import('./writer.mjs')
+const {measureWriter, startupOutput} = await import('./writer.mjs')
 const {pictures} = await import('./picture.mjs')
 const {layout, menuPage, palette: defaultPalette, screenText} = await import('../../ui/layouts/layout.mjs')
 const {illustrations} = await import('./illustrations.mjs')
@@ -108,43 +108,27 @@ export function screenRows(renderer) {
   return {draw, clear}
 }
 
-// OpenTUI 0.9.19 can disable its Kitty query, but still sends DECRQM
-// before entering the alternate screen. Filter only its startup writes.
-function appleOutput() {
-  const output = process.stdout
-  // Let NativeSession manage drain, errors and teardown on stdout itself.
-  const sink = Object.create(output)
-  sink.on = output.on.bind(output)
-  sink.off = output.off.bind(output)
-  sink.emit = output.emit.bind(output)
-  let startup = true
-  sink.write = (bytes, encoding, done) => {
-    if (startup && bytes.length) {
-      const text = Buffer.from(bytes).toString('latin1')
-      startup = !text.includes('\x1b[?1049h')
-      bytes = Buffer.from(text.replace(/\x1b\[\?\d+\$p/g, ''), 'latin1')
-    }
-    return output.write(bytes, encoding, done)
-  }
-  return sink
-}
-
-export async function createView({width, height, measure}) {
+export async function createView({width, height, measure}, output = process.stdout, windows = process.platform === 'win32') {
   const replies = new PassThrough()
-  const apple = directAppleTerminal()
-  const stdout = apple ? appleOutput() : process.stdout
+  const apple = !windows && directAppleTerminal()
+  const stdout = windows || apple ? startupOutput(output, windows) : output
   const writer = new NativeSession(stdout, {closeTimeoutMs: 400})
   const metrics = measure
   const restore = metrics && measureWriter(writer, metrics)
   const state = () => writer.renderLib.sessionGetRendererState(writer.context, writer.session)
   const renderer = await createCliRenderer({
     width, height, stdin: replies, stdout, nativeSession: writer,
+    ...(windows && {remote:false, forwardEnvKeys:[], environment:{COLORTERM:'truecolor'}}),
     ...(apple && {remote: false, environment: {OPENTUI_GRAPHICS:'0'}}),
     bufferedOutput: 'stdout', screenMode: 'alternate-screen', backgroundColor: defaultPalette.base,
     kittyImageTransport: 'zlib', consoleMode: 'disabled', externalOutputMode: 'passthrough',
     useMouse: false, exitSignals: [], exitOnCtrlC: false,
     useKittyKeyboard: {disambiguate: false, alternateKeys: false}
   })
+  if (windows) {
+    await writer.idle()
+    stdout.finishStartup()
+  }
   const body = new TextRenderable(renderer, {wrapMode: 'none'})
   let keyboard = false
   renderer.root.add(body)
@@ -191,10 +175,11 @@ export async function createView({width, height, measure}) {
           showingMenu = true
         }
         const plain = {...model,color,aside:model.aside?.art ? undefined : model.aside}
-        const graphics = color && pane.pixels && ['kitty','sixel'].includes(pane.protocol)
-        const blockArt = color && pane.protocol === 'blocks' &&
+        let graphics = color && pane.pixels && ['kitty','sixel'].includes(pane.protocol)
+        const blockArt = color &&
           (model.mode === 'deck' && model.catalog || model.mode === 'home' && model.shortcuts)
-        let page = graphics ? menuPage(model,dimensions) : layout(blockArt ? model : plain,dimensions)
+        const nativePage = () => layout(blockArt && pane.protocol === 'blocks' ? model : plain, dimensions)
+        let page = graphics ? menuPage(model,dimensions) : nativePage()
         async function draw() {
           const start = state()
           if (!await art.place(page,pane,model.aside?.frame)) return false
@@ -217,7 +202,12 @@ export async function createView({width, height, measure}) {
           if (submitted || resized()) break
           // Large and Standard Home can share a scale but use different label sizes.
           const tryStandard = step === 0 && page.lettering && model.menuSize === 'large'
-          if (graphics && (page.menuScale > 2 || tryStandard)) {
+          if (windows && pane.protocol === 'sixel') {
+            // Keep the logo and console cards even if the whole Sixel group cannot fit.
+            graphics = false
+            dimensions.protocol = pane.protocol = 'blocks'
+            page = nativePage()
+          } else if (graphics && (page.menuScale > 2 || tryStandard)) {
             page = menuPage(model,{...dimensions,maxScale:Math.max(2, page.menuScale - 1)})
           } else if (graphics && (page.labels || page.lettering)) {
             page = layout(model,{...dimensions,scale:1,maxScale:1})
@@ -253,7 +243,9 @@ export async function createView({width, height, measure}) {
       case 'reply':
         if (!Buffer.isBuffer(data) || data.length > 8192 || data[0] !== 27)
           throw Error('Invalid terminal reply.')
+        if (windows && !/^\x1b\[(?:\?[\d;]+c|4;\d+;\d+t)$/.test(data.toString('latin1'))) return info()
         replies.write(data)
+        if (windows) renderer.pause()
         return info()
       case 'text':
         if (typeof data !== 'string' || data.length > 65536) throw Error('Invalid view text.')
@@ -265,6 +257,12 @@ export async function createView({width, height, measure}) {
       case 'resize':
         art.clearCells()
         renderer.resize(data.width, data.height)
+        if (windows) {
+          // Cancel OpenTUI's automatic paint of the previous grid. Only
+          // the next screen or frame has the newly measured geometry.
+          renderer.pause()
+          return info()
+        }
         break
       case 'control':
         if (!Buffer.isBuffer(data) || data.length > 4096 || data[0] !== 27)
@@ -303,6 +301,7 @@ export async function createView({width, height, measure}) {
     }
     return metrics ? metrics.report() : null
   }
+  if (windows) renderer.pause()
   return {info, run, close}
 }
 
