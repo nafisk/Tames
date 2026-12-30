@@ -47,10 +47,11 @@ if (process.platform === 'win32' && !process.permission &&
 }
 
 const operations = ['source','read','sync','create','resume','directory','mkdir',
-  'shared','exclusive','ensureShared','ensureExclusive']
-const codes = {2:'ENOENT',3:'ENOENT',5:'EACCES',32:'EBUSY',33:'EBUSY',50:'ENOTSUP',53:'ENOTSUP',
+  'shared','exclusive','ensureShared','ensureExclusive','stage','stageDirectory','newTarget','replaceTarget']
+const destinations = new WeakMap()
+const codes = {2:'ENOENT',3:'ENOENT',5:'EACCES',17:'EXDEV',32:'EBUSY',33:'EBUSY',50:'ENOTSUP',53:'ENOTSUP',
   80:'EEXIST',87:'EINVAL',123:'EINVAL',183:'EEXIST',206:'ENAMETOOLONG',267:'ENOTDIR',
-  1006:'ESTALE',1920:'ELOOP',4395:'ELOOP'}
+  1006:'ESTALE',1920:'ELOOP',4395:'ELOOP',0xe0000001:'EUNCERTAIN'}
 
 function checkFile(status) {
   if (status === 0) return
@@ -110,8 +111,16 @@ export function openWindowsFile(path, operation) {
       const bytes = Buffer.from(text)
       checkFile(api.tames_lock_mark(current(), bytes, bytes.length))
     }
+    function publish(target) {
+      const destination = destinations.get(target)
+      if (!destination) checkFile(87)
+      checkFile(api.tames_file_publish(current(), destination()))
+    }
     const writableLock = operation === 'exclusive' || operation === 'ensureExclusive'
-    return Object.freeze({info, read, check, close, append, ...(writableLock && {mark})})
+    const stage = operation === 'stage' || operation === 'stageDirectory'
+    const file = Object.freeze({info, read, check, close, append, ...(writableLock && {mark}), ...(stage && {publish})})
+    if (operation === 'newTarget' || operation === 'replaceTarget') destinations.set(file, current)
+    return file
   } catch (error) {
     close()
     throw error
