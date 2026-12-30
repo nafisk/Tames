@@ -88,7 +88,7 @@ function queueWriter(lock, {schedule = yieldTurn, session = randomUUID(), compre
           if (job.staged) {
             // Repeat the failed durability barrier without needing a
             // second generation's worth of free disk space.
-            syncDirectory(join(lock.dir, 'generations'))
+            if (process.platform !== 'win32') syncDirectory(join(lock.dir, 'generations'))
             const {manifest} = readGeneration(lock, job.staged, lookup)
             if (manifest.parent !== (current?.id ?? null)) throw Error('Staged save parent changed.')
           } else job.stage(lock, current?.id, ref => {
@@ -103,6 +103,7 @@ function queueWriter(lock, {schedule = yieldTurn, session = randomUUID(), compre
           index = publish(lock, base, next, lookup)
         }
         confirm(job)
+        if (index.revision !== job.expected + 1) throw Error('Stale save revision')
         job.release?.()
         head = index
         revision = index.revision

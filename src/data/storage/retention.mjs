@@ -1,13 +1,16 @@
 import fs from 'node:fs'
 import {dirname, join} from 'node:path'
 import {ownedGame} from '../lock.mjs'
-import {checkPrivateDirectory, readPrivate, renameExclusive, syncDirectory} from '../files.mjs'
+import {openWindowsFile} from '../../systems/identity.mjs'
+import {checkPrivateDirectory, readPrivate, publishWindowsDirectory, renameExclusive, syncDirectory} from '../files.mjs'
 import {classifyIndexes, classifyIndexesV2, verifyReferences, verifyPositionsV2} from './index.mjs'
 import {decodePart, readerIds, retirementName, verifyGeneration} from './read.mjs'
 import {checksum, filenames, limits} from '../../contracts/records.mjs'
 import {decodeRecord} from './schema.mjs'
 
 export {retainGeneration} from './read.mjs'
+
+const windows = process.platform === 'win32'
 
 function protectedIds(lock, state) {
   const ids = readerIds(lock)
@@ -38,7 +41,7 @@ function protectedIds(lock, state) {
 function inspectCandidate(dir, name, game, v2, lookup) {
   checkPrivateDirectory(dir)
   const retired = /^\.retired-([a-f0-9]{32})-([a-f0-9]{64})$/.exec(name)
-  const stage = /^\.stage-[A-Za-z0-9]{6}$/.test(name)
+  const stage = windows ? /^\.stage-[a-f0-9]{32}$/.test(name) : /^\.stage-[A-Za-z0-9]{6}$/.test(name)
   if (!retired && !stage && !/^[a-f0-9]{32}$/.test(name)) throw Error('Unknown generation name.')
   // A crash after the final unlink leaves no manifest. The only safe
   // operation here is rmdir, which refuses any new or surviving file.
@@ -48,8 +51,10 @@ function inspectCandidate(dir, name, game, v2, lookup) {
   const bytes = readPrivate(join(dir, 'manifest.json'), limits.manifest)
   const id = stage ? JSON.parse(bytes).record.id : retired?.[1] ?? name
   const hash = checksum(bytes)
-  if (!retired) verifyGeneration(dir, game, {id, hash}, lookup)
-  else {
+  if (!retired) {
+    if (windows && stage && name !== '.stage-' + id) throw Error('Changed stage identity.')
+    verifyGeneration(dir, game, {id, hash}, lookup)
+  } else {
     if (hash !== retired[2]) throw Error('Changed retirement record.')
     const manifest = decodeRecord(bytes, 'manifest', game, id, lookup)
     for (const file of files) {
@@ -117,18 +122,26 @@ function prune(lock, classify, lookup) {
     const proof = retirementName({id,hash})
     if (!retired) {
       const destination = join(root, proof)
-      renameExclusive(dir, destination)
+      if (windows) publishWindowsDirectory(lock, dir, destination, source => {
+        const checked = inspectCandidate(source, name, game, v2, lookup)
+        return checked.id === id && checked.hash === hash && unchanged(lock, state, classify) &&
+          !protectedIds(lock, state).has(id)
+      })
+      else renameExclusive(dir, destination)
       dir = destination
     }
-    syncDirectory(root)
-    const {files} = inspectCandidate(dir, proof, game, v2, lookup)
-    if (!unchanged(lock, state, classify) || protectedIds(lock, state).has(id)) return result
-    if (files.length) {
-      for (const file of files) if (file !== 'manifest.json') fs.unlinkSync(join(dir, file))
-      fs.unlinkSync(join(dir, 'manifest.json'))
-    }
+    if (!windows) syncDirectory(root)
+    const folder = windows ? openWindowsFile(dir, 'directory') : null
+    try {
+      const {files} = inspectCandidate(dir, proof, game, v2, lookup)
+      if (!unchanged(lock, state, classify) || protectedIds(lock, state).has(id)) return result
+      if (files.length) {
+        for (const file of files) if (file !== 'manifest.json') fs.unlinkSync(join(dir, file))
+        fs.unlinkSync(join(dir, 'manifest.json'))
+      }
+    } finally { folder?.close() }
     fs.rmdirSync(dir)
-    syncDirectory(root)
+    if (!windows) syncDirectory(root)
     ++result.removed
   }
   return {...result, status: 'complete'}
