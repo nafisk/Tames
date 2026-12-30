@@ -13,6 +13,7 @@ import {abi3Inputs, abi4Inputs, bridgeFlags, bridgeFrameworks, candidateBuild, c
 // The POSIX source archive deliberately omits Windows build scripts.
 const windowsRecipe = process.platform === 'win32' ? await import('./windows/audio.mjs') : null
 const gbaRecipe = process.platform === 'win32' ? await import('./windows/gba.mjs') : null
+const nesRecipe = process.platform === 'win32' ? await import('./windows/nes.mjs') : null
 const root = fileURLToPath(new URL('../', import.meta.url))
 
 // Keys are stable compiler inputs. Values alone follow the source layout.
@@ -71,7 +72,7 @@ export function hostInputs(header, stage) {
   const files = {'host.c':readSource(stage ? join(stage,'host.c') : join(root,'native/libretro/host.c')),
     'libretro.h':readSource(stage ? join(stage,'libretro.h') : header)}
   if (inputDigest({...files,'host.options':JSON.stringify(hostFlags)}) !==
-      'b681dc168c9b2be1b97325238425983f32246b59263e0c1ca0a8e1115c791aca') throw Error('Unexpected libretro host source, header or flags.')
+      '91f447d85f12f2f5ef77bfc27b20aa744bbcd207dd9baca803084316fb9db2c3') throw Error('Unexpected libretro host source, header or flags.')
   return files
 }
 
@@ -203,6 +204,8 @@ export function registerWindowsStage(stage, {common,plans,files,verifier = null,
       const bytes = readSource(path)
       if (!bytes.length) throw Error('Empty Windows image.')
       images[name] = checksum(bytes)
+      if (system === 'nes' && images[name] !== plans.nes.images?.[name])
+        throw Error('Changed Windows NES image: ' + name)
       files['images/' + name] = images[name]
     }
     cores[system] = {source,build,images}
@@ -324,12 +327,14 @@ function stageViewPackages(put) {
 
 // WIN02 emits one JSON line per successful check, common first. Bind the bytes
 // we actually copy to those receipts before any component can use the stage.
-export function stageWindows(stage, {Reports,Core,Recipe,Packages,MgbaTar,FceummTar,UcrtBin,Audio,Gba}, node) {
+export function stageWindows(stage, {Reports,Core,Recipe,Packages,MgbaTar,FceummTar,UcrtBin,Audio,Gba,Nes}, node) {
   if (!lstatSync(stage).isDirectory() || readdirSync(stage).length) throw Error('Expected an empty Windows stage.')
   if (Audio !== undefined && (Audio !== '1' || !windowsRecipe || !UcrtBin))
     throw Error('Expected a verified Windows audio build.')
   if (Gba !== undefined && (Gba !== '1' || !gbaRecipe || !UcrtBin || !['gba','all'].includes(Core)))
     throw Error('Expected a verified Windows GBA build.')
+  if (Nes !== undefined && (Nes !== '1' || !nesRecipe || !UcrtBin || !['nes','all'].includes(Core)))
+    throw Error('Expected a verified Windows NES build.')
   const [common,...sources] = Reports.split(/\r?\n/).map(line => JSON.parse(line))
   const systems = Core === 'all' ? ['gba','nes'] : Core === 'common' ? [] : [Core]
   if (common.common !== 'verified' || common.target !== 'win32-x64' || systems.length !== sources.length)
@@ -372,8 +377,8 @@ export function stageWindows(stage, {Reports,Core,Recipe,Packages,MgbaTar,Fceumm
   const {retained,added} = layoutAt(recordedStep)
   for (const file of [...retained,...added]) {
     // Only the disposable adapter test seals a controller for this private build.
-    if (Gba === '1' && file === 'terminal.mjs')
-      put(file,"console.error('Private GBA adapter check only.')\nprocess.exitCode = 1\n")
+    if ((Gba === '1' || Nes === '1') && file === 'terminal.mjs')
+      put(file,"console.error('Private adapter check only.')\nprocess.exitCode = 1\n")
     else if (file === 'terminal.mjs' || (file.startsWith('src/') && file !== registryFile))
       put(file,readSource(join(root,file)))
   }
@@ -389,6 +394,10 @@ export function stageWindows(stage, {Reports,Core,Recipe,Packages,MgbaTar,Fceumm
   if (Gba === '1') {
     gbaRecipe.buildWindowsGba(stage,UcrtBin,common,plans.gba)
     linked.push('gba')
+  }
+  if (Nes === '1') {
+    plans.nes.images = nesRecipe.buildWindowsNes(stage,UcrtBin,common,plans.nes)
+    linked.push('nes')
   }
   const pin = registerWindowsStage(stage,{common,plans,files,...helpers},linked)
   // The executable embeds registration and registry pins. Check its own

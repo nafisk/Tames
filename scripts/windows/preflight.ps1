@@ -223,7 +223,7 @@ async function gba() {
 }
 async function nes() {
   const host = sha(read('native/libretro/host.c'))
-  requirePin(host === '9b755c6e68b604f7b033a8f86b8e741bc9868a746435bad63bc971412a23b4e1', 'libretro host.c')
+  requirePin(host === '109f78a7cbdee1951770e508f99b5d2900d5961750a44b788e2834d955112905', 'libretro host.c')
   const {nesBuild, fceumm} = await import('./src/systems/nes.mjs')
   const revision = '61d40c753596cea0895701c3a8d27c50714b21b3'
   requirePin(nesBuild.revision === revision && JSON.stringify(fceumm.options) === '{"fceumm_region":"NTSC"}',
