@@ -18,6 +18,26 @@ import {storageFixture} from '../fixtures/storage.mjs'
 
 const key = (name, owner='menu') => ({type:'ui', owner, key:{name}})
 
+test('the Windows menu worker keeps FFI chatter off the screen and preserves redirected warnings', async t => {
+  const {Worker} = await import('node:worker_threads')
+  const {once} = await import('node:events')
+  for (const screen of [true,false]) {
+    const worker = new Worker(new URL('../../src/app/menu-audio.mjs',import.meta.url),{
+      workerData:{menuAudio:true,offline:true,screen},stderr:true,
+      execArgv:['--experimental-ffi','--no-global-search-paths']
+    })
+    t.after(() => worker.terminate())
+    let errors = ''
+    worker.stderr.on('data',chunk => { errors += chunk })
+    const exit = once(worker,'exit')
+    const [state] = await once(worker,'message')
+    assert.ok(state.ready)
+    worker.postMessage({action:'close'})
+    assert.deepEqual(await exit,[0])
+    assert.equal(errors.includes('ExperimentalWarning: FFI'),!screen)
+  }
+})
+
 test('Windows menu handoff releases queued output and skips reconnects until Pause', t => {
   let generation, opens = 0, queued = [], music = 0
   const device = menuDevice(() => ({lib:{close() {}}, functions:{

@@ -39,13 +39,13 @@ async function gameCheck() {
   const {request} = runner
   const edit = (scope,field,value) => request('settings',{op:'edit',scope,field,value})
   const key = (action,down) => request('key',{action,down,source:'kitty'})
-  async function playing() {
+  async function playing(since) {
     const limit = performance.now()+3000
     do {
       await delay(50)
       const {audio,status} = await request('status')
       assert.ok(!audio.failed,'No default game output')
-      if (audio.running && audio.metrics.played>0) {
+      if (audio.running && audio.metrics.played>since && audio.metrics.first>0) {
         assert.equal(status.speed,1)
         assert.equal(audio.effectiveVolume,20)
         return audio
@@ -62,7 +62,7 @@ async function gameCheck() {
     assert.equal(settings.actual.volume,20)
     await edit('game','muteFastForward',true)
     await request('event',{type:'resume'})
-    const normal = await playing()
+    const normal = await playing(first.audio.metrics.played)
     await key('fastForward',true)
     await delay(100)
     const fast = await request('status')
@@ -70,7 +70,7 @@ async function gameCheck() {
     assert.equal(fast.audio.running,false)
     assert.equal(fast.audio.metrics.depth,0)
     await key('fastForward',false)
-    const restored = await playing()
+    const restored = await playing(fast.audio.metrics.played)
     assert.ok(restored.stream>normal.stream)
 
     // Only the device-change indication is synthetic. Use the real queue,
@@ -92,12 +92,12 @@ async function gameCheck() {
     const retry = await request('retry-audio')
     assert.ok(!retry.audio.failed && !retry.audio.running && retry.audio.metrics.depth===0)
     await request('event',{type:'resume'})
-    const resumed = await playing()
+    const resumed = await playing(retry.audio.metrics.played)
     assert.ok(resumed.stream>lost.audio.stream)
     assert.equal((await runner.close({destination:'home'})).code,0)
     assert.equal(runner.receipt.outcome,'committed')
     return {level:normal.volume,fastMuted:true,loss:'injected',slot:saved.result.status,
-      played:[normal,restored,resumed].map(a=>a.metrics.played),revision:runner.receipt.revision}
+      streams:[normal,restored,resumed].map(({metrics:{played,first}})=>({played,first})),revision:runner.receipt.revision}
   } finally {
     opened.delivery.close()
     await runner.disconnect()
