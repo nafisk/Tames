@@ -215,6 +215,8 @@ if (process.platform === 'win32') test('Windows registered file publication', as
     verifyFrame(selected().previous,4)
     verifyFrame(before.current,2)
     const closed = once(port1,'close')
+    // A close listener alone does not keep this standalone process alive.
+    port1.ref()
     port1.postMessage({op:'release',request:{abandon:true}})
     await closed
     assert.equal(sessionBusy(game,store),false)
