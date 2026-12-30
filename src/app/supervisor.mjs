@@ -199,8 +199,9 @@ export function supervise({view, runner, probes, input = process.stdin, events =
     if (released) return completion.promise
     forced ??= reason
     // Grace starts at the first loss, even if a normal close is underway.
-    if (!guard) guard = setTimeout(() => runner?.disconnect(), graceMs)
-    return close()
+    const result = close()
+    if (!guard) guard = setTimeout(() => runner?.disconnect(), Math.min(graceMs,Math.max(0,remaining()-2000)))
+    return result
   }
   function signal(name) { force(name) }
   function lost() { force('hangup') }
@@ -254,14 +255,21 @@ export function supervise({view, runner, probes, input = process.stdin, events =
     try { return emergency(Buffer.concat([pop, reset()])) !== false }
     catch { return false }
   }
+  // Even a lost runner channel must leave time for the view and keyboard.
+  async function waitForRunner(result) {
+    deadline = Math.min(deadline,runner.deadline ?? Infinity)
+    const timeout = Promise.withResolvers()
+    const limit = setTimeout(() => timeout.resolve({quarantined:true}),Math.max(0,remaining()-100))
+    try { return await Promise.race([result,timeout.promise]) }
+    finally { clearTimeout(limit) }
+  }
   async function shutdown(options) {
     let saved = false, clean = !failedChild, uncertain = false
     if (runner && failedChild !== 'runner') {
       try {
-        const result = runner.close(options)
-        deadline = Math.min(deadline,runner.deadline ?? Infinity)
-        const exit = await result
+        const exit = await waitForRunner(runner.close(options))
         uncertain = exit.quarantined
+        if (uncertain) void runner.disconnect()
         saved = exit.code === 0 && !!runner.receipt
         clean &&= exit.code === 0
       } catch (error) {
@@ -271,7 +279,7 @@ export function supervise({view, runner, probes, input = process.stdin, events =
           return {closed: false, saved: false, reason: error.code === 'EUNSUPPORTED' ? 'unsupported' : 'storage'}
         }
         clean = false
-        uncertain = (await runner.disconnect())?.quarantined
+        uncertain = (await waitForRunner(runner.disconnect()))?.quarantined
       }
     }
     const screen = await closeView()

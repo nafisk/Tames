@@ -2,21 +2,24 @@ import {presentToMemory, terminalEnvironment} from '../fixtures/presentation.mjs
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {fork, spawnSync} from 'node:child_process'
-import {once} from 'node:events'
+import {EventEmitter, once} from 'node:events'
 import {setTimeout as delay} from 'node:timers/promises'
 import {prepareBoundary as legacyBoundary} from '../fixtures/mgba.mjs'
 import {openRunner} from '../fixtures/legacy-runner.mjs'
-import {matchesReply, openView, claimKeyboard} from '../../src/app/controller.mjs'
+import {matchesReply, openView, claimKeyboard, runnerFactory} from '../../src/app/controller.mjs'
 import fs, {closeSync, openSync, readFileSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {PassThrough} from 'node:stream'
 import {storageFixture} from '../fixtures/storage.mjs'
 import {keypadRom, keypadLog} from '../fixtures/keypad.mjs'
-import {simulated, testRegistry} from '../fixtures/console.mjs'
+import {simulated, testRegistry, savingRegistry} from '../fixtures/console.mjs'
 import {testRunner} from '../fixtures/runner.mjs'
 import {lockGame} from '../../src/data/lock.mjs'
 import {prepareBoundary} from '../../src/systems/registry.mjs'
+import {supervise} from '../../src/app/supervisor.mjs'
+import {receiveTrial} from '../../src/runtime/trial.mjs'
+import {stallSource} from '../fixtures/windows-stall.mjs'
 
 async function play(t, root, settings = {}, open = openRunner) {
   const client = await open({root, rom: keypadRom(), scripted: true, audioSink: 'silent', ...settings})
@@ -535,7 +538,7 @@ if (process.platform === 'win32') test('Windows launcher contains a private cons
   `+readFileSync(terminal,'utf8').replace(/^#!.*\n/,''))
   fs.writeFileSync(join(stage,'src/app/application.mjs'),`
     import {spawn} from 'node:child_process'
-    import {once} from 'node:events'
+    import {EventEmitter, once} from 'node:events'
     import {writeFileSync,renameSync} from 'node:fs'
     export async function runApplicationV2(request) {
       if (request.kind !== 'home') throw Error('Expected menu.')
@@ -659,3 +662,233 @@ done:
   return result;
 }
 `
+
+function controlledClock(t) {
+  let clock = Number(process.hrtime.bigint()/1000000n)
+  t.mock.timers.enable({apis:['setTimeout']})
+  t.mock.method(process.hrtime,'bigint',() => BigInt(clock)*1000000n)
+  return (ms = 0, fire = true) => {
+    clock += ms
+    if (ms && fire) t.mock.timers.tick(ms)
+    return clock
+  }
+}
+
+function controlledChild(t, argv0, args) {
+  const child = fork(new URL('../fixtures/windows-stall.mjs',import.meta.url),args,{argv0,
+    execArgv:[],stdio:['ignore','ignore','ignore','ipc'],serialization:'advanced',env:{}})
+  const exited = once(child,'exit')
+  t.after(async () => {
+    if (child.exitCode === null && !child.signalCode) child.kill('SIGKILL')
+    await exited
+  })
+  return child
+}
+
+test('Windows stall drivers require the exact private QA entries', () => {
+  for (const role of ['runner','trial']) {
+    const name = role === 'runner' ? 'runner-entry' : role
+    const source = readFileSync(new URL('../../src/runtime/'+name+'.mjs',import.meta.url),'utf8')
+    const digest = 'a'.repeat(64)
+    const qa = stallSource(source,role,digest)
+    assert.match(qa,/Atomics.wait/)
+    assert.ok(qa.includes(digest))
+    assert.throws(() => stallSource(source,role,'other'))
+    assert.throws(() => stallSource(source+source,role,digest))
+    assert.doesNotMatch(source,/Atomics.wait|windows-stall/)
+  }
+})
+
+test('Windows active stall ignores heartbeats and quarantines until verified exit', {timeout:8000}, async t => {
+  const {dir} = storageFixture(t)
+  const tick = controlledClock(t)
+  const blocked = Promise.withResolvers()
+  let child, progress
+  const open = runnerFactory(testRegistry,args => {
+    child = controlledChild(t,'active',args)
+    child.on('message',message => {
+      if (message.type === 'progress' && message.frameNumber > (progress?.frameNumber ?? 0)) {
+        message.completedAt = tick(1)
+        progress = message
+      }
+      if (message.type === 'blocked') blocked.resolve(message.step)
+    })
+    return child
+  })
+  const options = {root:dir,system:simulated.id,rom:simulated.probe('fixture.sim').rom,scripted:true,audioSink:'silent'}
+  const runner = await open(options)
+  await presentToMemory(runner)
+  await runner.request('advance',{},55)
+  assert.equal(progress.frameNumber,5)
+  tick(1000)
+  const stalled = assert.rejects(runner.request('advance',{},120),{code:'ECHILD'})
+  assert.equal(await Promise.race([blocked.promise,runner.closed]),6)
+  const deadline = progress.completedAt+10000
+  assert.equal(runner.deadline,deadline)
+  tick(deadline-2001-tick())
+  child.emit('message',{...progress,type:'heartbeat'})
+  child.emit('message',{...progress,completedAt:tick()})
+  child.emit('message',{...progress,type:'picture',frameNumber:999})
+  assert.equal(runner.deadline,deadline)
+  tick(1)
+  assert.equal(runner.stopping,true)
+  await assert.rejects(runner.request('key',{action:'jump',down:true}),{code:'ECHILD'})
+  await assert.rejects(open(options),{code:'EBUSY'})
+  assert.throws(() => lockGame(runner.ready.game,dir),{code:'EBUSY'})
+  const other = await testRunner({...options,rom:simulated.probe('memory.sim').rom})
+  try { assert.ok((await presentToMemory(other)).presented) }
+  finally { await other.disconnect() }
+  tick(1000)
+  await stalled
+  assert.equal((await runner.closed).signal,'SIGKILL')
+  lockGame(runner.ready.game,dir).close()
+})
+
+test('Windows paused load shares its deadline with both trials and retains the source', {timeout:10000}, async t => {
+  const {dir,root} = storageFixture(t)
+  const tick = controlledClock(t)
+  const {rom} = simulated.probe('memory.sim'), path = join(root,'game.sim')
+  writeFileSync(path,rom)
+  const blocked = Promise.withResolvers(), seen = []
+  let trial
+  const open = runnerFactory(savingRegistry,args => controlledChild(t,'paused',args),{
+    allowSlot:true,trial(request,signal,deadline) {
+      const {kind} = request.ticket
+      seen.push([kind,deadline])
+      tick(1000)
+      trial = controlledChild(t,'trial',[])
+      if (kind === 'load') trial.once('message',reply => blocked.resolve(reply))
+      return receiveTrial(trial,request,signal,deadline,savingRegistry)
+    }
+  })
+  const runner = await open({root:fs.realpathSync(dir),system:simulated.id,rom,scripted:true,
+    audioSink:'silent',route:{path,direct:true,flags:{video:'blocks'}}})
+  await presentToMemory(runner)
+  async function pause(at) {
+    await runner.request('advance',{},at)
+    return (await runner.request('event',{type:'menu'})).status.frameNumber
+  }
+  const slots = async action => {
+    const {stamp,revision} = (await runner.request('slots',{action:'read'})).result
+    return runner.request('slots',{action,stamp,revision,confirmed:action,number:1,name:'Saved'})
+  }
+  const saved = await pause(120)
+  assert.equal((await slots('save')).result.status,'committed')
+  await runner.request('event',{type:'resume'})
+  const frozen = await pause(450)
+  assert.ok(frozen > saved)
+  const deadline = tick(30000)+10000
+  assert.equal(runner.deadline,Infinity)
+  const load = slots('load')
+  const reply = await Promise.race([blocked.promise,load])
+  assert.equal(reply.ticket?.kind,'load')
+  assert.equal(reply.result.verified,true)
+  assert.deepEqual(seen,[['source',deadline],['load',deadline]])
+  assert.equal(runner.deadline,deadline)
+  assert.equal(trial.exitCode,null)
+  tick(6000)
+  const result = await load
+  assert.ok(trial.signalCode)
+  assert.equal(result.result.status,'unavailable')
+  assert.deepEqual(result.status.reasons,['menu'])
+  assert.equal(result.status.frameNumber,frozen)
+  assert.equal(result.audio.running,false)
+  assert.throws(() => lockGame(runner.ready.game,dir),{code:'EBUSY'})
+  tick(30000)
+  assert.equal((await runner.request('status')).status.frameNumber,frozen)
+  assert.equal((await runner.close()).code,0)
+})
+
+test('Windows launch shares probe, runner and presentation time including cleanup', async t => {
+  const {launchResolved,resolveLaunchV2} = await import('../../src/app/launch.mjs')
+  const {capture} = await import('../../src/app/probe.mjs')
+  const {dir} = storageFixture(t)
+  const tick = controlledClock(t), deadline = tick()+10000
+  const destination = await resolveLaunchV2({kind:'demo',demo:'stripe-v1'},{
+    root:dir,inspect(request,systems,limit) {
+      assert.equal(limit,deadline)
+      tick(7000)
+      return {status:'ready'}
+    }
+  })
+  assert.equal(destination.screen,'ready')
+  const started = Promise.withResolvers()
+  let stopped
+  const launch = launchResolved(options => {
+    assert.equal(options.launchDeadline,deadline)
+    return {ready:{},disconnect() { stopped = tick() }}
+  },destination,{view:{},beforePresent(runner,signal) {
+    started.resolve(signal)
+    return new Promise(() => {})
+  }})
+  const signal = await started.promise
+  tick(999)
+  assert.equal(signal.aborted,false)
+  tick(1)
+  assert.equal((await launch).screen,'setup')
+  assert.equal(signal.aborted,true)
+  assert.equal(stopped,deadline-2000)
+  assert.deepEqual(await capture('unreachable',[],10000,undefined,deadline),{status:'timeout'})
+  const open = runnerFactory(testRegistry,assert.fail)
+  await assert.rejects(open({system:simulated.id,rom:simulated.probe('fixture.sim').rom,
+    launchDeadline:deadline}),{code:'ECHILD'})
+})
+
+test('Windows retry and a late receipt cannot renew a paused slot deadline',async t => {
+  const tick = controlledClock(t)
+  const system = simulated.id, {rom} = simulated.probe('fixture.sim')
+  const {game,identity,descriptor} = testRegistry.prepareBoundary({system,rom})
+  let command
+  const child = Object.assign(new EventEmitter(),{connected:true,
+    send(message) { command = message },
+    disconnect() { this.connected = false; this.emit('disconnect') },
+    kill() { assert.fail('Already exited') }})
+  const open = runnerFactory(testRegistry,() => child)
+  const opening = open({system,rom,scripted:true})
+  const status = {frameNumber:2,reasons:['menu'],paused:true}
+  function reply(extra) { child.emit('message',{...command,status,type:'result',...extra}) }
+  reply({type:'ready',game,identity,info:{system,build:descriptor.defaultBuild}})
+  const runner = await opening
+  const present = runner.request('event',{type:'presented'})
+  reply()
+  await present
+  const deadline = tick(30000)+10000
+  const load = runner.request('slots',{action:'load'})
+  tick(4000)
+  reply({result:{status:'uncertain'}})
+  await load
+  const retry = assert.rejects(runner.request('slots',{action:'retry'}),{code:'ECHILD'})
+  assert.equal(command.deadline,deadline)
+  // I/O can be delivered before timers on the next event loop turn.
+  tick(4000,false)
+  reply({result:{status:'completed'}})
+  assert.equal(runner.stopping,true)
+  child.emit('exit',1,null)
+  await retry
+})
+
+test('Windows view loss restores the shell within the remaining detach budget',async t => {
+  const tick = controlledClock(t), deadline = tick()+3000
+  const input = Object.assign(new PassThrough(),{isTTY:true,setRawMode(raw) { this.isRaw = raw }})
+  const events = new EventEmitter(), closed = Promise.withResolvers()
+  let disconnected, reset
+  const runner = {deadline,closed:closed.promise,close:() => closed.promise,
+    disconnect() { disconnected ??= tick(); return closed.promise }}
+  const owner = supervise({input,events,runner,onBytes:assert.fail,
+    view:{closed:Promise.resolve({code:1})},emergency(bytes) { reset = bytes.toString() }})
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.equal(input.isRaw,true)
+  tick(1000)
+  assert.equal(disconnected,deadline-2000)
+  owner.force('SIGINT')
+  tick(1900)
+  const result = await owner.closed
+  assert.equal(result.reason,'view')
+  assert.equal(result.saved,false)
+  assert.match(result.warning,/unconfirmed/)
+  assert.match(reset,/\x1b\[\?1049l\x1b\[\?25h/)
+  assert.equal(input.isRaw,false)
+  assert.equal(events.listenerCount('SIGINT'),0)
+  assert.ok(tick() < deadline)
+})

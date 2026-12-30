@@ -23,9 +23,12 @@ function watch(deadline, cancel) {
 // here even if the callback cannot respond to cancellation immediately.
 export async function acquirePane({deadline}, read) {
   const controller = new AbortController()
-  const {limit, timer} = watch(deadline, () => controller.abort())
-  try { return await Promise.race([read(controller.signal), limit]) }
-  finally { clearTimeout(timer) }
+  const {limit, timer, expired} = watch(deadline, () => controller.abort())
+  try {
+    const pane = await Promise.race([read(controller.signal), limit])
+    if (now() >= deadline) throw expired
+    return pane
+  } finally { clearTimeout(timer) }
 }
 
 // Keep the original deadline through a pane change and the runner's reply.
@@ -34,6 +37,7 @@ export async function presentFirst(runner, delivery, settings, {timeout, deadlin
   const {session, branch, preparation} = runner.ready
   const {pane, observe} = settings
   const geometry = pane.epoch
+  deadline = Math.min(deadline,(runner.deadline ?? Infinity)-2000)
   const token = delivery.bind({session, branch, geometry})
   const {limit, timer, expired} = watch(deadline)
   let pending, presenting = false
