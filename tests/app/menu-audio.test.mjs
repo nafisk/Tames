@@ -2,6 +2,7 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {setImmediate as nextTurn} from 'node:timers/promises'
 import {menuDevice, menuFeedback, menuStream, menuTiming, warmMenuAudio} from '../../src/app/menu-audio.mjs'
+import {candidateSettings} from '../../src/app/graphics-settings.mjs'
 import {loadCandidateAudio} from '../../src/systems/audio.mjs'
 import {runApplication} from '../../src/app/application.mjs'
 import {launchPagesV2} from '../../src/app/library.mjs'
@@ -16,6 +17,48 @@ import {keypadRom} from '../fixtures/keypad.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
 
 const key = (name, owner='menu') => ({type:'ui', owner, key:{name}})
+
+test('Windows menu handoff releases queued output and skips reconnects until Pause', t => {
+  let generation, opens = 0, queued = [], music = 0
+  const device = menuDevice(() => ({lib:{close() {}}, functions:{
+    sound_menu_start() { ++opens; return 0 },
+    sound_device_changed:() => false,
+    sound_menu_music(level) { music = level },
+    sound_menu_command(ticket, cue, volume) { queued.push([cue, volume]); return 0 },
+    sound_close() { queued = []; music = 0 }
+  }}), {report:state => { generation = state.generation }})
+  t.after(() => device.close())
+  device.refresh()
+  const home = generation
+  const move = (owner, volume) => device.handle({action:'play',generation:owner,cue:'move',volume})
+  device.handle({action:'music',generation,volume:40})
+  move(home,40)
+  assert.deepEqual([music,queued],[40,[[1,40]]])
+  device.handle({action:'suspend'})
+  device.refresh()
+  assert.deepEqual([opens,music,queued],[1,0,[]])
+  device.handle({action:'resume'})
+  move(home,40)
+  move(generation,20)
+  assert.deepEqual([opens,music,queued],[2,0,[[1,20]]])
+})
+
+test('Pause settings explain live audio failure without changing the mute preference', async t => {
+  const settings = resolveSettingsV2()
+  const choice = {values:settings.requested, overrides:{}}
+  const report = {...settings, system:'gba', errors:[], choices:{user:choice,game:choice}}
+  const pane = {source:'kitty',protocol:'blocks',audio:{status:'available'}}
+  const play = {audio:{failed:true}, preferences:async () => report}
+  const page = await candidateSettings({pane, play, windows:true, selected:'muted'})
+  t.after(() => page.close())
+  assert.equal(page.preview.actual.muted,true)
+  assert.match(page.model.description,/Playing silently.*Retry audio in Pause/)
+  assert.equal(report.actual.muted,false)
+  play.audio.failed = false
+  await page.recheck(pane)
+  assert.equal(page.preview.actual.muted,false)
+  assert.equal(page.preview.reasons.muted,undefined)
+})
 
 test('Home paints while the console probe runs and selection reuses it without delaying the cue', async t => {
   const {dir:root} = storageFixture(t)
