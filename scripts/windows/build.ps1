@@ -5,7 +5,8 @@ Use the same absolute local paths and approved recipe digest as preflight.ps1.
 -Audio includes the verified shared-mode output and endpoint probe.
 -Gba links the private GBA bridge. Without it, the GBA inputs stay unlinked.
 -Nes links the private NES host and core. Without it, the NES inputs stay unlinked.
-The unpublished stage includes tames.exe for private launcher checks only.
+-KeyboardGba publishes only the checked private keyboard player, without devices.
+Other stages include tames.exe for private component checks only.
 Keep the post-link executable digest outside the pinned registration.
 #>
 [CmdletBinding()]
@@ -13,11 +14,19 @@ param(
     [ValidateSet('common', 'gba', 'nes', 'all')][string]$Core = 'all',
     [string]$NodeExe, [string]$UcrtBin, [string]$Packages,
     [string]$MgbaTar, [string]$FceummTar,
-    [string]$Recipe, [string]$RecipeSha256, [switch]$Audio, [switch]$Gba, [switch]$Nes
+    [string]$Recipe, [string]$RecipeSha256, [switch]$Audio, [switch]$Gba, [switch]$Nes,
+    [switch]$KeyboardGba
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
+if ($KeyboardGba) {
+    if ($Audio -or $Nes -or $FceummTar -or $Core -notin 'gba', 'all') {
+        throw 'Use only GBA inputs for private keyboard play.'
+    }
+    $Core = 'gba'
+    $Gba = $true
+}
 if ($Core -eq 'all') {
     if (!$FceummTar -and $MgbaTar) { $Core = 'gba' }
     if (!$MgbaTar -and $FceummTar) { $Core = 'nes' }
@@ -28,6 +37,7 @@ $PSBoundParameters['Core'] = $Core
 [void]$PSBoundParameters.Remove('Audio')
 [void]$PSBoundParameters.Remove('Gba')
 [void]$PSBoundParameters.Remove('Nes')
+[void]$PSBoundParameters.Remove('KeyboardGba')
 $reports = & (Join-Path $PSScriptRoot 'preflight.ps1') @PSBoundParameters
 
 # Create a new sibling of the library and Temp with an owner-only DACL at birth.
@@ -77,6 +87,7 @@ $envMap['Stage'] = $stage
 if ($Audio) { $envMap['Audio'] = '1' }
 if ($Gba) { $envMap['Gba'] = '1' }
 if ($Nes) { $envMap['Nes'] = '1' }
+if ($KeyboardGba) { $envMap['KeyboardGba'] = '1' }
 $envMap['Core'] = $Core.ToLowerInvariant()
 $envMap['Reports'] = $reports
 $envMap['Packages'] = $Packages
@@ -100,6 +111,11 @@ try {
     if ($child.ExitCode -ne 0) { throw 'Windows staging failed.' }
     $launcher = Get-FileHash -LiteralPath (Join-Path $stage 'tames.exe') -Algorithm SHA256
     Write-Verbose ("Private launcher SHA256 " + $launcher.Hash)
+    if ($KeyboardGba) {
+        $private = [IO.Path]::Combine($parent, 'Tames-private-' + [guid]::NewGuid().ToString('N'))
+        [IO.Directory]::Move($stage, $private)
+        $stage = $private
+    }
     Write-Output $stage
 } finally {
     $child.Dispose()

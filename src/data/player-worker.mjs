@@ -17,5 +17,6 @@ async function reopen(root,{registry}) {
 }
 
 if (!parentPort) throw Error('Private storage channel required.')
+if (process.platform === 'win32') await import('../systems/windows.mjs')
 await runStorageWorkerV2(parentPort,workerData,v2Registry,
   {openWriter:openCurrentWriter,reopen,switchPosition,openSettingsV2,prepareLaunchV2,reconcileGame,readArchive},undefined,slotServiceV2)

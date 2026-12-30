@@ -1,5 +1,6 @@
 import {lockGame} from '../data/lock.mjs'
-import {checkRunnerFields, fingerprintId} from '../contracts/records.mjs'
+import {checkRunnerFields, checksum, fingerprintId} from '../contracts/records.mjs'
+import {windowsAudio} from '../systems/registry.mjs'
 import {recoveryFailure} from '../data/storage/recovery.mjs'
 import {inputTimeline} from './playback.mjs'
 import {gameRunner} from './runner.mjs'
@@ -239,12 +240,14 @@ async function open(data) {
 }
 
 function start(data, adapter, game, resume) {
-  if (data.route?.launchSlot && !resume) throw Error('Missing manual save.')
+  if ((data.route?.launchSlot || data.route?.resume) && !resume)
+    throw Object.assign(Error('Missing saved position.'),{code:'EMISSINGCHECKPOINT'})
   if (resume) {
     restored = true
     try {
       frame = player.restore(resume.snapshot)
-      if (!isPackedPicture(frame)) throw Error('Missing restored picture.')
+      if (!isPackedPicture(frame) || checksum(frame.pixels) !== resume.snapshot.hashes.frame)
+        throw Error('Invalid restored picture.')
     } catch (cause) {
       const reason = {EINCOMPATIBLE:'incompatible', EIDENTITY:'wrong-game', EMEMORY:'memory-mismatch',
         ECLOCK:'memory-mismatch'}[cause.code] ?? 'damaged-checkpoint'
@@ -257,7 +260,8 @@ function start(data, adapter, game, resume) {
   input = inputTimeline(adapter.profile, {controllerOrigin: data.origin,
     onApplied: edge => metrics?.applied(edge, now()),
     runnerOrigin: scripted ? 0 : origin, speedMode: settings?.speedMode ?? data.speedMode})
-  const output = stereoOutput(data.audioSink ?? (scripted ? 'silent' : 'device'), bindSound)
+  const omitted = process.platform === 'win32' && !windowsAudio
+  const output = stereoOutput(omitted ? 'silent' : data.audioSink ?? (scripted ? 'silent' : 'device'), bindSound)
   try {
     audio = gameAudio(player, {output, preferences:settings ? undefined : data.preferences, now})
     if (settings) audio.configure(settings, report.audioLimits)

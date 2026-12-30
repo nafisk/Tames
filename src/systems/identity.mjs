@@ -41,7 +41,7 @@ export function readGba(path, options) {
 let fileService
 if (process.platform === 'win32' && !process.permission &&
     process.execPath === join(import.meta.dirname,'../../node.exe') &&
-    process.argv[1] === join(import.meta.dirname,'../../terminal.mjs')) {
+    [join(import.meta.dirname,'../../terminal.mjs'),join(import.meta.dirname,'../data/player-worker.mjs')].includes(process.argv[1])) {
   const {verifiedWindowsFiles} = await import('./windows-files.mjs')
   fileService = verifiedWindowsFiles
 }

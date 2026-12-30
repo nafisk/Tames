@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {openSync, closeSync, readFileSync, readdirSync, unlinkSync, writeFileSync} from 'node:fs'
-import {join} from 'node:path'
+import {copyFileSync, openSync, closeSync, readFileSync, readdirSync, unlinkSync, writeFileSync} from 'node:fs'
+import {join, relative} from 'node:path'
 import {execFileSync} from 'node:child_process'
 import {pictureDeadline, presentFirst} from '../../src/app/startup.mjs'
 import {launchResolved} from '../../src/app/launch.mjs'
@@ -26,7 +26,6 @@ import {mgba} from '../fixtures/mgba.mjs'
 import {storageFixture} from '../fixtures/storage.mjs'
 import {keypadLog, keypadRom} from '../fixtures/keypad.mjs'
 import {simulated} from '../fixtures/console.mjs'
-import {testRunner} from '../fixtures/runner.mjs'
 import {memoryPaint, presentToMemory} from '../fixtures/presentation.mjs'
 
 const options = {pane: {epoch: 2}, video: 'Blocks'}
@@ -252,6 +251,7 @@ for (const stage of ['pane', 'view', 'presented']) {
 }
 
 test('real OpenTUI Blocks fallback presents the first valid simulated frame and honors wake', async t => {
+  const {testRunner} = await import('../fixtures/runner.mjs')
   const {root, dir} = storageFixture(t)
   const runner = await runnerFor(t, dir, {system:'simulated', rom:simulated.probe('fixture.sim').rom, resumePaused:true}, testRunner)
   const path = join(root, 'screen')
@@ -288,6 +288,7 @@ test('real OpenTUI Blocks fallback presents the first valid simulated frame and 
 
 for (const destination of ['home', 'detach']) {
   test('snapshot-free ' + destination + ' flushes only after confirmation and keeps ownership on failure', async t => {
+    const {testRunner} = await import('../fixtures/runner.mjs')
     const {dir} = storageFixture(t)
     const {rom} = simulated.probe('memory.sim')
     const runner = await runnerFor(t, dir, {system:simulated.id, rom}, testRunner)
@@ -586,4 +587,200 @@ test('resume evidence rejects a valid but superseded first history in both reade
   writeFileSync(frameFile, bytes)
   assert.throws(() => fixturePosition(lock))
   assert.throws(() => terminalRecord(lock.dir))
+})
+
+test('a resize cannot replace the frozen launch picture with different pixels', async () => {
+  const ready = {session:'launch',branch:'one'}
+  let writes = 0, stopped = false
+  const view = {paneRevision:1, request(_,picture) {
+    ++writes
+    ++view.paneRevision
+    return memoryPaint(picture)
+  }}
+  const result = await launchResolved(async () => ({ready,disconnect() { stopped = true },
+    request(action,{geometry}) {
+      return {...ready,action,type:'result',sequence:geometry,geometry,status:{frameNumber:4},
+        result:{width:1,height:1,aspect:1,pixels:Uint32Array.of(geometry)}}
+    }}), {screen:'ready',settings:{requested:{video:'blocks',layout:'fit'}}},
+    {view,beforePresent:() => ({epoch:view.paneRevision})})
+  assert.equal(result.screen,'setup')
+  assert.equal(writes,1)
+  assert.ok(stopped)
+})
+
+// Seal just this controller in a disposable copy. The deployed runner, worker,
+// restricted probe, storage and first-picture path use their real entry points.
+function keyboardController() {
+  return `
+    import assert from 'node:assert/strict'
+    import {join} from 'node:path'
+    import {setTimeout as delay} from 'node:timers/promises'
+    import {playerServices,windowsController} from './src/app/app.mjs'
+    import {openVerified} from './src/app/controller.mjs'
+    import {shortcutWarning} from './src/app/supervisor.mjs'
+    import {previewImports} from './src/app/reconcile.mjs'
+    import {inspectSelection} from './src/data/library/selection.mjs'
+    import {peekCatalogV2} from './src/data/library/catalog.mjs'
+    import {previewServiceV2} from './src/data/preview.mjs'
+    import {sessionBusy} from './src/data/lock.mjs'
+    import {openWindowsFile} from './src/systems/identity.mjs'
+    import {checksum} from './src/contracts/records.mjs'
+    import {registry,windowsAudio,windowsView} from './src/systems/registry.mjs'
+    ${memoryPaint}
+    await windowsController()
+    assert.deepEqual(registry.ids,['gba'])
+    assert.equal(windowsAudio,null)
+    assert.equal(windowsView.gamepad,undefined)
+    const {pages,openRunner} = await playerServices()
+    const root = join(import.meta.dirname,'inputs','store')
+    const path = join(import.meta.dirname,'inputs','Generated game.gba')
+    const catalog = () => peekCatalogV2(root)
+    const previews = previewServiceV2(root)
+    async function preview(action) {
+      const [row] = catalog().entries
+      const result = await previews.read(row,previews.tagFor(row),AbortSignal.timeout(3000))
+      assert.equal(result.action,action)
+      return result
+    }
+    const [previous] = process.argv.slice(2)
+    if (!previous) {
+      const token = await inspectSelection(path,{system:'gba'})
+      const review = await previewImports(root,[{token,label:token.name}])
+      assert.equal((await review.confirm()).status,'added')
+      await preview('Play')
+    }
+    const {game} = catalog().entries[0]
+    const id = 'gba:'+game.digest
+    async function open(request, expected, resize = false) {
+      const paints = []
+      const view = {paneRevision:1, request(type,data) {
+        assert.equal(type,'frame')
+        paints.push(data)
+        if (resize && paints.length === 1) ++view.paneRevision
+        return memoryPaint(data)
+      }}
+      const result = await openVerified(request,{root,resolve:pages.resolve,openRunner,view,
+        async beforePresent(owner) {
+          const epoch = view.paneRevision
+          if (epoch === 2) {
+            await assert.rejects(owner.request('event',{type:'presented',receipt:memoryPaint(paints[0])}),
+              {code:'EPICTURE'})
+            const frozen = await owner.request('status')
+            assert.deepEqual(frozen.status.reasons,['present'])
+            assert.equal(frozen.status.frameNumber,paints[0].frameNumber)
+            assert.equal(frozen.activity,undefined)
+          }
+          return {epoch,state:epoch === 1 ? {columns:80,rows:24} : {columns:120,rows:36}}
+        }})
+      assert.equal(result.screen,'game',result.message)
+      const {first,runner} = result
+      assert.equal(first.status.paused,false)
+      assert.equal(first.audio.running,false)
+      assert.equal(first.audio.metrics,null)
+      assert.match(result.warning,/Playing silently/)
+      assert.equal(first.activity.status,'target')
+      assert.equal(runner.ready.resumed,!!expected)
+      assert.equal(paints.length,resize ? 2 : 1)
+      if (resize) {
+        assert.notEqual(paints[0].ticket,paints[1].ticket)
+        assert.equal(first.picture.columns,120)
+        assert.equal(first.picture.rows,36)
+        assert.deepEqual(paints[0].frame.pixels,paints[1].frame.pixels)
+      }
+      if (expected) assert.deepEqual([first.status.frameNumber,checksum(paints[0].frame.pixels)],expected)
+      await preview('Busy')
+      assert.equal((await runner.request('key',{action:'a',down:true})).result,'posted')
+      const until = performance.now()+2000
+      while ((await runner.request('status')).status.frameNumber < first.status.frameNumber+5) {
+        assert.ok(performance.now() < until,'No real-time progress')
+        await delay(20)
+      }
+      assert.equal((await runner.request('key',{action:'menu',down:true})).result,'menu')
+      const held = await runner.request('picture',{geometry:view.paneRevision})
+      assert.equal(held.audio.running,false)
+      assert.ok(held.status.paused)
+      return {runner,exact:[held.status.frameNumber,checksum(held.result.pixels)]}
+    }
+    async function finish({runner,exact},destination,status) {
+      assert.equal((await runner.close({destination})).code,0)
+      assert.equal(runner.receipt.outcome,'committed')
+      assert.equal(runner.receipt.shortcut.status,status)
+      assert.equal(sessionBusy(game,root),false)
+      const saved = await preview('Resume')
+      assert.equal(checksum(saved.frame.pixels),exact[1])
+      return saved
+    }
+    if (!previous) {
+      const first = await open({kind:'play',id},null,true)
+      const {ref,revision} = await finish(first,'home','cleared')
+      assert.equal(catalog().target,null)
+      assert.equal((await pages.resolve({kind:'auto'},{root})).screen,'home')
+      const next = await open({kind:'play',id,ref,revision},first.exact)
+      const {runner,exact} = next
+      // A write-capable handle conflicts with the replacement's sharing mode.
+      const blocker = openWindowsFile(join(root,'games','gba',game.digest,'game.previous.json'),'sync')
+      try {
+        await assert.rejects(runner.close(),{action:'close',code:'EBUSY'})
+        assert.equal(runner.receipt,undefined)
+        const held = await runner.request('status')
+        assert.equal(held.saves.failed,true)
+        assert.equal(held.status.frameNumber,exact[0])
+        assert.equal(sessionBusy(game,root),true)
+      } finally { blocker.close() }
+      const retry = await runner.request('recover',{action:'retry'})
+      await finish(next,'detach','kept')
+      assert.deepEqual(runner.receipt,retry.result)
+      assert.equal(catalog().target.key,'gba/'+game.digest)
+      process.stdout.write(JSON.stringify(exact))
+    } else {
+      const resumed = await open({kind:'auto'},JSON.parse(previous),true)
+      const guard = openWindowsFile(join(root,'catalog.lock'),'exclusive')
+      try {
+        assert.equal((await resumed.runner.close()).code,0)
+        assert.equal(resumed.runner.receipt.shortcut.status,'library-failed')
+        assert.match(shortcutWarning(resumed.runner.receipt),/Game saved.*path or ID/)
+      } finally { guard.close() }
+      await finish(await open({kind:'resume',id},resumed.exact),'home','cleared')
+      process.stdout.write('resumed')
+    }
+  `
+}
+
+test('private keyboard GBA staging rejects other devices and console inputs', async t => {
+  const {dir} = storageFixture(t)
+  const {stageWindows} = await import('../../scripts/inputs.mjs')
+  const inputs = {Core:'gba',Gba:'1',KeyboardGba:'1'}
+  for (const change of [{Core:'all'},{Gba:undefined},{Audio:'1'},{Nes:'1'},{FceummTar:'nes.tar'},{KeyboardGba:'0'}])
+    assert.throws(() => stageWindows(dir,{...inputs,...change},process.execPath),/only the private keyboard/)
+  assert.deepEqual(readdirSync(dir),[])
+  execFileSync(process.execPath,['--input-type=module','--check'],{input:keyboardController(),timeout:5000})
+})
+
+if (process.platform === 'win32') test('Windows registered keyboard GBA launch and resume', async () => {
+  const {stageWindows,bootstrapHeader,launcherFlags} = await import('../../scripts/inputs.mjs')
+  const {Stage:stage,UcrtBin:bin,SystemRoot} = process.env
+  const pin = stageWindows(stage,{...process.env,Core:'gba',Gba:'1',KeyboardGba:'1'},process.execPath)
+  const env = {SystemRoot,PATH:join(SystemRoot,'System32')}
+  const cwd = join(stage,'inputs'), exe = join(stage,'tames.exe')
+  assert.deepEqual(readdirSync(join(stage,'images')).sort(),['bridge.dll','files.dll','images.dll','restrict.dll'])
+  const entry = join(stage,'terminal.mjs')
+  assert.deepEqual(readFileSync(entry),readFileSync(new URL('../../terminal.mjs',import.meta.url)))
+  writeFileSync(entry,keyboardController())
+  writeFileSync(join(cwd,'Generated game.gba'),testRom(),{flag:'wx'})
+  const files = {}
+  for (const file of readdirSync(stage,{recursive:true,withFileTypes:true})) {
+    if (!file.isFile()) continue
+    const path = join(file.parentPath,file.name)
+    const name = relative(stage,path).replaceAll('\\','/')
+    if (name !== 'tames.exe' && !/^(inputs|images)\//.test(name)) files[name] = checksum(readFileSync(path))
+  }
+  assert.equal(files['registration.json'],pin)
+  writeFileSync(join(cwd,'bootstrap.h'),bootstrapHeader(files),{flag:'wx'})
+  execFileSync(join(bin,'gcc.exe'),launcherFlags,{cwd,timeout:30000,
+    env:{...env,PATH:bin+';'+env.PATH,TMP:cwd,TEMP:cwd}})
+  copyFileSync(join(cwd,'tames.exe'),exe)
+  const run = (...args) => execFileSync(exe,args,{cwd,env,encoding:'utf8',timeout:30000})
+  const exact = run()
+  assert.match(exact,/^\[\d+,"[a-f0-9]{64}"\]$/)
+  assert.equal(run(exact),'resumed')
 })

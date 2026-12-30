@@ -351,6 +351,11 @@ export async function checkpointService(player, {root, game, session, onFailure,
     }
     state = message.status
     if (message.error) return fail(storageError(message.error))
+    // A missing shortcut reply cannot undo a verified save or silently
+    // promise automatic launch. Keep the committed ticket for recovery.
+    if (rolling && route && !route.demo && (job.kind === 'detach' || job.op === 'retry' && failedKind === 'detach') &&
+        !['kept','restored','cleared','stale','library-failed','unconfirmed'].includes(message.result.shortcut?.status))
+      message.result.shortcut = {status:'unconfirmed'}
     if (job.op === 'submit' || job.op === 'retry' || job.op === 'return') proof = failedKind = undefined
     if (transitions && message.result?.outcome === 'drained') original = {...message.result.original}
     if (job.op === 'transition' || job.op === 'retryTransition') {

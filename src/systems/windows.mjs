@@ -29,10 +29,21 @@ const restricted = process.permission && windowsChannel({system:process.argv[2]}
 const session = entry === join(root,'src/runtime/runner-entry.mjs') &&
   registry.descriptors.find(d => d.defaultBuildId === process.env.TAMES_CORE_STAMP)
 const runner = session && windowsRole(session,'runner')
+const storage = !isMainThread && standalone && parentPort && argc === 2 &&
+  entry === join(root,'src/data/player-worker.mjs')
+const writer = storage && getEnvironmentData('tames.storage')
+if (runner || storage) {
+  requireImage(!windowsAudio && !windowsView?.gamepad && !windowsCores?.nes &&
+    registry.has('gba') && registry.resolve('gba').defaultBuildId === process.env.TAMES_CORE_STAMP,
+    'private keyboard build')
+  if (storage) requireImage(writer && writer.session === workerData?.session &&
+    workerData.identity?.system === 'gba' && workerData.identity.buildId === process.env.TAMES_CORE_STAMP,
+    'runner storage channel')
+}
 const audioOwner = windowsAudio && (menu || probe || runner)
 requireImage(windowsView && process.execPath === join(root,'node.exe') && /^[A-Z]:\\/i.test(root) &&
   !process.env.NODE_OPTIONS && !process.env.NODE_PATH &&
-  (restricted ? windowsView.restriction : !process.permission && (view || controller || runner || audioOwner) &&
+  (restricted ? windowsView.restriction : !process.permission && (view || controller || runner || storage || audioOwner) &&
     process.execArgv.length === 2 && process.execArgv[0] === '--experimental-ffi' &&
     process.execArgv[1] === '--no-global-search-paths'), 'private entry')
 
@@ -58,7 +69,7 @@ const {functions:k} = dlopen('kernel32.dll',{
   ReadFile:fn(u32,ptr,buf,u32,buf,ptr)
 })
 const current = k.GetCurrentProcess()
-if (controller || audioOwner || restricted || runner) {
+if (controller || audioOwner || restricted || runner || storage) {
   // Null selects the immediate job. Require the launcher's kill-on-close limit.
   const limits = Buffer.alloc(144)
   requireImage(k.QueryInformationJobObject(nullHandle,9,limits,limits.length,nullHandle) &&
@@ -77,6 +88,7 @@ const same = (a,b) => a.toLowerCase() === b.toLowerCase()
 // can select just one of several loaded copies.
 const reader = join(root,'images/images.dll'), library = join(root,'inputs/opentui.dll')
 const files = join(root,'images/files.dll'), audio = join(root,'images/audio.dll')
+const bridge = join(root,'images',windowsImages.gba[0])
 const restriction = join(root,'images/restrict.dll'), gamepad = join(root,'images/gamepad.dll')
 const privateNames = new Set(['images.dll','opentui.dll','files.dll','audio.dll','restrict.dll','gamepad.dll',
   ...Object.values(windowsImages).flat()])
@@ -117,6 +129,14 @@ function pinModule(path,handle) {
 function preload(path) {
   checkModules()
   pinModule(path,k.LoadLibraryExW(wide(path),nullHandle,systemOnly))
+}
+
+// A storage isolate must see exactly the mappings pinned by its own runner.
+if (storage) {
+  const shared = new Map([[reader,[writer.reader,windowsView.verifier.digest]],
+    [files,[writer.files,windowsView.files.digest]], [bridge,[writer.bridge,windowsCores.gba.images[windowsImages.gba[0]]]]])
+  checkModules(shared)
+  requireImage(!shared.size,'runner images')
 }
 
 // The menu runs in a new JS isolate in the already verified controller.
@@ -193,6 +213,7 @@ function image(path,digest) {
 
 requireImage(checksum(pinFile(process.execPath,false,true)) === windowsView.node,'private Node')
 checkImageReader(image(reader,windowsView.verifier.digest))
+if (storage) image(bridge,windowsCores.gba.images[windowsImages.gba[0]])
 if (menu) {
   image(library,windowsView.opentui)
   image(files,windowsView.files.digest)
@@ -244,11 +265,13 @@ export function verifiedGamepad() {
   return padBinding?.functions
 }
 
-if (controller) {
+if (controller || runner || storage) {
   const data = image(files,windowsView.files.digest)
   checkFileImports(names,inspect.tames_image_imports(data,data.length,names,names.length))
-  // The three required system dependencies are already pinned above.
+  if (runner) for (const name of ['kernel32.dll','ntdll.dll']) preload(join(system,name))
   preload(files)
+}
+if (controller || storage) {
   const binding = dlopen(files,{
     tames_files_abi:fn(u32),
     tames_file_open:fn(u32,buf,u32,u32,buf),
@@ -263,7 +286,9 @@ if (controller) {
   checkModules()
   const {installFileService} = await import('./windows-files.mjs')
   installFileService(binding)
+}
 
+if (controller) {
   // Pin before starting any menu worker. Only the controller binds the API,
   // and no device is sampled until this pane supplies positive focus.
   if (windowsView.gamepad) {
@@ -325,7 +350,8 @@ const coreImports = new Map([
 ])
 let prepared
 export function prepareWindowsCore(descriptor, role) {
-  requireImage(restricted && role === restricted && windowsRole(descriptor,role) === role,'restricted core role')
+  requireImage((restricted || runner) && role === (restricted || runner) &&
+    windowsRole(descriptor,role) === role,'core role')
   if (!prepared) {
     const {images} = windowsCores[descriptor.system]
     const dependencies = new Set()
@@ -342,6 +368,8 @@ export function prepareWindowsCore(descriptor, role) {
     // Validate the entire group before loading either the host or its core.
     for (const name of dependencies) preload(join(system,name))
     for (const path of paths) preload(path)
+    if (runner) setEnvironmentData('tames.storage',{session:process.argv[3],
+      reader:pinned.get(reader),files:pinned.get(files),bridge:pinned.get(bridge)})
     prepared = descriptor
   }
   requireImage(prepared === descriptor,'core identity')

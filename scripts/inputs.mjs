@@ -230,7 +230,7 @@ function compileWindows(stage, bin, flags) {
   })
 }
 
-function buildHelpers(stage, bin, common, put) {
+function buildHelpers(stage, bin, common, put, keyboard) {
   if (process.platform !== 'win32' || process.arch !== 'x64' || !/^[a-z]:\\/i.test(bin) || bin.includes(';'))
     throw Error('Expected the verified Windows x64 compiler directory.')
   for (const name of ['gcc','ld','ar']) {
@@ -253,7 +253,7 @@ function buildHelpers(stage, bin, common, put) {
   return {verifier:build('images',imageReaderInputs),
     fileService:build('files',fileServiceInputs,libraries),
     restriction:build('restrict',restrictionInputs,libraries),
-    gamepad:build('gamepad',gamepadInputs,['-lkernel32','-ladvapi32','-luser32','-lwtsapi32','-lxinput1_4'])}
+    gamepad:keyboard ? null : build('gamepad',gamepadInputs,['-lkernel32','-ladvapi32','-luser32','-lwtsapi32','-lxinput1_4'])}
 }
 
 export const launcherFlags = Object.freeze(['-std=c11','-m64','-O2','-Wall','-Wextra','-Werror',
@@ -325,10 +325,21 @@ function stageViewPackages(put) {
     if (!name.startsWith('@opentui/core-win32-x64/')) put('node_modules/'+name,bytes)
 }
 
+// Full PE digests from the inspected private builds, including linker headers.
+const keyboardImages = {
+  'images.dll':'e0fdd303fa7530f0e82bc291ef772f437affbaf00934d62b8b407260a7554cd7',
+  'files.dll':'2c247491d1f6c00b0d5b645b611d17dca2354a28a50b433e9cf00d1ac1aa2e47',
+  'restrict.dll':'16e7c9e3f8d0d86cf86b73acb0f4a79a4951191b1cb8fd9315944ae65b76b9be',
+  'bridge.dll':'6a40a5f59e9ebc62613a1563ef3870c311966ed0bc22859321d307a9ffee1e5b'
+}
+
 // WIN02 emits one JSON line per successful check, common first. Bind the bytes
 // we actually copy to those receipts before any component can use the stage.
-export function stageWindows(stage, {Reports,Core,Recipe,Packages,MgbaTar,FceummTar,UcrtBin,Audio,Gba,Nes}, node) {
+export function stageWindows(stage, {Reports,Core,Recipe,Packages,MgbaTar,FceummTar,UcrtBin,Audio,Gba,Nes,KeyboardGba}, node) {
   if (!lstatSync(stage).isDirectory() || readdirSync(stage).length) throw Error('Expected an empty Windows stage.')
+  if (KeyboardGba !== undefined && (KeyboardGba !== '1' || Core !== 'gba' || Gba !== '1' ||
+      Nes !== undefined || Audio !== undefined || FceummTar))
+    throw Error('Expected only the private keyboard GBA build.')
   if (Audio !== undefined && (Audio !== '1' || !windowsRecipe || !UcrtBin))
     throw Error('Expected a verified Windows audio build.')
   if (Gba !== undefined && (Gba !== '1' || !gbaRecipe || !UcrtBin || !['gba','all'].includes(Core)))
@@ -376,8 +387,8 @@ export function stageWindows(stage, {Reports,Core,Recipe,Packages,MgbaTar,Fceumm
   }
   const {retained,added} = layoutAt(recordedStep)
   for (const file of [...retained,...added]) {
-    // Only the disposable adapter test seals a controller for this private build.
-    if ((Gba === '1' || Nes === '1') && file === 'terminal.mjs')
+    // Linked adapter checks stay inert unless the private player was requested.
+    if (!KeyboardGba && (Gba === '1' || Nes === '1') && file === 'terminal.mjs')
       put(file,"console.error('Private adapter check only.')\nprocess.exitCode = 1\n")
     else if (file === 'terminal.mjs' || (file.startsWith('src/') && file !== registryFile))
       put(file,readSource(join(root,file)))
@@ -388,7 +399,7 @@ export function stageWindows(stage, {Reports,Core,Recipe,Packages,MgbaTar,Fceumm
     put('inputs/launcher.c',launcherSource())
     stageViewPackages(put)
   }
-  const helpers = UcrtBin === undefined ? null : buildHelpers(stage,UcrtBin,common,put)
+  const helpers = UcrtBin === undefined ? null : buildHelpers(stage,UcrtBin,common,put,KeyboardGba)
   if (Audio === '1') helpers.audio = windowsRecipe.buildWindowsAudio(stage,UcrtBin,common,put,inputDigest)
   const linked = []
   if (Gba === '1') {
@@ -400,6 +411,9 @@ export function stageWindows(stage, {Reports,Core,Recipe,Packages,MgbaTar,Fceumm
     linked.push('nes')
   }
   const pin = registerWindowsStage(stage,{common,plans,files,...helpers},linked)
+  if (KeyboardGba) for (const [name,digest] of Object.entries(keyboardImages)) {
+    if (files['images/'+name] !== digest) throw Error('Unverified private player image: '+name)
+  }
   // The executable embeds registration and registry pins. Check its own
   // post-link digest outside that inventory to avoid a self-reference.
   if (helpers) verifyWindowsStage(stage,pin,buildLauncher(stage,UcrtBin,files,pin))
