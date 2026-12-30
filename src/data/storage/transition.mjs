@@ -7,14 +7,15 @@ import {decodePart, readGeneration, retirementName} from './read.mjs'
 import {randomBytes, randomUUID} from 'node:crypto'
 import {join} from 'node:path'
 import {ownedGame, protectPublication} from '../lock.mjs'
-import {readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
+import {publishWindowsDirectory, publishWindowsFile, readPrivate, renameExclusive, syncDirectory, writeNew} from '../files.mjs'
 import {canTravel} from '../../systems/cartridge.mjs'
 import {v2Registry} from '../../systems/registry.mjs'
 import {checkId, checkRef, checksum, fields, fingerprintId, hash, limits, number} from '../../contracts/records.mjs'
 import {decodeRecord, encodeRecord, indexV2Codec, readGenerationPart} from './schema.mjs'
 import {checkSaveOwner, checkpointIndex, classifyIndexes, classifyIndexesV2, decodeIndexesV2, replaceIndex, verifyPositionsV2,
-  mirrorAdoptionV2, verifyPortablePositionsV2, verifyReferences} from './index.mjs'
+  mirrorAdoptionV2, syncIndexes, verifyPortablePositionsV2, verifyReferences} from './index.mjs'
 
+const windows = process.platform === 'win32'
 const journal = 'transition.json'
 const limit = 3 * limits.index
 const active = new WeakMap()
@@ -293,11 +294,12 @@ export function resolveTransitionV2(lock, expected, positions) {
   const damaged = verify(state,pair)
   entry ??= hold(lock, bytes)
   Object.assign(entry,{confirmed:pair, attempt:undefined, damaged})
-  syncDirectory(lock.dir)
+  checkSaveOwner(lock)
+  syncIndexes(lock, pair.current, pair.previous)
   verify(classifyIndexesV2(lock))
   if (mirror && state.previous.bytes.equals(before)) {
     changePair(entry,{previous:after},() => mirrorAdoptionV2(lock,before,after))
-    syncDirectory(lock.dir)
+    syncIndexes(lock, after, after)
     verify(classifyIndexesV2(lock))
   }
   if (mirror) {
@@ -306,19 +308,26 @@ export function resolveTransitionV2(lock, expected, positions) {
     const {ref} = change.adoption
     const root = join(lock.dir,'generations')
     const source = join(root,ref.id)
-    if (fs.lstatSync(source,{throwIfNoEntry:false}))
-      renameExclusive(source,join(root,retirementName(ref)))
-    syncDirectory(root)
+    const target = join(root,retirementName(ref))
+    if (fs.lstatSync(source,{throwIfNoEntry:false})) {
+      if (windows) publishWindowsDirectory(lock,source,target,() => {
+        verify(classifyIndexesV2(lock))
+        return true
+      })
+      else renameExclusive(source,target)
+    }
+    if (!windows) syncDirectory(root)
     verify(classifyIndexesV2(lock))
   }
   if (state.journal) {
-    requireJournal(lock, bytes)
+    requireJournal(lock, bytes, windows)
     changePair(entry,{journal:false},() => fs.unlinkSync(file))
   }
-  syncDirectory(lock.dir)
+  if (!windows) syncDirectory(lock.dir)
   const final = classifyIndexesV2(lock)
   if (final.journal) throw Error('Transition removal not confirmed.')
   verify(final)
+  checkSaveOwner(lock)
   active.delete(lock)
   entry.release()
   return {outcome:committed ? 'completed' : 'rolled-back', operation, id, index:final.current.index,
@@ -346,7 +355,8 @@ function publishBranch(lock, positions, job, bytes, change) {
       const replace = !!entry.confirmed[field]
       changePair(entry,{[field]:field === 'journal' ? true : contents},() => {
         checkSaveOwner(lock)
-        if (replace) fs.renameSync(temp, path)
+        if (windows) publishWindowsFile(lock, temp, path, contents, replace ? state[field] : null)
+        else if (replace) fs.renameSync(temp, path)
         else renameExclusive(temp, path)
       })
     } finally {
@@ -355,10 +365,10 @@ function publishBranch(lock, positions, job, bytes, change) {
     }
   }
   install(journal, bytes, 'journal')
-  syncDirectory(lock.dir)
+  if (!windows) syncDirectory(lock.dir)
   if (!state.previous.bytes?.equals(before)) {
     install('game.previous.json', before, 'previous')
-    syncDirectory(lock.dir)
+    if (!windows) syncDirectory(lock.dir)
   }
   install('game.json', after, 'current')
 }
@@ -613,9 +623,9 @@ function hold(lock, bytes) {
   return entry
 }
 
-function requireJournal(lock, bytes) {
+function requireJournal(lock, bytes, sync = false) {
   ownedGame(lock)
-  if (!readPrivate(join(lock.dir, journal), limit).equals(bytes)) throw Error('Transition record changed')
+  if (!readPrivate(join(lock.dir, journal), limit, {sync}).equals(bytes)) throw Error('Transition record changed')
 }
 
 function finish(lock, entry, outcome, change) {
