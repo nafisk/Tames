@@ -594,7 +594,7 @@ esac
 import {pathToFileURL} from 'node:url'
 import {hash} from 'node:crypto'
 import {registerWindowsStage, verifyWindowsStage} from '../../scripts/inputs.mjs'
-import {checkWindowsRegistration, fileServiceInputs, imageReaderInputs, windowsBuild} from '../../src/systems/registry.mjs'
+import {checkWindowsRegistration, fileServiceInputs, imageReaderInputs, restrictionInputs, windowsBuild} from '../../src/systems/registry.mjs'
 import {checkFileImports} from '../../src/systems/adapter.mjs'
 import {coreSettings} from '../../src/systems/mgba/compat.mjs'
 import {fceumm,nesBuild} from '../../src/systems/nes.mjs'
@@ -611,6 +611,41 @@ function windowsReceipts() {
     host:checksum('host'),header:checksum('header'),options:fceumm.options,patches:[]}
   return {common,gba,nes}
 }
+
+test('Windows restriction pins the build recipe and exact helper without enabling a core',t => {
+  const {dir} = storageFixture(t)
+  const source = fs.readFileSync(join(import.meta.dirname,'../../native/windows/restrict.c'))
+  const flags = ['-std=c11','-m64','-O2','-Wall','-Wextra','-Werror','-ffreestanding',
+    '-fno-stack-protector','-nostdlib','-shared','-Wl,--entry,0','-Wl,--no-insert-timestamp',
+    '-lkernel32','-ladvapi32','-lntdll']
+  assert.equal(inputDigest({'restrict.c':source,'restrict.options':JSON.stringify(flags)}),restrictionInputs)
+  const {common} = windowsReceipts()
+  const verifier = {abi:1,inputs:imageReaderInputs,digest:checksum('reader')}
+  const files = {abi:1,inputs:fileServiceInputs,digest:checksum('service')}
+  const restriction = {abi:1,inputs:restrictionInputs,digest:checksum('restriction')}
+  const record = {common,cores:{},inventory:checksum('stage'),verifier,files,restriction}
+  function check(value) {
+    const bytes = JSON.stringify(value)
+    return checkWindowsRegistration(bytes,checksum(bytes),'win32-x64')
+  }
+  assert.deepEqual(check(record),{})
+  assert.throws(() => check({...record,verifier:null,files:undefined}))
+  for (const change of [{abi:2},{inputs:files.inputs},{digest:files.digest},{digest:'bad'},{path:'other'}])
+    assert.throws(() => check({...record,restriction:{...restriction,...change}}))
+  const register = () => registerWindowsStage(dir,{common,plans:{},files:{},verifier,fileService:files,restriction})
+  fs.mkdirSync(join(dir,'images'))
+  fs.writeFileSync(join(dir,'images/images.dll'),'reader')
+  fs.writeFileSync(join(dir,'images/files.dll'),'service')
+  const path = join(dir,'images/restrict.dll')
+  assert.throws(register,/Incomplete Windows helper/)
+  fs.writeFileSync(path,'wrong')
+  assert.throws(register,/Incomplete Windows helper/)
+  fs.writeFileSync(path,'restriction')
+  const pin = register()
+  assert.deepEqual(JSON.parse(fs.readFileSync(join(dir,'registration.json'))).restriction,restriction)
+  fs.appendFileSync(path,'changed')
+  assert.throws(() => verifyWindowsStage(dir,pin),/incomplete/)
+})
 
 test('Windows audio registration requires both helpers, the exact interface and a matching image', t => {
   const {dir} = storageFixture(t)

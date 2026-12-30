@@ -4,7 +4,8 @@ import {fork} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
 import {checkBoundary, checkGame, checkId, checkRunnerFields, fields} from '../contracts/records.mjs'
 import {bridgeEnvironment, spawnWithBridge} from '../systems/adapter.mjs'
-import {profileModules, registry} from '../systems/registry.mjs'
+import {bridgeRecord, profileModules, registry} from '../systems/registry.mjs'
+import {windowsChild} from '../systems/windows-role.mjs'
 
 const local = path => fileURLToPath(new URL(path,import.meta.url))
 
@@ -35,7 +36,8 @@ export function runPlayerTrial(request,signal,deadline = monotonic()+10000) {
   const {descriptor} = registry.verifyBoundary(request.ticket.identity, {rom:request.rom})
   checkTrialRequest(request,registry)
   checkOwner(request.ticket.identity)
-  const child = spawnWithBridge(descriptor,({stamp,paths}) => {
+  const ipc = {serialization:'advanced', stdio:['ignore','ignore','ignore','ipc']}
+  function launch({stamp,paths}) {
     const binding = descriptor.libretro ? ['libretro'] :
       ['mgba/load','mgba/candidate','mgba/mgba','mgba/state','mgba/gb-clock','mgba/mgba-input']
     const files = [...paths, local('../runtime/trial.mjs'),
@@ -43,11 +45,14 @@ export function runPlayerTrial(request,signal,deadline = monotonic()+10000) {
       ...['adapter','registry','cartridge',...profileModules,...binding].map(name => local('../systems/'+name+'.mjs'))]
     if (request.ticket.kind === 'reset') files.push(local('../runtime/frame.mjs'))
     return fork(fileURLToPath(new URL('../runtime/trial.mjs',import.meta.url)), [stamp], {
-      env:{}, cwd:local('../systems/'), serialization:'advanced', stdio:['ignore','ignore','ignore','ipc'],
+      env:{}, cwd:local('../systems/'), ...ipc,
       execArgv:['--permission','--experimental-ffi','--allow-ffi',
         ...files.map(path=>'--allow-fs-read='+path)]
     })
-  })
+  }
+  const child = process.platform === 'win32' ?
+    fork(new URL('../runtime/trial.mjs',import.meta.url),[descriptor.system],
+      {...windowsChild(bridgeRecord(descriptor),'trial'),...ipc}) : spawnWithBridge(descriptor,launch)
   // A runner may die long before the trial's own cutoff. Block a new
   // owner from the moment of abandonment until the verifier really exits.
   function abandoned() {
@@ -138,6 +143,7 @@ export function runnerFactory(systems, spawn, services = {}) {
 function stageRunner(descriptor, launch) {
   const {system,defaultBuildId} = descriptor
   registry.verifyBuild(system,defaultBuildId)
+  if (process.platform === 'win32') return launch(bridgeRecord(descriptor))
   return spawnWithBridge(registry.resolve(system),launch)
 }
 
@@ -172,8 +178,9 @@ async function connect(systems, spawn, {purpose = 'play', scripted = false, onSa
   const origin = scripted ? 0 : monotonic()
   const now = () => monotonic() - origin
   const launch = stage => spawn(['runner', session, branch], {
-    ...bridgeEnvironment(stage),
-    execArgv: ['--experimental-ffi'], stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    ...(process.platform === 'win32' && stage ? windowsChild(stage,'runner') :
+      {...bridgeEnvironment(stage),execArgv:['--experimental-ffi']}),
+    stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
     serialization: 'advanced'
   })
   const child = systems.resolve(system).bridge === null ? launch() : stage(systems.resolve(system),launch)

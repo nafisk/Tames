@@ -5,6 +5,9 @@ import {adapterFor, avTolerance, checkedCore, checkedHost, verifyAv} from './ada
 import {stereoBudget} from './profile.mjs'
 import {bridgeRecord, registry} from './registry.mjs'
 
+const windows = process.platform === 'win32' ? await import('./windows-role.mjs') : null
+const gate = windows && await import('./windows.mjs')
+
 const symbols = {
   host_abi:{arguments:[],return:'uint32'},
   host_open:{arguments:['buffer','buffer','buffer','buffer','buffer','uint32'],return:'int32'},
@@ -21,11 +24,15 @@ const symbols = {
 
 const cString = value => Buffer.from(value+'\0')
 
-function bind(descriptor) {
+function posixStamp() {
   const trial = process.permission && process.send
   const runner = process.send && process.argv[2] === 'runner'
   if (!trial && !runner && process.argv0 !== 'tames-core-probe') throw Error('Private core child required.')
-  const stamp = trial ? process.argv[2] : process.env.TAMES_CORE_STAMP
+  return trial ? process.argv[2] : process.env.TAMES_CORE_STAMP
+}
+
+function bind(descriptor, operation) {
+  const stamp = windows ? windows.windowsStamp(descriptor,operation,gate) : posixStamp()
   const {library,version,options} = descriptor.libretro
   const entries = Object.entries(options)
   // Each option is two zero-terminated fields, copied by host_open.
@@ -58,7 +65,7 @@ function selected(system) {
 
 export function probeCandidateBuild(system) {
   const descriptor = selected(system)
-  const handle = bind(descriptor)
+  const handle = bind(descriptor,'probe')
   try { return registry.verifyBuild(descriptor.system,descriptor.defaultBuild) }
   finally { handle.close() }
 }
@@ -79,9 +86,9 @@ function modeValues({width,height,aspect,fps,sampleRate}) {
   return [width,height,aspect,fps,sampleRate]
 }
 
-function openCore(descriptor, rom, game) {
+function openCore(descriptor, rom, game, operation) {
   const {profile,defaultBuild:build} = descriptor
-  const {host,close} = bind(descriptor)
+  const {host,close} = bind(descriptor,operation)
   try {
     const mode = new Float64Array(6)
     if (!host.host_load(rom,rom.length,mode)) throw Error('Libretro content rejected.')
@@ -189,10 +196,10 @@ function openCore(descriptor, rom, game) {
   } catch (error) { close(); throw error }
 }
 
-export function loadCandidateAdapter(system) {
+function adapterForRole(system, operation) {
   const descriptor = selected(system)
   const {profile,defaultBuild:build} = descriptor
-  const adapter = adapterFor(profile,{open:(rom,game) => openCore(descriptor,rom,game)})
+  const adapter = adapterFor(profile,{open:(rom,game) => openCore(descriptor,rom,game,operation)})
   return Object.freeze({...adapter,system,descriptor,probeBuild:() => probeCandidateBuild(system),
     open(rom,options) {
       fields(options,['boundary'])
@@ -203,7 +210,11 @@ export function loadCandidateAdapter(system) {
     }})
 }
 
+export function loadCandidateAdapter(system) {
+  return adapterForRole(system,'runner')
+}
+
 export function openTrialAdapter(boundary,rom) {
   if (!process.permission || !process.send) throw Error('Private trial channel required.')
-  return loadCandidateAdapter(boundary.system).open(rom,{boundary})
+  return adapterForRole(boundary.system,'trial').open(rom,{boundary})
 }
