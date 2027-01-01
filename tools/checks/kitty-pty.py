@@ -1,44 +1,27 @@
 """Exercise the real --test-rom process using a simulated Kitty terminal."""
 
 import base64
-import fcntl
 import json
 import os
 from pathlib import Path
-import pty
 import re
 import select
-import signal
-import struct
 import sys
 import subprocess
 import tempfile
-import termios
 import time
 import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
-from fixtures.candidate import ROOT, Terminal, record, command, text
+from fixtures.candidate import ROOT, Terminal, record, text
 from fixtures.raster import check_rasters
 
 
-def resize(fd, cols, rows):
-    size = struct.pack("HHHH", rows, cols, cols * 8, rows * 16)
-    fcntl.ioctl(fd, termios.TIOCSWINSZ, size)
-
-
-def key(fd, letter):
-    # Kitty disambiguation + key event reporting, including release.
-    if letter == "ctrl+d":
-        os.write(fd, b"\x1b[100;5:1u\x1b[100;5:3u")
-    else:
-        os.write(fd, f"\x1b[{ord(letter)};1:1u\x1b[{ord(letter)};1:3u".encode())
-
-
-def check_frames(fd, child):
+def check_frames(pane):
+    fd = pane.master
     # Each expected geometry is in terminal cells. Pixel dimensions are
     # independently checked against the transmitted RGB raster.
-    cols, rows = 209, 56
+    cols, rows = pane.cols, pane.rows
     stages = iter([(165, 55, "f"), (209, 55, "h"), (209, 56, "resize"), (160, 48, "ctrl+d")])
     width, height, action = next(stages)
     token = re.compile(rb"\x1b_G([^\x1b]*)\x1b\\|\x1b\[(?:14t|>0q|\?u|c|\?1049l)")
@@ -48,7 +31,7 @@ def check_frames(fd, child):
     deadline = time.monotonic() + 6
     while time.monotonic() < deadline:
         if not select.select([fd], [], [], 0.1)[0]:
-            if child.poll() is not None:
+            if pane.child.poll() is not None:
                 break
             continue
         pending.extend(os.read(fd, 65536))
@@ -99,10 +82,9 @@ def check_frames(fd, child):
                     print(f"Verified Kitty placement {width}×{height}, RGB {width * 8}×{height * 16}")
                     if action == "resize":
                         cols, rows = 160, 48
-                        resize(fd, cols, rows)
-                        child.send_signal(signal.SIGWINCH)
+                        pane.resize(cols, rows)
                     else:
-                        key(fd, action)
+                        pane.key(action)
                     width, height, action = next(stages, (0, 0, "exit"))
                     deadline = time.monotonic() + 6
         # Keep partial APC chunks and control sequences split across PTY reads.
@@ -159,24 +141,11 @@ def main():
         root = Path(home) / "data"
         env = dict(PATH=os.environ["PATH"], HOME=home, TERMGBA_HOME=str(root),
                    TERM="xterm-256color", TERM_PROGRAM="rex", COLORTERM="truecolor")
-        master, slave = pty.openpty()
-        try:
-            resize(slave, 209, 56)
-            child = subprocess.Popen(
-                [command("tames"), "--test-rom"],
-                cwd=ROOT, env=env, stdin=slave, stdout=slave, stderr=slave,
-            )
-            try:
-                check_frames(master, child)
-                status = child.wait(timeout=3)
-                assert status == 0, f"terminal.mjs exited with {status}"
-            finally:
-                if child.poll() is None:
-                    child.kill()
-                    child.wait()
-        finally:
-            os.close(master)
-            os.close(slave)
+        with Terminal(env, ["--test-rom"], size=(209, 56), cwd=ROOT, shared_stderr=True) as pane:
+            check_frames(pane)
+            # Leaving the alternate screen precedes process exit. Keep draining
+            # the PTY and verify terminal restoration and child cleanup.
+            pane.exit()
         assert not (root / "last.json").exists()
         assert json.loads((root / "format.json").read_bytes())["version"] == 3
         assert json.loads((root / "library.json").read_bytes())["record"]["entries"] == []
