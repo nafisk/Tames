@@ -178,7 +178,7 @@ def main():
             os.close(master)
             os.close(slave)
         assert not (root / "last.json").exists()
-        assert json.loads((root / "format.json").read_bytes())["version"] == 2
+        assert json.loads((root / "format.json").read_bytes())["version"] == 3
         assert json.loads((root / "library.json").read_bytes())["record"]["entries"] == []
         save, = (root/"demos"/"stripe-v2"/"games"/"gba").iterdir()
         data = record(save)

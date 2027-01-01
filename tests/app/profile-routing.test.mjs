@@ -296,7 +296,7 @@ test('the first simulated profile imports, plays, saves and resumes before being
     assert.equal(frame.buttons,1)
   })
 
-  await disabledRoutes(t,folder,resume,liveBuild)
+  await disabledRoutes(t,realpathSync(folder),resume,liveBuild)
 })
 
 async function disabledRoutes(t,folder,{root,rom,identity,route,entry},liveBuild) {

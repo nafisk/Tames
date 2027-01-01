@@ -302,7 +302,7 @@ test('candidate config groups resolved values, sources and fallback reasons by c
     assert.doesNotMatch(group, /bindings\.[lr]\s/)
   }
   assert.doesNotMatch(shared, /bindings\.a\s/)
-  assert.match(gba, /volume\s+72 \(user\.systems\.gba\)/)
+  assert.match(gba, /volume\s+37 \(user\.systems\.gba\) · requested 72 · Limited by All games\./)
   assert.match(gba, /bindings\.a\s+m \(user\.systems\.gba\)/)
   assert.match(gba, /bindings\.mute\s+z \(user\.systems\.gba\)/)
   assert.match(gba, /bindings\.l\s+a \(console\)/)

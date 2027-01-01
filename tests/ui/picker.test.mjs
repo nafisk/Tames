@@ -675,7 +675,8 @@ async function rejectChangedFile(review,file,root) {
   assert.equal(result?.kind,'edit',stepFailure('changed-file confirm',result))
   assert.match(result.warning,/Selection changed/)
   assert.deepEqual(previewCatalogV2(root).entries,[])
-  assert.deepEqual(fs.readdirSync(join(root,'roms','gba')),[])
+  const copies = join(root,'roms','gba')
+  if (fs.existsSync(copies)) assert.deepEqual(fs.readdirSync(copies),[])
 }
 
 function controllerPress(focus) {

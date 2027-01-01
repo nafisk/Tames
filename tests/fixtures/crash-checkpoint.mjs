@@ -34,9 +34,11 @@ if (!isMainThread) {
 
 export async function runWorker(root,stop) {
   const {checkpointService}=await import('../../src/runtime/checkpoints.mjs')
+  const {trialOwner}=await import('../../src/runtime/trial.mjs')
+  const {runTrial}=await import('./legacy-runner.mjs')
   const {rom,snapshot,timing}=deserialize(fs.readFileSync(join(process.cwd(),'position')))
   const player={describe:()=>({snapshots:true,build:snapshot.build}),capture:()=>snapshot}
-  const service=await checkpointService(player,{game:snapshot.game,root,session:randomUUID(),
+  const service=await checkpointService(player,{game:snapshot.game,root,session:randomUUID(),trials:trialOwner(runTrial),
     launch:data=>new Worker(new URL(import.meta.url),{workerData:{...data,stop}})})
   try {
     if (stop.text==='undo') {

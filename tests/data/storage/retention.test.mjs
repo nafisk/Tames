@@ -590,8 +590,9 @@ test('v2 rechecks save permission and keeps the live mode through retry, pruning
   const registry = createRegistry([{profile,builds:[expectedBuild],factory:'fixture',bridge:null}])
   let allowed = true, frame = 1
   const systems = {...registry, authorize(system, operation, evidence) {
-    assert.equal(operation,'save')
     assert.equal(evidence.buildId,fingerprintId(expectedBuild))
+    if (operation === 'play') return registry.authorize(system,operation,evidence)
+    assert.equal(operation,'save')
     return allowed ? registry.authorize(system,operation,evidence) : {allowed:false}
   }}
   const player = {describe:() => ({...mode,snapshots:true,build:expectedBuild}),capture() {

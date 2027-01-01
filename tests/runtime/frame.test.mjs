@@ -2,7 +2,6 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {join} from 'node:path'
-import {syncBuiltinESMExports} from 'node:module'
 import {storageFixture} from '../fixtures/storage.mjs'
 import {frameStream} from '../../src/runtime/frame.mjs'
 import {adapterFor} from '../../src/systems/adapter.mjs'
@@ -22,7 +21,6 @@ test('the bridge waits for real pixels and a restored image is available before 
   // The loader stages a private image for each open. Observe that exact
   // handle, since opening the build output would inspect a different core.
   const open = t.mock.method(process.getBuiltinModule('node:ffi'), 'dlopen')
-  syncBuiltinESMExports()
   try {
     const {openGame} = await import('../fixtures/mgba.mjs')
     const first = openGame(testRom())
@@ -49,7 +47,6 @@ test('the bridge waits for real pixels and a restored image is available before 
     } finally { second.close() }
   } finally {
     open.mock.restore()
-    syncBuiltinESMExports()
   }
 })
 

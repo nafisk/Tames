@@ -63,7 +63,7 @@ if case in ('interrupt', 'double-term'):
     os.environ['NODE_OPTIONS'] = '--import=' + Path(fixture).with_name('cut-detach.mjs').as_uri()
 if case == 'retry':
     os.environ['NODE_OPTIONS'] = '--import=' + Path(fixture).with_name('save-fault.mjs').as_uri()
-with subprocess.Popen([node, fixture, root, case], stdin=slave, stdout=slave,
+with subprocess.Popen([node, '--experimental-ffi', '--disable-warning=ExperimentalWarning', fixture, root, case], stdin=slave, stdout=slave,
                       stderr=subprocess.PIPE, preexec_fn=attach, bufsize=0) as child:
     try:
         ready = line()

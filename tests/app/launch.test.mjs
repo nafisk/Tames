@@ -8,6 +8,7 @@ import {createV1} from '../fixtures/v1.mjs'
 import {keypadRom} from '../fixtures/keypad.mjs'
 import {testRom} from '../../src/diagnostics/test-rom.mjs'
 import {openRunner} from '../fixtures/legacy-runner.mjs'
+import {openRecoveryRunner} from '../fixtures/candidate-runner.mjs'
 import {playerServices} from '../../src/app/app.mjs'
 import {openVerified, runnerFactory} from '../../src/app/controller.mjs'
 import {launchResolved,launchSlot} from '../../src/app/launch.mjs'
@@ -28,14 +29,14 @@ import {lockGame, lockGuard} from '../../src/data/lock.mjs'
 import {readGba} from '../../src/systems/identity.mjs'
 import {parseCommand} from '../../src/app/cli.mjs'
 
-function fixture(t, original) {
+function fixture(t, original, runner = openRunner) {
   const f = original ?? storageFixture(t)
   const path = original?.path ?? join(f.root, 'My test.gba')
   if (!original) fs.writeFileSync(path, keypadRom())
   const game = readGba(path).identity
   const pictures = []
   async function run(args, options = {}) {
-    const result = await openVerified(parseCommand(args), {openRunner,scripted:true, audioSink:'offline',
+    const result = await openVerified(parseCommand(args), {openRunner:runner,scripted:true, audioSink:'offline',
       root:f.dir, pane:{epoch:1}, view:{async request(type, request) {
         assert.equal(type, 'frame')
         pictures.push(request.frame)
@@ -700,7 +701,7 @@ import {prepareGenerationV2, readGeneration} from '../../src/data/storage/genera
 import {cartridgeRom} from '../fixtures/cartridges.mjs'
 
 async function damagedGame(t,damage) {
-  const f=fixture(t)
+  const f=fixture(t,undefined,openRecoveryRunner)
   fs.writeFileSync(f.path,cartridgeRom('sram'))
   const game=readGba(f.path).identity
   for (const ms of [380,420]) {
@@ -1258,7 +1259,7 @@ test('disabled recovery keeps inspection and verified backup without a core or n
   const f = fixture(t)
   const lease = await openWriter(f.dir)
   const lock = lease.claim({games:[f.game]}).sessions.get(gameKey(f.game))
-  fs.writeFileSync(join(lock.dir,'settings.json'),'saved bytes')
+  fs.writeFileSync(join(lock.dir,'settings.json'),'saved bytes',{mode:0o600})
   lease.close()
   const before = f.snapshot()
   const systems = createRegistry([{profile:gba,status:'disabled'}])
@@ -1445,7 +1446,7 @@ test('v2 checks the automatic revision and reference before reserving a launch',
   const open = runnerFactory(systems,(args,options) =>
     fork(new URL('../fixtures/slot-launch.mjs',import.meta.url),args,options),{allowSlot:true})
   const stale = {...route,expectedPosition:{revision:revision - 1,ref}}
-  const options = {root:f.root,route:stale,rom:fs.readFileSync(f.path),standby:true}
+  const options = {root:f.root,system:f.game.system,route:stale,rom:fs.readFileSync(f.path),standby:true}
   await assert.rejects(openRunner(options),/Unexpected launch option/)
   await assert.rejects(open(options).then(runner => runner.disconnect()),{code:'ESTALE'})
   assert.deepEqual(f.snapshot(),before)
