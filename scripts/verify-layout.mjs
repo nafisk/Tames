@@ -5,8 +5,8 @@ import {lstatSync} from 'node:fs'
 import {basename, join} from 'node:path'
 import {writerHistory} from './history.mjs'
 
-export const recordedStep = 264
-const steps = [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, 32, 37, 38, 39, 40, 41, 42, 43, 46, 47, 49, 50, 51, 55, 56, 57, 59, 61, 63, 65, 71, 75, 76, 80, 83, 86, 87, 89, 90, 91, 92, 93, 94, 97, 100, 101, 102, 103, 104, 105, 106, 116, 117, 118, 119, 120, 121, 122, 123, 125, 126, 140, 141, 142, 143, 144, 145, 229, 230, 232, 237, 238, 240, 250, 251, 252, 253, 254, 255, 256, 257, 258, 259, 260, 261, 262, 263, 264]
+export const recordedStep = 265
+const steps = [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, 32, 37, 38, 39, 40, 41, 42, 43, 46, 47, 49, 50, 51, 55, 56, 57, 59, 61, 63, 65, 71, 75, 76, 80, 83, 86, 87, 89, 90, 91, 92, 93, 94, 97, 100, 101, 102, 103, 104, 105, 106, 116, 117, 118, 119, 120, 121, 122, 123, 125, 126, 140, 141, 142, 143, 144, 145, 229, 230, 232, 237, 238, 240, 250, 251, 252, 253, 254, 255, 256, 257, 258, 259, 260, 261, 262, 263, 264, 265]
 
 // Step, destination directory, original paths. Zero keeps the entire path.
 const originals = [
@@ -96,6 +96,8 @@ const originals = [
 ]
 
 const screenshots = ['docs/screens/consoles.svg', 'docs/screens/pause.svg']
+
+const workflows = ['ci','nightly','release','publish'].map(name => '.github/workflows/' + name + '.yml')
 
 // Later files do not satisfy missing paths in the original tree.
 const additions = [
@@ -232,10 +234,12 @@ const additions = [
   [0, '', 'scripts/windows/nes.ps1 scripts/windows/nes.mjs tests/systems/windows-nes.test.mjs', 261],
   [0, '', 'docs/verification/windows-recovery.md tests/fixtures/windows-save.mjs', 262],
   [0, '', 'docs/verification/windows.md tests/fixtures/windows-player.mjs tests/fixtures/windows-combined.mjs', 263],
-  [0, '', 'tests/fixtures/windows-output.mjs tests/fixtures/windows-timing.mjs', 264]
+  [0, '', 'tests/fixtures/windows-output.mjs tests/fixtures/windows-timing.mjs', 264],
+  [0, '', workflows.join(' ') + ' scripts/windows/portable.mjs', 265]
 ]
 
 export function sourcePath(file) {
+  if (workflows.includes(file)) return true
   if (file === 'scripts/windows/preflight.ps1' || file === 'scripts/windows/build.ps1' ||
       file === 'scripts/windows/gba.ps1' || file === 'scripts/windows/nes.ps1' ||
       file === 'native/gamepad/main.swift' || screenshots.includes(file)) return true

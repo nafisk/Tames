@@ -912,13 +912,16 @@ test('v2 shows a failed view save before leaving and allows retry or Escape', as
     assert.equal(result.kind, 'paint')
     const screen = layout(page.model, {columns:80, rows:24})
     assert.match(screen.plain.join(' '), /Library view could not be saved/)
-    assert.deepEqual(page.model.footer, [{key:'Enter', label:'Retry'}, {key:'Esc', label:'Leave anyway'}])
-    if (action === 'retry') {
+    assert.deepEqual(page.model.footer, [
+      {name:'select', key:'Enter', label:'Retry'}, {name:'back', key:'Esc', label:'Leave anyway'}
+    ])
+    assert.equal(await press(page, 'a'), undefined)
+    if (action !== 'escape') {
       await press(page, 'return')
       assert.equal(page.model.warning, undefined)
     }
     if (action === 'add') assert.deepEqual(await press(page, 'a'), {kind:'add', system:'gba'})
     else assert.equal((await cancel(page)).kind, 'console')
-    assert.equal(attempts, action === 'retry' ? 2 : 1)
+    assert.equal(attempts, action === 'escape' ? 1 : 2)
   }
 })

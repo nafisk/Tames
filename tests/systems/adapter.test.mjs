@@ -1201,11 +1201,11 @@ if (process.platform === 'win32') test('Windows private view pins images and rej
   assert.equal(fs.existsSync(marker),false)
 })
 
-test('Windows image verification has only guarded view, controller, audio and core callers', async () => {
+test('Windows image verification has only guarded view, controller, storage, audio and core callers', async () => {
   const {checkProject,verifyBoundaries} = await import('../../scripts/verify-boundaries.mjs')
   const windows = 'src/systems/windows.mjs', view = 'src/terminal/view/view.mjs'
   const callers = [...checkProject()].filter(([,edges]) => edges.some(e => e.to === windows))
-  assert.deepEqual(callers.map(([file]) => file).sort(),['src/app/app.mjs','src/systems/audio.mjs',
+  assert.deepEqual(callers.map(([file]) => file).sort(),['src/app/app.mjs','src/data/player-worker.mjs','src/systems/audio.mjs',
     'src/systems/libretro.mjs','src/systems/mgba/load.mjs',view])
   const check = files => verifyBoundaries(new Map(Object.entries({[windows]:'',...files})))
   for (const file of ['src/app/probe.mjs','src/app/view-channel.mjs','src/runtime/trial.mjs','src/terminal/session.mjs'])

@@ -29,3 +29,22 @@ Keep the release private until both player release decisions, source and license
 For a prebuilt [bottle](https://docs.brew.sh/Bottles), use a clean build machine for each supported target. Install the candidate formula with `brew install --build-bottle nafisk/tap/tames`, then run `brew bottle --json --root-url="https://github.com/nafisk/Tames/releases/download/v$version" nafisk/tap/tames` with the actual version set. Verify the bottle, license notices, source availability and checksum on a clean host. Merge the generated bottle data into the staged formula using `brew bottle --merge --write --no-commit` with the JSON file. Review the bottle-only diff against the checked source formula. If this verification is unavailable, keep the source formula alone.
 
 With explicit publication approval, attach the exact checked source archive, SHA256SUMS and any approved bottles to the matching GitHub release. Verify the public downloads against the staged checksums before merging the reviewed formula into `nafisk/homebrew-tap`. Record both revisions and preserve the previous artifacts. If an upgrade breaks the player, stop rollout, restore the previous verified recipe in the tap and reinstall it with `brew reinstall nafisk/tap/tames`. Keep newer saves intact and use a separate backup compatible with the older player.
+
+## GitHub Actions
+
+Pull requests and merge groups run CI. Require **Tames checks** on `main` after its first successful run. This final job requires every platform job to succeed. Keep full checkout history for the two historical save writers. The Mac job selects Xcode 27.3 (27C47) because the Swift helper has a reviewed binary digest. If that image changes, verify the toolchain before changing any pins. Linux uses SDL dummy audio. Windows runs seven portable checks with LF sources. Run [private Windows qualification](verification/windows.md) separately.
+
+Nightly qualification runs at 07:23 UTC when the current main commit has no successful nightly run. A manual run forces a repeat. It repeats Linux and Windows checks and replaces the ordinary Mac tests with the offline release suite and temporary local install, upgrade, rollback and resume checks. These jobs use generated fixtures. Physical controller, live terminal, audible output and endurance checks remain manual.
+
+### Configure once
+
+- Allow the pinned GitHub checkout, Node setup and artifact upload actions. Protect version tags and restrict the `production` environment to the `main` branch. Configure a required reviewer where available.
+- Set the environment secret `TAP_TOKEN` to a fine-grained token limited to `nafisk/homebrew-tap` with Contents and Pull requests read/write. Keep it out of repository files. Only the publication job uses this secret. The job uses the separate Tames workflow token to create the GitHub release.
+- Keep the previous formula, archive and a compatible copy of player data for rollback.
+
+### Publish a reviewed version
+
+1. Push a new `vX.Y.Z` tag on a reviewed commit reachable from `main`. **Release candidate** runs extended checks, builds and checks the source, then audits and tests a temporary Homebrew installation on a separate Mac runner. The artifact contains the archive, checksums, formula and revision. It expires after 14 days. A tag alone never publishes.
+2. Review the candidate summary and the exact archive. Confirm licenses, clean installation, hardware checks, save recovery, upgrade, rollback and removal. For an upgrade from v0.1.0, verify GBA resume and preservation and export of retired GB and GBC data. Verify the supported consoles against the release notes.
+3. As repository owner, run **Publish approved release** from `main`. Enter the tag and successful candidate run ID and check the approval box. Review any production deployment request. The workflow rebuilds from the tag, compares all four files, then publishes only the archive and checksums. It checks both public downloads byte for byte before opening a Homebrew tap PR.
+4. Review and merge the tap PR separately. If public verification fails, keep the tap unchanged. A repeat checks existing release assets without replacing them. If the tap branch already exists, inspect it and finish the existing PR or recover that branch manually. Never move a published tag to retry a release.

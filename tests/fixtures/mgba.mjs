@@ -1,5 +1,5 @@
 // Regression-only ABI 3 binding. Never imported by the installed player.
-import {dlopen} from 'node:ffi'
+import ffi from 'node:ffi'
 import {adapterFor, bridgeFiles} from '../../src/systems/adapter.mjs'
 import {gba} from '../../src/systems/profile.mjs'
 import {createRegistry, systemDescriptor} from '../../src/systems/registry.mjs'
@@ -47,7 +47,7 @@ const symbols = {
 // Direct fixtures share one image while handles are live, including ABI 3 sound.
 function bind(descriptor, methods, buildStage) {
   function open(stamp) {
-    try { return dlopen(checkedBridge(descriptor,stamp),methods) }
+    try { return ffi.dlopen(checkedBridge(descriptor,stamp),methods) }
     catch (cause) { throw Error('The native bridge is incompatible.',{cause}) }
   }
   if (process.permission) {

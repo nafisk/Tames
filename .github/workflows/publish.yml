@@ -1,0 +1,133 @@
+name: Publish approved release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Reviewed version tag (vX.Y.Z)
+        required: true
+        type: string
+      candidate:
+        description: Successful Release candidate run ID
+        required: true
+        type: string
+      approved:
+        description: I verified hardware, save compatibility, upgrade, rollback and licensing and approve publication
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency: tames-publication
+
+env:
+  TAG: ${{ inputs.tag }}
+  RUN_ID: ${{ inputs.candidate }}
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.actor && inputs.approved
+    runs-on: xcode-27
+    timeout-minutes: 15
+    outputs:
+      commit: ${{ steps.review.outputs.commit }}
+      artifact: ${{ steps.review.outputs.artifact }}
+      digest: ${{ steps.check.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - id: review
+        name: Match the successful tag run to main history
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$RUN_ID" =~ ^[1-9][0-9]*$ ]]
+          commit=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
+          git merge-base --is-ancestor "$commit" "$GITHUB_SHA"
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID")
+          attempt=$(jq -er --arg tag "$TAG" --arg commit "$commit" '
+            select(.path == ".github/workflows/release.yml" and .event == "push" and
+              .conclusion == "success" and .head_branch == $tag and .head_sha == $commit)
+            | .run_attempt' <<< "$run")
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "artifact=candidate-$commit-$attempt" >> "$GITHUB_OUTPUT"
+          git switch --detach "$commit"
+      - name: Retrieve the approved run artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ steps.review.outputs.artifact }}
+        run: |
+          gh run download "$RUN_ID" -n "$ARTIFACT" -D "$RUNNER_TEMP/candidate"
+      - id: check
+        name: Rebuild and compare all four candidate files
+        shell: bash
+        run: |
+          out="$RUNNER_TEMP/candidate"
+          npm run release:prepare -- --check "${TAG#v}" "$out"
+          cd "$out"
+          digest=$(shasum -a 256 SHA256SUMS Formula/tames.rb revision.txt "tames-${TAG#v}.tar.gz" | shasum -a 256 | cut -d' ' -f1)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: verify
+    environment: production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      COMMIT: ${{ needs.verify.outputs.commit }}
+      ARTIFACT: ${{ needs.verify.outputs.artifact }}
+      DIGEST: ${{ needs.verify.outputs.digest }}
+    steps:
+      - name: Check tap access before publishing
+        env:
+          GH_TOKEN: ${{ secrets.TAP_TOKEN }}
+        run: |
+          test -n "$GH_TOKEN"
+          gh api repos/nafisk/homebrew-tap --jq '.permissions.push' | grep -Fx true
+      - name: Publish only the checked archive and verify public downloads
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$RUN_ID" -n "$ARTIFACT" -D candidate
+          cd candidate
+          archive="tames-${TAG#v}.tar.gz"
+          actual=$(sha256sum SHA256SUMS Formula/tames.rb revision.txt "$archive" | sha256sum | cut -d' ' -f1)
+          test "$actual" = "$DIGEST"
+          sha256sum -c SHA256SUMS
+          test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" = "$COMMIT"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" "$archive" SHA256SUMS --verify-tag --generate-notes
+          fi
+          for file in "$archive" SHA256SUMS; do
+            curl -fsSL --retry 4 --retry-all-errors --proto '=https' "https://github.com/$GH_REPO/releases/download/$TAG/$file" -o downloaded
+            cmp "$file" downloaded
+          done
+      - name: Propose the checked formula without merging
+        env:
+          GH_TOKEN: ${{ secrets.TAP_TOKEN }}
+          GH_REPO: nafisk/homebrew-tap
+        run: |
+          branch="tames/release-${TAG#v}"
+          api="repos/$GH_REPO"
+          base=$(gh api "$api/git/ref/heads/main" --jq .object.sha)
+          file="$api/contents/Formula/tames.rb"
+          old=$(gh api "$file?ref=$base" --jq .sha)
+          gh api "$api/git/refs" -f ref="refs/heads/$branch" -f sha="$base" --silent
+          gh api -X PUT "$file" -f branch="$branch" -f sha="$old" -f message="Update Tames to $TAG" \
+            -f content="$(base64 -w0 candidate/Formula/tames.rb)" --silent
+          gh api "$api/pulls" -f base=main -f head="$branch" -f title="Update Tames to $TAG" \
+            -f body="Verified https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG at $COMMIT." --jq .html_url

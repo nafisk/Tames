@@ -118,7 +118,7 @@ export function resolveSettings(layers = {}, capabilities = {}, profile = gba) {
 // Keep the released layouts readable even on hosts that never registered
 // those cores. Only the local registry can grant access to a writer.
 function controlLayouts(registry) {
-  const layouts = new Map([[gb.id, gb], [gbc.id, gbc]])
+  const layouts = new Map([[gb.id, gb], [gbc.id, gbc], [gba.id, gba]])
   for (const {system, profile, status} of registry.descriptors) {
     if (profile && status !== 'planned') layouts.set(system, profile)
   }

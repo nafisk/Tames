@@ -1,0 +1,129 @@
+name: CI
+
+on:
+  pull_request:
+  merge_group:
+  workflow_call:
+    inputs:
+      extended:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Verify source, history and module boundaries
+        run: |
+          test "npm@$(npm --version)" = "$(node -p "require('./package.json').packageManager")"
+          npm ci --ignore-scripts --no-audit --no-fund
+          node scripts/verify-layout.mjs
+          node scripts/verify-boundaries.mjs
+          node scripts/acceptance.mjs > "$RUNNER_TEMP/plan.json"
+          node --input-type=module -e 'import {inspectSource} from "./scripts/inspect-content.mjs"; console.log(inspectSource(process.cwd()), "files checked")'
+
+  linux:
+    needs: source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Build and exercise the Linux GBA player
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libsdl2-dev
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run core
+          python3 -B tests/fixtures/linux-pty.py
+
+  windows:
+    needs: source
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: node scripts/verify-boundaries.mjs
+      - name: Check portable Windows contracts without private native inputs
+        run: node scripts/windows/portable.mjs
+
+  mac:
+    needs: source
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Select the reviewed Swift compiler and SDK
+        run: |
+          sudo xcode-select --switch /Applications/Xcode_27.3.app
+          xcodebuild -version | grep -Fx 'Build version 27C47'
+      - name: Prepare the npm cache and pinned mGBA source
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run core
+      - name: Run ordered regression, audio and terminal tests
+        if: ${{ !inputs.extended }}
+        run: |
+          npm test
+          npm run test:pcm
+          python3 -B tools/checks/kitty-pty.py
+          python3 -B tests/fixtures/candidate-pty.py
+          python3 -B tests/fixtures/pane-pty.py
+      - name: Verify offline rebuild, migration, recovery and timing
+        if: inputs.extended
+        run: npm run verify:release
+      - name: Rehearse local install, upgrade, rollback and exact resume
+        if: inputs.extended
+        run: |
+          export TAMES_NODE_ARCHIVE="$RUNNER_TEMP/runtime.tar.gz"
+          url=$(node --input-type=module -e 'import {nodeURL} from "./scripts/distribution/bundle.mjs"; console.log(nodeURL)')
+          curl --fail --silent --show-error --proto '=https' -o "$TAMES_NODE_ARCHIVE" "$url"
+          npm run test:local
+
+  required:
+    name: Tames checks
+    if: always()
+    needs: [source, mac, linux, windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: test "$RESULTS" = 'success success success success'
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}

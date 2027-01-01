@@ -10,6 +10,10 @@ if (isMainThread) {
   const {runChild} = await import('../../src/runtime/child.mjs')
   runChild(systems,loadCandidateAdapter,loadCandidateAudio,undefined,
     workerData => new Worker(new URL(import.meta.url),{workerData}),candidateTrial)
+} else if (process.env.TAMES_TEST_THREE_SLOT === '1') {
+  const {runStorageWorker} = await import('../../src/data/storage/worker.mjs')
+  const {prepareLaunch} = await import('../../src/data/launch.mjs')
+  await runStorageWorker(parentPort,workerData,prepareLaunch,systems)
 } else {
   const {runStorageWorkerV2} = await import('../../src/data/storage/worker.mjs')
   const {openCurrentWriter:openWriter} = await import('../../src/data/upgrade/replay.mjs')

@@ -764,8 +764,9 @@ test('Settings shows active fallback beside the saved choice and clears it when 
   assert.match(text(),/Game picture · now Fit +< Integer >/)
   assert.match(text(),/Edge smoothing · now Off +On/)
   await page.recheck(measured)
-  assert.doesNotMatch(text(),/· now /)
   assert.match(text(),/Graphics mode +< Sharp >/)
+  assert.match(text(),/Game picture +< Integer >/)
+  assert.match(text(),/Edge smoothing +On/)
   assert.deepEqual(JSON.parse(fs.readFileSync(join(root,'config.json'))).overrides,{layout:'integer',smooth:true})
 })
 

@@ -59,7 +59,7 @@ export async function createV1(t, style, rom) {
   const dir = mkdtempSync(join(tmpdir(), 'tames-v1-'))
   t.after(() => rmSync(dir, {recursive: true, force: true}))
   const path = join(dir, 'Original fixture.gba')
-  writeFileSync(path, rom ?? testRom(), {flag: 'wx'})
+  writeFileSync(path, rom ?? testRom(), {flag: 'wx', mode: 0o600})
   const clock = frameClock()
   const session = attach(path, {dir, now: clock.now})
   try {
