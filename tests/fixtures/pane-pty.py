@@ -61,6 +61,20 @@ def read_terminal(scale, delay=False):
         else:
             os.write(master, b"\x1b[?64;1;4;22c" if scale == "sixel" else b"\x1b[?1;2c")
 
+def wait_for_exit(child):
+    # Keep reading until exit so a full PTY cannot block the final writes.
+    # Capture cleanup sequences without sending replies to a restored shell.
+    end = time.monotonic() + 5
+    while child.poll() is None:
+        remaining = end - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(child.args, 5)
+        if select.select([master], [], [], min(remaining, .05))[0]:
+            read_terminal(0)
+    while select.select([master], [], [], 0)[0]:
+        read_terminal(0)
+    assert child.returncode == 0, child.returncode
+
 def doctor(mode):
     captured.clear()
     pending.clear()
@@ -147,12 +161,10 @@ if "--home" in sys.argv or "--library" in sys.argv:
                     third = report(child, "home")
                     assert third["selectedRow"] > second["selectedRow"]
                 os.write(master, b"q")
-                assert child.wait(timeout=5) == 0
+                wait_for_exit(child)
             finally:
                 if child.poll() is None:
                     child.kill()
-        while select.select([master], [], [], 0)[0]:
-            read_terminal(0)
         assert captured.count(b"a=t,") >= 3 and captured.count(b"a=p,") >= (3 if library else 4)
         assert termios.tcgetattr(slave) == saved
         print("Library, cartridge and two same-size picture uploads OK" if library else
@@ -248,12 +260,10 @@ with tempfile.TemporaryDirectory() as root:
                         assert "Sixel size limit" in output["method"]
                         assert not re.search(rb"\x1bP[0-9;]*q",captured[mark:])
             os.write(master, b"d")
-            assert child.wait(timeout=5) == 0
+            wait_for_exit(child)
         finally:
             if child.poll() is None:
                 child.kill()
-        while select.select([master], [], [], 0)[0]:
-            read_terminal(0)
         # Darwin sets PENDIN until the first read readiness check after
         # switching back to canonical mode. No replies should remain.
         assert not select.select([slave], [], [], 0)[0]
