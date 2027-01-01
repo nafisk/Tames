@@ -386,3 +386,14 @@ test('walk every unpacked member and native subdirectory without following links
   fs.symlinkSync('..', file)
   for (const scope of ['native', 'archive']) assert.throws(() => inspectTree(dir, scope), /Unexpected link/)
 })
+
+test('only the four reviewed Actions workflows enter the source layout at step 265', () => {
+  const paths = ['ci','nightly','release','publish'].map(name => '.github/workflows/' + name + '.yml')
+  assert.deepEqual(layoutAt(265).added, [...layoutAt(264).added,...paths,'scripts/windows/portable.mjs'])
+  for (const path of paths) {
+    assert.ok(sourcePath(path))
+    inspectFile('source',path,source(path))
+  }
+  for (const path of ['ci.yml','.github/workflows/other.yml','.github/workflows/ci.yaml',
+    '.github/workflows/../ci.yml','.github/workflows/CI.yml']) assert.ok(!sourcePath(path))
+})

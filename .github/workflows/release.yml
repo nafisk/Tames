@@ -1,0 +1,81 @@
+name: Release candidate
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  tag:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require a version tag on main history
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          test "$(git rev-parse "$GITHUB_REF^{commit}")" = "$GITHUB_SHA"
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+
+  qualify:
+    needs: tag
+    uses: ./.github/workflows/ci.yml
+    with:
+      extended: true
+
+  candidate:
+    needs: qualify
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Select the reviewed Swift compiler and SDK
+        run: |
+          sudo xcode-select --switch /Applications/Xcode_27.3.app
+          xcodebuild -version | grep -Fx 'Build version 27C47'
+      - name: Reproduce the archive, checksums, revision and formula
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          out="$RUNNER_TEMP/candidate"
+          npm run release:prepare -- --tag "$version" "$out"
+          npm run release:prepare -- --check "$version" "$out"
+          (cd "$out" && shasum -a 256 -c SHA256SUMS)
+      - name: Install from the checked archive in a temporary Homebrew tap
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_ANALYTICS: '1'
+        run: |
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/config"
+          out="$RUNNER_TEMP/candidate"
+          brew tap-new --no-git tames/preview
+          recipe="$(brew --repository tames/preview)/Formula/tames.rb"
+          cp "$out/Formula/tames.rb" "$recipe"
+          brew trust --formula tames/preview/tames
+          brew audit tames/preview/tames
+          ruby -i -pe '$_.sub!(%r{https://github.com/nafisk/Tames/releases/download/v[^/]+/}, "file://#{ENV.fetch("RUNNER_TEMP")}/candidate/")' "$recipe"
+          grep -F "file://$out/tames-${GITHUB_REF_NAME#v}.tar.gz" "$recipe"
+          brew install --build-from-source tames/preview/tames
+          brew test tames/preview/tames
+          brew uninstall tames/preview/tames
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: candidate-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Record the inputs for manual publication
+        run: |
+          echo "Tag $GITHUB_REF_NAME, commit $GITHUB_SHA, run $GITHUB_RUN_ID" >> "$GITHUB_STEP_SUMMARY"
+          cat "$RUNNER_TEMP/candidate/SHA256SUMS" >> "$GITHUB_STEP_SUMMARY"
